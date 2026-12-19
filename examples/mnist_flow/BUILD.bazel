@@ -1,0 +1,29 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+DEPS = [
+    "//crates/rt_data",
+    "//crates/rt_nn",
+    "//crates/rt_plot",
+    "//crates/rt_tensor",
+    "@rattle//library/std",
+]
+
+# The dev build, for iterating.
+rattle_binary(
+    name = "mnist_flow",
+    cc_deps = [],
+    foreign_stack = 2 << 20,
+    proved = False,
+    deps = DEPS,
+)
+
+# The optimized build, for training runs.
+rattle_binary(
+    name = "mnist_flow_o3",
+    cc_deps = [],
+    foreign_stack = 2 << 20,
+    o3 = True,
+    proved = False,
+    whole_program = True,
+    deps = DEPS,
+)

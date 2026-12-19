@@ -1,0 +1,38 @@
+# The CUDA/cuBLAS shim as a static archive that Rattle crates link through `cc_deps`.
+# nvcc runs outside the sandbox so that it can see the CUDA installation; the result depends on the
+# machine's CUDA, which is fine for this project.
+
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["rtcuda.cu", "rtcuda.h", "shim_test.c", "build.sh"])
+
+genrule(
+    name = "rtcuda_archive_build",
+    srcs = ["rtcuda.cu"],
+    outs = ["librtcuda.a"],
+    cmd = "/usr/local/cuda/bin/nvcc -O3 -std=c++17 -arch=sm_90 -Xcompiler -fPIC -lineinfo -c $(location rtcuda.cu) -o $(@D)/rtcuda.o && ar rcs $@ $(@D)/rtcuda.o",
+    tags = ["no-sandbox", "no-remote"],
+)
+
+cc_import(
+    name = "rtcuda_archive",
+    alwayslink = True,
+    static_library = ":librtcuda.a",
+)
+
+cc_library(
+    name = "rtcuda",
+    linkopts = [
+        "-L/usr/local/cuda/lib64",
+        "-Wl,-rpath,/usr/local/cuda/lib64",
+        "-lcublas",
+        "-lcudart",
+        "-lstdc++",
+        # CUDA's registration constructor calls atexit, which glibc keeps in libc_nonshared.a. The archive is
+        # linked after -lc, so the symbol has to be marked undefined up front for the linker to pull it in.
+        "-Wl,-u,atexit",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [":rtcuda_archive"],
+)

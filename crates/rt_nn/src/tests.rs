@@ -1,0 +1,275 @@
+use super::*;
+use rt_tensor::{BinOp, Device, Rng, Shape, Tensor, UnOp};
+
+/// Checks the gradient of `build`'s loss with respect to every input by central differences.
+fn check_gradients(inputs: Vec<Tensor>, build: &dyn Fn(&mut Graph, &[Var]) -> Var, probes: usize, tol: f32) {
+    let mut g = Graph::new(Device::Cpu);
+    let mut vars = Vec::new();
+    for t in inputs.iter() {
+        vars.push(g.param(t.clone()));
+    }
+    let loss = build(&mut g, &vars);
+    assert_eq!(g.value(loss).numel(), 1, "the loss must have one element");
+    g.backward(loss);
+    let analytic: Vec<Vec<f32>> = vars.iter().map(|&v| g.grad(v).expect("a parameter has no gradient").to_vec()).collect();
+    let mut rng = Rng::new(99);
+    let eps = 1e-3f32;
+    for (which, &v) in vars.iter().enumerate() {
+        let base = inputs[which].to_vec();
+        let n = base.len();
+        for _ in 0..probes.min(n) {
+            let i = rng.below(n);
+            let mut plus = base.clone();
+            let mut minus = base.clone();
+            plus[i] += eps;
+            minus[i] -= eps;
+            g.reset();
+            g.set_value(v, Tensor::from_vec(inputs[which].shape, plus));
+            let loss_plus = build(&mut g, &vars);
+            let lp = g.value(loss_plus).to_vec()[0];
+            g.reset();
+            g.set_value(v, Tensor::from_vec(inputs[which].shape, minus));
+            let loss_minus = build(&mut g, &vars);
+            let lm = g.value(loss_minus).to_vec()[0];
+            g.reset();
+            g.set_value(v, Tensor::from_vec(inputs[which].shape, base.clone()));
+            let numeric = (lp - lm) / (2.0 * eps);
+            let a = analytic[which][i];
+            assert!((a - numeric).abs() <= tol * (1.0 + numeric.abs()), "input {} element {}: analytic {} vs numeric {}", which, i, a, numeric);
+        }
+    }
+}
+
+fn random(shape: Shape, seed: u64, low: f32, high: f32) -> Tensor {
+    let mut rng = Rng::new(seed);
+    Tensor::rand_uniform(shape, low, high, &mut rng, Device::Cpu)
+}
+
+/// A random fixed projection so that every output element matters.
+fn weighted_sum(g: &mut Graph, x: Var, seed: u64) -> Var {
+    let shape = g.shape(x);
+    let w = g.input(random(shape, seed, -1.0, 1.0));
+    let prod = g.mul(x, w);
+    g.sum_all(prod)
+}
+
+#[test]
+fn binary_and_unary_gradients() {
+    let a = random(Shape::d2(3, 5), 1, 0.5, 2.0);
+    let b = random(Shape::d2(3, 5), 2, 0.5, 2.0);
+    for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div].iter() {
+        let op = *op;
+        check_gradients(vec![a.clone(), b.clone()], &|g, v| {
+            let y = g.binary(op, v[0], v[1]);
+            weighted_sum(g, y, 3)
+        }, 6, 2e-2);
+    }
+    for op in [UnOp::Exp, UnOp::Log, UnOp::Sqrt, UnOp::Square, UnOp::Silu, UnOp::Tanh, UnOp::Sigmoid, UnOp::Relu].iter() {
+        let op = *op;
+        check_gradients(vec![a.clone()], &|g, v| {
+            let y = g.unary(op, v[0], 0.0, 0.0);
+            weighted_sum(g, y, 4)
+        }, 6, 2e-2);
+    }
+    check_gradients(vec![a.clone()], &|g, v| {
+        let y = g.scale(v[0], 2.5);
+        let y = g.add_scalar(y, -1.0);
+        weighted_sum(g, y, 5)
+    }, 4, 2e-2);
+}
+
+#[test]
+fn broadcast_gradients() {
+    let a = random(Shape::d2(4, 6), 11, 0.5, 2.0);
+    let row = random(Shape::d1(6), 12, 0.5, 2.0);
+    let col = random(Shape::d1(4), 13, 0.5, 2.0);
+    for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div].iter() {
+        let op = *op;
+        check_gradients(vec![a.clone(), row.clone()], &|g, v| {
+            let y = g.bcast_row(op, v[0], v[1]);
+            weighted_sum(g, y, 14)
+        }, 6, 2e-2);
+        check_gradients(vec![a.clone(), col.clone()], &|g, v| {
+            let y = g.bcast_col(op, v[0], v[1]);
+            weighted_sum(g, y, 15)
+        }, 6, 2e-2);
+    }
+    let a3 = random(Shape::d3(2, 3, 4), 16, 0.5, 2.0);
+    let b2 = random(Shape::d2(2, 4), 17, 0.5, 2.0);
+    for op in [BinOp::Add, BinOp::Mul, BinOp::Div].iter() {
+        let op = *op;
+        check_gradients(vec![a3.clone(), b2.clone()], &|g, v| {
+            let y = g.bcast_mid(op, v[0], v[1]);
+            weighted_sum(g, y, 18)
+        }, 6, 2e-2);
+    }
+}
+
+#[test]
+fn matmul_gradients_in_every_transposition() {
+    let a = random(Shape::d2(3, 4), 21, -1.0, 1.0);
+    let b = random(Shape::d2(4, 5), 22, -1.0, 1.0);
+    check_gradients(vec![a.clone(), b.clone()], &|g, v| {
+        let y = g.matmul(v[0], v[1], false, false);
+        weighted_sum(g, y, 23)
+    }, 8, 2e-2);
+    let at = random(Shape::d2(4, 3), 24, -1.0, 1.0);
+    let bt = random(Shape::d2(5, 4), 25, -1.0, 1.0);
+    check_gradients(vec![at.clone(), b.clone()], &|g, v| {
+        let y = g.matmul(v[0], v[1], true, false);
+        weighted_sum(g, y, 26)
+    }, 8, 2e-2);
+    check_gradients(vec![a.clone(), bt.clone()], &|g, v| {
+        let y = g.matmul(v[0], v[1], false, true);
+        weighted_sum(g, y, 27)
+    }, 8, 2e-2);
+    check_gradients(vec![at.clone(), bt.clone()], &|g, v| {
+        let y = g.matmul(v[0], v[1], true, true);
+        weighted_sum(g, y, 28)
+    }, 8, 2e-2);
+    // Batched, with a 3-d and with a shared 2-d right operand.
+    let a3 = random(Shape::d3(2, 3, 4), 29, -1.0, 1.0);
+    let b3 = random(Shape::d3(2, 5, 4), 30, -1.0, 1.0);
+    check_gradients(vec![a3.clone(), b3.clone()], &|g, v| {
+        let y = g.matmul_batched(v[0], v[1], false, true);
+        weighted_sum(g, y, 31)
+    }, 8, 2e-2);
+    check_gradients(vec![a3.clone(), b.clone()], &|g, v| {
+        let y = g.matmul_batched(v[0], v[1], false, false);
+        weighted_sum(g, y, 32)
+    }, 8, 2e-2);
+    let a3t = random(Shape::d3(2, 4, 3), 33, -1.0, 1.0);
+    check_gradients(vec![a3t.clone(), b.clone()], &|g, v| {
+        let y = g.matmul_batched(v[0], v[1], true, false);
+        weighted_sum(g, y, 34)
+    }, 8, 2e-2);
+}
+
+#[test]
+fn reduction_softmax_layernorm_glu_gradients() {
+    let x = random(Shape::d2(3, 8), 41, -1.0, 1.0);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let s = g.sum_rows(v[0]);
+        weighted_sum(g, s, 42)
+    }, 6, 2e-2);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let s = g.sum_cols(v[0]);
+        weighted_sum(g, s, 43)
+    }, 6, 2e-2);
+    let x3 = random(Shape::d3(2, 3, 4), 44, -1.0, 1.0);
+    check_gradients(vec![x3.clone()], &|g, v| {
+        let s = g.sum_mid(v[0]);
+        weighted_sum(g, s, 45)
+    }, 6, 2e-2);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let s = g.softmax(v[0], 0.7);
+        weighted_sum(g, s, 46)
+    }, 8, 2e-2);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let s = g.layernorm(v[0], 1e-5);
+        weighted_sum(g, s, 47)
+    }, 8, 3e-2);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let s = g.glu(v[0]);
+        weighted_sum(g, s, 48)
+    }, 8, 2e-2);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let m = g.mean_all(v[0]);
+        g.square(m)
+    }, 4, 2e-2);
+}
+
+#[test]
+fn layout_gradients() {
+    let x = random(Shape::d4(2, 3, 2, 4), 51, -1.0, 1.0);
+    check_gradients(vec![x.clone()], &|g, v| {
+        let p = g.permute4(v[0], [0, 2, 1, 3]);
+        let r = g.reshape(p, Shape::d2(4, 12));
+        let t = g.transpose(r);
+        weighted_sum(g, t, 52)
+    }, 8, 2e-2);
+    let img = random(Shape::d4(2, 1, 4, 4), 53, -1.0, 1.0);
+    check_gradients(vec![img.clone()], &|g, v| {
+        let p = g.patchify(v[0], 2);
+        let s = g.silu(p);
+        let back = g.unpatchify(s, 1, 4, 4, 2);
+        weighted_sum(g, back, 54)
+    }, 8, 2e-2);
+    let table = random(Shape::d2(5, 3), 55, -1.0, 1.0);
+    check_gradients(vec![table.clone()], &|g, v| {
+        let rows = g.gather(v[0], rt_tensor::Indices::new(vec![4, 0, 4, 2], Device::Cpu));
+        weighted_sum(g, rows, 56)
+    }, 8, 2e-2);
+}
+
+#[test]
+fn attention_and_mlp_gradients_flow_to_every_parameter() {
+    let mut rng = Rng::new(61);
+    let mut g = Graph::new(Device::Cpu);
+    let attention = Attention::new(&mut g, 8, 2, &mut rng);
+    let mlp = GluMlp::new(&mut g, 8, 6, &mut rng);
+    let norm = LayerNorm::new(&mut g, 8, true);
+    let embedding = Embedding::new(&mut g, 4, 8, 0.5, &mut rng);
+    let x = g.input(random(Shape::d3(2, 5, 8), 62, -1.0, 1.0));
+    let normed = norm.forward(&mut g, x);
+    let attended = attention.forward(&mut g, normed);
+    let residual = g.add(x, attended);
+    let fed = mlp.forward(&mut g, residual);
+    let tokens = embedding.forward(&mut g, &[1, 3]);
+    let cond = g.reshape(tokens, Shape::d2(2, 8));
+    let modulated = g.bcast_mid(BinOp::Mul, fed, cond);
+    let loss = weighted_sum(&mut g, modulated, 63);
+    g.backward(loss);
+    for p in g.params() {
+        // The key projection's bias shifts every score of a row equally, so softmax ignores it and
+        // its gradient is exactly zero.
+        if let Some(kb) = attention.k.b {
+            if kb.0 == p.0 {
+                continue;
+            }
+        }
+        let grad = g.grad(p).expect("every parameter gets a gradient");
+        let values = grad.to_vec();
+        assert!(values.iter().any(|v| *v != 0.0), "parameter {:?} has a zero gradient", p);
+    }
+    assert!(g.parameter_values() > 300);
+}
+
+#[test]
+fn adam_fits_a_linear_map() {
+    let mut rng = Rng::new(71);
+    let mut g = Graph::new(Device::Cpu);
+    let layer = Linear::new(&mut g, 3, 2, true, &mut rng);
+    let true_w = Tensor::from_vec(Shape::d2(3, 2), vec![1.0, -2.0, 0.5, 0.25, -1.0, 3.0]);
+    let mut adam = Adam::new(&g, 0.05, 0.9, 0.999, 1e-8, 0.0);
+    let mut first = 0.0f32;
+    let mut last = 0.0f32;
+    for step in 0..300 {
+        let xs = Tensor::rand_uniform(Shape::d2(32, 3), -1.0, 1.0, &mut rng, Device::Cpu);
+        let targets = rt_tensor::ops::matmul(&xs, &true_w, false, false);
+        let x = g.input(xs);
+        let y = g.input(targets);
+        let pred = layer.forward(&mut g, x);
+        let loss = g.mse(pred, y);
+        let value = g.value(loss).to_vec()[0];
+        if step == 0 {
+            first = value;
+        }
+        last = value;
+        g.backward(loss);
+        adam.step(&mut g, 0.05);
+        g.reset();
+    }
+    assert!(last < first * 0.01, "loss went from {} to {}", first, last);
+    let w = g.value(layer.w).to_vec();
+    assert!((w[0] - 1.0).abs() < 0.1 && (w[5] - 3.0).abs() < 0.1, "weights {:?}", w);
+}
+
+#[test]
+fn cosine_schedule_warms_up_and_decays() {
+    assert!((cosine_schedule(0, 100, 10, 1.0, 0.1) - 0.1).abs() < 1e-6);
+    assert!((cosine_schedule(9, 100, 10, 1.0, 0.1) - 1.0).abs() < 1e-6);
+    assert!((cosine_schedule(100, 100, 10, 1.0, 0.1) - 0.1).abs() < 1e-5);
+    let mid = cosine_schedule(55, 100, 10, 1.0, 0.1);
+    assert!(mid > 0.5 && mid < 0.6, "{}", mid);
+}

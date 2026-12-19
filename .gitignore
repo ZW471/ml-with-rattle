@@ -1,0 +1,20 @@
+# Bazel
+/bazel-*
+/user.bazelrc
+
+# Local machine configuration and session notes
+/scripts/local.env
+/docs/STATUS.md
+
+# Data and run outputs (the README's images live in docs/images)
+/data/
+/outputs/
+
+# Build products of the CUDA shim when built by hand
+/cuda/*.o
+/cuda/*.a
+/cuda/shim_test
+
+.DS_Store
+__pycache__/
+*.pyc

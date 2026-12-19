@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "rt_nn",
+    proved = False,
+    deps = [
+        "//crates/rt_tensor",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "rt_nn_test",
+    size = "medium",
+    args = ["600"],
+    cc_deps = [],
+    crate = ":rt_nn",
+    foreign_stack = 2 << 20,
+    proved = False,
+)

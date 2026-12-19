@@ -1,0 +1,321 @@
+#![dialect(Rust)]
+//! Bindings to the C shim in cuda/rtcuda.cu. Device buffers are u64 addresses; a Rattle slice becomes
+//! a pointer and a length on the C side. Every call returns 0 or a CUDA error code, which `check`
+//! turns into a panic with the shim's message.
+
+unsafe extern "C" {
+    safe fn rtc_device_count() -> i32;
+    safe fn rtc_init(device: i32) -> i32;
+    safe fn rtc_set_tf32(enabled: i32) -> i32;
+    safe fn rtc_sync() -> i32;
+    safe fn rtc_last_error() -> i32;
+    safe fn rtc_last_message(buf: &mut [u8]) -> usize;
+
+    safe fn rtc_malloc(bytes: usize) -> u64;
+    safe fn rtc_free(p: u64, bytes: usize) -> i32;
+    safe fn rtc_bytes_in_use() -> usize;
+    safe fn rtc_upload(dst: u64, src: &[f32]) -> i32;
+    safe fn rtc_upload_i32(dst: u64, src: &[i32]) -> i32;
+    safe fn rtc_download(dst: &mut [f32], src: u64) -> i32;
+    safe fn rtc_copy(dst: u64, src: u64, n: usize) -> i32;
+    safe fn rtc_fill(x: u64, n: usize, v: f32) -> i32;
+
+    safe fn rtc_binary(op: i32, out: u64, a: u64, b: u64, n: usize) -> i32;
+    safe fn rtc_binary_bcast_row(op: i32, out: u64, a: u64, b: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_binary_bcast_col(op: i32, out: u64, a: u64, b: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_binary_bcast_mid(op: i32, out: u64, a: u64, b: u64, outer: usize, mid: usize, inner: usize) -> i32;
+    safe fn rtc_unary(op: i32, out: u64, x: u64, n: usize, p0: f32, p1: f32) -> i32;
+    safe fn rtc_unary_bwd(op: i32, dx: u64, dout: u64, x: u64, n: usize, p0: f32, p1: f32) -> i32;
+    safe fn rtc_glu(out: u64, x: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_glu_bwd(dx: u64, dout: u64, x: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_axpy(a: f32, x: u64, y: u64, n: usize) -> i32;
+
+    safe fn rtc_gemm(trans_a: i32, trans_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: u64, b: u64, beta: f32, c: u64) -> i32;
+    safe fn rtc_gemm_batched(
+        trans_a: i32,
+        trans_b: i32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: f32,
+        a: u64,
+        stride_a: i64,
+        b: u64,
+        stride_b: i64,
+        beta: f32,
+        c: u64,
+        stride_c: i64,
+        batch: i32,
+    ) -> i32;
+
+    safe fn rtc_reduce_rows(op: i32, out: u64, x: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_reduce_cols_sum(out: u64, x: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_reduce_mid_sum(out: u64, x: u64, outer: usize, mid: usize, inner: usize) -> i32;
+    safe fn rtc_sum_all(x: u64, n: usize, result: &mut f32) -> i32;
+    safe fn rtc_softmax_rows(out: u64, x: u64, rows: usize, cols: usize, scale: f32) -> i32;
+    safe fn rtc_softmax_rows_bwd(dx: u64, dout: u64, y: u64, rows: usize, cols: usize, scale: f32) -> i32;
+    safe fn rtc_layernorm_rows(out: u64, mean: u64, rstd: u64, x: u64, rows: usize, cols: usize, eps: f32) -> i32;
+    safe fn rtc_layernorm_rows_bwd(dx: u64, dout: u64, x: u64, mean: u64, rstd: u64, rows: usize, cols: usize) -> i32;
+
+    safe fn rtc_transpose_batched(out: u64, x: u64, batch: usize, r: usize, c: usize) -> i32;
+    safe fn rtc_permute4(out: u64, x: u64, d0: i32, d1: i32, d2: i32, d3: i32, p0: i32, p1: i32, p2: i32, p3: i32) -> i32;
+    safe fn rtc_gather_rows(out: u64, table: u64, idx: u64, n: usize, cols: usize) -> i32;
+    safe fn rtc_scatter_add_rows(dtable: u64, dout: u64, idx: u64, n: usize, cols: usize) -> i32;
+    safe fn rtc_adam(p: u64, g: u64, m: u64, v: u64, n: usize, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) -> i32;
+    safe fn rtc_patchify(out: u64, img: u64, b: usize, c: usize, h: usize, w: usize, p: usize) -> i32;
+    safe fn rtc_unpatchify(out: u64, patches: u64, b: usize, c: usize, h: usize, w: usize, p: usize) -> i32;
+}
+
+/// Panics with the shim's message if `code` isn't 0.
+fn check(code: i32, what: &str) {
+    if code == 0 {
+        return;
+    }
+    let mut buf = [0u8; 512];
+    let n = rtc_last_message(&mut buf);
+    let mut message = String::new();
+    for i in 0..n {
+        message.push(buf[i] as char);
+    }
+    rtc_last_error();
+    panic!("CUDA error {} in {}: {}", code, what, message);
+}
+
+pub fn available() -> bool {
+    rtc_device_count() > 0
+}
+
+pub fn init(device: i32) {
+    check(rtc_init(device), "rtc_init");
+}
+
+pub fn set_tf32(enabled: bool) {
+    check(rtc_set_tf32(if enabled { 1 } else { 0 }), "rtc_set_tf32");
+}
+
+pub fn sync() {
+    check(rtc_sync(), "rtc_sync");
+    check(rtc_last_error(), "an earlier kernel");
+}
+
+pub fn bytes_in_use() -> usize {
+    rtc_bytes_in_use()
+}
+
+/// A block of device memory, freed when dropped.
+pub struct DevBuf {
+    pub ptr: u64,
+    pub bytes: usize,
+}
+
+impl DevBuf {
+    pub fn alloc(bytes: usize) -> DevBuf {
+        let bytes = if bytes == 0 { 4 } else { bytes };
+        let ptr = rtc_malloc(bytes);
+        if ptr == 0 {
+            check(rtc_last_error(), "rtc_malloc");
+            panic!("CUDA allocation of {} bytes failed", bytes);
+        }
+        DevBuf { ptr, bytes }
+    }
+}
+
+impl Drop for DevBuf {
+    fn drop(&mut self) {
+        rtc_free(self.ptr, self.bytes);
+    }
+}
+
+pub fn upload(dst: u64, src: &[f32]) {
+    check(rtc_upload(dst, src), "rtc_upload");
+}
+
+pub fn upload_i32(dst: u64, src: &[i32]) {
+    check(rtc_upload_i32(dst, src), "rtc_upload_i32");
+}
+
+pub fn download(dst: &mut [f32], src: u64) {
+    check(rtc_download(dst, src), "rtc_download");
+}
+
+pub fn copy(dst: u64, src: u64, n: usize) {
+    check(rtc_copy(dst, src, n), "rtc_copy");
+}
+
+pub fn fill(x: u64, n: usize, v: f32) {
+    check(rtc_fill(x, n, v), "rtc_fill");
+}
+
+pub fn binary(op: i32, out: u64, a: u64, b: u64, n: usize) {
+    check(rtc_binary(op, out, a, b, n), "rtc_binary");
+}
+
+pub fn binary_bcast_row(op: i32, out: u64, a: u64, b: u64, rows: usize, cols: usize) {
+    check(rtc_binary_bcast_row(op, out, a, b, rows, cols), "rtc_binary_bcast_row");
+}
+
+pub fn binary_bcast_col(op: i32, out: u64, a: u64, b: u64, rows: usize, cols: usize) {
+    check(rtc_binary_bcast_col(op, out, a, b, rows, cols), "rtc_binary_bcast_col");
+}
+
+pub fn binary_bcast_mid(op: i32, out: u64, a: u64, b: u64, outer: usize, mid: usize, inner: usize) {
+    check(rtc_binary_bcast_mid(op, out, a, b, outer, mid, inner), "rtc_binary_bcast_mid");
+}
+
+pub fn unary(op: i32, out: u64, x: u64, n: usize, p0: f32, p1: f32) {
+    check(rtc_unary(op, out, x, n, p0, p1), "rtc_unary");
+}
+
+pub fn unary_bwd(op: i32, dx: u64, dout: u64, x: u64, n: usize, p0: f32, p1: f32) {
+    check(rtc_unary_bwd(op, dx, dout, x, n, p0, p1), "rtc_unary_bwd");
+}
+
+pub fn glu(out: u64, x: u64, rows: usize, cols: usize) {
+    check(rtc_glu(out, x, rows, cols), "rtc_glu");
+}
+
+pub fn glu_bwd(dx: u64, dout: u64, x: u64, rows: usize, cols: usize) {
+    check(rtc_glu_bwd(dx, dout, x, rows, cols), "rtc_glu_bwd");
+}
+
+pub fn axpy(a: f32, x: u64, y: u64, n: usize) {
+    check(rtc_axpy(a, x, y, n), "rtc_axpy");
+}
+
+pub fn gemm(trans_a: bool, trans_b: bool, m: usize, n: usize, k: usize, alpha: f32, a: u64, b: u64, beta: f32, c: u64) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        // cuBLAS refuses a zero leading dimension; the product is just beta * C.
+        if beta == 0.0 {
+            fill(c, m * n, 0.0);
+        } else if beta != 1.0 {
+            unary(11, c, c, m * n, beta, 0.0);
+        }
+        return;
+    }
+    let code = rtc_gemm(trans_a as i32, trans_b as i32, m as i32, n as i32, k as i32, alpha, a, b, beta, c);
+    check(code, "rtc_gemm");
+}
+
+pub fn gemm_batched(
+    trans_a: bool,
+    trans_b: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: f32,
+    a: u64,
+    stride_a: usize,
+    b: u64,
+    stride_b: usize,
+    beta: f32,
+    c: u64,
+    stride_c: usize,
+    batch: usize,
+) {
+    if m == 0 || n == 0 || batch == 0 {
+        return;
+    }
+    if k == 0 {
+        let total = (batch - 1) * stride_c + m * n;
+        if beta == 0.0 {
+            fill(c, total, 0.0);
+        } else if beta != 1.0 {
+            unary(11, c, c, total, beta, 0.0);
+        }
+        return;
+    }
+    let code = rtc_gemm_batched(
+        trans_a as i32,
+        trans_b as i32,
+        m as i32,
+        n as i32,
+        k as i32,
+        alpha,
+        a,
+        stride_a as i64,
+        b,
+        stride_b as i64,
+        beta,
+        c,
+        stride_c as i64,
+        batch as i32,
+    );
+    check(code, "rtc_gemm_batched");
+}
+
+pub fn reduce_rows(op: i32, out: u64, x: u64, rows: usize, cols: usize) {
+    check(rtc_reduce_rows(op, out, x, rows, cols), "rtc_reduce_rows");
+}
+
+pub fn reduce_cols_sum(out: u64, x: u64, rows: usize, cols: usize) {
+    check(rtc_reduce_cols_sum(out, x, rows, cols), "rtc_reduce_cols_sum");
+}
+
+pub fn reduce_mid_sum(out: u64, x: u64, outer: usize, mid: usize, inner: usize) {
+    check(rtc_reduce_mid_sum(out, x, outer, mid, inner), "rtc_reduce_mid_sum");
+}
+
+pub fn sum_all(x: u64, n: usize) -> f32 {
+    let mut result: f32 = 0.0;
+    check(rtc_sum_all(x, n, &mut result), "rtc_sum_all");
+    result
+}
+
+pub fn softmax_rows(out: u64, x: u64, rows: usize, cols: usize, scale: f32) {
+    check(rtc_softmax_rows(out, x, rows, cols, scale), "rtc_softmax_rows");
+}
+
+pub fn softmax_rows_bwd(dx: u64, dout: u64, y: u64, rows: usize, cols: usize, scale: f32) {
+    check(rtc_softmax_rows_bwd(dx, dout, y, rows, cols, scale), "rtc_softmax_rows_bwd");
+}
+
+pub fn layernorm_rows(out: u64, mean: u64, rstd: u64, x: u64, rows: usize, cols: usize, eps: f32) {
+    check(rtc_layernorm_rows(out, mean, rstd, x, rows, cols, eps), "rtc_layernorm_rows");
+}
+
+pub fn layernorm_rows_bwd(dx: u64, dout: u64, x: u64, mean: u64, rstd: u64, rows: usize, cols: usize) {
+    check(rtc_layernorm_rows_bwd(dx, dout, x, mean, rstd, rows, cols), "rtc_layernorm_rows_bwd");
+}
+
+pub fn transpose_batched(out: u64, x: u64, batch: usize, r: usize, c: usize) {
+    check(rtc_transpose_batched(out, x, batch, r, c), "rtc_transpose_batched");
+}
+
+pub fn permute4(out: u64, x: u64, dims: [usize; 4], perm: [usize; 4]) {
+    let code = rtc_permute4(
+        out,
+        x,
+        dims[0] as i32,
+        dims[1] as i32,
+        dims[2] as i32,
+        dims[3] as i32,
+        perm[0] as i32,
+        perm[1] as i32,
+        perm[2] as i32,
+        perm[3] as i32,
+    );
+    check(code, "rtc_permute4");
+}
+
+pub fn gather_rows(out: u64, table: u64, idx: u64, n: usize, cols: usize) {
+    check(rtc_gather_rows(out, table, idx, n, cols), "rtc_gather_rows");
+}
+
+pub fn scatter_add_rows(dtable: u64, dout: u64, idx: u64, n: usize, cols: usize) {
+    check(rtc_scatter_add_rows(dtable, dout, idx, n, cols), "rtc_scatter_add_rows");
+}
+
+pub fn adam(p: u64, g: u64, m: u64, v: u64, n: usize, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) {
+    check(rtc_adam(p, g, m, v, n, lr, b1, b2, eps, wd, c1, c2), "rtc_adam");
+}
+
+pub fn patchify(out: u64, img: u64, b: usize, c: usize, h: usize, w: usize, p: usize) {
+    check(rtc_patchify(out, img, b, c, h, w, p), "rtc_patchify");
+}
+
+pub fn unpatchify(out: u64, patches: u64, b: usize, c: usize, h: usize, w: usize, p: usize) {
+    check(rtc_unpatchify(out, patches, b, c, h, w, p), "rtc_unpatchify");
+}
