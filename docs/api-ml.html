@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The machine-learning API | ml-with-rattle</title>
+<meta name="description" content="The machine-learning API: reference documentation for ml-with-rattle, a tiny torch and a tiny matplotlib written in Rattle.">
+<link rel="stylesheet" href="site.css">
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">ml-with-rattle</a>
+    <nav class="topnav">
+      <a href="index.html">Home</a>
+      <a href="api-ml.html" aria-current="page">ML API</a>
+      <a href="api-plot.html">Plot API</a>
+      <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#rules-that-bite">Rules that bite</a></li>
+        <li class="toc-h2"><a href="#rt_tensor">rt_tensor</a></li>
+        <li class="toc-h3"><a href="#devices-and-cuda-control">Devices and CUDA control</a></li>
+        <li class="toc-h3"><a href="#shapes">Shapes</a></li>
+        <li class="toc-h3"><a href="#tensors">Tensors</a></li>
+        <li class="toc-h3"><a href="#the-op-set-rt_tensorops">The op set (<code>rt_tensor::ops</code>)</a></li>
+        <li class="toc-h2"><a href="#rt_nn">rt_nn</a></li>
+        <li class="toc-h3"><a href="#graph-and-var">Graph and Var</a></li>
+        <li class="toc-h3"><a href="#layers">Layers</a></li>
+        <li class="toc-h3"><a href="#adam-and-the-schedule">Adam and the schedule</a></li>
+        <li class="toc-h3"><a href="#checkpoints-rt_nncheckpoint">Checkpoints (<code>rt_nn::checkpoint</code>)</a></li>
+        <li class="toc-h3"><a href="#common-flows">Common flows</a></li>
+        <li class="toc-h2"><a href="#rt_data">rt_data</a></li>
+        <li class="toc-h3"><a href="#the-rtd-format">The RTD format</a></li>
+        <li class="toc-h3"><a href="#mnist-and-batches">MNIST and batches</a></li>
+        <li class="toc-h3"><a href="#args">Args</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>The machine-learning API</h1>
+<p>Reference for <code>rt_tensor</code> (tensors and ops), <code>rt_nn</code> (autograd, layers, optimizer, checkpoints) and <code>rt_data</code> (the RTD format, MNIST, batching, arguments). Signatures are copied from the source; when this page and the source disagree, the source is right. The plotting crate is in <a href="api-plot.html"><code>API_PLOT.md</code></a>. Working programs that use everything below are in <code>examples/*/src/main.rs</code>.</p>
+<h2 id="rules-that-bite"><a class="anchor" href="#rules-that-bite">Rules that bite</a></h2>
+<ol><li><strong>Parameters come first.</strong> <code>Graph::param</code> panics once any op or input has been added. Build every layer (and the <code>Adam</code> that snapshots them) before the first forward pass.</li><li><strong>Read values before <code>backward</code>.</strong> <code>backward</code> frees every intermediate node's value once its gradient has been propagated. Parameters, inputs and the loss keep theirs; anything else read after <code>backward</code> panics with "node N was freed by backward".</li><li><strong><code>Graph::reshape</code> is an alias on CUDA, <code>Tensor::reshape</code> is a copy.</strong> The graph's reshape shares device memory with its input; <code>Tensor::alias</code> does the same outside a graph and requires the original to outlive the alias. On the CPU both copy.</li><li><strong>Integer labels are <code>&amp;[i32]</code>.</strong> <code>Graph::cross_entropy</code> and <code>Embedding::forward</code> take <code>&amp;[i32]</code>; the lower-level <code>ops::cross_entropy</code> and <code>ops::gather_rows</code> take <code>&amp;Indices</code>.</li><li><strong><code>Attention</code> expects <code>[batch, tokens, dim]</code>.</strong> A 2-d input panics. <code>Linear</code> accepts any leading dimensions.</li><li><strong>Call <code>rt_tensor::cuda_init(0)</code> before creating a CUDA tensor</strong>, after checking <code>cuda_available()</code>.</li><li><strong>One graph, one device.</strong> Every tensor pushed into a <code>Graph</code> is moved to <code>g.device</code>; ops on tensors of different devices panic.</li></ol>
+<h2 id="rt_tensor"><a class="anchor" href="#rt_tensor">rt_tensor</a></h2>
+<h3 id="devices-and-cuda-control"><a class="anchor" href="#devices-and-cuda-control">Devices and CUDA control</a></h3>
+<pre><code class="language-rust">pub enum Device { Cpu, Cuda }</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Device::parse(name: &amp;str) -&gt; Option&lt;Device&gt;</code></td><td><code>"cpu"</code>, or <code>"cuda"</code>/<code>"gpu"</code>.</td></tr>
+<tr><td><code>cuda_available() -&gt; bool</code></td><td>Whether a CUDA device is present.</td></tr>
+<tr><td><code>cuda_init(device: i32)</code></td><td>Selects the device and creates the cuBLAS handle; panics on failure.</td></tr>
+<tr><td><code>cuda_set_tf32(enabled: bool)</code></td><td>Lets cuBLAS use TF32 tensor cores (about 1e-3 relative error).</td></tr>
+<tr><td><code>cuda_sync()</code></td><td>Waits for all CUDA work; panics on an asynchronous error. Call before reading wall time.</td></tr>
+
+<tr><td><code>cuda_profile_report()</code></td><td>Prints the per-kernel GPU-time profile when <code>RTC_PROFILE=1</code>, then starts a new one.</td></tr>
+<tr><td><code>cuda_bytes_in_use() -&gt; usize</code>, <code>cuda_bytes_peak() -&gt; usize</code></td><td>Device memory held by live tensors, now and at the peak (pool blocks).</td></tr>
+<tr><td><code>cpu_threads() -&gt; usize</code></td><td>Threads the CPU kernels may use.</td></tr>
+</tbody></table></div>
+<h3 id="shapes"><a class="anchor" href="#shapes">Shapes</a></h3>
+<p><code>Shape</code> is row-major with one to four dimensions (<code>Copy</code>).</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Shape::new(dims: &amp;[usize]) -&gt; Shape</code></td><td>Panics outside 1..=4 dimensions.</td></tr>
+<tr><td><code>Shape::d1(a)</code>, <code>d2(a, b)</code>, <code>d3(a, b, c)</code>, <code>d4(a, b, c, d)</code></td><td>Shorthands.</td></tr>
+<tr><td><code>ndim()</code>, <code>dim(i)</code>, <code>dims() -&gt; &amp;[usize]</code>, <code>to_vec() -&gt; Vec&lt;usize&gt;</code></td><td>Inspection.</td></tr>
+<tr><td><code>numel()</code></td><td>Product of the dimensions.</td></tr>
+<tr><td><code>cols()</code></td><td>The last dimension.</td></tr>
+<tr><td><code>rows()</code></td><td>Product of all but the last dimension. Most ops treat a tensor as <code>[rows, cols]</code>.</td></tr>
+<tr><td><code>same(&amp;other) -&gt; bool</code>, <code>text() -&gt; String</code></td><td>Equality of dimensions; <code>"[2, 3]"</code>.</td></tr>
+</tbody></table></div>
+<h3 id="tensors"><a class="anchor" href="#tensors">Tensors</a></h3>
+<p><code>pub struct Tensor { pub shape: Shape, pub storage: Storage }</code>, where <code>Storage</code> is <code>Cpu(Vec&lt;f32&gt;)</code> or a CUDA buffer. All values are f32. <code>Clone</code> makes a deep copy on the same device.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Tensor::zeros(shape, device)</code>, <code>Tensor::full(shape, value, device)</code></td><td>Constant tensors.</td></tr>
+<tr><td><code>Tensor::from_vec(shape, data: Vec&lt;f32&gt;) -&gt; Tensor</code></td><td>A CPU tensor that takes ownership of <code>data</code>.</td></tr>
+<tr><td><code>Tensor::from_slice(shape, data: &amp;[f32], device) -&gt; Tensor</code></td><td>Copies <code>data</code> to <code>device</code> (uploads on CUDA).</td></tr>
+<tr><td><code>Tensor::randn(shape, std, rng: &amp;mut Rng, device)</code></td><td>Normal(0, std), drawn on the CPU and moved.</td></tr>
+<tr><td><code>Tensor::rand_uniform(shape, low, high, rng, device)</code></td><td>Uniform in [low, high).</td></tr>
+<tr><td><code>device()</code>, <code>numel()</code></td><td></td></tr>
+<tr><td><code>to_vec(&amp;self) -&gt; Vec&lt;f32&gt;</code></td><td>The values copied to the host. The usual way to read results.</td></tr>
+<tr><td><code>cpu_data(&amp;self) -&gt; &amp;[f32]</code>, <code>cpu_data_mut(&amp;mut self) -&gt; &amp;mut [f32]</code></td><td>Borrow a CPU tensor's values; panic on CUDA.</td></tr>
+<tr><td><code>dev_ptr(&amp;self) -&gt; u64</code></td><td>The device address of a CUDA tensor.</td></tr>
+<tr><td><code>to_device(&amp;self, device) -&gt; Tensor</code></td><td>A copy on <code>device</code> (always a copy, even on the same device).</td></tr>
+<tr><td><code>reshape(&amp;self, shape) -&gt; Tensor</code></td><td>A copy under a new shape of the same size.</td></tr>
+<tr><td><code>alias(&amp;self, shape) -&gt; Tensor</code></td><td>Same memory under a new shape on CUDA (the original must outlive it); a copy on the CPU.</td></tr>
+<tr><td><code>reshape_(&amp;mut self, shape)</code></td><td>Changes the shape in place.</td></tr>
+<tr><td><code>fill_(&amp;mut self, value)</code>, <code>copy_from(&amp;mut self, other: &amp;Tensor)</code></td><td>In-place writes; <code>copy_from</code> needs equal size and device.</td></tr>
+<tr><td><code>sum(&amp;self) -&gt; f32</code>, <code>mean(&amp;self) -&gt; f32</code></td><td>Reductions to the host.</td></tr>
+</tbody></table></div>
+<p><code>Indices</code> holds integer row indices for gathers, scatters and cross-entropy, with a host copy and, on CUDA, a device copy: <code>Indices::new(values: Vec&lt;i32&gt;, device)</code>, <code>len()</code>, <code>values() -&gt; &amp;[i32]</code>, <code>device()</code>, <code>dev_ptr()</code>.</p>
+<p><code>Rng</code> (<code>rt_tensor::Rng</code>) is a deterministic xorshift64* generator: <code>Rng::new(seed: u64)</code>, <code>next_u64()</code>, <code>uniform() -&gt; f32</code> in [0, 1), <code>uniform_range(low, high)</code>, <code>below(n: usize) -&gt; usize</code>, <code>normal() -&gt; f32</code> (Box-Muller), <code>fill_uniform(&amp;mut [f32], low, high)</code>, <code>fill_normal(&amp;mut [f32], mean, std)</code>, <code>shuffle&lt;T&gt;(&amp;mut [T])</code>.</p>
+<h3 id="the-op-set-rt_tensorops"><a class="anchor" href="#the-op-set-rt_tensorops">The op set (<code>rt_tensor::ops</code>)</a></h3>
+<p>Every op is out of place (except those ending in <code>_</code>), checks shapes and devices, and has the same meaning on the CPU and on CUDA. "Rows" means all dimensions but the last.</p>
+<p><strong>Elementwise.</strong> <code>BinOp</code> is <code>Add | Sub | Mul | Div</code>. <code>UnOp</code> is <code>Neg, Exp, Log, Sqrt, Rsqrt, Square, Relu, Silu, Tanh, Sin, Cos, Scale, AddScalar, Pow, Clamp, Abs, Sigmoid, Recip</code>; <code>Scale</code>, <code>AddScalar</code> and <code>Pow</code> read <code>p0</code> (<code>Pow</code> is <code>x^p0</code>), <code>Clamp</code> clamps to <code>[p0, p1]</code>, the rest ignore both.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>binary(op: BinOp, a: &amp;Tensor, b: &amp;Tensor) -&gt; Tensor</code></td><td>equal shapes</td><td><code>a op b</code></td></tr>
+<tr><td><code>add</code>, <code>sub</code>, <code>mul</code>, <code>div(a: &amp;Tensor, b: &amp;Tensor) -&gt; Tensor</code></td><td>equal shapes</td><td>shorthands</td></tr>
+<tr><td><code>unary(op: UnOp, x: &amp;Tensor, p0: f32, p1: f32) -&gt; Tensor</code></td><td>any</td><td><code>f(x)</code></td></tr>
+<tr><td><code>unary_bwd(op: UnOp, dout: &amp;Tensor, x: &amp;Tensor, p0: f32, p1: f32) -&gt; Tensor</code></td><td>any</td><td><code>dout * f'(x)</code></td></tr>
+<tr><td><code>relu</code>, <code>silu</code>, <code>exp</code>, <code>square(x: &amp;Tensor) -&gt; Tensor</code></td><td>any</td><td>shorthands</td></tr>
+<tr><td><code>scale(x: &amp;Tensor, factor: f32)</code>, <code>add_scalar(x: &amp;Tensor, term: f32)</code></td><td>any</td><td><code>x * factor</code>, <code>x + term</code></td></tr>
+<tr><td><code>glu(x: &amp;Tensor) -&gt; Tensor</code></td><td><code>[.., 2c] -&gt; [.., c]</code></td><td><code>x[.., :c] * sigmoid(x[.., c:])</code></td></tr>
+<tr><td><code>glu_bwd(dout: &amp;Tensor, x: &amp;Tensor) -&gt; Tensor</code></td><td></td><td>gradient of <code>glu</code></td></tr>
+<tr><td><code>axpy_(a: f32, x: &amp;Tensor, y: &amp;mut Tensor)</code></td><td>equal sizes</td><td><code>y += a * x</code> in place</td></tr>
+</tbody></table></div>
+<p><strong>Broadcasts.</strong></p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>binary_bcast_row(op, a, b) -&gt; Tensor</code></td><td><code>a [.., c]</code>, <code>b</code> has <code>c</code> values</td><td><code>a[.., j] op b[j]</code> (a bias over rows)</td></tr>
+<tr><td><code>binary_bcast_col(op, a, b) -&gt; Tensor</code></td><td><code>b</code> has one value per row of <code>a</code></td><td><code>a[r, ..] op b[r]</code></td></tr>
+<tr><td><code>binary_bcast_mid(op, a, b) -&gt; Tensor</code></td><td><code>a [o, m, i]</code>, <code>b [o, i]</code></td><td><code>a[o, m, i] op b[o, i]</code> (adaLN modulation)</td></tr>
+</tbody></table></div>
+<p><strong>Matrix products</strong> (cuBLAS on CUDA).</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>matmul(a, b, trans_a: bool, trans_b: bool) -&gt; Tensor</code></td><td>2-d; <code>op(a) [m, k]</code>, <code>op(b) [k, n]</code> -&gt; <code>[m, n]</code></td><td><code>trans_a</code> means <code>a</code> is stored as <code>[k, m]</code></td></tr>
+<tr><td><code>matmul_batched(a, b, trans_a, trans_b) -&gt; Tensor</code></td><td><code>a [batch, m, k]</code>; <code>b [batch, k, n]</code> or a shared 2-d <code>[k, n]</code> -&gt; <code>[batch, m, n]</code></td><td>strided batched GEMM; a 2-d <code>b</code> is broadcast with stride 0</td></tr>
+</tbody></table></div>
+<p><strong>Reductions.</strong> <code>ReduceOp</code> is <code>Sum | Max | Mean | SumSq</code>.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>reduce_rows(op: ReduceOp, x) -&gt; Tensor</code></td><td><code>[.., c] -&gt; [..]</code> (1-d input gives <code>[1]</code>)</td><td>reduce the last dimension</td></tr>
+<tr><td><code>sum_rows(x)</code>, <code>mean_rows(x)</code></td><td>same</td><td>shorthands; there is no <code>max_rows</code>, use <code>reduce_rows(ReduceOp::Max, x)</code></td></tr>
+<tr><td><code>sum_cols(x) -&gt; Tensor</code></td><td><code>[.., c] -&gt; [c]</code></td><td>sum over every dimension but the last</td></tr>
+<tr><td><code>sum_mid(x) -&gt; Tensor</code></td><td><code>[o, m, i] -&gt; [o, i]</code></td><td>sum over the middle axis</td></tr>
+<tr><td><code>sum_all(x) -&gt; f32</code></td><td>any</td><td>sum on the host (a device-to-host copy)</td></tr>
+</tbody></table></div>
+<p><strong>Softmax and LayerNorm</strong> (fused, over the last dimension).</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>softmax_rows(x, scale: f32) -&gt; Tensor</code></td><td>any</td><td><code>softmax(x * scale)</code> per row</td></tr>
+<tr><td><code>softmax_rows_bwd(dout, y, scale) -&gt; Tensor</code></td><td></td><td>gradient given the output <code>y</code></td></tr>
+<tr><td><code>layernorm_rows(x, eps: f32) -&gt; (Tensor, Tensor, Tensor)</code></td><td><code>x</code>, then <code>[rows]</code>, <code>[rows]</code></td><td>normalized rows (no affine), means, reciprocal std devs</td></tr>
+<tr><td><code>layernorm_rows_bwd(dout, x, mean, rstd) -&gt; Tensor</code></td><td></td><td>gradient for <code>x</code></td></tr>
+</tbody></table></div>
+<p><strong>Layout.</strong></p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>transpose(x) -&gt; Tensor</code></td><td><code>[r, c] -&gt; [c, r]</code>, <code>[b, r, c] -&gt; [b, c, r]</code></td><td>swap the last two dimensions</td></tr>
+<tr><td><code>permute4(x, perm: [usize; 4]) -&gt; Tensor</code></td><td>4-d</td><td>output dimension <code>j</code> is input dimension <code>perm[j]</code></td></tr>
+<tr><td><code>inverse_perm(perm: [usize; 4]) -&gt; [usize; 4]</code></td><td></td><td>for backward passes</td></tr>
+<tr><td><code>patchify(img, p: usize) -&gt; Tensor</code></td><td><code>[B, C, H, W] -&gt; [B, (H/p)(W/p), C p p]</code></td><td>non-overlapping patches</td></tr>
+<tr><td><code>unpatchify(patches, channels, h, w, p) -&gt; Tensor</code></td><td>the inverse</td><td></td></tr>
+</tbody></table></div>
+<p><strong>Gather and scatter.</strong></p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>gather_rows(table: &amp;Tensor, idx: &amp;Indices) -&gt; Tensor</code></td><td><code>table [vocab, c]</code> -&gt; <code>[len, c]</code></td><td><code>out[i] = table[idx[i]]</code>; indices are bounds-checked on the host</td></tr>
+<tr><td><code>scatter_add_rows_(dtable: &amp;mut Tensor, dout: &amp;Tensor, idx: &amp;Indices)</code></td><td>the adjoint</td><td><code>dtable[idx[i]] += dout[i]</code> in place</td></tr>
+</tbody></table></div>
+<p><strong>Fused ops.</strong></p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Shapes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>cross_entropy(logits: &amp;Tensor, labels: &amp;Indices) -&gt; (Tensor, Tensor)</code></td><td><code>[rows, classes]</code>, <code>rows</code> labels -&gt; <code>[1]</code>, probs <code>[rows, classes]</code></td><td>mean cross-entropy against integer labels, plus the softmax for the backward pass</td></tr>
+<tr><td><code>cross_entropy_bwd(dout, probs, labels) -&gt; Tensor</code></td><td><code>dout [1]</code></td><td><code>dout / rows * (probs - onehot(labels))</code></td></tr>
+<tr><td><code>attention_fwd(qkv: &amp;Tensor, heads: usize, scale: f32, causal: bool) -&gt; (Tensor, Tensor)</code></td><td><code>qkv [B, T, 3D]</code> -&gt; out <code>[B, T, D]</code>, weights <code>[B * heads, T, T]</code></td><td>multi-head attention over a fused projection: each token's query, key and value side by side, no permutes</td></tr>
+<tr><td><code>attention_bwd(dout, weights, qkv, heads, scale) -&gt; Tensor</code></td><td>-&gt; <code>[B, T, 3D]</code></td><td>gradient for <code>qkv</code></td></tr>
+<tr><td><code>modulate(x: &amp;Tensor, cond: &amp;Tensor, scale_at: usize, shift_at: i64, base: f32) -&gt; Tensor</code></td><td><code>[B, T, D]</code>, <code>[B, C]</code> -&gt; <code>[B, T, D]</code></td><td><code>x * (base + cond[:, scale_at..+D]) + cond[:, shift_at..+D]</code>; a negative <code>shift_at</code> means no shift</td></tr>
+<tr><td><code>modulate_bwd_cond(dout: &amp;Tensor, x: &amp;Tensor, cond_shape: Shape, scale_at: usize, shift_at: i64) -&gt; Tensor</code></td><td>-&gt; <code>[B, C]</code></td><td>the gradient for <code>cond</code>: token sums of <code>dout * x</code> and of <code>dout</code> in their windows, zero elsewhere</td></tr>
+<tr><td><code>softmax_causal(x, scale) -&gt; Tensor</code></td><td><code>[batch * T, T]</code></td><td>row <code>i</code> of each <code>T x T</code> block sees columns <code>0..=i</code>; masked entries are 0</td></tr>
+<tr><td><code>sum_all_dev(x, factor: f32) -&gt; Tensor</code></td><td>any -&gt; <code>[1]</code></td><td><code>factor * sum(x)</code> kept on the device (no host round trip)</td></tr>
+<tr><td><code>fill_from_scalar(shape, scalar: &amp;Tensor, factor: f32) -&gt; Tensor</code></td><td><code>scalar</code> has one element</td><td>a tensor of <code>shape</code> filled with <code>factor * scalar</code> on the device</td></tr>
+<tr><td><code>adam_(p, g, m, v, lr, b1, b2, eps, wd, c1, c2)</code></td><td>equal sizes</td><td>one fused AdamW step in place; <code>c1</code>, <code>c2</code> are the bias corrections <code>1/(1 - beta^t)</code></td></tr>
+</tbody></table></div>
+<h2 id="rt_nn"><a class="anchor" href="#rt_nn">rt_nn</a></h2>
+<h3 id="graph-and-var"><a class="anchor" href="#graph-and-var">Graph and Var</a></h3>
+<p><code>Graph</code> is an arena of nodes; <code>Var(pub usize)</code> is a <code>Copy</code> handle to one. Parameters are the persistent prefix; every input and op appends a node; <code>reset</code> truncates back to the parameters.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Graph::new(device: Device) -&gt; Graph</code></td><td>An empty graph; <code>g.device</code> is public.</td></tr>
+<tr><td><code>param(&amp;mut self, value: Tensor) -&gt; Var</code></td><td>A trainable leaf, moved to the graph's device. Panics after the first op.</td></tr>
+<tr><td><code>input(&amp;mut self, value: Tensor) -&gt; Var</code></td><td>A constant leaf for this step (no gradient).</td></tr>
+<tr><td><code>value(&amp;self, v: Var) -&gt; &amp;Tensor</code></td><td>The node's value; panics if <code>backward</code> freed it.</td></tr>
+<tr><td><code>shape(&amp;self, v: Var) -&gt; Shape</code></td><td>The node's shape.</td></tr>
+<tr><td><code>grad(&amp;self, v: Var) -&gt; Option&lt;&amp;Tensor&gt;</code></td><td>The gradient after <code>backward</code> (kept for parameters only).</td></tr>
+<tr><td><code>needs_grad(&amp;self, v)</code>, <code>param_count()</code>, <code>params() -&gt; Vec&lt;Var&gt;</code>, <code>parameter_values() -&gt; usize</code></td><td>Parameter bookkeeping; <code>parameter_values</code> counts scalars.</td></tr>
+<tr><td><code>set_value(&amp;mut self, v: Var, value: Tensor)</code></td><td>Replaces a node's value; the shape must match.</td></tr>
+<tr><td><code>backward(&amp;mut self, loss: Var)</code></td><td><code>loss</code> must have one element. Seeds 1, walks nodes from <code>loss</code> down, accumulates gradients with <code>axpy</code>, keeps parameter gradients, frees intermediate values.</td></tr>
+<tr><td><code>reset(&amp;mut self)</code></td><td>Drops every non-parameter node and all gradients. Call once per step.</td></tr>
+<tr><td><code>zero_grad(&amp;mut self)</code></td><td>Drops all gradients and keeps the nodes.</td></tr>
+<tr><td><code>adam_update(&amp;mut self, v, m, vel, lr, b1, b2, eps, wd, c1, c2)</code></td><td>Used by <code>Adam::step</code>.</td></tr>
+</tbody></table></div>
+<p>Forward ops. Each appends a node and returns its handle; shape rules are those of the tensor op it calls.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Graph op</th><th>Shapes / meaning</th></tr></thead>
+<tbody>
+<tr><td><code>binary(op: BinOp, a: Var, b: Var)</code>, <code>add</code>, <code>sub</code>, <code>mul</code>, <code>div(a, b)</code></td><td>equal shapes</td></tr>
+<tr><td><code>bcast_row(op, a, b)</code>, <code>bcast_col(op, a, b)</code>, <code>bcast_mid(op, a, b)</code></td><td>the three broadcasts above</td></tr>
+<tr><td><code>unary(op: UnOp, x, p0, p1)</code></td><td>any <code>UnOp</code></td></tr>
+<tr><td><code>relu</code>, <code>silu</code>, <code>sigmoid</code>, <code>exp</code>, <code>square</code>, <code>neg</code>, <code>log</code>, <code>tanh(x)</code></td><td>elementwise</td></tr>
+<tr><td><code>scale(x, factor: f32)</code>, <code>add_scalar(x, term: f32)</code>, <code>clamp(x, low: f32, high: f32)</code></td><td>elementwise</td></tr>
+<tr><td><code>glu(x)</code></td><td><code>[.., 2c] -&gt; [.., c]</code></td></tr>
+<tr><td><code>matmul(a, b, ta: bool, tb: bool)</code>, <code>matmul_batched(a, b, ta, tb)</code></td><td>as <code>ops::matmul*</code></td></tr>
+<tr><td><code>sum_all(x)</code>, <code>mean_all(x)</code></td><td>any -&gt; <code>[1]</code>, on the device</td></tr>
+<tr><td><code>sum_rows(x)</code>, <code>sum_cols(x)</code>, <code>sum_mid(x)</code></td><td>as the tensor reductions</td></tr>
+<tr><td><code>softmax(x, scale: f32)</code></td><td>rows</td></tr>
+<tr><td><code>softmax_causal(x, scale: f32)</code></td><td><code>[batch * T, T]</code></td></tr>
+<tr><td><code>attention(qkv: Var, heads: usize, causal: bool)</code></td><td><code>[B, T, 3D] -&gt; [B, T, D]</code>, scale fixed to <code>1/sqrt(D/heads)</code></td></tr>
+<tr><td><code>modulate(x: Var, cond: Var, shift_at: usize, scale_at: usize)</code></td><td><code>[B, T, D]</code> with cond <code>[B, C]</code> -&gt; <code>[B, T, D]</code>: adaLN in one op, <code>x * (1 + cond[:, scale_at..+D]) + cond[:, shift_at..+D]</code>; <code>cond</code> holds several modulation vectors side by side</td></tr>
+<tr><td><code>gate(x: Var, cond: Var, gate_at: usize)</code></td><td><code>[B, T, D]</code> with cond <code>[B, C]</code> -&gt; <code>[B, T, D]</code>: <code>x * cond[:, gate_at..+D]</code>, the gate of an adaLN-Zero branch</td></tr>
+<tr><td><code>layernorm(x, eps: f32)</code></td><td>rows, no affine part</td></tr>
+<tr><td><code>cross_entropy(logits: Var, labels: &amp;[i32])</code></td><td><code>[n, classes]</code> -&gt; <code>[1]</code>, mean over rows</td></tr>
+<tr><td><code>mse(prediction: Var, target: Var)</code></td><td>equal shapes -&gt; <code>[1]</code>, <code>mean((p - t)^2)</code></td></tr>
+<tr><td><code>transpose(x)</code>, <code>permute4(x, perm: [usize; 4])</code></td><td>layout</td></tr>
+<tr><td><code>reshape(x, shape: Shape)</code></td><td>same element count; an alias on CUDA</td></tr>
+<tr><td><code>gather(table: Var, idx: Indices)</code></td><td><code>[vocab, c] -&gt; [len, c]</code></td></tr>
+<tr><td><code>patchify(x, p: usize)</code>, <code>unpatchify(x, channels, h, w, p)</code></td><td>images and patches</td></tr>
+</tbody></table></div>
+<p>Missing a function? Use <code>unary</code> with the right <code>UnOp</code> (<code>Sqrt</code>, <code>Abs</code>, <code>Pow</code>, <code>Sin</code>, ...); every <code>UnOp</code> has a backward. Ops that only add or reshape pass their gradient on without a copy.</p>
+<h3 id="layers"><a class="anchor" href="#layers">Layers</a></h3>
+<p>Layers are plain structs of public <code>Var</code>s. Constructors call <code>g.param</code>, so they must run before the first op.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Item</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Linear::new(g: &amp;mut Graph, in_dim, out_dim, bias: bool, rng: &amp;mut Rng) -&gt; Linear</code></td><td><code>y = x W + b</code>, <code>W [in, out]</code>, uniform init in <code>+-1/sqrt(in)</code>, zero bias.</td></tr>
+<tr><td><code>Linear::zeros(g, in_dim, out_dim, bias) -&gt; Linear</code></td><td>All-zero init (adaLN-Zero).</td></tr>
+<tr><td><code>Linear::forward(&amp;self, g, x: Var) -&gt; Var</code></td><td><code>x [.., in] -&gt; [.., out]</code>; leading dimensions are flattened and restored with reshapes.</td></tr>
+<tr><td><code>LayerNorm::new(g, dim, affine: bool) -&gt; LayerNorm</code></td><td><code>eps = 1e-5</code>; with <code>affine</code>, <code>gamma = 1</code>, <code>beta = 0</code>.</td></tr>
+<tr><td><code>LayerNorm::forward(&amp;self, g, x) -&gt; Var</code></td><td>Normalizes the last dimension.</td></tr>
+<tr><td><code>Embedding::new(g, count, dim, std: f32, rng) -&gt; Embedding</code></td><td>A <code>[count, dim]</code> table drawn from Normal(0, std).</td></tr>
+<tr><td><code>Embedding::forward(&amp;self, g, indices: &amp;[i32]) -&gt; Var</code></td><td><code>[indices.len(), dim]</code> (2-d; reshape for a batch of sequences).</td></tr>
+<tr><td><code>Attention::new(g, dim, heads, rng) -&gt; Attention</code></td><td>Fused <code>qkv: Linear(dim, 3 dim)</code>, <code>attention</code>, <code>o: Linear(dim, dim)</code>.</td></tr>
+<tr><td><code>Attention::new_causal(g, dim, heads, rng)</code></td><td>Same with <code>causal = true</code> (each token sees itself and earlier tokens).</td></tr>
+<tr><td><code>Attention::forward(&amp;self, g, x) -&gt; Var</code></td><td><code>x [batch, tokens, dim]</code> only.</td></tr>
+<tr><td><code>GluMlp::new(g, dim, hidden, rng)</code>, <code>forward</code></td><td><code>down(glu(up(x)))</code>, <code>up: dim -&gt; 2 hidden</code>, <code>down: hidden -&gt; dim</code>.</td></tr>
+<tr><td><code>Mlp::new(g, in_dim, hidden, out_dim, rng)</code>, <code>forward</code></td><td><code>second(silu(first(x)))</code>.</td></tr>
+<tr><td><code>argmax_rows(values: &amp;[f32], classes: usize) -&gt; Vec&lt;usize&gt;</code></td><td>Host helper: the arg max of each row of a flattened <code>[n, classes]</code> array.</td></tr>
+</tbody></table></div>
+<h3 id="adam-and-the-schedule"><a class="anchor" href="#adam-and-the-schedule">Adam and the schedule</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Adam::new(g: &amp;Graph, lr, beta1, beta2, eps, weight_decay) -&gt; Adam</code></td><td>Zero moments for every parameter that exists <strong>now</strong>.</td></tr>
+<tr><td><code>Adam::step(&amp;mut self, g: &amp;mut Graph, lr: f32)</code></td><td>One AdamW step with bias correction on every parameter that has a gradient. The <code>lr</code> argument is used; the <code>lr</code> field is not read by <code>step</code>. 1-d parameters (biases, norm scales) get no weight decay.</td></tr>
+<tr><td><code>cosine_schedule(step, total, warmup, peak: f32, floor: f32) -&gt; f32</code></td><td>Linear warmup over <code>warmup</code> steps, then cosine decay from <code>peak</code> to <code>floor * peak</code>.</td></tr>
+</tbody></table></div>
+<h3 id="checkpoints-rt_nncheckpoint"><a class="anchor" href="#checkpoints-rt_nncheckpoint">Checkpoints (<code>rt_nn::checkpoint</code>)</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>save(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>All parameter values, in creation order, as one 1-d f32 RTD tensor.</td></tr>
+<tr><td><code>load(g: &amp;mut Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Overwrites every parameter; fails if the total count differs. The model must be built with the same architecture in the same order (shapes are not stored).</td></tr>
+</tbody></table></div>
+<h3 id="common-flows"><a class="anchor" href="#common-flows">Common flows</a></h3>
+<p>A training step (from <code>examples/mnist_mlp</code>):</p>
+<pre><code class="language-rust">use rt_data::mnist::Shuffler;
+use rt_data::Mnist;
+use rt_nn::{argmax_rows, cosine_schedule, Adam, Graph, Linear};
+use rt_tensor::{Device, Rng, Shape, Tensor};
+
+rt_tensor::cuda_init(0);
+let device = Device::Cuda;
+let train = Mnist::load("data/mnist", "train")?;
+let mut rng = Rng::new(1);
+let mut g = Graph::new(device);
+let fc1 = Linear::new(&amp;mut g, 784, 256, true, &amp;mut rng);   // every parameter first
+let fc2 = Linear::new(&amp;mut g, 256, 10, true, &amp;mut rng);
+let mut adam = Adam::new(&amp;g, 1e-3, 0.9, 0.999, 1e-8, 0.0); // after the parameters
+let mut shuffler = Shuffler::new(train.count, 256, 1);
+let total = 10 * shuffler.batches_per_epoch();
+for step in 0..total {
+    let indices: Vec&lt;usize&gt; = shuffler.next_batch().to_vec();
+    let batch = train.batch(&amp;indices);
+    let x = g.input(Tensor::from_slice(Shape::d2(batch.size, 784), &amp;batch.images, device));
+    let h = fc1.forward(&amp;mut g, x);
+    let h = g.relu(h);
+    let logits = fc2.forward(&amp;mut g, h);
+    let loss = g.cross_entropy(logits, &amp;batch.labels);         // labels: Vec&lt;i32&gt;
+    let loss_value = g.value(loss).to_vec()[0];                // read before backward if you
+    let predicted = argmax_rows(&amp;g.value(logits).to_vec(), 10); // need intermediate values
+    g.backward(loss);
+    adam.step(&amp;mut g, cosine_schedule(step, total, total / 20, 1e-3, 0.05));
+    g.reset();
+}</code></pre>
+<p>Evaluation. There is no no-grad mode: build the forward pass, read the output, then <code>reset</code> (no <code>backward</code>, so nothing is freed and nothing is kept):</p>
+<pre><code class="language-rust">let x = g.input(Tensor::from_slice(Shape::d2(n, 784), &amp;images, device));
+let logits = model.forward(&amp;mut g, x);
+let predicted = argmax_rows(&amp;g.value(logits).to_vec(), 10);
+g.reset();</code></pre>
+<p>Sequence models flatten tokens to rows (from <code>examples/tiny_shakespeare</code>):</p>
+<pre><code class="language-rust">let embedded = embed.forward(&amp;mut g, &amp;tokens);                          // [batch * block, dim]
+let flat = g.reshape(embedded, Shape::d2(batch, block * dim));
+let positioned = g.bcast_row(BinOp::Add, flat, position);               // position: [block * dim]
+let h = g.reshape(positioned, Shape::d3(batch, block, dim));            // Attention needs 3-d
+let h2 = attention.forward(&amp;mut g, h);                                  // Attention::new_causal
+let logits = g.reshape(head.forward(&amp;mut g, h2), Shape::d2(batch * block, vocab));
+let loss = g.cross_entropy(logits, &amp;targets);                           // targets: [batch * block] i32</code></pre>
+<p>Saving and loading:</p>
+<pre><code class="language-rust">rt_nn::checkpoint::save(&amp;g, "outputs/model.rtd")?;
+// Later: build the same model in the same order, then
+let mut g = Graph::new(device);
+let model = Classifier::new(&amp;mut g, 784, 512, 10, &amp;mut rng);
+rt_nn::checkpoint::load(&amp;mut g, "outputs/model.rtd")?;</code></pre>
+<h2 id="rt_data"><a class="anchor" href="#rt_data">rt_data</a></h2>
+<h3 id="the-rtd-format"><a class="anchor" href="#the-rtd-format">The RTD format</a></h3>
+<p>One row-major tensor per file, little-endian:</p>
+<pre><code class="language-text">offset 0   magic  "RTD1"
+offset 4   dtype  u8   (0 = u8, 1 = f32, 2 = i32)
+offset 5   ndim   u8
+offset 6   pad    u16  (zero)
+offset 8   dims   ndim x u64
+then       data   numel x size_of(dtype) bytes</code></pre>
+<p><code>pub enum DType { U8, F32, I32 }</code> with <code>code()</code>, <code>from_code(u8) -&gt; Result&lt;DType, String&gt;</code>, <code>size()</code>. <code>pub struct Rtd { pub dtype: DType, pub dims: Vec&lt;usize&gt;, pub bytes: Vec&lt;u8&gt; }</code>:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Rtd::from_u8(dims: &amp;[usize], data: Vec&lt;u8&gt;)</code>, <code>from_f32(dims, data: &amp;[f32])</code>, <code>from_i32(dims, data: &amp;[i32])</code></td><td>Build; panic if the data does not match the shape.</td></tr>
+<tr><td><code>numel()</code>, <code>as_u8() -&gt; &amp;[u8]</code></td><td><code>as_u8</code> panics for other dtypes.</td></tr>
+<tr><td><code>to_f32() -&gt; Vec&lt;f32&gt;</code>, <code>to_i32() -&gt; Vec&lt;i32&gt;</code></td><td>Convert from any dtype (floats truncate to i32).</td></tr>
+<tr><td><code>encode() -&gt; Vec&lt;u8&gt;</code>, <code>Rtd::decode(bytes: &amp;[u8]) -&gt; Result&lt;Rtd, String&gt;</code></td><td>Bytes in memory; <code>decode</code> checks the magic and the length.</td></tr>
+<tr><td><code>save(&amp;self, path) -&gt; std::io::Result&lt;()&gt;</code>, <code>Rtd::load(path) -&gt; Result&lt;Rtd, String&gt;</code></td><td>Files.</td></tr>
+</tbody></table></div>
+<pre><code class="language-rust">let t = Tensor::randn(Shape::d2(3, 4), 1.0, &amp;mut rng, Device::Cpu);
+Rtd::from_f32(&amp;t.shape.to_vec(), &amp;t.to_vec()).save("w.rtd").unwrap();
+let back = Rtd::load("w.rtd")?;
+let t2 = Tensor::from_vec(Shape::new(&amp;back.dims), back.to_f32());</code></pre>
+<p><code>rt_data::idx</code> imports IDX files: <code>parse_idx(bytes) -&gt; Result&lt;Rtd, String&gt;</code> (u8, i32 and f32), <code>load_idx(path)</code>, and <code>convert_mnist(idx_dir, out_dir) -&gt; Result&lt;Vec&lt;String&gt;, String&gt;</code>, which <code>tools/mnist_to_rtd</code> calls.</p>
+<h3 id="mnist-and-batches"><a class="anchor" href="#mnist-and-batches">MNIST and batches</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Item</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Mnist::load(dir: &amp;str, prefix: &amp;str) -&gt; Result&lt;Mnist, String&gt;</code></td><td>Reads <code>{dir}/{prefix}_images.rtd</code> (<code>[count, rows, cols]</code> u8) and <code>{dir}/{prefix}_labels.rtd</code>; <code>prefix</code> is <code>"train"</code> or <code>"test"</code>.</td></tr>
+<tr><td>fields <code>images: Vec&lt;u8&gt;</code>, <code>labels: Vec&lt;u8&gt;</code>, <code>count</code>, <code>rows</code>, <code>cols</code></td><td>Raw data.</td></tr>
+<tr><td><code>pixels() -&gt; usize</code></td><td><code>rows * cols</code>.</td></tr>
+<tr><td><code>image_into(&amp;self, index, out: &amp;mut [f32])</code></td><td>One image scaled to [-1, 1].</td></tr>
+<tr><td><code>batch(&amp;self, indices: &amp;[usize]) -&gt; Batch</code></td><td><code>Batch { images: Vec&lt;f32&gt;, labels: Vec&lt;i32&gt;, size }</code>, images in [-1, 1], ready for <code>Tensor::from_slice</code> and <code>cross_entropy</code>.</td></tr>
+<tr><td><code>Shuffler::new(count, batch_size, seed: u64)</code> (in <code>rt_data::mnist</code>)</td><td>Deals out <code>0..count</code> in shuffled order.</td></tr>
+<tr><td><code>Shuffler::next_batch(&amp;mut self) -&gt; &amp;[usize]</code></td><td>The next <code>batch_size</code> indices; reshuffles at the end of an epoch.</td></tr>
+<tr><td><code>Shuffler::batches_per_epoch() -&gt; usize</code></td><td><code>count / batch_size</code>; the last partial batch is dropped.</td></tr>
+</tbody></table></div>
+<h3 id="args"><a class="anchor" href="#args">Args</a></h3>
+<p><code>rt_data::Args</code> parses <code>--name value</code> pairs: <code>Args::from_env()</code>, <code>text(name, default) -&gt; String</code>, <code>usize(name, default)</code>, <code>f32(name, default)</code> (both exit with code 2 on a bad number), and <code>flag(name) -&gt; bool</code> (present at all).</p>
+<pre><code class="language-rust">let args = Args::from_env();
+let device = Device::parse(&amp;args.text("device", "cuda")).unwrap();
+let epochs = args.usize("epochs", 10);</code></pre>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/API_ML.md">API_ML.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p>MIT license. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>

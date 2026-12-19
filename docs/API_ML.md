@@ -38,7 +38,6 @@ pub enum Device { Cpu, Cuda }
 | `cuda_init(device: i32)` | Selects the device and creates the cuBLAS handle; panics on failure. |
 | `cuda_set_tf32(enabled: bool)` | Lets cuBLAS use TF32 tensor cores (about 1e-3 relative error). |
 | `cuda_sync()` | Waits for all CUDA work; panics on an asynchronous error. Call before reading wall time. |
-| `cuda_profile_report()` | With `RTC_PROFILE=1` in the environment, prints the GPU time per shim entry point since the last report (nothing otherwise). |
 | `cuda_profile_report()` | Prints the per-kernel GPU-time profile when `RTC_PROFILE=1`, then starts a new one. |
 | `cuda_bytes_in_use() -> usize`, `cuda_bytes_peak() -> usize` | Device memory held by live tensors, now and at the peak (pool blocks). |
 | `cpu_threads() -> usize` | Threads the CPU kernels may use. |
@@ -215,8 +214,8 @@ calls.
 | `softmax(x, scale: f32)` | rows |
 | `softmax_causal(x, scale: f32)` | `[batch * T, T]` |
 | `attention(qkv: Var, heads: usize, causal: bool)` | `[B, T, 3D] -> [B, T, D]`, scale fixed to `1/sqrt(D/heads)` |
-| `modulate(x: Var, cond: Var, shift_at: usize, scale_at: usize)` | `[B, T, D]`, cond `[B, C]` -> `[B, T, D]` | adaLN in one op: `x * (1 + cond[:, scale_at..+D]) + cond[:, shift_at..+D]`; `cond` holds several modulation vectors side by side |
-| `gate(x: Var, cond: Var, gate_at: usize)` | `[B, T, D]`, cond `[B, C]` -> `[B, T, D]` | `x * cond[:, gate_at..+D]`, the gate of an adaLN-Zero branch |
+| `modulate(x: Var, cond: Var, shift_at: usize, scale_at: usize)` | `[B, T, D]` with cond `[B, C]` -> `[B, T, D]`: adaLN in one op, `x * (1 + cond[:, scale_at..+D]) + cond[:, shift_at..+D]`; `cond` holds several modulation vectors side by side |
+| `gate(x: Var, cond: Var, gate_at: usize)` | `[B, T, D]` with cond `[B, C]` -> `[B, T, D]`: `x * cond[:, gate_at..+D]`, the gate of an adaLN-Zero branch |
 | `layernorm(x, eps: f32)` | rows, no affine part |
 | `cross_entropy(logits: Var, labels: &[i32])` | `[n, classes]` -> `[1]`, mean over rows |
 | `mse(prediction: Var, target: Var)` | equal shapes -> `[1]`, `mean((p - t)^2)` |
