@@ -2,7 +2,7 @@
 attention, pre-LayerNorm blocks with a GLU feed-forward, AdamW with the same cosine schedule, a
 validation loss every 250 steps, and a temperature sample.
 
-    python3 scripts/torch/tiny_shakespeare.py INPUT.txt [--steps 3000] [--batch 64] [--block 128] [--device cuda]
+    python3 scripts/torch/tiny_shakespeare.py INPUT.txt [--steps 3000] [--batch 64] [--block 128] [--device cuda] [--compile]
 """
 import argparse
 import math
@@ -21,7 +21,8 @@ class Block(nn.Module):
     def __init__(self, dim, heads, block):
         super().__init__()
         self.norm1 = nn.LayerNorm(dim)
-        self.q, self.k, self.v, self.o = (nn.Linear(dim, dim) for _ in range(4))
+        self.qkv = nn.Linear(dim, 3 * dim)     # q, k and v in one matmul
+        self.o = nn.Linear(dim, dim)
         self.heads = heads
         self.norm2 = nn.LayerNorm(dim)
         self.up = nn.Linear(dim, 4 * dim)      # GLU: 2 * hidden with hidden = 2 * dim
@@ -31,9 +32,7 @@ class Block(nn.Module):
     def attention(self, x):
         b, t, d = x.shape
         h = self.heads
-        q = self.q(x).view(b, t, h, d // h).transpose(1, 2)
-        k = self.k(x).view(b, t, h, d // h).transpose(1, 2)
-        v = self.v(x).view(b, t, h, d // h).transpose(1, 2)
+        q, k, v = (z.view(b, t, h, d // h).transpose(1, 2) for z in self.qkv(x).chunk(3, dim=-1))
         scores = q @ k.transpose(-1, -2) + self.mask[:t, :t]
         weights = torch.softmax(scores / math.sqrt(d // h), dim=-1)
         return self.o((weights @ v).transpose(1, 2).reshape(b, t, d))
@@ -101,6 +100,7 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--eval-every", type=int, default=250)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = args.device
@@ -117,6 +117,12 @@ def main():
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": no_decay, "weight_decay": 0.0}],
                             lr=args.lr, betas=(0.9, 0.95), eps=1e-8)
     warmup = max(10, args.steps // 20)
+    if args.compile:
+        model = torch.compile(model)
+        for _ in range(2):  # compile before the clock starts; gradients dropped, no optimizer step
+            xs, ys = windows(train, args.batch, args.block, device)
+            F.cross_entropy(model(xs).view(-1, len(vocab_bytes)), ys.view(-1)).backward()
+        model.zero_grad(set_to_none=True)
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -143,7 +149,8 @@ def main():
     print("--- sample ---")
     print(sample(model, val, 600, 0.8, vocab_bytes, device))
     print("---")
-    summary("tiny_shakespeare", device, seconds, args.steps * args.batch * args.block / seconds, "tokens/s", "val_loss", val_loss)
+    summary("tiny_shakespeare", device, seconds, args.steps * args.batch * args.block / seconds, "tokens/s", "val_loss", val_loss,
+            "compiled" if args.compile else "eager")
 
 
 if __name__ == "__main__":

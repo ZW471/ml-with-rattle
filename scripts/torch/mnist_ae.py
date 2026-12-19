@@ -1,7 +1,7 @@
 """PyTorch twin of examples/mnist_ae: a 784-256-64-2-64-256-784 SiLU autoencoder with a tanh output,
 MSE, Adam with the same cosine schedule, and the test reconstruction error.
 
-    python3 scripts/torch/mnist_ae.py IDX_DIR [--epochs 20] [--batch 256] [--lr 1e-3] [--device cuda]
+    python3 scripts/torch/mnist_ae.py IDX_DIR [--epochs 20] [--batch 256] [--lr 1e-3] [--device cuda] [--compile]
 """
 import argparse
 import sys
@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--batch", type=int, default=256)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = args.device
@@ -36,6 +37,12 @@ def main():
     steps_per_epoch = x_train.shape[0] // args.batch
     total = args.epochs * steps_per_epoch
     warmup = max(10, total // 20)
+    if args.compile:
+        model = torch.compile(model)
+        for b in range(2):  # compile before the clock starts; gradients dropped, no optimizer step
+            x = x_train[b * args.batch:(b + 1) * args.batch]
+            F.mse_loss(model(x), x).backward()
+        model.zero_grad(set_to_none=True)
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -59,7 +66,8 @@ def main():
         shown = x_test[:5000]
         test_mse = F.mse_loss(model(shown), shown).item()
     print(f"test reconstruction mse {test_mse:.4f} over {shown.shape[0]} images")
-    summary("mnist_ae", device, seconds, total * args.batch / seconds, "images/s", "test_mse", test_mse)
+    summary("mnist_ae", device, seconds, total * args.batch / seconds, "images/s", "test_mse", test_mse,
+            "compiled" if args.compile else "eager")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use rt_data::Args;
-use rt_nn::{one_hot, Adam, Attention, Graph, Linear};
+use rt_nn::{Adam, Attention, Graph, Linear};
 use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{ops, Device, Rng, Shape, Tensor};
 
@@ -69,18 +69,16 @@ fn time_mlp_step(batch: usize, device: Device, repeats: usize, rng: &mut Rng) ->
     for _ in 0..batch {
         labels.push(rng.below(10) as i32);
     }
-    let targets_data = one_hot(&labels, 10, device);
     let mut best = f64::INFINITY;
     for i in 0..repeats + 1 {
         let started = Instant::now();
         let x = g.input(x_data.clone());
-        let targets = g.input(targets_data.clone());
         let h = first.forward(&mut g, x);
         let h = g.relu(h);
         let h = second.forward(&mut g, h);
         let h = g.relu(h);
         let logits = out.forward(&mut g, h);
-        let loss = g.cross_entropy(logits, targets);
+        let loss = g.cross_entropy(logits, &labels);
         g.backward(loss);
         adam.step(&mut g, 1e-3);
         g.reset();

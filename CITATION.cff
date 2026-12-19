@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "ml-with-rattle: a tiny torch and a tiny matplotlib written in Rattle"
+authors:
+  - family-names: Wang
+    given-names: Zhiyu
+type: software
+version: 0.2.0
+date-released: 2026-12-20
+url: "https://github.com/ZW471/ml-with-rattle"
+repository-code: "https://github.com/ZW471/ml-with-rattle"
+license: MIT
+keywords:
+  - Rattle
+  - machine learning
+  - autograd
+  - CUDA
+  - flow matching

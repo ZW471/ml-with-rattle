@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use rt_data::mnist::Shuffler;
 use rt_data::{Args, Mnist};
-use rt_nn::{argmax_rows, cosine_schedule, one_hot, Adam, Graph, Linear, Var};
+use rt_nn::{argmax_rows, cosine_schedule, Adam, Graph, Linear, Var};
 use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{Device, Rng, Shape, Tensor};
 
@@ -129,9 +129,8 @@ fn main() -> u8 {
         let indices: Vec<usize> = shuffler.next_batch().to_vec();
         let batch = train.batch(&indices);
         let x = g.input(Tensor::from_slice(Shape::d2(batch_size, pixels), &batch.images, device));
-        let targets = g.input(one_hot(&batch.labels, 10, device));
         let logits = model.forward(&mut g, x);
-        let loss = g.cross_entropy(logits, targets);
+        let loss = g.cross_entropy(logits, &batch.labels);
         let loss_value = g.value(loss).to_vec()[0];
         let predicted = argmax_rows(&g.value(logits).to_vec(), 10);
         for i in 0..batch_size {

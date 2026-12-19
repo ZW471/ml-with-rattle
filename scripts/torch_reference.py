@@ -1,7 +1,7 @@
 """A PyTorch reference of examples/mnist_flow: the same ViT, conditioning, flow-matching objective,
 optimizer and schedule, so the Rattle run's loss curve and samples can be compared against it.
 
-    python3 scripts/torch_reference.py IDX_DIR OUT_DIR [--epochs 3] [--batch 256]
+    python3 scripts/torch_reference.py IDX_DIR OUT_DIR [--epochs 3] [--batch 256] [--compile]
 """
 import argparse
 import math
@@ -31,52 +31,48 @@ def time_features(t, count=128):
 
 
 class Modulation(nn.Module):
-    def __init__(self, dim):
+    """adaLN-Zero: one zero-initialized Linear gives `count` modulation vectors side by side."""
+
+    def __init__(self, dim, count):
         super().__init__()
-        self.shift = nn.Linear(dim, dim)
-        self.scale = nn.Linear(dim, dim)
-        self.gate = nn.Linear(dim, dim)
-        for layer in (self.shift, self.scale, self.gate):
-            nn.init.zeros_(layer.weight)
-            nn.init.zeros_(layer.bias)
+        self.proj = nn.Linear(dim, count * dim)
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
 
-    def modulate(self, normed, cond):
-        return normed * (1 + self.scale(cond))[:, None, :] + self.shift(cond)[:, None, :]
+    def forward(self, cond):
+        return self.proj(cond).chunk(self.proj.out_features // cond.shape[-1], dim=-1)
 
-    def gated(self, branch, cond):
-        return branch * self.gate(cond)[:, None, :]
+
+def modulate(x, shift, scale):
+    return x * (1 + scale)[:, None, :] + shift[:, None, :]
 
 
 class Block(nn.Module):
     def __init__(self, dim, heads, hidden):
         super().__init__()
         self.norm1 = nn.LayerNorm(dim, elementwise_affine=False)
-        self.q = nn.Linear(dim, dim)
-        self.k = nn.Linear(dim, dim)
-        self.v = nn.Linear(dim, dim)
+        self.qkv = nn.Linear(dim, 3 * dim)  # q, k and v in one matmul
         self.o = nn.Linear(dim, dim)
         self.heads = heads
-        self.mod1 = Modulation(dim)
         self.norm2 = nn.LayerNorm(dim, elementwise_affine=False)
         self.up = nn.Linear(dim, 2 * hidden)
         self.down = nn.Linear(hidden, dim)
-        self.mod2 = Modulation(dim)
+        self.adaln = Modulation(dim, 6)  # shift1, scale1, gate1, shift2, scale2, gate2
 
     def attention(self, x):
         b, t, d = x.shape
         h = self.heads
-        q = self.q(x).view(b, t, h, d // h).transpose(1, 2)
-        k = self.k(x).view(b, t, h, d // h).transpose(1, 2)
-        v = self.v(x).view(b, t, h, d // h).transpose(1, 2)
+        q, k, v = (z.view(b, t, h, d // h).transpose(1, 2) for z in self.qkv(x).chunk(3, dim=-1))
         scores = q @ k.transpose(-1, -2) / math.sqrt(d // h)
         out = scores.softmax(dim=-1) @ v
         return self.o(out.transpose(1, 2).reshape(b, t, d))
 
     def forward(self, h, cond):
-        h = h + self.mod1.gated(self.attention(self.mod1.modulate(self.norm1(h), cond)), cond)
-        up = self.up(self.mod2.modulate(self.norm2(h), cond))
+        shift1, scale1, gate1, shift2, scale2, gate2 = self.adaln(cond)
+        h = h + gate1[:, None, :] * self.attention(modulate(self.norm1(h), shift1, scale1))
+        up = self.up(modulate(self.norm2(h), shift2, scale2))
         a, g = up.chunk(2, dim=-1)
-        h = h + self.mod2.gated(self.down(a * torch.sigmoid(g)), cond)
+        h = h + gate2[:, None, :] * self.down(a * torch.sigmoid(g))
         return h
 
 
@@ -92,7 +88,7 @@ class FlowVit(nn.Module):
         nn.init.normal_(self.class_embed.weight, std=0.02)
         self.blocks = nn.ModuleList(Block(dim, heads, hidden) for _ in range(depth))
         self.norm_out = nn.LayerNorm(dim, elementwise_affine=False)
-        self.mod_out = Modulation(dim)
+        self.mod_out = Modulation(dim, 2)
         self.out = nn.Linear(dim, patch * patch)
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
@@ -105,7 +101,8 @@ class FlowVit(nn.Module):
         cond = F.silu(self.time_mlp(time_features(t)) + self.class_embed(y))
         for block in self.blocks:
             h = block(h, cond)
-        out = self.out(self.mod_out.modulate(self.norm_out(h), cond))  # [b, tokens, p*p]
+        shift, scale = self.mod_out(cond)
+        out = self.out(modulate(self.norm_out(h), shift, scale))  # [b, tokens, p*p]
         n = self.image // p
         out = out.view(b, n, n, p, p).permute(0, 1, 3, 2, 4).reshape(b, 1, self.image, self.image)
         return out
@@ -152,6 +149,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch", type=int, default=256)
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = "cuda"
@@ -168,6 +166,15 @@ def main():
     steps_per_epoch = x_all.shape[0] // args.batch
     total = args.epochs * steps_per_epoch
     warmup = max(10, total // 20)
+    if args.compile:
+        model = torch.compile(model)
+        for _ in range(2):  # compile before the clock starts; gradients dropped, no optimizer step
+            x1, y = x_all[:args.batch], y_all[:args.batch]
+            t = torch.rand(x1.shape[0], device=device)
+            x0 = torch.randn_like(x1)
+            xt = (1 - t)[:, None, None, None] * x0 + t[:, None, None, None] * x1
+            F.mse_loss(model(xt, t, y), x1 - x0).backward()
+        model.zero_grad(set_to_none=True)
     log = open(f"{args.out_dir}/torch_loss.csv", "w")
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
@@ -206,7 +213,8 @@ def main():
     torch.cuda.synchronize()
     seconds = time.time() - started - sample_seconds
     print(f"summary example=mnist_flow device=cuda seconds={seconds:.1f} throughput={total * args.batch / seconds:.0f} unit=images/s "
-          f"peak_mib={torch.cuda.max_memory_allocated() / 1048576.0:.0f} metric=final_loss value={loss.item():.4f}", flush=True)
+          f"peak_mib={torch.cuda.max_memory_allocated() / 1048576.0:.0f} metric=final_loss value={loss.item():.4f} "
+          f"variant={'compiled' if args.compile else 'eager'}", flush=True)
     print("done", flush=True)
 
 

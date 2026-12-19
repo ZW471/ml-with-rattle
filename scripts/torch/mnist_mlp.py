@@ -1,7 +1,7 @@
 """PyTorch twin of examples/mnist_mlp: a 784-512-256-10 ReLU MLP, cross-entropy, Adam with the same
 cosine schedule, test accuracy after each epoch.
 
-    python3 scripts/torch/mnist_mlp.py IDX_DIR [--epochs 10] [--batch 256] [--lr 1e-3] [--device cuda]
+    python3 scripts/torch/mnist_mlp.py IDX_DIR [--epochs 10] [--batch 256] [--lr 1e-3] [--device cuda] [--compile]
 """
 import argparse
 import sys
@@ -32,6 +32,7 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = args.device
@@ -45,6 +46,12 @@ def main():
     steps_per_epoch = x_train.shape[0] // args.batch
     total = args.epochs * steps_per_epoch
     warmup = max(10, total // 20)
+    if args.compile:
+        model = torch.compile(model)
+        for b in range(2):  # compile before the clock starts; gradients dropped, no optimizer step
+            F.cross_entropy(model(x_train[b * args.batch:(b + 1) * args.batch]), y_train[b * args.batch:(b + 1) * args.batch]).backward()
+        model.zero_grad(set_to_none=True)
+        accuracy(model, x_test[:1000], y_test[:1000])  # and the evaluation graph
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -66,7 +73,8 @@ def main():
     if device == "cuda":
         torch.cuda.synchronize()
     seconds = time.time() - started
-    summary("mnist_mlp", device, seconds, total * args.batch / seconds, "images/s", "test_accuracy", test_accuracy)
+    summary("mnist_mlp", device, seconds, total * args.batch / seconds, "images/s", "test_accuracy", test_accuracy,
+            "compiled" if args.compile else "eager")
 
 
 if __name__ == "__main__":

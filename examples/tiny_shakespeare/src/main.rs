@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use rt_data::{Args, Rtd};
-use rt_nn::{cosine_schedule, one_hot, Adam, Attention, Embedding, GluMlp, Graph, LayerNorm, Linear, Var};
+use rt_nn::{cosine_schedule, Adam, Attention, Embedding, GluMlp, Graph, LayerNorm, Linear, Var};
 use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{BinOp, Device, Rng, Shape, Tensor};
 
@@ -90,8 +90,7 @@ fn evaluate(g: &mut Graph, model: &Gpt, text: &[i32], batch: usize, batches: usi
     for _ in 0..batches {
         let (xs, ys) = windows(text, batch, model.block, rng);
         let logits = model.forward(g, &xs, batch);
-        let targets = g.input(one_hot(&ys, model.vocab, g.device));
-        let loss = g.cross_entropy(logits, targets);
+        let loss = g.cross_entropy(logits, &ys);
         total += g.value(loss).to_vec()[0];
         g.reset();
     }
@@ -231,8 +230,7 @@ fn main() -> u8 {
     for step in 0..steps {
         let (xs, ys) = windows(train, batch, block, &mut rng);
         let logits = model.forward(&mut g, &xs, batch);
-        let targets = g.input(one_hot(&ys, vocab.len(), device));
-        let loss = g.cross_entropy(logits, targets);
+        let loss = g.cross_entropy(logits, &ys);
         let loss_value = g.value(loss).to_vec()[0];
         g.backward(loss);
         adam.step(&mut g, cosine_schedule(step, steps, warmup, peak_lr, 0.1));
@@ -251,6 +249,7 @@ fn main() -> u8 {
     let seconds = started.elapsed().as_secs_f64() - eval_seconds;
     if device == Device::Cuda {
         rt_tensor::cuda_sync();
+        rt_tensor::cuda_profile_report();
     }
     let final_val = val_losses[val_losses.len() - 1];
 

@@ -58,6 +58,14 @@ pub fn cuda_sync() {
     cuda::sync();
 }
 
+/// Prints the per-kernel GPU-time profile collected so far when the environment has RTC_PROFILE=1, and
+/// starts a new one. Does nothing otherwise.
+pub fn cuda_profile_report() {
+    if cuda_available() {
+        cuda::profile_report();
+    }
+}
+
 /// Device memory held by live tensors, in bytes.
 pub fn cuda_bytes_in_use() -> usize {
     cuda::bytes_in_use()
@@ -201,6 +209,17 @@ impl Tensor {
         let mut copy = self.to_device(self.device());
         copy.shape = shape;
         copy
+    }
+
+    /// The same values under another shape. On the GPU this is a second handle to the same memory,
+    /// not a copy, so the original must outlive it (the autograd graph guarantees that for its
+    /// reshapes); on the CPU it is a copy. Use `reshape` unless the copy matters.
+    pub fn alias(&self, shape: Shape) -> Tensor {
+        assert!(shape.numel() == self.numel(), "an alias has to keep the number of elements");
+        match &self.storage {
+            Storage::Cpu(data) => Tensor { shape, storage: Storage::Cpu(data.clone()) },
+            Storage::Cuda(buf) => Tensor { shape, storage: Storage::Cuda(cuda::DevBuf::alias(buf)) },
+        }
     }
 
     /// Changes the shape in place, keeping the values.

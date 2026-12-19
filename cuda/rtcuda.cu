@@ -4,7 +4,8 @@
 // `unsafe extern "C"` block. Device buffers are passed as u64 integers (the
 // device address), host slices as (pointer, length) pairs, which is how Rattle
 // passes a `&[f32]`. All functions return 0 on success or a CUDA error code.
-// Kernels run on the legacy default stream, so calls are ordered as issued.
+// Every kernel and copy goes through one stream (g_stream), so calls are ordered as issued and
+// the whole sequence can be captured into a CUDA graph.
 //
 // Build: see build.sh (nvcc -> librtcuda.a).
 
@@ -15,10 +16,30 @@
 #include <string.h>
 #include <math.h>
 #include <vector>
+#include <algorithm>
+#include <stdlib.h>
 
 #define BLOCK 256
 
 static cublasHandle_t g_handle = nullptr;
+static cudaStream_t g_stream = nullptr;
+
+// ---------------------------------------------------------------- optional profiler
+// With RTC_PROFILE=1 in the environment, every launch records an event; rtc_profile_report() prints the
+// GPU time between consecutive events per entry point, which is each launch's duration (plus any time
+// the GPU sat idle waiting for the host before it).
+#define PROF_EVENTS 131072
+static int g_prof = 0;
+static cudaEvent_t g_prof_events[PROF_EVENTS];
+static const char *g_prof_names[PROF_EVENTS];
+static size_t g_prof_count = 0;
+
+static void prof_mark(const char *name) {
+    if (!g_prof || g_prof_count >= PROF_EVENTS) return;
+    if (g_prof_events[g_prof_count] == nullptr) cudaEventCreate(&g_prof_events[g_prof_count]);
+    cudaEventRecord(g_prof_events[g_prof_count], g_stream);
+    g_prof_names[g_prof_count++] = name;
+}
 static int g_last_error = 0;
 static char g_last_msg[512] = {0};
 
@@ -42,7 +63,7 @@ static int record_blas(cublasStatus_t s, const char *what) {
 
 #define CHECK(expr) do { int _r = record((expr), #expr); if (_r) return _r; } while (0)
 #define CHECK_BLAS(expr) do { int _r = record_blas((expr), #expr); if (_r) return _r; } while (0)
-#define LAUNCHED() record(cudaGetLastError(), "kernel launch")
+#define LAUNCHED() (prof_mark(__func__), record(cudaGetLastError(), "kernel launch"))
 
 static inline float *dev(uint64_t p) { return (float *)(uintptr_t)p; }
 static inline const int32_t *dev_i32(uint64_t p) { return (const int32_t *)(uintptr_t)p; }
@@ -58,7 +79,8 @@ static inline unsigned grid_for(size_t n) {
 
 // ---------------------------------------------------------------- memory pool
 // cudaMalloc and cudaFree are slow and synchronizing, so freed blocks are kept
-// in free lists by power-of-two size class and reused.
+// in free lists by size class and reused. There are eight classes per power of
+// two, so a block is at most 12.5% larger than what was asked for.
 
 struct Pool {
     std::vector<std::vector<void *>> free_lists;  // index = size class
@@ -69,9 +91,18 @@ struct Pool {
 static Pool g_pool;
 
 static int size_class(size_t bytes) {
-    int c = 8;  // 256 bytes minimum
-    while (((size_t)1 << c) < bytes) c++;
-    return c;
+    if (bytes <= 256) return 0;
+    int k = 63 - __builtin_clzll((unsigned long long)(bytes - 1));  // 2^k < bytes <= 2^(k+1)
+    size_t step = (size_t)1 << (k - 3);
+    int f = (int)((bytes - ((size_t)1 << k) + step - 1) / step);    // 1..8
+    return (k - 8) * 8 + f;
+}
+
+static size_t class_bytes(int c) {
+    if (c == 0) return 256;
+    int k = 8 + (c - 1) / 8;
+    size_t f = (size_t)((c - 1) % 8 + 1);
+    return ((size_t)1 << k) + f * ((size_t)1 << (k - 3));
 }
 
 extern "C" {
@@ -87,7 +118,11 @@ int rtc_init(int device) {
     CHECK(cudaFree(0));  // establish the context now
     if (g_handle == nullptr) CHECK_BLAS(cublasCreate(&g_handle));
     CHECK_BLAS(cublasSetMathMode(g_handle, CUBLAS_DEFAULT_MATH));
-    if (g_pool.free_lists.empty()) g_pool.free_lists.assign(64, std::vector<void *>());
+    if (g_pool.free_lists.empty()) g_pool.free_lists.assign(512, std::vector<void *>());
+    if (g_stream == nullptr) CHECK(cudaStreamCreateWithFlags(&g_stream, cudaStreamNonBlocking));
+    CHECK_BLAS(cublasSetStream(g_handle, g_stream));
+    const char *prof = getenv("RTC_PROFILE");
+    g_prof = prof != nullptr && prof[0] != '\0' && prof[0] != '0';
     return 0;
 }
 
@@ -128,7 +163,7 @@ const char *rtc_device_name(int device) {
 uint64_t rtc_malloc(size_t bytes) {
     if (bytes == 0) bytes = 1;
     int c = size_class(bytes);
-    size_t rounded = (size_t)1 << c;
+    size_t rounded = class_bytes(c);
     void *p = nullptr;
     if (g_pool.free_lists.size() > (size_t)c && !g_pool.free_lists[c].empty()) {
         p = g_pool.free_lists[c].back();
@@ -160,7 +195,7 @@ int rtc_free(uint64_t p, size_t bytes) {
     if (p == 0) return 0;
     if (bytes == 0) bytes = 1;
     int c = size_class(bytes);
-    size_t rounded = (size_t)1 << c;
+    size_t rounded = class_bytes(c);
     g_pool.in_use_bytes -= rounded;
     g_pool.cached_bytes += rounded;
     if (g_pool.free_lists.size() <= (size_t)c) g_pool.free_lists.resize(c + 1);
@@ -172,26 +207,48 @@ size_t rtc_bytes_in_use(void) { return g_pool.in_use_bytes; }
 size_t rtc_bytes_peak(void) { return g_pool.peak_bytes; }
 
 int rtc_upload(uint64_t dst, const float *src, size_t n) {
-    CHECK(cudaMemcpy(dev(dst), src, n * sizeof(float), cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpyAsync(dev(dst), src, n * sizeof(float), cudaMemcpyHostToDevice, g_stream));
+    CHECK(cudaStreamSynchronize(g_stream));
     return 0;
 }
 
 int rtc_upload_i32(uint64_t dst, const int32_t *src, size_t n) {
-    CHECK(cudaMemcpy((void *)(uintptr_t)dst, src, n * sizeof(int32_t), cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpyAsync((void *)(uintptr_t)dst, src, n * sizeof(int32_t), cudaMemcpyHostToDevice, g_stream));
+    CHECK(cudaStreamSynchronize(g_stream));
     return 0;
 }
 
 int rtc_download(float *dst, size_t n, uint64_t src) {
-    CHECK(cudaMemcpy(dst, dev(src), n * sizeof(float), cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpyAsync(dst, dev(src), n * sizeof(float), cudaMemcpyDeviceToHost, g_stream));
+    CHECK(cudaStreamSynchronize(g_stream));
     return 0;
 }
 
 int rtc_copy(uint64_t dst, uint64_t src, size_t n) {
-    CHECK(cudaMemcpy(dev(dst), dev(src), n * sizeof(float), cudaMemcpyDeviceToDevice));
+    CHECK(cudaMemcpyAsync(dev(dst), dev(src), n * sizeof(float), cudaMemcpyDeviceToDevice, g_stream));
+    prof_mark("rtc_copy");
     return 0;
 }
 
 }  // extern "C"
+
+// A device scratch buffer of at least `floats` values, grown as needed and never freed. Every
+// launch is on one stream, so one buffer serves all of them.
+static float *scratch(size_t floats) {
+    static float *buf = nullptr;
+    static size_t have = 0;
+    if (floats > have) {
+        if (buf != nullptr) cudaFree(buf);
+        size_t want = floats < 16384 ? 16384 : floats;
+        if (record(cudaMalloc(&buf, want * sizeof(float)), "cudaMalloc scratch") != 0) {
+            buf = nullptr;
+            have = 0;
+            return nullptr;
+        }
+        have = want;
+    }
+    return buf;
+}
 
 // ---------------------------------------------------------------- kernels
 
@@ -364,23 +421,64 @@ __global__ void k_reduce_rows(int op, float *out, const float *x, size_t rows, s
 }
 
 // out[c] = sum over rows of x[r, c]
-__global__ void k_reduce_cols_sum(float *out, const float *x, size_t rows, size_t cols) {
-    GRID_STRIDE(c, cols) {
-        float s = 0.0f;
-        for (size_t r = 0; r < rows; r++) s += x[r * cols + c];
-        out[c] = s;
+// Column sums of `outer` matrices [rows, cols], the hot reduction behind every bias and LayerNorm
+// gradient. A block of 32 x 8 threads covers 32 columns and a stripe of `rows_per_block` rows (blockIdx.y
+// picks the stripe, blockIdx.z the matrix); the stripes' partial sums go to `partial`, which
+// k_colsum_finish adds up, so the result is deterministic and every load is coalesced.
+__global__ void k_colsum_partials(float *partial, const float *x, size_t rows, size_t cols, size_t rows_per_block, size_t chunks) {
+    __shared__ float sh[8][33];
+    size_t o = blockIdx.z;
+    size_t c = (size_t)blockIdx.x * 32 + threadIdx.x;
+    size_t r0 = (size_t)blockIdx.y * rows_per_block;
+    size_t r1 = r0 + rows_per_block;
+    if (r1 > rows) r1 = rows;
+    const float *m = x + o * rows * cols;
+    float s = 0.0f;
+    if (c < cols) {
+        for (size_t r = r0 + threadIdx.y; r < r1; r += 8) s += m[r * cols + c];
+    }
+    sh[threadIdx.y][threadIdx.x] = s;
+    __syncthreads();
+    if (threadIdx.y == 0 && c < cols) {
+        float t = 0.0f;
+        for (int y = 0; y < 8; y++) t += sh[y][threadIdx.x];
+        partial[(o * chunks + blockIdx.y) * cols + c] = t;
     }
 }
 
-// x is [outer, mid, inner]: out[o, i] = sum over mid
-__global__ void k_reduce_mid_sum(float *out, const float *x, size_t outer, size_t mid, size_t inner) {
-    size_t n = outer * inner;
-    GRID_STRIDE(idx, n) {
-        size_t o = idx / inner, in = idx % inner;
+__global__ void k_colsum_finish(float *out, const float *partial, size_t outer, size_t chunks, size_t cols) {
+    GRID_STRIDE(i, outer * cols) {
+        size_t o = i / cols, c = i - o * cols;
         float s = 0.0f;
-        for (size_t m = 0; m < mid; m++) s += x[(o * mid + m) * inner + in];
-        out[idx] = s;
+        for (size_t k = 0; k < chunks; k++) s += partial[(o * chunks + k) * cols + c];
+        out[i] = s;
     }
+}
+
+// out[o, c] = sum over r of x[o, r, c], for x [outer, rows, cols].
+static int colsum(float *out, const float *x, size_t outer, size_t rows, size_t cols) {
+    if (outer == 0 || cols == 0) return 0;
+    if (rows == 0) {
+        k_fill<<<grid_for(outer * cols), BLOCK, 0, g_stream>>>(out, outer * cols, 0.0f);
+        return LAUNCHED();
+    }
+    size_t col_blocks = (cols + 31) / 32;
+    size_t rows_per_block = (rows * col_blocks * outer + 2047) / 2048;  // about 2048 blocks of work in all
+    if (rows_per_block < 32) rows_per_block = 32;
+    if (rows_per_block > rows) rows_per_block = rows;
+    size_t chunks = (rows + rows_per_block - 1) / rows_per_block;
+    dim3 block(32, 8);
+    dim3 grid((unsigned)col_blocks, (unsigned)chunks, (unsigned)outer);
+    if (chunks == 1) {
+        k_colsum_partials<<<grid, block, 0, g_stream>>>(out, x, rows, cols, rows_per_block, 1);
+        return LAUNCHED();
+    }
+    float *partial = scratch(outer * chunks * cols);
+    if (partial == nullptr) return -2;
+    k_colsum_partials<<<grid, block, 0, g_stream>>>(partial, x, rows, cols, rows_per_block, chunks);
+    CHECK(cudaGetLastError());
+    k_colsum_finish<<<grid_for(outer * cols), BLOCK, 0, g_stream>>>(out, partial, outer, chunks, cols);
+    return LAUNCHED();
 }
 
 __global__ void k_partial_sums(float *partial, const float *x, size_t n) {
@@ -391,23 +489,25 @@ __global__ void k_partial_sums(float *partial, const float *x, size_t n) {
     if (threadIdx.x == 0) partial[blockIdx.x] = s;
 }
 
-// One block per row: out = softmax(x * scale) over the row.
-__global__ void k_softmax_rows(float *out, const float *x, size_t rows, size_t cols, float scale) {
+// One block per row: out = softmax(x * scale) over the row. With `causal`, the rows are square
+// [cols, cols] blocks and row i only sees columns 0..=i (the rest become 0). out may be x.
+__global__ void k_softmax_rows(float *out, const float *x, size_t rows, size_t cols, float scale, int causal) {
     __shared__ float shared[BLOCK];
     const float *row = x + (size_t)blockIdx.x * cols;
     float *orow = out + (size_t)blockIdx.x * cols;
+    size_t limit = causal ? (size_t)blockIdx.x % cols + 1 : cols;
     float m = -INFINITY;
-    for (size_t c = threadIdx.x; c < cols; c += blockDim.x) m = fmaxf(m, row[c] * scale);
+    for (size_t c = threadIdx.x; c < limit; c += blockDim.x) m = fmaxf(m, row[c] * scale);
     m = block_max(m, shared);
     float s = 0.0f;
     for (size_t c = threadIdx.x; c < cols; c += blockDim.x) {
-        float e = expf(row[c] * scale - m);
+        float e = c < limit ? expf(row[c] * scale - m) : 0.0f;
         orow[c] = e;
         s += e;
     }
     s = block_sum(s, shared);
     float inv = 1.0f / s;
-    for (size_t c = threadIdx.x; c < cols; c += blockDim.x) orow[c] *= inv;
+    for (size_t c = threadIdx.x; c < limit; c += blockDim.x) orow[c] *= inv;
 }
 
 // dx = scale * y * (dout - sum(dout * y))
@@ -557,56 +657,56 @@ __global__ void k_unpatchify(float *out, const float *patches, size_t B, size_t 
 extern "C" {
 
 int rtc_fill(uint64_t x, size_t n, float v) {
-    k_fill<<<grid_for(n), BLOCK>>>(dev(x), n, v);
+    k_fill<<<grid_for(n), BLOCK, 0, g_stream>>>(dev(x), n, v);
     return LAUNCHED();
 }
 
 // op: 0 add, 1 sub, 2 mul, 3 div. out may alias a or b.
 int rtc_binary(int op, uint64_t out, uint64_t a, uint64_t b, size_t n) {
-    k_binary<<<grid_for(n), BLOCK>>>(op, dev(out), dev(a), dev(b), n);
+    k_binary<<<grid_for(n), BLOCK, 0, g_stream>>>(op, dev(out), dev(a), dev(b), n);
     return LAUNCHED();
 }
 
 int rtc_binary_bcast_row(int op, uint64_t out, uint64_t a, uint64_t b, size_t rows, size_t cols) {
-    k_binary_bcast_row<<<grid_for(rows * cols), BLOCK>>>(op, dev(out), dev(a), dev(b), rows, cols);
+    k_binary_bcast_row<<<grid_for(rows * cols), BLOCK, 0, g_stream>>>(op, dev(out), dev(a), dev(b), rows, cols);
     return LAUNCHED();
 }
 
 int rtc_binary_bcast_col(int op, uint64_t out, uint64_t a, uint64_t b, size_t rows, size_t cols) {
-    k_binary_bcast_col<<<grid_for(rows * cols), BLOCK>>>(op, dev(out), dev(a), dev(b), rows, cols);
+    k_binary_bcast_col<<<grid_for(rows * cols), BLOCK, 0, g_stream>>>(op, dev(out), dev(a), dev(b), rows, cols);
     return LAUNCHED();
 }
 
 int rtc_binary_bcast_mid(int op, uint64_t out, uint64_t a, uint64_t b, size_t outer, size_t mid, size_t inner) {
-    k_binary_bcast_mid<<<grid_for(outer * mid * inner), BLOCK>>>(op, dev(out), dev(a), dev(b), outer, mid, inner);
+    k_binary_bcast_mid<<<grid_for(outer * mid * inner), BLOCK, 0, g_stream>>>(op, dev(out), dev(a), dev(b), outer, mid, inner);
     return LAUNCHED();
 }
 
 // op codes: 0 neg, 1 exp, 2 log, 3 sqrt, 4 rsqrt, 5 square, 6 relu, 7 silu, 8 tanh, 9 sin, 10 cos,
 // 11 scale by p0, 12 add p0, 13 pow p0, 14 clamp [p0, p1], 15 abs, 16 sigmoid, 17 reciprocal.
 int rtc_unary(int op, uint64_t out, uint64_t x, size_t n, float p0, float p1) {
-    k_unary<<<grid_for(n), BLOCK>>>(op, dev(out), dev(x), n, p0, p1);
+    k_unary<<<grid_for(n), BLOCK, 0, g_stream>>>(op, dev(out), dev(x), n, p0, p1);
     return LAUNCHED();
 }
 
 int rtc_unary_bwd(int op, uint64_t dx, uint64_t dout, uint64_t x, size_t n, float p0, float p1) {
-    k_unary_bwd<<<grid_for(n), BLOCK>>>(op, dev(dx), dev(dout), dev(x), n, p0, p1);
+    k_unary_bwd<<<grid_for(n), BLOCK, 0, g_stream>>>(op, dev(dx), dev(dout), dev(x), n, p0, p1);
     return LAUNCHED();
 }
 
 int rtc_glu(uint64_t out, uint64_t x, size_t rows, size_t cols) {
-    k_glu<<<grid_for(rows * cols), BLOCK>>>(dev(out), dev(x), rows, cols);
+    k_glu<<<grid_for(rows * cols), BLOCK, 0, g_stream>>>(dev(out), dev(x), rows, cols);
     return LAUNCHED();
 }
 
 int rtc_glu_bwd(uint64_t dx, uint64_t dout, uint64_t x, size_t rows, size_t cols) {
-    k_glu_bwd<<<grid_for(rows * cols), BLOCK>>>(dev(dx), dev(dout), dev(x), rows, cols);
+    k_glu_bwd<<<grid_for(rows * cols), BLOCK, 0, g_stream>>>(dev(dx), dev(dout), dev(x), rows, cols);
     return LAUNCHED();
 }
 
 // y = a * x + y
 int rtc_axpy(float a, uint64_t x, uint64_t y, size_t n) {
-    k_axpy<<<grid_for(n), BLOCK>>>(a, dev(x), dev(y), n);
+    k_axpy<<<grid_for(n), BLOCK, 0, g_stream>>>(a, dev(x), dev(y), n);
     return LAUNCHED();
 }
 
@@ -618,6 +718,7 @@ int rtc_gemm(int trans_a, int trans_b, int m, int n, int k, float alpha, uint64_
     int ldb = trans_b ? k : n;
     CHECK_BLAS(cublasSgemm(g_handle, trans_b ? CUBLAS_OP_T : CUBLAS_OP_N, trans_a ? CUBLAS_OP_T : CUBLAS_OP_N,
                            n, m, k, &alpha, dev(B), ldb, dev(A), lda, &beta, dev(C), n));
+    prof_mark("rtc_gemm");
     return 0;
 }
 
@@ -629,35 +730,35 @@ int rtc_gemm_batched(int trans_a, int trans_b, int m, int n, int k, float alpha,
     int ldb = trans_b ? k : n;
     CHECK_BLAS(cublasSgemmStridedBatched(g_handle, trans_b ? CUBLAS_OP_T : CUBLAS_OP_N, trans_a ? CUBLAS_OP_T : CUBLAS_OP_N,
                                          n, m, k, &alpha, dev(B), ldb, stride_b, dev(A), lda, stride_a, &beta, dev(C), n, stride_c, batch));
+    prof_mark("rtc_gemm_batched");
     return 0;
 }
 
 // op: 0 sum, 1 max, 2 mean, 3 sum of squares. out has `rows` elements.
 int rtc_reduce_rows(int op, uint64_t out, uint64_t x, size_t rows, size_t cols) {
     if (rows == 0) return 0;
-    k_reduce_rows<<<(unsigned)rows, BLOCK>>>(op, dev(out), dev(x), rows, cols);
+    k_reduce_rows<<<(unsigned)rows, BLOCK, 0, g_stream>>>(op, dev(out), dev(x), rows, cols);
     return LAUNCHED();
 }
 
 int rtc_reduce_cols_sum(uint64_t out, uint64_t x, size_t rows, size_t cols) {
-    k_reduce_cols_sum<<<grid_for(cols), BLOCK>>>(dev(out), dev(x), rows, cols);
-    return LAUNCHED();
+    return colsum(dev(out), dev(x), 1, rows, cols);
 }
 
 int rtc_reduce_mid_sum(uint64_t out, uint64_t x, size_t outer, size_t mid, size_t inner) {
-    k_reduce_mid_sum<<<grid_for(outer * inner), BLOCK>>>(dev(out), dev(x), outer, mid, inner);
-    return LAUNCHED();
+    return colsum(dev(out), dev(x), outer, mid, inner);
 }
 
 // Sum of all elements, returned to the host (synchronizes).
 int rtc_sum_all(uint64_t x, size_t n, float *result) {
-    static float *partial = nullptr;
-    if (partial == nullptr) CHECK(cudaMalloc(&partial, 8192 * sizeof(float)));
     unsigned grid = grid_for(n);
-    k_partial_sums<<<grid, BLOCK>>>(partial, dev(x), n);
+    float *partial = scratch(grid);
+    if (partial == nullptr) return -2;
+    k_partial_sums<<<grid, BLOCK, 0, g_stream>>>(partial, dev(x), n);
     CHECK(cudaGetLastError());
     float host[8192];
-    CHECK(cudaMemcpy(host, partial, grid * sizeof(float), cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpyAsync(host, partial, grid * sizeof(float), cudaMemcpyDeviceToHost, g_stream));
+    CHECK(cudaStreamSynchronize(g_stream));
     double s = 0.0;
     for (unsigned i = 0; i < grid; i++) s += host[i];
     *result = (float)s;
@@ -666,63 +767,308 @@ int rtc_sum_all(uint64_t x, size_t n, float *result) {
 
 int rtc_softmax_rows(uint64_t out, uint64_t x, size_t rows, size_t cols, float scale) {
     if (rows == 0) return 0;
-    k_softmax_rows<<<(unsigned)rows, BLOCK>>>(dev(out), dev(x), rows, cols, scale);
+    k_softmax_rows<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(out), dev(x), rows, cols, scale, 0);
+    return LAUNCHED();
+}
+
+// softmax with the causal mask built in: x is [batch * cols, cols], no mask tensor is needed.
+int rtc_softmax_causal(uint64_t out, uint64_t x, size_t rows, size_t cols, float scale) {
+    if (rows == 0) return 0;
+    k_softmax_rows<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(out), dev(x), rows, cols, scale, 1);
     return LAUNCHED();
 }
 
 int rtc_softmax_rows_bwd(uint64_t dx, uint64_t dout, uint64_t y, size_t rows, size_t cols, float scale) {
     if (rows == 0) return 0;
-    k_softmax_rows_bwd<<<(unsigned)rows, BLOCK>>>(dev(dx), dev(dout), dev(y), rows, cols, scale);
+    k_softmax_rows_bwd<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(dx), dev(dout), dev(y), rows, cols, scale);
     return LAUNCHED();
 }
 
 int rtc_layernorm_rows(uint64_t out, uint64_t mean, uint64_t rstd, uint64_t x, size_t rows, size_t cols, float eps) {
     if (rows == 0) return 0;
-    k_layernorm_rows<<<(unsigned)rows, BLOCK>>>(dev(out), dev(mean), dev(rstd), dev(x), rows, cols, eps);
+    k_layernorm_rows<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(out), dev(mean), dev(rstd), dev(x), rows, cols, eps);
     return LAUNCHED();
 }
 
 int rtc_layernorm_rows_bwd(uint64_t dx, uint64_t dout, uint64_t x, uint64_t mean, uint64_t rstd, size_t rows, size_t cols) {
     if (rows == 0) return 0;
-    k_layernorm_rows_bwd<<<(unsigned)rows, BLOCK>>>(dev(dx), dev(dout), dev(x), dev(mean), dev(rstd), rows, cols);
+    k_layernorm_rows_bwd<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(dx), dev(dout), dev(x), dev(mean), dev(rstd), rows, cols);
     return LAUNCHED();
 }
 
 int rtc_transpose_batched(uint64_t out, uint64_t x, size_t batch, size_t r, size_t c) {
-    k_transpose_batched<<<grid_for(batch * r * c), BLOCK>>>(dev(out), dev(x), batch, r, c);
+    k_transpose_batched<<<grid_for(batch * r * c), BLOCK, 0, g_stream>>>(dev(out), dev(x), batch, r, c);
     return LAUNCHED();
 }
 
 // Permutes a 4-d tensor with input dims (d0, d1, d2, d3): output dim j is input dim p_j.
 int rtc_permute4(uint64_t out, uint64_t x, int d0, int d1, int d2, int d3, int p0, int p1, int p2, int p3) {
     size_t n = (size_t)d0 * d1 * d2 * d3;
-    k_permute4<<<grid_for(n), BLOCK>>>(dev(out), dev(x), d0, d1, d2, d3, p0, p1, p2, p3);
+    k_permute4<<<grid_for(n), BLOCK, 0, g_stream>>>(dev(out), dev(x), d0, d1, d2, d3, p0, p1, p2, p3);
     return LAUNCHED();
 }
 
 int rtc_gather_rows(uint64_t out, uint64_t table, uint64_t idx, size_t n, size_t cols) {
-    k_gather_rows<<<grid_for(n * cols), BLOCK>>>(dev(out), dev(table), dev_i32(idx), n, cols);
+    k_gather_rows<<<grid_for(n * cols), BLOCK, 0, g_stream>>>(dev(out), dev(table), dev_i32(idx), n, cols);
     return LAUNCHED();
 }
 
 int rtc_scatter_add_rows(uint64_t dtable, uint64_t dout, uint64_t idx, size_t n, size_t cols) {
-    k_scatter_add_rows<<<grid_for(n * cols), BLOCK>>>(dev(dtable), dev(dout), dev_i32(idx), n, cols);
+    k_scatter_add_rows<<<grid_for(n * cols), BLOCK, 0, g_stream>>>(dev(dtable), dev(dout), dev_i32(idx), n, cols);
     return LAUNCHED();
 }
 
 int rtc_adam(uint64_t p, uint64_t g, uint64_t m, uint64_t v, size_t n, float lr, float b1, float b2, float eps, float wd, float c1, float c2) {
-    k_adam<<<grid_for(n), BLOCK>>>(dev(p), dev(g), dev(m), dev(v), n, lr, b1, b2, eps, wd, c1, c2);
+    k_adam<<<grid_for(n), BLOCK, 0, g_stream>>>(dev(p), dev(g), dev(m), dev(v), n, lr, b1, b2, eps, wd, c1, c2);
     return LAUNCHED();
 }
 
 int rtc_patchify(uint64_t out, uint64_t img, size_t B, size_t C, size_t H, size_t W, size_t p) {
-    k_patchify<<<grid_for(B * C * H * W), BLOCK>>>(dev(out), dev(img), B, C, H, W, p);
+    k_patchify<<<grid_for(B * C * H * W), BLOCK, 0, g_stream>>>(dev(out), dev(img), B, C, H, W, p);
     return LAUNCHED();
 }
 
 int rtc_unpatchify(uint64_t out, uint64_t patches, size_t B, size_t C, size_t H, size_t W, size_t p) {
-    k_unpatchify<<<grid_for(B * C * H * W), BLOCK>>>(dev(out), dev(patches), B, C, H, W, p);
+    k_unpatchify<<<grid_for(B * C * H * W), BLOCK, 0, g_stream>>>(dev(out), dev(patches), B, C, H, W, p);
     return LAUNCHED();
+}
+
+}  // extern "C"
+
+// ---------------------------------------------------------------- device-side scalars, cross-entropy, attention
+
+// out[0] = factor * sum(partial[0..n]), one block.
+__global__ void k_sum_final(float *out, const float *partial, size_t n, float factor) {
+    __shared__ float shared[BLOCK];
+    float s = 0.0f;
+    for (size_t i = threadIdx.x; i < n; i += blockDim.x) s += partial[i];
+    s = block_sum(s, shared);
+    if (threadIdx.x == 0) out[0] = s * factor;
+}
+
+// out[i] = factor * src[0]
+__global__ void k_fill_from(float *out, size_t n, const float *src, float factor) {
+    float v = src[0] * factor;
+    GRID_STRIDE(i, n) out[i] = v;
+}
+
+// One block per row of logits: softmax probabilities (kept for the backward pass) and the row's
+// loss log(sum(exp(x))) - x[label].
+__global__ void k_cross_entropy_rows(float *probs, float *row_loss, const float *x, const int32_t *labels, size_t cols) {
+    __shared__ float shared[BLOCK];
+    size_t base = (size_t)blockIdx.x * cols;
+    const float *row = x + base;
+    float *prow = probs + base;
+    float m = -INFINITY;
+    for (size_t c = threadIdx.x; c < cols; c += blockDim.x) m = fmaxf(m, row[c]);
+    m = block_max(m, shared);
+    float s = 0.0f;
+    for (size_t c = threadIdx.x; c < cols; c += blockDim.x) {
+        float e = expf(row[c] - m);
+        prow[c] = e;
+        s += e;
+    }
+    s = block_sum(s, shared);
+    float inv = 1.0f / s;
+    for (size_t c = threadIdx.x; c < cols; c += blockDim.x) prow[c] *= inv;
+    if (threadIdx.x == 0) row_loss[blockIdx.x] = logf(s) + m - row[labels[blockIdx.x]];
+}
+
+// dx = dout[0] / rows * (probs - onehot(label))
+__global__ void k_cross_entropy_bwd(float *dx, const float *probs, const int32_t *labels, const float *dout, size_t rows, size_t cols) {
+    float f = dout[0] / (float)rows;
+    GRID_STRIDE(i, rows * cols) {
+        size_t r = i / cols;
+        size_t c = i - r * cols;
+        dx[i] = f * (probs[i] - (c == (size_t)labels[r] ? 1.0f : 0.0f));
+    }
+}
+
+// Row-major C[m, n] = alpha * op(A)[m, k] * op(B)[k, n] + beta * C for `batch` matrices, with explicit
+// row strides (lda, ldb, ldc) and strides between the matrices of the batch. A transposed operand is
+// stored as [k, m] (or [n, k]) with the given row stride.
+static int gemm_ex(int trans_a, int trans_b, int m, int n, int k, float alpha, const float *A, int lda, long long stride_a,
+                   const float *B, int ldb, long long stride_b, float beta, float *C, int ldc, long long stride_c, int batch) {
+    CHECK_BLAS(cublasSgemmStridedBatched(g_handle, trans_b ? CUBLAS_OP_T : CUBLAS_OP_N, trans_a ? CUBLAS_OP_T : CUBLAS_OP_N,
+                                         n, m, k, &alpha, B, ldb, stride_b, A, lda, stride_a, &beta, C, ldc, stride_c, batch));
+    prof_mark("rtc_attention gemm");
+    return 0;
+}
+
+// out[b, t, d] = x[b, t, d] * (base + cond[b, scale_at + d]) + cond[b, shift_at + d], over all B * T * D elements.
+__global__ void k_modulate(float *out, const float *x, const float *cond, size_t n, size_t T, size_t D, size_t C, long long scale_at, long long shift_at, float base) {
+    GRID_STRIDE(i, n) {
+        size_t d = i % D;
+        size_t b = i / (T * D);
+        const float *row = cond + b * C;
+        float s = base + row[scale_at + (long long)d];
+        float t = shift_at >= 0 ? row[shift_at + (long long)d] : 0.0f;
+        out[i] = fmaf(x[i], s, t);
+    }
+}
+
+// One thread per entry of dcond [B, C]: the token sums of dout * x in the scale window, of dout in the
+// shift window, 0 elsewhere.
+__global__ void k_modulate_bwd_cond(float *dcond, const float *dout, const float *x, size_t B, size_t T, size_t D, size_t C, long long scale_at, long long shift_at) {
+    GRID_STRIDE(i, B * C) {
+        size_t b = i / C;
+        long long c = (long long)(i - b * C);
+        float s = 0.0f;
+        if (c >= scale_at && c < scale_at + (long long)D) {
+            size_t d = (size_t)(c - scale_at);
+            for (size_t t = 0; t < T; t++) {
+                size_t j = (b * T + t) * D + d;
+                s += dout[j] * x[j];
+            }
+        } else if (shift_at >= 0 && c >= shift_at && c < shift_at + (long long)D) {
+            size_t d = (size_t)(c - shift_at);
+            for (size_t t = 0; t < T; t++) s += dout[(b * T + t) * D + d];
+        }
+        dcond[i] = s;
+    }
+}
+
+extern "C" {
+
+int rtc_sum_all_dev(uint64_t out, uint64_t x, size_t n, float factor) {
+    unsigned grid = grid_for(n);
+    float *partial = scratch(grid);
+    if (partial == nullptr) return -2;
+    k_partial_sums<<<grid, BLOCK, 0, g_stream>>>(partial, dev(x), n);
+    CHECK(cudaGetLastError());
+    k_sum_final<<<1, BLOCK, 0, g_stream>>>(dev(out), partial, grid, factor);
+    return LAUNCHED();
+}
+
+int rtc_fill_from(uint64_t out, size_t n, uint64_t src, float factor) {
+    k_fill_from<<<grid_for(n), BLOCK, 0, g_stream>>>(dev(out), n, dev(src), factor);
+    return LAUNCHED();
+}
+
+// loss[0] = mean over rows of the cross-entropy of logits [rows, cols] against the labels; probs [rows, cols]
+// receives the softmax probabilities for rtc_cross_entropy_bwd.
+int rtc_cross_entropy(uint64_t loss, uint64_t probs, uint64_t logits, uint64_t labels, size_t rows, size_t cols) {
+    if (rows == 0) return rtc_fill(loss, 1, 0.0f);
+    float *row_loss = scratch(rows);
+    if (row_loss == nullptr) return -2;
+    k_cross_entropy_rows<<<(unsigned)rows, BLOCK, 0, g_stream>>>(dev(probs), row_loss, dev(logits), dev_i32(labels), cols);
+    CHECK(cudaGetLastError());
+    k_sum_final<<<1, BLOCK, 0, g_stream>>>(dev(loss), row_loss, rows, 1.0f / (float)rows);
+    return LAUNCHED();
+}
+
+int rtc_cross_entropy_bwd(uint64_t dx, uint64_t probs, uint64_t labels, uint64_t dout, size_t rows, size_t cols) {
+    k_cross_entropy_bwd<<<grid_for(rows * cols), BLOCK, 0, g_stream>>>(dev(dx), dev(probs), dev_i32(labels), dev(dout), rows, cols);
+    return LAUNCHED();
+}
+
+// Multi-head attention straight on a fused projection. qkv is [B, T, 3D] (the query, key and value of
+// each token side by side), out is [B, T, D], weights [B * H, T, T] keeps the softmax for the backward
+// pass. Every head is one strided batched GEMM over the [B, T, 3D] layout, so nothing is copied.
+int rtc_attention_fwd(uint64_t out, uint64_t weights, uint64_t qkv, size_t B, size_t T, size_t D, size_t H, float scale, int causal) {
+    if (g_handle == nullptr) return -1;
+    if (B == 0 || T == 0) return 0;
+    size_t dh = D / H;
+    const float *x = dev(qkv);
+    float *w = dev(weights);
+    float *o = dev(out);
+    long long sx = (long long)(T * 3 * D), sw = (long long)(H * T * T);
+    for (size_t h = 0; h < H; h++) {
+        // scores = Q K^T; Q at column h*dh, K at D + h*dh, both with row stride 3D.
+        int r = gemm_ex(0, 1, (int)T, (int)T, (int)dh, 1.0f, x + h * dh, (int)(3 * D), sx, x + D + h * dh, (int)(3 * D), sx,
+                        0.0f, w + h * T * T, (int)T, sw, (int)B);
+        if (r) return r;
+    }
+    k_softmax_rows<<<(unsigned)(B * H * T), BLOCK, 0, g_stream>>>(w, w, B * H * T, T, scale, causal);
+    CHECK(cudaGetLastError());
+    prof_mark("rtc_attention softmax");
+    for (size_t h = 0; h < H; h++) {
+        // out[:, :, h*dh..] = weights V; V at column 2D + h*dh.
+        int r = gemm_ex(0, 0, (int)T, (int)dh, (int)T, 1.0f, w + h * T * T, (int)T, sw, x + 2 * D + h * dh, (int)(3 * D), sx,
+                        0.0f, o + h * dh, (int)D, (long long)(T * D), (int)B);
+        if (r) return r;
+    }
+    return 0;
+}
+
+// The gradient of rtc_attention_fwd for qkv, into dqkv [B, T, 3D]. dweights is scratch of the size of
+// weights (it holds d weights, then d scores).
+int rtc_attention_bwd(uint64_t dqkv, uint64_t dweights, uint64_t dout, uint64_t weights, uint64_t qkv, size_t B, size_t T, size_t D, size_t H, float scale) {
+    if (g_handle == nullptr) return -1;
+    if (B == 0 || T == 0) return 0;
+    size_t dh = D / H;
+    const float *x = dev(qkv);
+    const float *w = dev(weights);
+    const float *dy = dev(dout);
+    float *dw = dev(dweights);
+    float *dx = dev(dqkv);
+    long long sx = (long long)(T * 3 * D), sw = (long long)(H * T * T), sy = (long long)(T * D);
+    for (size_t h = 0; h < H; h++) {
+        // d weights = dout V^T
+        int r = gemm_ex(0, 1, (int)T, (int)T, (int)dh, 1.0f, dy + h * dh, (int)D, sy, x + 2 * D + h * dh, (int)(3 * D), sx,
+                        0.0f, dw + h * T * T, (int)T, sw, (int)B);
+        if (r) return r;
+        // dV = weights^T dout
+        r = gemm_ex(1, 0, (int)T, (int)dh, (int)T, 1.0f, w + h * T * T, (int)T, sw, dy + h * dh, (int)D, sy,
+                    0.0f, dx + 2 * D + h * dh, (int)(3 * D), sx, (int)B);
+        if (r) return r;
+    }
+    // d scores = softmax backward, in place over d weights.
+    k_softmax_rows_bwd<<<(unsigned)(B * H * T), BLOCK, 0, g_stream>>>(dw, dw, w, B * H * T, T, scale);
+    CHECK(cudaGetLastError());
+    prof_mark("rtc_attention softmax bwd");
+    for (size_t h = 0; h < H; h++) {
+        // dQ = d scores K
+        int r = gemm_ex(0, 0, (int)T, (int)dh, (int)T, 1.0f, dw + h * T * T, (int)T, sw, x + D + h * dh, (int)(3 * D), sx,
+                        0.0f, dx + h * dh, (int)(3 * D), sx, (int)B);
+        if (r) return r;
+        // dK = d scores^T Q
+        r = gemm_ex(1, 0, (int)T, (int)dh, (int)T, 1.0f, dw + h * T * T, (int)T, sw, x + h * dh, (int)(3 * D), sx,
+                    0.0f, dx + D + h * dh, (int)(3 * D), sx, (int)B);
+        if (r) return r;
+    }
+    return 0;
+}
+
+// adaLN modulation in one kernel: out = x * (base + cond[b, scale_at + d]) + cond[b, shift_at + d] for
+// x [B, T, D] and a condition matrix cond [B, C] that holds several modulation vectors side by side.
+// shift_at < 0 means no shift (a plain gate when base is 0).
+int rtc_modulate(uint64_t out, uint64_t x, uint64_t cond, size_t B, size_t T, size_t D, size_t C, long long scale_at, long long shift_at, float base) {
+    k_modulate<<<grid_for(B * T * D), BLOCK, 0, g_stream>>>(dev(out), dev(x), dev(cond), B * T * D, T, D, C, scale_at, shift_at, base);
+    return LAUNCHED();
+}
+
+// The gradient of rtc_modulate for cond, as a full [B, C] matrix (zero outside the two windows):
+// d scale = sum over tokens of dout * x, d shift = sum over tokens of dout.
+int rtc_modulate_bwd_cond(uint64_t dcond, uint64_t dout, uint64_t x, size_t B, size_t T, size_t D, size_t C, long long scale_at, long long shift_at) {
+    k_modulate_bwd_cond<<<grid_for(B * C), BLOCK, 0, g_stream>>>(dev(dcond), dev(dout), dev(x), B, T, D, C, scale_at, shift_at);
+    return LAUNCHED();
+}
+
+// Prints the profile collected so far (nothing unless RTC_PROFILE is set) and starts a new one.
+int rtc_profile_report(void) {
+    if (!g_prof) return 0;
+    CHECK(cudaDeviceSynchronize());
+    struct Row { const char *name; double ms; size_t count; };
+    std::vector<Row> rows;
+    double total = 0.0;
+    for (size_t i = 1; i < g_prof_count; i++) {
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, g_prof_events[i - 1], g_prof_events[i]);
+        total += ms;
+        size_t j = 0;
+        while (j < rows.size() && strcmp(rows[j].name, g_prof_names[i]) != 0) j++;
+        if (j == rows.size()) rows.push_back(Row{g_prof_names[i], 0.0, 0});
+        rows[j].ms += ms;
+        rows[j].count += 1;
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.ms > b.ms; });
+    printf("profile: %zu launches, %.1f ms of GPU time between the first and the last%s\n", g_prof_count, total,
+           g_prof_count >= PROF_EVENTS ? " (buffer full, later launches not recorded)" : "");
+    printf("%-30s %12s %10s %12s\n", "entry point", "total ms", "launches", "us each");
+    for (const Row &r : rows) printf("%-30s %12.2f %10zu %12.1f\n", r.name, r.ms, r.count, 1000.0 * r.ms / (double)r.count);
+    g_prof_count = 0;
+    return 0;
 }
 
 }  // extern "C"

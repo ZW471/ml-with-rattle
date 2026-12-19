@@ -704,3 +704,209 @@ pub fn unpatchify(out: &mut [f32], patches: &[f32], batch: usize, channels: usiz
         }
     }
 }
+
+// ---------------------------------------------------------------- fused losses and attention
+// Plain reference loops. The CUDA shim does the same work with strided GEMMs and fused kernels; the
+// parity test compares the two.
+
+/// softmax(x * scale) per row with the causal mask built in: x is [batch * cols, cols] and row i of
+/// each square block sees only columns 0..=i, the rest become 0.
+pub fn softmax_causal(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale: f32) {
+    assert!(x.len() == rows * cols && out.len() == x.len(), "softmax_causal: bad sizes");
+    for r in 0..rows {
+        let limit = r % cols + 1;
+        let row = &x[r * cols..(r + 1) * cols];
+        let orow = &mut out[r * cols..(r + 1) * cols];
+        let mut m = f32::NEG_INFINITY;
+        for c in 0..limit {
+            let s = row[c] * scale;
+            if s > m {
+                m = s;
+            }
+        }
+        let mut sum = 0.0f32;
+        for c in 0..cols {
+            if c < limit {
+                let e = (row[c] * scale - m).exp();
+                orow[c] = e;
+                sum += e;
+            } else {
+                orow[c] = 0.0;
+            }
+        }
+        let inv = 1.0 / sum;
+        for c in 0..limit {
+            orow[c] *= inv;
+        }
+    }
+}
+
+/// The mean cross-entropy of logits [rows, cols] against integer labels; `probs` receives the softmax
+/// of every row for the backward pass.
+pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: usize, cols: usize) -> f32 {
+    assert!(logits.len() == rows * cols && probs.len() == logits.len() && labels.len() == rows, "cross_entropy: bad sizes");
+    softmax_rows(probs, logits, rows, cols, 1.0);
+    let mut total = 0.0f32;
+    for r in 0..rows {
+        let row = &logits[r * cols..(r + 1) * cols];
+        let mut m = f32::NEG_INFINITY;
+        for &v in row {
+            if v > m {
+                m = v;
+            }
+        }
+        let mut s = 0.0f32;
+        for &v in row {
+            s += (v - m).exp();
+        }
+        total += s.ln() + m - row[labels[r] as usize];
+    }
+    if rows == 0 { 0.0 } else { total / rows as f32 }
+}
+
+/// dx = dout / rows * (probs - onehot(labels))
+pub fn cross_entropy_bwd(dx: &mut [f32], probs: &[f32], labels: &[i32], dout: f32, rows: usize, cols: usize) {
+    assert!(probs.len() == rows * cols && dx.len() == probs.len() && labels.len() == rows, "cross_entropy_bwd: bad sizes");
+    let f = dout / rows as f32;
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = r * cols + c;
+            let target = if c == labels[r] as usize { 1.0 } else { 0.0 };
+            dx[i] = f * (probs[i] - target);
+        }
+    }
+}
+
+/// Multi-head attention over a fused projection qkv [b, t, 3 * d] (query, key and value of each token
+/// side by side) into out [b, t, d]; weights [b * h, t, t] receives the softmax for the backward pass.
+pub fn attention_fwd(out: &mut [f32], weights: &mut [f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32, causal: bool) {
+    assert!(qkv.len() == b * t * 3 * d && out.len() == b * t * d && weights.len() == b * h * t * t, "attention_fwd: bad sizes");
+    let dh = d / h;
+    let width = 3 * d;
+    for bi in 0..b {
+        for hi in 0..h {
+            let wbase = (bi * h + hi) * t * t;
+            for i in 0..t {
+                let qi = (bi * t + i) * width + hi * dh;
+                let limit = if causal { i + 1 } else { t };
+                let mut m = f32::NEG_INFINITY;
+                for j in 0..limit {
+                    let kj = (bi * t + j) * width + d + hi * dh;
+                    let mut s = 0.0f32;
+                    for e in 0..dh {
+                        s += qkv[qi + e] * qkv[kj + e];
+                    }
+                    s *= scale;
+                    weights[wbase + i * t + j] = s;
+                    if s > m {
+                        m = s;
+                    }
+                }
+                let mut sum = 0.0f32;
+                for j in 0..t {
+                    if j < limit {
+                        let e = (weights[wbase + i * t + j] - m).exp();
+                        weights[wbase + i * t + j] = e;
+                        sum += e;
+                    } else {
+                        weights[wbase + i * t + j] = 0.0;
+                    }
+                }
+                let inv = 1.0 / sum;
+                for j in 0..limit {
+                    weights[wbase + i * t + j] *= inv;
+                }
+                let oi = (bi * t + i) * d + hi * dh;
+                for e in 0..dh {
+                    out[oi + e] = 0.0;
+                }
+                for j in 0..limit {
+                    let wij = weights[wbase + i * t + j];
+                    let vj = (bi * t + j) * width + 2 * d + hi * dh;
+                    for e in 0..dh {
+                        out[oi + e] += wij * qkv[vj + e];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The gradient of `attention_fwd` with respect to qkv, given the gradient of its output.
+pub fn attention_bwd(dqkv: &mut [f32], dout: &[f32], weights: &[f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32) {
+    assert!(qkv.len() == b * t * 3 * d && dqkv.len() == qkv.len() && dout.len() == b * t * d && weights.len() == b * h * t * t, "attention_bwd: bad sizes");
+    let dh = d / h;
+    let width = 3 * d;
+    fill(dqkv, 0.0);
+    let mut dw = vec![0.0f32; t];
+    for bi in 0..b {
+        for hi in 0..h {
+            let wbase = (bi * h + hi) * t * t;
+            for i in 0..t {
+                let yi = (bi * t + i) * d + hi * dh;
+                // d weights[i, j] = dout_i . v_j, and v_j collects weights[i, j] * dout_i.
+                let mut dot = 0.0f32;
+                for j in 0..t {
+                    let wij = weights[wbase + i * t + j];
+                    let vj = (bi * t + j) * width + 2 * d + hi * dh;
+                    let mut s = 0.0f32;
+                    for e in 0..dh {
+                        s += dout[yi + e] * qkv[vj + e];
+                        dqkv[vj + e] += wij * dout[yi + e];
+                    }
+                    dw[j] = s;
+                    dot += s * wij;
+                }
+                // d scores[i, j] = scale * weights[i, j] * (d weights[i, j] - dot); then dq_i and dk_j.
+                let qi = (bi * t + i) * width + hi * dh;
+                for j in 0..t {
+                    let ds = scale * weights[wbase + i * t + j] * (dw[j] - dot);
+                    if ds == 0.0 {
+                        continue;
+                    }
+                    let kj = (bi * t + j) * width + d + hi * dh;
+                    for e in 0..dh {
+                        dqkv[qi + e] += ds * qkv[kj + e];
+                        dqkv[kj + e] += ds * qkv[qi + e];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// adaLN modulation: out[b, t, d] = x[b, t, d] * (base + cond[b, scale_at + d]) + cond[b, shift_at + d] for
+/// x [b, t, d] and a condition matrix cond [b, c]; a negative `shift_at` means no shift.
+pub fn modulate(out: &mut [f32], x: &[f32], cond: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: i64, base: f32) {
+    assert!(x.len() == b * t * d && out.len() == x.len() && cond.len() == b * c, "modulate: bad sizes");
+    for bi in 0..b {
+        let row = &cond[bi * c..(bi + 1) * c];
+        for ti in 0..t {
+            let base_index = (bi * t + ti) * d;
+            for di in 0..d {
+                let s = base + row[scale_at + di];
+                let shift = if shift_at >= 0 { row[shift_at as usize + di] } else { 0.0 };
+                out[base_index + di] = x[base_index + di] * s + shift;
+            }
+        }
+    }
+}
+
+/// The gradient of `modulate` for the condition matrix, as a full [b, c] matrix: token sums of
+/// dout * x in the scale window, of dout in the shift window, zero elsewhere.
+pub fn modulate_bwd_cond(dcond: &mut [f32], dout: &[f32], x: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: i64) {
+    assert!(x.len() == b * t * d && dout.len() == x.len() && dcond.len() == b * c, "modulate_bwd_cond: bad sizes");
+    fill(dcond, 0.0);
+    for bi in 0..b {
+        for ti in 0..t {
+            let base_index = (bi * t + ti) * d;
+            for di in 0..d {
+                let g = dout[base_index + di];
+                dcond[bi * c + scale_at + di] += g * x[base_index + di];
+                if shift_at >= 0 {
+                    dcond[bi * c + shift_at as usize + di] += g;
+                }
+            }
+        }
+    }
+}

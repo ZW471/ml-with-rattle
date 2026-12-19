@@ -59,6 +59,17 @@ int rtc_adam(uint64_t p, uint64_t g, uint64_t m, uint64_t v, size_t n, float lr,
 int rtc_patchify(uint64_t out, uint64_t img, size_t B, size_t C, size_t H, size_t W, size_t p);
 int rtc_unpatchify(uint64_t out, uint64_t patches, size_t B, size_t C, size_t H, size_t W, size_t p);
 
+int rtc_softmax_causal(uint64_t out, uint64_t x, size_t rows, size_t cols, float scale);
+int rtc_sum_all_dev(uint64_t out, uint64_t x, size_t n, float factor);
+int rtc_fill_from(uint64_t out, size_t n, uint64_t src, float factor);
+int rtc_cross_entropy(uint64_t loss, uint64_t probs, uint64_t logits, uint64_t labels, size_t rows, size_t cols);
+int rtc_cross_entropy_bwd(uint64_t dx, uint64_t probs, uint64_t labels, uint64_t dout, size_t rows, size_t cols);
+int rtc_attention_fwd(uint64_t out, uint64_t weights, uint64_t qkv, size_t B, size_t T, size_t D, size_t H, float scale, int causal);
+int rtc_attention_bwd(uint64_t dqkv, uint64_t dweights, uint64_t dout, uint64_t weights, uint64_t qkv, size_t B, size_t T, size_t D, size_t H, float scale);
+int rtc_modulate(uint64_t out, uint64_t x, uint64_t cond, size_t B, size_t T, size_t D, size_t C, long long scale_at, long long shift_at, float base);
+int rtc_modulate_bwd_cond(uint64_t dcond, uint64_t dout, uint64_t x, size_t B, size_t T, size_t D, size_t C, long long scale_at, long long shift_at);
+int rtc_profile_report(void);
+
 #ifdef __cplusplus
 }
 #endif

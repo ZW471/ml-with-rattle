@@ -44,6 +44,6 @@ def peak_mib(device):
     return 0.0
 
 
-def summary(example, device, seconds, throughput, unit, metric, value):
+def summary(example, device, seconds, throughput, unit, metric, value, variant="eager"):
     print(f"summary example={example} device={device} seconds={seconds:.1f} throughput={throughput:.0f} unit={unit} "
-          f"peak_mib={peak_mib(device):.0f} metric={metric} value={value:.4f}", flush=True)
+          f"peak_mib={peak_mib(device):.0f} metric={metric} value={value:.4f} variant={variant}", flush=True)

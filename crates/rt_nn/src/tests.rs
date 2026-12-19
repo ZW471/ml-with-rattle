@@ -221,13 +221,6 @@ fn attention_and_mlp_gradients_flow_to_every_parameter() {
     let loss = weighted_sum(&mut g, modulated, 63);
     g.backward(loss);
     for p in g.params() {
-        // The key projection's bias shifts every score of a row equally, so softmax ignores it and
-        // its gradient is exactly zero.
-        if let Some(kb) = attention.k.b {
-            if kb.0 == p.0 {
-                continue;
-            }
-        }
         let grad = g.grad(p).expect("every parameter gets a gradient");
         let values = grad.to_vec();
         assert!(values.iter().any(|v| *v != 0.0), "parameter {:?} has a zero gradient", p);
@@ -277,11 +270,7 @@ fn cosine_schedule_warms_up_and_decays() {
 #[test]
 fn cross_entropy_and_causal_attention_gradients() {
     let logits = random(Shape::d2(4, 5), 81, -2.0, 2.0);
-    let targets = one_hot(&[0, 3, 4, 1], 5, Device::Cpu);
-    check_gradients(vec![logits.clone()], &|g, v| {
-        let t = g.input(targets.clone());
-        g.cross_entropy(v[0], t)
-    }, 10, 2e-2);
+    check_gradients(vec![logits.clone()], &|g, v| g.cross_entropy(v[0], &[0, 3, 4, 1]), 10, 2e-2);
     // A causal attention must not let token 0 depend on token 2.
     let mut rng = Rng::new(82);
     let mut g = Graph::new(Device::Cpu);
@@ -318,4 +307,106 @@ fn checkpoints_round_trip() {
     let mut other = Graph::new(Device::Cpu);
     Linear::new(&mut other, 4, 2, true, &mut rng);
     assert!(crate::checkpoint::load(&mut other, &path).is_err());
+}
+
+#[test]
+fn attention_gradients_match_finite_differences() {
+    // [batch 2, tokens 3, 3 * dim 4] with 2 heads, plain and causal.
+    let qkv = random(Shape::d3(2, 3, 12), 84, -1.0, 1.0);
+    for &causal in [false, true].iter() {
+        check_gradients(vec![qkv.clone()], &|g, v| {
+            let y = g.attention(v[0], 2, causal);
+            weighted_sum(g, y, 85)
+        }, 30, 2e-2);
+    }
+    // The fused op agrees with the same attention spelled out with the basic ops.
+    let mut g = Graph::new(Device::Cpu);
+    let x = g.input(qkv.clone());
+    let fused = g.attention(x, 2, false);
+    let fused_values = g.value(fused).to_vec();
+    let data = qkv.to_vec();
+    let (b, t, d, h) = (2usize, 3usize, 4usize, 2usize);
+    let dh = d / h;
+    let mut parts: Vec<Vec<f32>> = Vec::new();
+    for which in 0..3 {
+        let mut part = vec![0.0f32; b * h * t * dh];
+        for bi in 0..b {
+            for ti in 0..t {
+                for hi in 0..h {
+                    for e in 0..dh {
+                        part[((bi * h + hi) * t + ti) * dh + e] = data[(bi * t + ti) * 3 * d + which * d + hi * dh + e];
+                    }
+                }
+            }
+        }
+        parts.push(part);
+    }
+    let q = g.input(Tensor::from_vec(Shape::d3(b * h, t, dh), parts[0].clone()));
+    let k = g.input(Tensor::from_vec(Shape::d3(b * h, t, dh), parts[1].clone()));
+    let v = g.input(Tensor::from_vec(Shape::d3(b * h, t, dh), parts[2].clone()));
+    let scores = g.matmul_batched(q, k, false, true);
+    let weights = g.softmax(scores, 1.0 / (dh as f32).sqrt());
+    let mixed = g.matmul_batched(weights, v, false, false);
+    let mixed_values = g.value(mixed).to_vec();
+    for bi in 0..b {
+        for ti in 0..t {
+            for hi in 0..h {
+                for e in 0..dh {
+                    let a = fused_values[(bi * t + ti) * d + hi * dh + e];
+                    let r = mixed_values[((bi * h + hi) * t + ti) * dh + e];
+                    assert!((a - r).abs() < 1e-5, "fused {} vs composed {}", a, r);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn backward_frees_intermediates_but_keeps_the_loss() {
+    let mut g = Graph::new(Device::Cpu);
+    let w = g.param(random(Shape::d2(3, 3), 86, -1.0, 1.0));
+    let x = g.input(random(Shape::d2(2, 3), 87, -1.0, 1.0));
+    let h = g.matmul(x, w, false, false);
+    let loss = g.mean_all(h);
+    let before = g.value(loss).to_vec()[0];
+    g.backward(loss);
+    assert!(g.value(loss).to_vec()[0] == before);
+    assert!(g.grad(w).is_some());
+    assert!(g.value(w).numel() == 9);
+    assert!(g.value(x).numel() == 6);
+}
+
+#[test]
+fn modulate_and_gate_match_the_broadcast_ops_and_their_gradients() {
+    let x = random(Shape::d3(2, 3, 4), 88, -1.0, 1.0);
+    let cond = random(Shape::d2(2, 12), 89, -1.0, 1.0);
+    check_gradients(vec![x.clone(), cond.clone()], &|g, v| {
+        let m = g.modulate(v[0], v[1], 0, 4);
+        let gated = g.gate(m, v[1], 8);
+        weighted_sum(g, gated, 90)
+    }, 30, 2e-2);
+    // Against the same thing spelled out with reshapes and broadcasts.
+    let mut g = Graph::new(Device::Cpu);
+    let xv = g.input(x.clone());
+    let cv = g.input(cond.clone());
+    let fused = g.modulate(xv, cv, 0, 4);
+    let fused_values = g.value(fused).to_vec();
+    let c = cond.to_vec();
+    let mut shift = vec![0.0f32; 8];
+    let mut scale = vec![0.0f32; 8];
+    for b in 0..2 {
+        for d in 0..4 {
+            shift[b * 4 + d] = c[b * 12 + d];
+            scale[b * 4 + d] = c[b * 12 + 4 + d];
+        }
+    }
+    let shift = g.input(Tensor::from_vec(Shape::d2(2, 4), shift));
+    let scale = g.input(Tensor::from_vec(Shape::d2(2, 4), scale));
+    let scale1 = g.add_scalar(scale, 1.0);
+    let scaled = g.bcast_mid(BinOp::Mul, xv, scale1);
+    let reference = g.bcast_mid(BinOp::Add, scaled, shift);
+    let reference_values = g.value(reference).to_vec();
+    for i in 0..24 {
+        assert!((fused_values[i] - reference_values[i]).abs() < 1e-5, "element {}: {} vs {}", i, fused_values[i], reference_values[i]);
+    }
 }

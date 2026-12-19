@@ -1,0 +1,102 @@
+# AGENTS.md: how to work in this repository
+
+This file is for coding agents (and people in a hurry). It says what is here, how to build and test it,
+and how to extend it without breaking the conventions. Read it before touching the code.
+
+## What this is
+
+A compact machine-learning stack written in [Rattle](https://github.com/anthropics/rattle), Anthropic's
+Rust-like verified-systems language, in its Rust dialect with proofs off: a tiny torch (`rt_tensor`,
+`rt_nn`), a tiny matplotlib (`rt_plot`), a binary tensor format and loaders (`rt_data`), a CUDA/cuBLAS
+shim in C (`cuda/`), and six examples that train real models on a GPU. Everything is small on purpose:
+read a crate in one sitting, then change it.
+
+## Map
+
+| Path | What it is | Start reading at |
+|---|---|---|
+| `crates/rt_tensor/src/lib.rs` | `Tensor` (f32, row-major, up to 4 dims), `Storage::{Cpu, Cuda}`, `Shape`, `Device`, `Indices` | `impl Tensor` |
+| `crates/rt_tensor/src/ops.rs` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA | the function list (`grep "pub fn"`) |
+| `crates/rt_tensor/src/cpu.rs` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops | `gemm`, `softmax_rows`, `attention_fwd` |
+| `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
+| `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
+| `crates/rt_nn/src/graph.rs` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset` | `enum Op`, `backward`, `local_gradients` |
+| `crates/rt_nn/src/layers.rs` | `Linear`, `LayerNorm`, `Embedding`, `Attention`, `GluMlp`, `Mlp`, `argmax_rows` | `Attention::forward` |
+| `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from one RTD file | |
+| `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
+| `crates/rt_data/src/` | The RTD format (`idx.rs` imports MNIST), `Mnist`, `Shuffler`, `Args` | `lib.rs` |
+| `examples/*/src/main.rs` | mnist_flow (ViT + flow matching, `model.rs`), mnist_mlp, mnist_ae, tiny_shakespeare (GPT), autograd_demo, bench | `main` of each |
+| `examples/examples.bzl` | `rt_example(name, deps)`: a dev binary plus an `_o3` optimized twin | |
+| `scripts/` | `sync.sh` / `host_build.sh` / `host_run.sh` / `fetch_outputs.sh` for a remote Linux host; `torch/` PyTorch twins; `compare_tables.py` | |
+| `docs/API_ML.md`, `docs/API_PLOT.md` | Reference for the ML API and the plotting API | |
+| `docs/DESIGN.md` | Why things are built the way they are, the models behind the examples | |
+| `docs/rattle_notes/` | What Rattle's Rust dialect does and does not allow, with compile errors and fixes | `README.md` there |
+
+## Build and test
+
+Rattle compiles only on x86-64 Linux. You need the Rattle compiler bootstrapped in a sibling checkout
+(`../rattle/rattle`, see `MODULE.bazel`), Bazelisk, the pinned Rust nightly, gcc, and CUDA 12 with an
+NVIDIA GPU (`cuda/BUILD.bazel` builds for `sm_90`; change `-arch` for other GPUs).
+
+```bash
+bazel build //crates/... //tools/... //examples/...     # everything, about a minute when warm
+bazel test //crates/...                                 # four suites; each test runs in its own process
+bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --out outputs/mnist_mlp          # any example
+RTC_PROFILE=1 bazel-bin/examples/tiny_shakespeare/tiny_shakespeare_o3 --steps 100 --out /tmp/p   # per-kernel GPU time
+```
+
+From another machine, copy `scripts/local.env.example` to `scripts/local.env`, then `scripts/sync.sh`
+copies the tree over ssh, `scripts/host_build.sh` builds there and `scripts/fetch_outputs.sh` brings
+`outputs/` back. The tests are the contract: `rt_tensor`'s `cuda_matches_cpu` compares every CUDA op
+with its CPU version on random inputs, and `rt_nn`'s tests check every gradient against central
+differences. Run them before and after any change to an op.
+
+## Conventions
+
+- **Rust dialect, proofs off.** Crate roots are `.rs` files (unconfined, `println!` works anywhere);
+  only `cuda.rt` is a `.rt` file with `#![dialect(Rust)]` because `extern "C"` blocks need it. Every
+  `rattle_library`/`rattle_binary` sets `proved = False`; binaries above the CUDA crate set
+  `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
+- **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its
+  declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rs`, the
+  shape-checked entry point in `ops.rs`, and (if it is differentiable) an `Op` variant with a forward
+  method and a `local_gradients` arm in `graph.rs`. Then a line in `cuda_matches_cpu` and a gradient
+  check in `rt_nn/src/tests.rs`. The CPU version is the reference and may be a plain loop.
+- **The graph is an arena.** Parameters first (`g.param`), inputs and ops append nodes, `g.backward`
+  walks them in reverse and frees intermediate values as it goes (read what you need before calling
+  it; the loss, inputs and parameters stay), `g.reset()` truncates to the parameters. `g.reshape` on
+  CUDA is an alias of the same memory, not a copy.
+- **Keep launches few and the pipeline unbroken.** No host round trips inside a step: losses are
+  device scalars (`sum_all_dev`), cross-entropy takes integer labels and is one op, attention is one op
+  over the fused `[batch, tokens, 3 * dim]` projection (strided batched GEMMs per head, nothing
+  permuted). Prefer a fused kernel over a chain of elementwise ops when something is hot.
+- **Memory.** Device buffers come from the shim's pool (eight size classes per power of two).
+  `rtc_bytes_peak()` reports the peak in whole blocks; the examples print it in their `summary` line.
+- **Style.** Small, readable functions with doc comments; asserts with messages on every shape rule;
+  `0.0f32`-style literals in kernels (untyped floats default to f64); no new dependencies. Read
+  `docs/rattle_notes/08_errors_pitfalls.md` when the compiler refuses something that is valid Rust.
+
+## Extending
+
+- **A new layer:** a struct of `Var` handles built with `g.param(...)` in `new`, a `forward(&self, g,
+  x) -> Var` made of existing graph ops. See `GluMlp`. No autograd code is needed.
+- **A new model or example:** a folder under `examples/` with `BUILD.bazel` calling `rt_example` and a
+  `main.rs` using `rt_data::Args` for flags; print one `summary example=... device=... seconds=...
+  throughput=... unit=... peak_mib=... metric=... value=...` line so `scripts/compare_tables.py` can
+  table it, and add a PyTorch twin under `scripts/torch/` with the same model and hyperparameters.
+- **A new plot type:** build on `Canvas` (`figure.rs` shows how `LinePlot` lays out axes, ticks and
+  legends); write PNGs through `Canvas::save`.
+- **A new data format or dataset:** `rt_data` reads and writes RTD (a 16-byte header: magic, dtype,
+  ndim, then dims) and converts from IDX and text; follow `tools/mnist_to_rtd`.
+
+## Measuring
+
+Every example prints its training wall time, throughput and peak device memory; the PyTorch twins
+print the same fields (`--compile` for `torch.compile`). `scripts/compare_tables.py LOG_DIR` turns a
+folder of logs into the README tables. Run both sides on the same GPU, back to back, and say so.
+
+## Contributing
+
+Contributions from people and from agents are equally welcome: a kernel, an op, a layer, an example, a
+note on Rattle, a fix to these docs. Keep the diff small, keep the tests passing, keep the code
+readable, and say in the pull request what you measured.

@@ -372,8 +372,56 @@ fn cuda_matches_cpu() {
 
     assert!(close(&ops::sum_rows(&ga).to_vec(), &ops::sum_rows(&a).to_vec(), 1e-4));
     assert!(close(&ops::sum_cols(&ga).to_vec(), &ops::sum_cols(&a).to_vec(), 1e-4));
+    // Tall inputs exercise the multi-stripe column reduction.
+    let tall = random(Shape::d2(5003, 70), 73);
+    let gtall = tall.to_device(Device::Cuda);
+    assert!(close(&ops::sum_cols(&gtall).to_vec(), &ops::sum_cols(&tall).to_vec(), 1e-3));
+    let deep = random(Shape::d3(3, 2001, 37), 74);
+    let gdeep = deep.to_device(Device::Cuda);
+    assert!(close(&ops::sum_mid(&gdeep).to_vec(), &ops::sum_mid(&deep).to_vec(), 1e-3));
     assert!((ops::sum_all(&ga) - ops::sum_all(&a)).abs() < 1e-3);
     assert!(close(&ops::softmax_rows(&ga, 0.7).to_vec(), &ops::softmax_rows(&a, 0.7).to_vec(), 1e-5));
+
+    // The fused ops: causal softmax, device-side scalars, cross-entropy and attention.
+    let sq = random(Shape::d3(6, 9, 9), 68);
+    let gsq = sq.to_device(Device::Cuda);
+    assert!(close(&ops::softmax_causal(&gsq, 0.5).to_vec(), &ops::softmax_causal(&sq, 0.5).to_vec(), 1e-5));
+    assert!(close(&ops::sum_all_dev(&ga, 0.25).to_vec(), &ops::sum_all_dev(&a, 0.25).to_vec(), 1e-3));
+    let scalar = Tensor::from_slice(Shape::d1(1), &[3.0], Device::Cpu);
+    let gscalar = scalar.to_device(Device::Cuda);
+    assert!(close(&ops::fill_from_scalar(Shape::d2(4, 5), &gscalar, 0.5).to_vec(), &ops::fill_from_scalar(Shape::d2(4, 5), &scalar, 0.5).to_vec(), 0.0));
+    let logits = random(Shape::d2(7, 11), 69);
+    let glogits = logits.to_device(Device::Cuda);
+    let labels: Vec<i32> = vec![0, 10, 3, 3, 7, 1, 5];
+    let cpu_labels = crate::Indices::new(labels.clone(), Device::Cpu);
+    let gpu_labels = crate::Indices::new(labels.clone(), Device::Cuda);
+    let (loss, probs) = ops::cross_entropy(&logits, &cpu_labels);
+    let (gloss, gprobs) = ops::cross_entropy(&glogits, &gpu_labels);
+    assert!(close(&gloss.to_vec(), &loss.to_vec(), 1e-5));
+    assert!(close(&gprobs.to_vec(), &probs.to_vec(), 1e-5));
+    let dloss = Tensor::from_slice(Shape::d1(1), &[2.0], Device::Cpu);
+    let gdloss = dloss.to_device(Device::Cuda);
+    assert!(close(&ops::cross_entropy_bwd(&gdloss, &gprobs, &gpu_labels).to_vec(), &ops::cross_entropy_bwd(&dloss, &probs, &cpu_labels).to_vec(), 1e-5));
+    let xm = random(Shape::d3(5, 6, 8), 75);
+    let gxm = xm.to_device(Device::Cuda);
+    let cond = random(Shape::d2(5, 20), 76);
+    let gcond = cond.to_device(Device::Cuda);
+    assert!(close(&ops::modulate(&gxm, &gcond, 4, 12, 1.0).to_vec(), &ops::modulate(&xm, &cond, 4, 12, 1.0).to_vec(), 1e-5));
+    assert!(close(&ops::modulate(&gxm, &gcond, 0, -1, 0.0).to_vec(), &ops::modulate(&xm, &cond, 0, -1, 0.0).to_vec(), 1e-5));
+    let dm = random(Shape::d3(5, 6, 8), 77);
+    let gdm = dm.to_device(Device::Cuda);
+    assert!(close(&ops::modulate_bwd_cond(&gdm, &gxm, Shape::d2(5, 20), 4, 12).to_vec(), &ops::modulate_bwd_cond(&dm, &xm, Shape::d2(5, 20), 4, 12).to_vec(), 1e-4));
+    let qkv = random(Shape::d3(3, 7, 24), 70);
+    let gqkv = qkv.to_device(Device::Cuda);
+    let dy = random(Shape::d3(3, 7, 8), 71);
+    let gdy = dy.to_device(Device::Cuda);
+    for &causal in [false, true].iter() {
+        let (o, w) = ops::attention_fwd(&qkv, 2, 0.5, causal);
+        let (go, gw) = ops::attention_fwd(&gqkv, 2, 0.5, causal);
+        assert!(close(&go.to_vec(), &o.to_vec(), 1e-4));
+        assert!(close(&gw.to_vec(), &w.to_vec(), 1e-5));
+        assert!(close(&ops::attention_bwd(&gdy, &gw, &gqkv, 2, 0.5).to_vec(), &ops::attention_bwd(&dy, &w, &qkv, 2, 0.5).to_vec(), 1e-4));
+    }
     let (gy, gmean, grstd) = ops::layernorm_rows(&ga, 1e-5);
     let (y, mean, rstd) = ops::layernorm_rows(&a, 1e-5);
     assert!(close(&gy.to_vec(), &y.to_vec(), 1e-4));
@@ -401,4 +449,39 @@ fn cuda_matches_cpu() {
     ops::scatter_add_rows_(&mut gdt, &dout.to_device(Device::Cuda), &idx_gpu);
     assert!(close(&gdt.to_vec(), &dt.to_vec(), 1e-5));
     cuda_sync();
+}
+
+#[test]
+fn cross_entropy_matches_the_definition_and_causal_softmax_masks() {
+    let logits = Tensor::from_vec(Shape::d2(2, 3), vec![1.0, 2.0, 3.0, 0.5, 0.0, -0.5]);
+    let labels = crate::Indices::new(vec![2, 0], Device::Cpu);
+    let (loss, probs) = ops::cross_entropy(&logits, &labels);
+    let mut want = 0.0f32;
+    let p = probs.to_vec();
+    for r in 0..2 {
+        let row = &logits.to_vec()[r * 3..(r + 1) * 3];
+        let m = row.iter().fold(f32::NEG_INFINITY, |m, &v| if v > m { v } else { m });
+        let s: f32 = row.iter().map(|&v| (v - m).exp()).sum();
+        want += s.ln() + m - row[[2usize, 0usize][r]];
+        let row_sum: f32 = p[r * 3..(r + 1) * 3].iter().sum();
+        assert!((row_sum - 1.0).abs() < 1e-5);
+    }
+    assert!((loss.to_vec()[0] - want / 2.0).abs() < 1e-5);
+    let dloss = Tensor::from_slice(Shape::d1(1), &[1.0], Device::Cpu);
+    let dx = ops::cross_entropy_bwd(&dloss, &probs, &labels).to_vec();
+    assert!((dx[2] - (p[2] - 1.0) / 2.0).abs() < 1e-6 && (dx[0] - p[0] / 2.0).abs() < 1e-6);
+
+    let x = random(Shape::d3(2, 4, 4), 72);
+    let y = ops::softmax_causal(&x, 1.3).to_vec();
+    for r in 0..8 {
+        let i = r % 4;
+        let mut sum = 0.0f32;
+        for c in 0..4 {
+            if c > i {
+                assert!(y[r * 4 + c] == 0.0, "row {} column {} should be masked", r, c);
+            }
+            sum += y[r * 4 + c];
+        }
+        assert!((sum - 1.0).abs() < 1e-5);
+    }
 }

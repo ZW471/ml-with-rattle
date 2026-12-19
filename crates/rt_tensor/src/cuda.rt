@@ -65,6 +65,17 @@ unsafe extern "C" {
     safe fn rtc_adam(p: u64, g: u64, m: u64, v: u64, n: usize, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) -> i32;
     safe fn rtc_patchify(out: u64, img: u64, b: usize, c: usize, h: usize, w: usize, p: usize) -> i32;
     safe fn rtc_unpatchify(out: u64, patches: u64, b: usize, c: usize, h: usize, w: usize, p: usize) -> i32;
+
+    safe fn rtc_softmax_causal(out: u64, x: u64, rows: usize, cols: usize, scale: f32) -> i32;
+    safe fn rtc_sum_all_dev(out: u64, x: u64, n: usize, factor: f32) -> i32;
+    safe fn rtc_fill_from(out: u64, n: usize, src: u64, factor: f32) -> i32;
+    safe fn rtc_cross_entropy(loss: u64, probs: u64, logits: u64, labels: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_cross_entropy_bwd(dx: u64, probs: u64, labels: u64, dout: u64, rows: usize, cols: usize) -> i32;
+    safe fn rtc_attention_fwd(out: u64, weights: u64, qkv: u64, b: usize, t: usize, d: usize, h: usize, scale: f32, causal: i32) -> i32;
+    safe fn rtc_attention_bwd(dqkv: u64, dweights: u64, dout: u64, weights: u64, qkv: u64, b: usize, t: usize, d: usize, h: usize, scale: f32) -> i32;
+    safe fn rtc_modulate(out: u64, x: u64, cond: u64, b: usize, t: usize, d: usize, c: usize, scale_at: i64, shift_at: i64, base: f32) -> i32;
+    safe fn rtc_modulate_bwd_cond(dcond: u64, dout: u64, x: u64, b: usize, t: usize, d: usize, c: usize, scale_at: i64, shift_at: i64) -> i32;
+    safe fn rtc_profile_report() -> i32;
 }
 
 /// Panics with the shim's message if `code` isn't 0.
@@ -107,10 +118,11 @@ pub fn bytes_peak() -> usize {
     rtc_bytes_peak()
 }
 
-/// A block of device memory, freed when dropped.
+/// A block of device memory, freed when dropped unless it is an alias of another block.
 pub struct DevBuf {
     pub ptr: u64,
     pub bytes: usize,
+    owned: bool,
 }
 
 impl DevBuf {
@@ -121,13 +133,20 @@ impl DevBuf {
             check(rtc_last_error(), "rtc_malloc");
             panic!("CUDA allocation of {} bytes failed", bytes);
         }
-        DevBuf { ptr, bytes }
+        DevBuf { ptr, bytes, owned: true }
+    }
+
+    /// A second handle to `other`'s memory that does not free it. The owner must outlive the alias.
+    pub fn alias(other: &DevBuf) -> DevBuf {
+        DevBuf { ptr: other.ptr, bytes: other.bytes, owned: false }
     }
 }
 
 impl Drop for DevBuf {
     fn drop(&mut self) {
-        rtc_free(self.ptr, self.bytes);
+        if self.owned {
+            rtc_free(self.ptr, self.bytes);
+        }
     }
 }
 
@@ -323,4 +342,45 @@ pub fn patchify(out: u64, img: u64, b: usize, c: usize, h: usize, w: usize, p: u
 
 pub fn unpatchify(out: u64, patches: u64, b: usize, c: usize, h: usize, w: usize, p: usize) {
     check(rtc_unpatchify(out, patches, b, c, h, w, p), "rtc_unpatchify");
+}
+
+pub fn softmax_causal(out: u64, x: u64, rows: usize, cols: usize, scale: f32) {
+    check(rtc_softmax_causal(out, x, rows, cols, scale), "rtc_softmax_causal");
+}
+
+pub fn sum_all_dev(out: u64, x: u64, n: usize, factor: f32) {
+    check(rtc_sum_all_dev(out, x, n, factor), "rtc_sum_all_dev");
+}
+
+pub fn fill_from(out: u64, n: usize, src: u64, factor: f32) {
+    check(rtc_fill_from(out, n, src, factor), "rtc_fill_from");
+}
+
+pub fn cross_entropy(loss: u64, probs: u64, logits: u64, labels: u64, rows: usize, cols: usize) {
+    check(rtc_cross_entropy(loss, probs, logits, labels, rows, cols), "rtc_cross_entropy");
+}
+
+pub fn cross_entropy_bwd(dx: u64, probs: u64, labels: u64, dout: u64, rows: usize, cols: usize) {
+    check(rtc_cross_entropy_bwd(dx, probs, labels, dout, rows, cols), "rtc_cross_entropy_bwd");
+}
+
+pub fn attention_fwd(out: u64, weights: u64, qkv: u64, b: usize, t: usize, d: usize, h: usize, scale: f32, causal: bool) {
+    check(rtc_attention_fwd(out, weights, qkv, b, t, d, h, scale, if causal { 1 } else { 0 }), "rtc_attention_fwd");
+}
+
+pub fn attention_bwd(dqkv: u64, dweights: u64, dout: u64, weights: u64, qkv: u64, b: usize, t: usize, d: usize, h: usize, scale: f32) {
+    check(rtc_attention_bwd(dqkv, dweights, dout, weights, qkv, b, t, d, h, scale), "rtc_attention_bwd");
+}
+
+/// Prints the GPU-time profile collected since the last report, if RTC_PROFILE is set.
+pub fn profile_report() {
+    check(rtc_profile_report(), "rtc_profile_report");
+}
+
+pub fn modulate(out: u64, x: u64, cond: u64, b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: i64, base: f32) {
+    check(rtc_modulate(out, x, cond, b, t, d, c, scale_at as i64, shift_at, base), "rtc_modulate");
+}
+
+pub fn modulate_bwd_cond(dcond: u64, dout: u64, x: u64, b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: i64) {
+    check(rtc_modulate_bwd_cond(dcond, dout, x, b, t, d, c, scale_at as i64, shift_at), "rtc_modulate_bwd_cond");
 }

@@ -16,7 +16,7 @@ pub mod idx;
 pub mod mnist;
 
 pub use cli::Args;
-pub use mnist::{Batch, Mnist};
+pub use mnist::{Batch, Mnist, Shuffler};
 
 #[cfg(test)]
 mod tests;

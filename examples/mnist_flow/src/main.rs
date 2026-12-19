@@ -447,6 +447,7 @@ fn main() -> u8 {
     }
     if device == Device::Cuda {
         rt_tensor::cuda_sync();
+        rt_tensor::cuda_profile_report();
         println!("device memory in use at the end: {} MiB", rt_tensor::cuda_bytes_in_use() / (1 << 20));
     }
     let peak_mib = if device == Device::Cuda { rt_tensor::cuda_bytes_peak() as f64 / 1048576.0 } else { 0.0 };

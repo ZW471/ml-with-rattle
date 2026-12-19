@@ -4,7 +4,8 @@ the README's comparison section.
     python3 scripts/compare_tables.py LOG_DIR
 
 LOG_DIR holds rt_<example>.log and torch_<example>.log files (see scripts/host_run.sh and
-scripts/torch/*.py); each contains one or more lines like
+scripts/torch/*.py), and optionally torchc_<example>.log files from the twins run with --compile
+(summary lines with variant=compiled), shown as an extra "PyTorch (torch.compile)" row; each contains one or more lines like
 `summary example=mnist_mlp device=cuda seconds=12.3 throughput=48000 unit=images/s peak_mib=21 metric=test_accuracy value=0.98`.
 """
 import glob
@@ -53,12 +54,15 @@ def main():
     print("| Example | Implementation | Wall time | Throughput | Peak device memory | Result |")
     print("|---|---|---|---|---|---|")
     for example, title in EXAMPLES:
-        for impl, prefix in (("Rattle", "rt"), ("PyTorch", "torch")):
+        for impl, prefix, variant in (("Rattle", "rt", None), ("PyTorch", "torch", "eager"),
+                                      ("PyTorch (torch.compile)", "torchc", "compiled")):
             path = f"{log_dir}/{prefix}_{example}.log"
             if not os.path.exists(path):
-                print(f"| {title} | {impl} | (no log) | | | |")
+                if prefix != "torchc":  # the compiled runs are optional
+                    print(f"| {title} | {impl} | (no log) | | | |")
                 continue
-            rows = [r for r in parse(path) if r.get("device", "").lower() == "cuda"]
+            rows = [r for r in parse(path) if r.get("device", "").lower() == "cuda"
+                    and (variant is None or r.get("variant", "eager") == variant)]
             if not rows:
                 print(f"| {title} | {impl} | (no summary) | | | |")
                 continue

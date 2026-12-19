@@ -1,8 +1,8 @@
 """PyTorch twin of examples/bench: square matmuls, an attention layer's forward + backward, and an
-MLP training step, on the CPU (32 threads, like rt_tensor's cap) and on CUDA. Plain fp32, no
-torch.compile, explicit attention.
+MLP training step, on the CPU (32 threads, like rt_tensor's cap) and on CUDA. Plain fp32, explicit
+attention; --compile wraps the attention layer and the MLP in torch.compile.
 
-    python3 scripts/torch/bench.py [--sizes 256,512,1024,2048,4096] [--cpu-max 2048] [--repeats 5]
+    python3 scripts/torch/bench.py [--sizes 256,512,1024,2048,4096] [--cpu-max 2048] [--repeats 5] [--compile]
 """
 import argparse
 import math
@@ -20,6 +20,7 @@ def sync(device):
 
 def best_of(fn, repeats, device):
     fn()
+    fn()  # two warm-up calls, enough for torch.compile to build its graphs
     sync(device)
     best = float("inf")
     for _ in range(repeats):
@@ -39,27 +40,34 @@ def time_gemm(n, device, repeats):
 class Attention(nn.Module):
     def __init__(self, dim, heads):
         super().__init__()
-        self.q, self.k, self.v, self.o = (nn.Linear(dim, dim) for _ in range(4))
+        self.qkv = nn.Linear(dim, 3 * dim)  # q, k and v in one matmul
+        self.o = nn.Linear(dim, dim)
         self.heads = heads
 
     def forward(self, x):
         b, t, d = x.shape
         h = self.heads
-        q = self.q(x).view(b, t, h, d // h).transpose(1, 2)
-        k = self.k(x).view(b, t, h, d // h).transpose(1, 2)
-        v = self.v(x).view(b, t, h, d // h).transpose(1, 2)
+        q, k, v = (z.view(b, t, h, d // h).transpose(1, 2) for z in self.qkv(x).chunk(3, dim=-1))
         weights = torch.softmax(q @ k.transpose(-1, -2) / math.sqrt(d // h), dim=-1)
         return self.o((weights @ v).transpose(1, 2).reshape(b, t, d))
 
 
+COMPILE = False
+
+
+def maybe_compile(model):
+    return torch.compile(model) if COMPILE else model
+
+
 def time_attention(batch, tokens, dim, heads, device, repeats):
     model = Attention(dim, heads).to(device)
+    compiled = maybe_compile(model)
     x = (torch.rand(batch, tokens, dim, device=device) * 2 - 1).requires_grad_(True)
 
     def step():
         for p in model.parameters():
             p.grad = None
-        model(x).sum().backward()
+        compiled(x).sum().backward()
 
     return best_of(step, repeats, device)
 
@@ -67,12 +75,13 @@ def time_attention(batch, tokens, dim, heads, device, repeats):
 def time_mlp_step(batch, device, repeats):
     model = nn.Sequential(nn.Linear(784, 512), nn.ReLU(), nn.Linear(512, 256), nn.ReLU(), nn.Linear(256, 10)).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    compiled = maybe_compile(model)
     x = torch.rand(batch, 784, device=device) * 2 - 1
     y = torch.randint(0, 10, (batch,), device=device)
 
     def step():
         opt.zero_grad(set_to_none=True)
-        F.cross_entropy(model(x), y).backward()
+        F.cross_entropy(compiled(x), y).backward()
         opt.step()
 
     return best_of(step, repeats, device)
@@ -84,7 +93,10 @@ def main():
     parser.add_argument("--cpu-max", type=int, default=2048)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--threads", type=int, default=32)
+    parser.add_argument("--compile", action="store_true", help="torch.compile the attention layer and the MLP")
     args = parser.parse_args()
+    global COMPILE
+    COMPILE = args.compile
     torch.set_num_threads(args.threads)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False

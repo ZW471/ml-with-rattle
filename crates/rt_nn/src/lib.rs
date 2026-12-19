@@ -21,7 +21,7 @@ pub mod layers;
 pub mod optim;
 
 pub use graph::{Graph, Var};
-pub use layers::{argmax_rows, one_hot, Attention, Embedding, GluMlp, LayerNorm, Linear, Mlp};
+pub use layers::{argmax_rows, Attention, Embedding, GluMlp, LayerNorm, Linear, Mlp};
 pub use optim::{cosine_schedule, Adam};
 
 #[cfg(test)]

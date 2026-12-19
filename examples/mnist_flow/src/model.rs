@@ -31,42 +31,32 @@ impl Config {
     }
 }
 
-/// shift, scale and gate vectors for one branch, computed from the conditioning vector.
-struct Modulation {
-    shift: Linear,
-    scale: Linear,
-    gate: Linear,
+/// The adaLN-Zero conditioning of a block: one zero-initialized Linear maps the condition
+/// [batch, dim] to `count` modulation vectors side by side, [batch, count * dim] (shift, scale and gate
+/// for each branch), which `Graph::modulate` and `Graph::gate` read at their column offsets. Zero
+/// initialization makes every block start as the identity.
+struct AdaLn {
+    proj: Linear,
 }
 
-impl Modulation {
-    fn new(g: &mut Graph, dim: usize) -> Modulation {
-        // Zero initialization: every block starts as the identity (adaLN-Zero).
-        Modulation { shift: Linear::zeros(g, dim, dim, true), scale: Linear::zeros(g, dim, dim, true), gate: Linear::zeros(g, dim, dim, true) }
+impl AdaLn {
+    fn new(g: &mut Graph, dim: usize, count: usize) -> AdaLn {
+        AdaLn { proj: Linear::zeros(g, dim, count * dim, true) }
     }
 
-    /// Applies (1 + scale) * normed + shift to tokens [batch, tokens, dim] from a condition [batch, dim].
-    fn modulate(&self, g: &mut Graph, normed: Var, cond: Var) -> Var {
-        let shift = self.shift.forward(g, cond);
-        let scale = self.scale.forward(g, cond);
-        let scale1 = g.add_scalar(scale, 1.0);
-        let scaled = g.bcast_mid(BinOp::Mul, normed, scale1);
-        g.bcast_mid(BinOp::Add, scaled, shift)
-    }
-
-    /// Scales a branch's output by its gate.
-    fn gated(&self, g: &mut Graph, branch: Var, cond: Var) -> Var {
-        let gate = self.gate.forward(g, cond);
-        g.bcast_mid(BinOp::Mul, branch, gate)
+    fn forward(&self, g: &mut Graph, cond: Var) -> Var {
+        self.proj.forward(g, cond)
     }
 }
 
 struct Block {
     norm1: LayerNorm,
     attention: Attention,
-    mod1: Modulation,
     norm2: LayerNorm,
     mlp: GluMlp,
-    mod2: Modulation,
+    /// shift1, scale1, gate1, shift2, scale2, gate2, each `dim` wide.
+    adaln: AdaLn,
+    dim: usize,
 }
 
 impl Block {
@@ -74,24 +64,26 @@ impl Block {
         Block {
             norm1: LayerNorm::new(g, cfg.dim, false),
             attention: Attention::new(g, cfg.dim, cfg.heads, rng),
-            mod1: Modulation::new(g, cfg.dim),
             norm2: LayerNorm::new(g, cfg.dim, false),
             mlp: GluMlp::new(g, cfg.dim, cfg.mlp_hidden, rng),
-            mod2: Modulation::new(g, cfg.dim),
+            adaln: AdaLn::new(g, cfg.dim, 6),
+            dim: cfg.dim,
         }
     }
 
     fn forward(&self, g: &mut Graph, h: Var, cond: Var) -> Var {
+        let d = self.dim;
+        let m = self.adaln.forward(g, cond);
         let normed = self.norm1.forward(g, h);
-        let modulated = self.mod1.modulate(g, normed, cond);
+        let modulated = g.modulate(normed, m, 0, d);
         let attended = self.attention.forward(g, modulated);
-        let gated = self.mod1.gated(g, attended, cond);
+        let gated = g.gate(attended, m, 2 * d);
         let h = g.add(h, gated);
 
         let normed = self.norm2.forward(g, h);
-        let modulated = self.mod2.modulate(g, normed, cond);
+        let modulated = g.modulate(normed, m, 3 * d, 4 * d);
         let fed = self.mlp.forward(g, modulated);
-        let gated = self.mod2.gated(g, fed, cond);
+        let gated = g.gate(fed, m, 5 * d);
         g.add(h, gated)
     }
 }
@@ -105,7 +97,7 @@ pub struct FlowVit {
     class_embed: Embedding,
     blocks: Vec<Block>,
     norm_out: LayerNorm,
-    mod_out: Modulation,
+    mod_out: AdaLn,
     out: Linear,
 }
 
@@ -121,7 +113,7 @@ impl FlowVit {
             blocks.push(Block::new(g, &cfg, rng));
         }
         let norm_out = LayerNorm::new(g, cfg.dim, false);
-        let mod_out = Modulation::new(g, cfg.dim);
+        let mod_out = AdaLn::new(g, cfg.dim, 2);
         let out = Linear::zeros(g, cfg.dim, cfg.patch_dim(), true);
         FlowVit { cfg, patch_embed, position, time_mlp, class_embed, blocks, norm_out, mod_out, out }
     }
@@ -151,7 +143,8 @@ impl FlowVit {
             h = block.forward(g, h, cond);
         }
         let normed = self.norm_out.forward(g, h);
-        let modulated = self.mod_out.modulate(g, normed, cond);
+        let m = self.mod_out.forward(g, cond);
+        let modulated = g.modulate(normed, m, 0, cfg.dim);
         let out = self.out.forward(g, modulated);
         g.unpatchify(out, cfg.channels, cfg.image, cfg.image, cfg.patch)
     }

@@ -584,3 +584,150 @@ pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usiz
     }
     out
 }
+
+// ---------------------------------------------------------------- fused losses and attention
+
+/// softmax(x * scale) per row with the causal mask built in: x is [batch * tokens, tokens] and row i of
+/// each square block sees only columns 0..=i (the rest are 0). No mask tensor is needed.
+pub fn softmax_causal(x: &Tensor, scale: f32) -> Tensor {
+    let rows = x.shape.rows();
+    let cols = x.shape.cols();
+    assert!(rows % cols == 0, "softmax_causal: the rows must form square blocks");
+    let mut out = output(x.shape, x.device());
+    match (&mut out.storage, &x.storage) {
+        (Storage::Cpu(o), Storage::Cpu(v)) => cpu::softmax_causal(o, v, rows, cols, scale),
+        (Storage::Cuda(o), Storage::Cuda(v)) => cuda::softmax_causal(o.ptr, v.ptr, rows, cols, scale),
+        _ => panic!("softmax_causal: mixed devices"),
+    }
+    out
+}
+
+/// `factor` times the sum of all values, as a tensor of one element on the same device (no host round trip).
+pub fn sum_all_dev(x: &Tensor, factor: f32) -> Tensor {
+    let mut out = output(Shape::d1(1), x.device());
+    match (&mut out.storage, &x.storage) {
+        (Storage::Cpu(o), Storage::Cpu(v)) => o[0] = cpu::sum_all(v) * factor,
+        (Storage::Cuda(o), Storage::Cuda(v)) => cuda::sum_all_dev(o.ptr, v.ptr, x.numel(), factor),
+        _ => panic!("sum_all_dev: mixed devices"),
+    }
+    out
+}
+
+/// A tensor of `shape` filled with `factor` times the one value of `scalar`, on the same device.
+pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor {
+    assert!(scalar.numel() == 1, "fill_from_scalar: the scalar must have one element");
+    let mut out = output(shape, scalar.device());
+    match (&mut out.storage, &scalar.storage) {
+        (Storage::Cpu(o), Storage::Cpu(s)) => cpu::fill(o, s[0] * factor),
+        (Storage::Cuda(o), Storage::Cuda(s)) => cuda::fill_from(o.ptr, shape.numel(), s.ptr, factor),
+        _ => panic!("fill_from_scalar: mixed devices"),
+    }
+    out
+}
+
+/// The mean cross-entropy of `logits` [rows, classes] against integer labels, as a tensor of one element,
+/// together with the softmax probabilities that `cross_entropy_bwd` needs.
+pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor) {
+    assert!(logits.shape.ndim() == 2, "cross_entropy: logits must be [rows, classes]");
+    assert!(labels.device() == logits.device(), "cross_entropy: the labels are on another device");
+    let rows = logits.shape.dim(0);
+    let cols = logits.shape.dim(1);
+    assert!(labels.len() == rows, "cross_entropy: {} labels for {} rows", labels.len(), rows);
+    for &l in labels.values() {
+        assert!(l >= 0 && (l as usize) < cols, "cross_entropy: label {} out of range", l);
+    }
+    let mut loss = output(Shape::d1(1), logits.device());
+    let mut probs = output(logits.shape, logits.device());
+    match (&mut loss.storage, &mut probs.storage, &logits.storage) {
+        (Storage::Cpu(l), Storage::Cpu(p), Storage::Cpu(x)) => l[0] = cpu::cross_entropy(p, x, labels.values(), rows, cols),
+        (Storage::Cuda(l), Storage::Cuda(p), Storage::Cuda(x)) => cuda::cross_entropy(l.ptr, p.ptr, x.ptr, labels.dev_ptr(), rows, cols),
+        _ => panic!("cross_entropy: mixed devices"),
+    }
+    (loss, probs)
+}
+
+/// The gradient of `cross_entropy` for the logits: dout / rows * (probs - onehot(labels)).
+pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Tensor {
+    same_device(dout, probs, "cross_entropy_bwd");
+    assert!(dout.numel() == 1, "cross_entropy_bwd: dout must have one element");
+    let rows = probs.shape.dim(0);
+    let cols = probs.shape.dim(1);
+    let mut dx = output(probs.shape, probs.device());
+    match (&mut dx.storage, &dout.storage, &probs.storage) {
+        (Storage::Cpu(d), Storage::Cpu(o), Storage::Cpu(p)) => cpu::cross_entropy_bwd(d, p, labels.values(), o[0], rows, cols),
+        (Storage::Cuda(d), Storage::Cuda(o), Storage::Cuda(p)) => cuda::cross_entropy_bwd(d.ptr, p.ptr, labels.dev_ptr(), o.ptr, rows, cols),
+        _ => panic!("cross_entropy_bwd: mixed devices"),
+    }
+    dx
+}
+
+/// Multi-head attention over a fused projection `qkv` [batch, tokens, 3 * dim] (the query, key and
+/// value of each token side by side): the output [batch, tokens, dim] and the softmax weights
+/// [batch * heads, tokens, tokens] that the backward pass needs. Nothing is copied or permuted.
+pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (Tensor, Tensor) {
+    assert!(qkv.shape.ndim() == 3 && qkv.shape.dim(2) % 3 == 0, "attention: qkv must be [batch, tokens, 3 * dim]");
+    let b = qkv.shape.dim(0);
+    let t = qkv.shape.dim(1);
+    let d = qkv.shape.dim(2) / 3;
+    assert!(heads > 0 && d % heads == 0, "attention: dim {} is not a multiple of {} heads", d, heads);
+    let mut out = output(Shape::d3(b, t, d), qkv.device());
+    let mut weights = output(Shape::d3(b * heads, t, t), qkv.device());
+    match (&mut out.storage, &mut weights.storage, &qkv.storage) {
+        (Storage::Cpu(o), Storage::Cpu(w), Storage::Cpu(x)) => cpu::attention_fwd(o, w, x, b, t, d, heads, scale, causal),
+        (Storage::Cuda(o), Storage::Cuda(w), Storage::Cuda(x)) => cuda::attention_fwd(o.ptr, w.ptr, x.ptr, b, t, d, heads, scale, causal),
+        _ => panic!("attention_fwd: mixed devices"),
+    }
+    (out, weights)
+}
+
+/// The gradient of `attention_fwd` for `qkv`, given the gradient of its output and the saved weights.
+pub fn attention_bwd(dout: &Tensor, weights: &Tensor, qkv: &Tensor, heads: usize, scale: f32) -> Tensor {
+    same_device(dout, qkv, "attention_bwd");
+    let b = qkv.shape.dim(0);
+    let t = qkv.shape.dim(1);
+    let d = qkv.shape.dim(2) / 3;
+    assert!(dout.shape.same(&Shape::d3(b, t, d)), "attention_bwd: dout has the wrong shape");
+    let mut dqkv = output(qkv.shape, qkv.device());
+    match (&mut dqkv.storage, &dout.storage, &weights.storage, &qkv.storage) {
+        (Storage::Cpu(dx), Storage::Cpu(dy), Storage::Cpu(w), Storage::Cpu(x)) => cpu::attention_bwd(dx, dy, w, x, b, t, d, heads, scale),
+        (Storage::Cuda(dx), Storage::Cuda(dy), Storage::Cuda(w), Storage::Cuda(x)) => {
+            let scratch = cuda::DevBuf::alloc(weights.numel() * 4);
+            cuda::attention_bwd(dx.ptr, scratch.ptr, dy.ptr, w.ptr, x.ptr, b, t, d, heads, scale);
+        }
+        _ => panic!("attention_bwd: mixed devices"),
+    }
+    dqkv
+}
+
+/// adaLN modulation in one op: x [batch, tokens, dim] * (base + cond[:, scale_at..+dim]) + cond[:, shift_at..+dim],
+/// where `cond` [batch, c] holds several modulation vectors side by side. A negative `shift_at` means no
+/// shift, so `base` 0 gives a plain gate.
+pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base: f32) -> Tensor {
+    same_device(x, cond, "modulate");
+    assert!(x.shape.ndim() == 3 && cond.shape.ndim() == 2, "modulate: x must be [batch, tokens, dim] and cond [batch, c]");
+    let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));
+    let c = cond.shape.dim(1);
+    assert!(cond.shape.dim(0) == b, "modulate: batch sizes differ");
+    assert!(scale_at + d <= c && (shift_at < 0 || shift_at as usize + d <= c), "modulate: a window is out of range");
+    let mut out = output(x.shape, x.device());
+    match (&mut out.storage, &x.storage, &cond.storage) {
+        (Storage::Cpu(o), Storage::Cpu(xv), Storage::Cpu(cv)) => cpu::modulate(o, xv, cv, b, t, d, c, scale_at, shift_at, base),
+        (Storage::Cuda(o), Storage::Cuda(xv), Storage::Cuda(cv)) => cuda::modulate(o.ptr, xv.ptr, cv.ptr, b, t, d, c, scale_at, shift_at, base),
+        _ => panic!("modulate: mixed devices"),
+    }
+    out
+}
+
+/// The gradient of `modulate` for `cond`, as a full [batch, c] tensor (zero outside the two windows).
+pub fn modulate_bwd_cond(dout: &Tensor, x: &Tensor, cond_shape: Shape, scale_at: usize, shift_at: i64) -> Tensor {
+    same_device(dout, x, "modulate_bwd_cond");
+    let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));
+    let c = cond_shape.dim(1);
+    let mut dcond = output(cond_shape, x.device());
+    match (&mut dcond.storage, &dout.storage, &x.storage) {
+        (Storage::Cpu(o), Storage::Cpu(dv), Storage::Cpu(xv)) => cpu::modulate_bwd_cond(o, dv, xv, b, t, d, c, scale_at, shift_at),
+        (Storage::Cuda(o), Storage::Cuda(dv), Storage::Cuda(xv)) => cuda::modulate_bwd_cond(o.ptr, dv.ptr, xv.ptr, b, t, d, c, scale_at, shift_at),
+        _ => panic!("modulate_bwd_cond: mixed devices"),
+    }
+    dcond
+}
