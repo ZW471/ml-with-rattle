@@ -11,9 +11,11 @@
 //! then       data   numel x size_of(dtype) bytes
 //! ```
 
+pub mod cli;
 pub mod idx;
 pub mod mnist;
 
+pub use cli::Args;
 pub use mnist::{Batch, Mnist};
 
 #[cfg(test)]

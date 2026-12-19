@@ -125,6 +125,19 @@ A `Canvas` of RGB bytes with `fill`, `line` (Bresenham), `rect`, `text` (a 5x7 b
 `save_png` writes 8-bit RGB PNG files: IHDR, one IDAT holding a zlib stream of stored (uncompressed)
 deflate blocks with an Adler-32 trailer, IEND, each chunk with a CRC-32.
 
+## The other examples
+
+`examples/mnist_mlp` (classifier with cross-entropy), `examples/mnist_ae` (autoencoder with a 2-d latent,
+scatter and manifold plots), `examples/tiny_shakespeare` (character-level GPT with causal attention,
+tokens stored as RTD i32 by `tools/text_to_rtd`), `examples/autograd_demo` (a hand-built graph checked
+against finite differences) and `examples/bench` (CPU versus CUDA timings) share `examples/examples.bzl`,
+which declares a dev binary and an `_o3` twin for each. Every program prints one `summary ...` line that
+`scripts/compare_tables.py` turns into the README's comparison tables; `scripts/torch/` holds the
+PyTorch twins, written with the same models, schedules and measurement points.
+
+Cross-entropy is composed from existing ops (softmax, clamp, log, multiply by one-hot targets, sum,
+scale); the causal mask is an additive `-1e9` upper triangle broadcast over the flattened score rows.
+
 ## Testing
 
 - `cuda/shim_test.c` checks every shim function against a C reference, including derivatives by

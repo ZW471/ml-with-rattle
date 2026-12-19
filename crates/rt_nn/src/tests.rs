@@ -273,3 +273,33 @@ fn cosine_schedule_warms_up_and_decays() {
     let mid = cosine_schedule(55, 100, 10, 1.0, 0.1);
     assert!(mid > 0.5 && mid < 0.6, "{}", mid);
 }
+
+#[test]
+fn cross_entropy_and_causal_attention_gradients() {
+    let logits = random(Shape::d2(4, 5), 81, -2.0, 2.0);
+    let targets = one_hot(&[0, 3, 4, 1], 5, Device::Cpu);
+    check_gradients(vec![logits.clone()], &|g, v| {
+        let t = g.input(targets.clone());
+        g.cross_entropy(v[0], t)
+    }, 10, 2e-2);
+    // A causal attention must not let token 0 depend on token 2.
+    let mut rng = Rng::new(82);
+    let mut g = Graph::new(Device::Cpu);
+    let attention = Attention::new_causal(&mut g, 8, 2, &mut rng);
+    let x = random(Shape::d3(1, 3, 8), 83, -1.0, 1.0);
+    let xin = g.input(x.clone());
+    let out = attention.forward(&mut g, xin);
+    let out_a = g.value(out).to_vec();
+    g.reset();
+    let mut changed = x.to_vec();
+    for d in 0..8 {
+        changed[2 * 8 + d] += 1.0;
+    }
+    let xin = g.input(Tensor::from_vec(Shape::d3(1, 3, 8), changed));
+    let out = attention.forward(&mut g, xin);
+    let out_b = g.value(out).to_vec();
+    for d in 0..16 {
+        assert!((out_a[d] - out_b[d]).abs() < 1e-5, "token {} changed", d / 8);
+    }
+    assert!((0..8).any(|d| (out_a[16 + d] - out_b[16 + d]).abs() > 1e-4));
+}

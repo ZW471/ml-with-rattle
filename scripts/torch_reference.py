@@ -169,7 +169,10 @@ def main():
     total = args.epochs * steps_per_epoch
     warmup = max(10, total // 20)
     log = open(f"{args.out_dir}/torch_loss.csv", "w")
+    torch.cuda.reset_peak_memory_stats()
+    torch.cuda.synchronize()
     started = time.time()
+    sample_seconds = 0.0
     step = 0
     for epoch in range(args.epochs):
         perm = torch.randperm(x_all.shape[0], device=device)
@@ -193,10 +196,17 @@ def main():
                 print(f"step {step + 1}/{total} epoch {epoch + 1} loss {loss.item():.4f} lr {lr:.2e} {time.time() - started:.0f}s", flush=True)
             step += 1
         model.eval()
+        torch.cuda.synchronize()
+        sample_started = time.time()
         labels_grid = torch.arange(10, device=device).repeat_interleave(10)
         save_grid(sample(model, labels_grid), f"{args.out_dir}/torch_samples_epoch_{epoch + 1:02d}.png")
+        sample_seconds += time.time() - sample_started
         model.train()
     log.close()
+    torch.cuda.synchronize()
+    seconds = time.time() - started - sample_seconds
+    print(f"summary example=mnist_flow device=cuda seconds={seconds:.1f} throughput={total * args.batch / seconds:.0f} unit=images/s "
+          f"peak_mib={torch.cuda.max_memory_allocated() / 1048576.0:.0f} metric=final_loss value={loss.item():.4f}", flush=True)
     print("done", flush=True)
 
 

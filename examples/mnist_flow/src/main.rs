@@ -265,6 +265,7 @@ fn main() -> u8 {
     let mut target = vec![0.0f32; batch_size * pixels];
     let mut times = vec![0.0f32; batch_size];
     let started = Instant::now();
+    let mut extra_seconds = 0.0f64;
     let mut window_loss = 0.0f32;
     let mut window_count = 0usize;
     let mut window_started = Instant::now();
@@ -329,6 +330,7 @@ fn main() -> u8 {
         let epoch_end = (step + 1) % steps_per_epoch == 0;
         let sample_now = sample_every > 0 && (step + 1) % sample_every == 0;
         if epoch_end || sample_now {
+            let extra_started = Instant::now();
             save_loss_plot(&format!("{}/loss.png", out_dir), &loss_steps, &losses);
             if epoch_end {
                 let epoch = (step + 1) / steps_per_epoch;
@@ -336,8 +338,10 @@ fn main() -> u8 {
             } else {
                 save_samples(&mut g, &model, &format!("{}/samples_step_{:06}.png", out_dir, step + 1), 10, sample_steps, cfg_scale, &mut rng);
             }
+            extra_seconds += extra_started.elapsed().as_secs_f64();
         }
     }
+    let train_seconds = started.elapsed().as_secs_f64() - extra_seconds;
 
     save_loss_plot(&format!("{}/loss.png", out_dir), &loss_steps, &losses);
     save_samples(&mut g, &model, &format!("{}/samples_final.png", out_dir), 10, sample_steps, cfg_scale, &mut rng);
@@ -347,6 +351,16 @@ fn main() -> u8 {
         rt_tensor::cuda_sync();
         println!("device memory in use at the end: {} MiB", rt_tensor::cuda_bytes_in_use() / (1 << 20));
     }
+    let peak_mib = if device == Device::Cuda { rt_tensor::cuda_bytes_peak() as f64 / 1048576.0 } else { 0.0 };
+    let last_loss = losses[losses.len() - 1];
+    println!(
+        "summary example=mnist_flow device={:?} seconds={:.1} throughput={:.0} unit=images/s peak_mib={:.0} metric=final_loss value={:.4}",
+        device,
+        train_seconds,
+        (total_steps * batch_size) as f64 / train_seconds,
+        peak_mib,
+        last_loss
+    );
     println!("done in {:.0} s", started.elapsed().as_secs_f64());
     0
 }

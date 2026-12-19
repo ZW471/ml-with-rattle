@@ -105,6 +105,8 @@ pub struct Attention {
     pub o: Linear,
     pub heads: usize,
     pub dim: usize,
+    /// Whether each token may only attend to itself and earlier tokens.
+    pub causal: bool,
 }
 
 impl Attention {
@@ -117,7 +119,15 @@ impl Attention {
             o: Linear::new(g, dim, dim, true, rng),
             heads,
             dim,
+            causal: false,
         }
+    }
+
+    /// Attention with a causal mask, for language models.
+    pub fn new_causal(g: &mut Graph, dim: usize, heads: usize, rng: &mut Rng) -> Attention {
+        let mut attention = Attention::new(g, dim, heads, rng);
+        attention.causal = true;
+        attention
     }
 
     /// Splits [batch, tokens, dim] into [batch * heads, tokens, head_dim].
@@ -140,7 +150,20 @@ impl Attention {
         let q = self.split_heads(g, q, batch, tokens);
         let k = self.split_heads(g, k, batch, tokens);
         let v = self.split_heads(g, v, batch, tokens);
-        let scores = g.matmul_batched(q, k, false, true);
+        let mut scores = g.matmul_batched(q, k, false, true);
+        if self.causal {
+            // Adds a large negative number above the diagonal, the same [tokens, tokens] mask for every row.
+            let mut mask = vec![0.0f32; tokens * tokens];
+            for i in 0..tokens {
+                for j in (i + 1)..tokens {
+                    mask[i * tokens + j] = -1.0e9;
+                }
+            }
+            let mask = g.input(Tensor::from_slice(Shape::d1(tokens * tokens), &mask, g.device));
+            let flat = g.reshape(scores, Shape::d2(batch * self.heads, tokens * tokens));
+            let masked = g.bcast_row(BinOp::Add, flat, mask);
+            scores = g.reshape(masked, Shape::d3(batch * self.heads, tokens, tokens));
+        }
         let weights = g.softmax(scores, 1.0 / (head_dim as f32).sqrt());
         let mixed = g.matmul_batched(weights, v, false, false);
         let mixed4 = g.reshape(mixed, Shape::d4(batch, self.heads, tokens, head_dim));
@@ -185,4 +208,29 @@ impl Mlp {
         let h = g.silu(h);
         self.second.forward(g, h)
     }
+}
+
+/// One-hot rows for class labels, as an [n, classes] tensor on `device`.
+pub fn one_hot(labels: &[i32], classes: usize, device: rt_tensor::Device) -> Tensor {
+    let mut data = vec![0.0f32; labels.len() * classes];
+    for (i, &label) in labels.iter().enumerate() {
+        assert!(label >= 0 && (label as usize) < classes, "label {} out of range", label);
+        data[i * classes + label as usize] = 1.0;
+    }
+    Tensor::from_slice(Shape::d2(labels.len(), classes), &data, device)
+}
+
+/// The index of the largest value in each row of an [n, classes] tensor.
+pub fn argmax_rows(values: &[f32], classes: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(values.len() / classes);
+    for row in values.chunks(classes) {
+        let mut best = 0;
+        for c in 1..row.len() {
+            if row[c] > row[best] {
+                best = c;
+            }
+        }
+        out.push(best);
+    }
+    out
 }

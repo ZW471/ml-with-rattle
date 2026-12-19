@@ -1,0 +1,2 @@
+# The examples live one per folder; examples.bzl has their shared rule.
+exports_files(["examples.bzl"])

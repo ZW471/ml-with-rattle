@@ -60,8 +60,10 @@ that labels the plots, is Rattle code, except for a 700-line CUDA/cuBLAS shim in
 | `crates/rt_plot` | `rt_plot` | `Canvas`, `LinePlot`, `ImageGrid`, PNG encoding |
 | `crates/rt_data` | `rt_data` | `Rtd` read/write, IDX import, `Mnist`, `Shuffler` |
 | `cuda/` | C | `rtcuda.cu` (the shim), `rtcuda.h`, `shim_test.c` (80 checks against a C reference), `build.sh` |
-| `tools/mnist_to_rtd` | binary | Converts the four MNIST IDX files to RTD |
-| `examples/mnist_flow` | binary | The model (`model.rs`), training, sampling and plotting (`main.rs`) |
+| `tools/mnist_to_rtd`, `tools/text_to_rtd` | binaries | Convert the MNIST IDX files, or a text file's characters, to RTD |
+| `examples/mnist_flow` | binary | The ViT flow-matching model (`model.rs`), training, sampling and plotting (`main.rs`) |
+| `examples/mnist_mlp`, `mnist_ae`, `tiny_shakespeare`, `autograd_demo`, `bench` | binaries | [Five more examples](#more-examples): a classifier, a 2-d autoencoder, a character-level GPT, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
+| `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100) |
 | `docs/DESIGN.md` | | Architecture notes |
 | `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
@@ -107,6 +109,9 @@ scripts/host_run.sh train --epochs 30 --batch 256                  # picks the l
 ```
 
 `outputs/` then holds `real.png`, `loss.png`, one sample grid per epoch and `samples_final.png`.
+Every other example is built by the same command and runs as `bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME`
+(`--device cpu` for the CPU kernels; the GPT first needs
+`bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`).
 Developing from a Mac or another machine: copy `scripts/local.env.example` to `scripts/local.env`,
 then `scripts/sync.sh` pushes the tree over ssh and `scripts/fetch_outputs.sh` brings the plots back.
 
@@ -141,6 +146,110 @@ velocity target `x1 - x0`; sampling integrates `dx/dt = v` from `t = 0` to `1` i
   <img src="docs/images/samples_no_guidance.png" width="31%" alt="final samples without guidance">
 </p>
 <p align="center"><i>After one epoch, after five, and the final model sampled without guidance.</i></p>
+
+## More examples
+
+Each example is a self-contained program over the four crates, with its PyTorch twin in `scripts/torch/`.
+
+| Example | What it does | Outputs |
+|---|---|---|
+| `mnist_mlp` | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
+| `mnist_ae` | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
+| `tiny_shakespeare` | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
+| `autograd_demo` | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | stdout |
+| `bench` | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
+
+<p align="center">
+  <img src="docs/images/ae_latent.png" width="42%" alt="2-d latent space of the autoencoder">
+  &nbsp;
+  <img src="docs/images/ae_manifold.png" width="34%" alt="the decoder over a grid of latent points">
+</p>
+<p align="center">
+  <img src="docs/images/ae_reconstructions.png" width="48%" alt="originals above reconstructions">
+  &nbsp;
+  <img src="docs/images/mlp_accuracy.png" width="48%" alt="classifier accuracy per epoch">
+</p>
+<p align="center"><i>The autoencoder's latent space and decoder manifold, its reconstructions (originals above), and the classifier's accuracy.</i></p>
+
+After 3,000 steps the GPT writes things like this (temperature 0.8):
+
+```
+CORIOLANUS:
+You know thou might me, and wilt thou art,
+To sin with my son a little to make
+The death of thy son's means patience;
+But let us all the own battle days,
+And there and here were by the dead,
+Not with the town of the beast course o' the happier.
+
+POMPEY:
+I have born been willingly to hear it be;
+And there yet them, to holds you shall and pay.
+```
+
+<p align="center">
+  <img src="docs/images/gpt_loss.png" width="48%" alt="GPT loss">
+  &nbsp;
+  <img src="docs/images/bench_gemm.png" width="48%" alt="matmul throughput">
+</p>
+
+## Rattle versus PyTorch on one H100
+
+Every example was run back to back with its PyTorch twin on the same GPU (an H100 80GB shared with other
+people's jobs, so treat the timings as roughly reproducible, not exact). Both sides use the same model,
+initialization scheme, batch, steps, optimizer and schedule, plain fp32, no `torch.compile`, no fused
+attention. The parameter counts match exactly (for instance 1,534,464 for the GPT) and so do the final
+losses. "Peak device memory" is `torch.cuda.max_memory_allocated()` for PyTorch and the shim's
+`rtc_bytes_peak()` for Rattle, which counts whole pool blocks (power-of-two size classes, every
+intermediate kept until `reset`), so it is an upper bound on what the tensors need.
+
+| Example | Implementation | Wall time | Throughput | Peak device memory | Result |
+|---|---|---|---|---|---|
+| ViT flow matching on MNIST, 30 epochs | Rattle | 306.5 s | 5,863 images/s | 6,358 MiB | final loss 0.159 |
+| | PyTorch | 102.9 s | 17,471 images/s | 1,510 MiB | final loss 0.162 |
+| MLP classifier on MNIST, 10 epochs | Rattle | 1.1 s | 543,974 images/s | 21 MiB | test accuracy 98.14% |
+| | PyTorch | 2.2 s | 277,544 images/s | 288 MiB | test accuracy 98.07% |
+| 2-d autoencoder on MNIST, 20 epochs | Rattle | 2.4 s | 499,147 images/s | 30 MiB | test MSE 0.155 |
+| | PyTorch | 5.4 s | 220,223 images/s | 329 MiB | test MSE 0.153 |
+| char-level GPT, 3,000 steps of 64 x 128 tokens | Rattle | 80.5 s | 305,426 tokens/s | 2,384 MiB | validation loss 1.559 |
+| | PyTorch | 21.7 s | 1,133,432 tokens/s | 568 MiB | validation loss 1.554 |
+| toy graph, 1,000 forward + backward passes | Rattle | 0.15 s | 6,513 iterations/s | under 1 MiB | max gradient error 4.5e-3 |
+| | PyTorch | 0.33 s | 3,012 iterations/s | 64 MiB | max gradient error 4.3e-3 |
+
+Wall time is the training loop only (evaluation, sampling and plotting excluded; the toy graph's time is
+for the CUDA loop, its CPU loop takes 2.5 us per pass in Rattle and 280 us in PyTorch).
+
+The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both
+sides; PyTorch's CPU matmul is MKL.
+
+| Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU | PyTorch CUDA |
+|---|---|---|---|---|
+| matmul 256 x 256 x 256 | 2.2 ms, 15 GFLOP/s | 0.020 ms, 1,704 GFLOP/s | 0.03 ms, 1,315 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
+| matmul 512 x 512 x 512 | 2.5 ms, 107 GFLOP/s | 0.026 ms, 10,156 GFLOP/s | 0.12 ms, 2,326 GFLOP/s | 0.031 ms, 8,728 GFLOP/s |
+| matmul 1024 x 1024 x 1024 | 8.6 ms, 250 GFLOP/s | 0.067 ms, 32,103 GFLOP/s | 0.64 ms, 3,334 GFLOP/s | 0.072 ms, 30,024 GFLOP/s |
+| matmul 2048 x 2048 x 2048 | 51.2 ms, 335 GFLOP/s | 0.349 ms, 49,170 GFLOP/s | 4.0 ms, 4,245 GFLOP/s | 0.353 ms, 48,622 GFLOP/s |
+| matmul 4096 x 4096 x 4096 | skipped | 2.668 ms, 51,523 GFLOP/s | skipped | 2.674 ms, 51,405 GFLOP/s |
+| attention forward + backward, [64, 128, 256], 4 heads | 276.6 ms | 2.82 ms | 7.4 ms | 0.92 ms |
+| MLP 784-512-256-10 training step, batch 256 | 16.8 ms | 0.31 ms | 2.1 ms | 0.74 ms |
+
+What the numbers say:
+
+- **The GPU matmuls are identical**, because both call cuBLAS; the CUDA side of Rattle costs nothing on
+  the big kernels.
+- **Small models run faster in Rattle.** A 0.3 ms MLP step against 0.74 ms, and twice the images per
+  second on the classifier and the autoencoder: there is no interpreter, no autograd engine and no
+  dispatcher between the program and the kernels, so each step is a tight sequence of launches.
+- **Attention-heavy models run about 3 times slower.** Rattle's attention is the textbook five kernels
+  plus layout copies; PyTorch's softmax, LayerNorm and batched matmuls are better fused and its
+  allocator reuses blocks. The same gap shows on the GPT and the ViT.
+- **The CPU kernels are far behind MKL** (335 against 4,245 GFLOP/s at 2048): `cpu.rs` is a 60-line
+  SIMD loop without cache blocking. It is a reference implementation, not a BLAS.
+- **Rattle uses 3 to 4 times the device memory** on the transformer models: no in-place ops, every
+  activation kept for the backward pass, one-hot targets, and pool rounding. The small models use less
+  than PyTorch because the pool starts empty and PyTorch's allocator reserves in 2 MiB blocks.
+
+Reproduce with `scripts/compare_tables.py LOG_DIR` over the programs' logs; the PyTorch twins take the
+MNIST IDX folder or the text file as their first argument.
 
 ## A taste of the API
 
@@ -193,8 +302,10 @@ their fixes. A few things that bit us:
 
 ## Limitations and ideas
 
-PNG files are written with stored (uncompressed) deflate blocks. The CPU path spawns threads per
-matmul instead of keeping a pool. The six adaLN projections per block could be one GEMM with a
+PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of
+magnitude slower than MKL (no cache blocking), and the CPU path spawns threads per matmul instead of
+keeping a pool. Attention is about 3 times slower than PyTorch's on the GPU and transformer training
+uses 3 to 4 times the device memory (no in-place ops, no fused attention, power-of-two pool blocks). The six adaLN projections per block could be one GEMM with a
 column-slice op. Kernel launches are not batched, so small models are launch-bound. None of the code
 is proved; Rattle's contracts and `proved = True` are the obvious next step for the kernels.
 

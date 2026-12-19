@@ -148,6 +148,8 @@ struct Series {
     ys: Vec<f32>,
     color: Rgb,
     label: String,
+    /// Draw dots instead of a connected line.
+    markers: bool,
 }
 
 /// A line plot of one or more series over a shared x axis.
@@ -202,7 +204,14 @@ impl LinePlot {
     /// Adds a series. `xs` and `ys` must have the same length; non-finite points are skipped.
     pub fn add_series(&mut self, xs: &[f32], ys: &[f32], color: Rgb, label: &str) -> &mut LinePlot {
         assert!(xs.len() == ys.len(), "a series needs as many x as y values");
-        self.series.push(Series { xs: xs.to_vec(), ys: ys.to_vec(), color, label: String::from(label) });
+        self.series.push(Series { xs: xs.to_vec(), ys: ys.to_vec(), color, label: String::from(label), markers: false });
+        self
+    }
+
+    /// Adds a scatter series: one dot per point, no connecting line.
+    pub fn add_scatter(&mut self, xs: &[f32], ys: &[f32], color: Rgb, label: &str) -> &mut LinePlot {
+        assert!(xs.len() == ys.len(), "a series needs as many x as y values");
+        self.series.push(Series { xs: xs.to_vec(), ys: ys.to_vec(), color, label: String::from(label), markers: true });
         self
     }
 
@@ -310,6 +319,10 @@ impl LinePlot {
                     continue;
                 }
                 let point = (to_px(x), to_py(y).max(top).min(bottom));
+                if series.markers {
+                    canvas.disc(point.0, point.1, scale, series.color);
+                    continue;
+                }
                 if let Some((px, py)) = previous {
                     canvas.thick_line(px, py, point.0, point.1, scale, series.color);
                 } else if series.xs.len() == 1 {

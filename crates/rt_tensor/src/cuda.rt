@@ -14,6 +14,7 @@ unsafe extern "C" {
     safe fn rtc_malloc(bytes: usize) -> u64;
     safe fn rtc_free(p: u64, bytes: usize) -> i32;
     safe fn rtc_bytes_in_use() -> usize;
+    safe fn rtc_bytes_peak() -> usize;
     safe fn rtc_upload(dst: u64, src: &[f32]) -> i32;
     safe fn rtc_upload_i32(dst: u64, src: &[i32]) -> i32;
     safe fn rtc_download(dst: &mut [f32], src: u64) -> i32;
@@ -100,6 +101,10 @@ pub fn sync() {
 
 pub fn bytes_in_use() -> usize {
     rtc_bytes_in_use()
+}
+
+pub fn bytes_peak() -> usize {
+    rtc_bytes_peak()
 }
 
 /// A block of device memory, freed when dropped.

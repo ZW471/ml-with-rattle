@@ -241,6 +241,29 @@ impl Graph {
         self.unary(UnOp::AddScalar, x, term, 0.0)
     }
 
+    pub fn log(&mut self, x: Var) -> Var {
+        self.unary(UnOp::Log, x, 0.0, 0.0)
+    }
+
+    pub fn tanh(&mut self, x: Var) -> Var {
+        self.unary(UnOp::Tanh, x, 0.0, 0.0)
+    }
+
+    pub fn clamp(&mut self, x: Var, low: f32, high: f32) -> Var {
+        self.unary(UnOp::Clamp, x, low, high)
+    }
+
+    /// Mean cross-entropy of `logits` [n, classes] against one-hot targets of the same shape.
+    pub fn cross_entropy(&mut self, logits: Var, one_hot: Var) -> Var {
+        let n = self.shape(logits).rows();
+        let probabilities = self.softmax(logits, 1.0);
+        let clamped = self.clamp(probabilities, 1.0e-12, 1.0);
+        let log_probabilities = self.log(clamped);
+        let picked = self.mul(log_probabilities, one_hot);
+        let total = self.sum_all(picked);
+        self.scale(total, -1.0 / n as f32)
+    }
+
     pub fn glu(&mut self, x: Var) -> Var {
         let value = ops::glu(&self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;

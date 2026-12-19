@@ -63,6 +63,11 @@ pub fn cuda_bytes_in_use() -> usize {
     cuda::bytes_in_use()
 }
 
+/// The most device memory held by tensors at any one time, in bytes.
+pub fn cuda_bytes_peak() -> usize {
+    cuda::bytes_peak()
+}
+
 /// The values of a tensor: a Vec on the CPU, or a device buffer.
 pub enum Storage {
     Cpu(Vec<f32>),
