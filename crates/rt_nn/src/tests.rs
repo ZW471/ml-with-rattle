@@ -303,3 +303,19 @@ fn cross_entropy_and_causal_attention_gradients() {
     }
     assert!((0..8).any(|d| (out_a[16 + d] - out_b[16 + d]).abs() > 1e-4));
 }
+
+#[test]
+fn checkpoints_round_trip() {
+    let mut rng = Rng::new(91);
+    let mut g = Graph::new(Device::Cpu);
+    let layer = Linear::new(&mut g, 3, 2, true, &mut rng);
+    let before = g.value(layer.w).to_vec();
+    let path = String::from("/tmp/rt_nn_checkpoint_test.rtd");
+    crate::checkpoint::save(&g, &path).unwrap();
+    g.set_value(layer.w, Tensor::zeros(Shape::d2(3, 2), Device::Cpu));
+    crate::checkpoint::load(&mut g, &path).unwrap();
+    assert_eq!(g.value(layer.w).to_vec(), before);
+    let mut other = Graph::new(Device::Cpu);
+    Linear::new(&mut other, 4, 2, true, &mut rng);
+    assert!(crate::checkpoint::load(&mut other, &path).is_err());
+}

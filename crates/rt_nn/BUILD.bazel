@@ -4,6 +4,7 @@ rattle_library(
     name = "rt_nn",
     proved = False,
     deps = [
+        "//crates/rt_data",
         "//crates/rt_tensor",
         "@rattle//library/std",
     ],

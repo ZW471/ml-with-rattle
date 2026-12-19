@@ -93,9 +93,19 @@ decoupled weight decay and bias correction.
 - Sampling: Euler integration of `dx/dt = v` from `t = 0` to `1` in `N` steps with guidance
   `v = v_null + w (v_y - v_null)`.
 
-Defaults: D = 192, L = 6, 4 heads, GLU hidden 2D, batch 256, Adam lr 1e-3 with warmup and cosine decay,
-weight decay 0.01, 30 epochs. About 3.7M parameters; a step is a few dozen cuBLAS calls. A PyTorch copy of
-the same model (scripts/torch_reference.py) reaches a loss of about 0.16 after 30 epochs.
+Defaults: D = 192, L = 6, 4 heads, GLU hidden 2D, batch 256, 30 epochs. A step is a few dozen cuBLAS calls.
+
+| | |
+|---|---|
+| Parameters | 3,747,088 |
+| Optimizer | AdamW, lr 1e-3, betas (0.9, 0.95), weight decay 0.01, 5% warmup, cosine decay |
+| Throughput (one shared H100) | about 22 steps/s at batch 256, 5,800 images/s |
+| Time for 30 epochs | about 310 s |
+| Final loss | 0.159 (PyTorch copy of the model, `scripts/torch_reference.py`: 0.162) |
+
+The program writes a sample grid per epoch, `trajectory.png` (the Euler integration of five digits, one
+snapshot every tenth of the way), `hero.png` (samples, trajectory and loss curve composed on one canvas
+with `Canvas::blit`), and the parameters as one RTD tensor (`rt_nn::checkpoint`), which `--load` restores.
 
 ## rt_data: the RTD format
 

@@ -3,6 +3,10 @@
 //!     mnist_flow --data DIR --out DIR [--device cuda|cpu] [--epochs N] [--batch N] [--lr F]
 //!                [--dim N] [--depth N] [--heads N] [--patch N] [--mlp N] [--steps N] [--cfg F]
 //!                [--seed N] [--tf32 0|1] [--limit N] [--log-every N] [--sample-every N]
+//!                [--save PATH] [--load PATH]
+//!
+//! The parameters are saved as one RTD tensor (default OUT/model.rtd); `--load PATH --epochs 0` only
+//! samples from a saved model built with the same --dim/--depth/--heads/--patch.
 //!
 //! DIR for --data holds train_images.rtd and train_labels.rtd (see tools/mnist_to_rtd). The output
 //! folder receives loss.png, real.png and samples_*.png.
@@ -15,7 +19,7 @@ use model::{time_features, Config, FlowVit};
 use rt_data::mnist::Shuffler;
 use rt_data::Mnist;
 use rt_nn::{cosine_schedule, Adam, Graph};
-use rt_plot::{image_grid, ImageGrid, LinePlot, Rgb};
+use rt_plot::{image_grid, Canvas, ImageGrid, LinePlot, Rgb};
 use rt_tensor::{Device, Rng, Shape, Tensor};
 
 /// The value after `--name`, or `default`.
@@ -59,9 +63,28 @@ fn arg_f32(args: &[String], name: &str, default: f32) -> f32 {
     }
 }
 
+/// The images of `x` clamped to [-1, 1], for display.
+fn clamped(x: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(x.len());
+    for &v in x {
+        out.push(v.max(-1.0f32).min(1.0f32));
+    }
+    out
+}
+
 /// Generates one image per label by Euler integration of the learned velocity field from noise,
 /// with classifier-free guidance of strength `cfg_scale`. Returns images in [-1, 1], flattened.
-fn sample(g: &mut Graph, model: &FlowVit, labels: &[i32], steps: usize, cfg_scale: f32, rng: &mut Rng) -> Vec<f32> {
+/// With `snapshot_every` > 0, also records (t, images) at t = 0, after every that many steps, and at the end.
+fn sample_steps(
+    g: &mut Graph,
+    model: &FlowVit,
+    labels: &[i32],
+    steps: usize,
+    cfg_scale: f32,
+    rng: &mut Rng,
+    snapshot_every: usize,
+    snapshots: &mut Vec<(f32, Vec<f32>)>,
+) -> Vec<f32> {
     let n = labels.len();
     let cfg = &model.cfg;
     let pixels = cfg.channels * cfg.image * cfg.image;
@@ -69,6 +92,9 @@ fn sample(g: &mut Graph, model: &FlowVit, labels: &[i32], steps: usize, cfg_scal
     rng.fill_normal(&mut x, 0.0, 1.0);
     let null_labels = vec![cfg.null_class(); n];
     let dt = 1.0 / steps as f32;
+    if snapshot_every > 0 {
+        snapshots.push((0.0, clamped(&x)));
+    }
     for step in 0..steps {
         let t = step as f32 * dt;
         let feats = time_features(&vec![t; n], cfg.time_features);
@@ -91,15 +117,68 @@ fn sample(g: &mut Graph, model: &FlowVit, labels: &[i32], steps: usize, cfg_scal
         for i in 0..x.len() {
             x[i] += dt * v[i];
         }
+        if snapshot_every > 0 && ((step + 1) % snapshot_every == 0 || step + 1 == steps) {
+            snapshots.push(((step + 1) as f32 * dt, clamped(&x)));
+        }
     }
-    for value in x.iter_mut() {
-        *value = (*value).max(-1.0f32).min(1.0f32);
+    clamped(&x)
+}
+
+fn sample(g: &mut Graph, model: &FlowVit, labels: &[i32], steps: usize, cfg_scale: f32, rng: &mut Rng) -> Vec<f32> {
+    let mut none: Vec<(f32, Vec<f32>)> = Vec::new();
+    sample_steps(g, model, labels, steps, cfg_scale, rng, 0, &mut none)
+}
+
+/// Saves the generation process of one digit per label: a row per digit, a column per snapshot of the
+/// Euler integration from noise (t = 0) to the finished image (t = 1).
+fn save_trajectory(g: &mut Graph, model: &FlowVit, path: &str, digits: &[i32], steps: usize, cfg_scale: f32, rng: &mut Rng) -> Canvas {
+    let pixels = model.cfg.image * model.cfg.image;
+    let snapshot_every = (steps / 10).max(1);
+    let mut snapshots: Vec<(f32, Vec<f32>)> = Vec::new();
+    sample_steps(g, model, digits, steps, cfg_scale, rng, snapshot_every, &mut snapshots);
+    let columns = snapshots.len();
+    let mut images: Vec<f32> = Vec::with_capacity(digits.len() * columns * pixels);
+    let mut labels: Vec<String> = Vec::with_capacity(digits.len() * columns);
+    for row in 0..digits.len() {
+        for (t, frame) in snapshots.iter() {
+            images.extend_from_slice(&frame[row * pixels..(row + 1) * pixels]);
+            labels.push(format!("t={:.1}", t));
+        }
     }
-    x
+    let mut grid = ImageGrid::new(digits.len(), columns, model.cfg.image, model.cfg.image);
+    grid.low = -1.0;
+    grid.high = 1.0;
+    grid.title = String::from("from noise to digit: the Euler integration");
+    let canvas = grid.render(&images, Some(labels.as_slice()));
+    match canvas.save(path) {
+        Ok(()) => println!("wrote {}", path),
+        Err(_) => eprintln!("can't write {}", path),
+    }
+    canvas
+}
+
+/// One figure of three panels: the sample grid, the generation process, and the training curve.
+fn save_hero(path: &str, samples: &Canvas, trajectory: &Canvas, steps: &[f32], losses: &[f32]) {
+    let gap: usize = 16;
+    let right_width = trajectory.width.max(500);
+    let curve_height = if samples.height > trajectory.height + gap + 220 { samples.height - trajectory.height - gap } else { 300 };
+    let mut plot = LinePlot::new(right_width, curve_height);
+    plot.set_title("training: flow-matching loss").set_labels("step", "mse").set_log_y(true);
+    plot.add_series(steps, losses, Rgb::cycle(0), "");
+    let curve = plot.render();
+    let height = samples.height.max(trajectory.height + gap + curve.height);
+    let mut hero = Canvas::new(samples.width + gap + right_width, height, Rgb::WHITE);
+    hero.blit(0, 0, samples);
+    hero.blit((samples.width + gap) as i64, 0, trajectory);
+    hero.blit((samples.width + gap) as i64, (trajectory.height + gap) as i64, &curve);
+    match hero.save(path) {
+        Ok(()) => println!("wrote {}", path),
+        Err(_) => eprintln!("can't write {}", path),
+    }
 }
 
 /// Saves a 10 x `per_class` grid of generated digits, one row per class.
-fn save_samples(g: &mut Graph, model: &FlowVit, path: &str, per_class: usize, steps: usize, cfg_scale: f32, rng: &mut Rng) {
+fn save_samples(g: &mut Graph, model: &FlowVit, path: &str, per_class: usize, steps: usize, cfg_scale: f32, rng: &mut Rng) -> Canvas {
     let classes = model.cfg.classes;
     let mut labels = Vec::with_capacity(classes * per_class);
     for digit in 0..classes {
@@ -121,6 +200,7 @@ fn save_samples(g: &mut Graph, model: &FlowVit, path: &str, per_class: usize, st
         Ok(()) => println!("wrote {} ({} images in {:.1} s)", path, images.len() / (model.cfg.image * model.cfg.image), took),
         Err(_) => eprintln!("can't write {}", path),
     }
+    canvas
 }
 
 fn save_loss_plot(path: &str, steps: &[f32], losses: &[f32]) {
@@ -168,6 +248,8 @@ fn main() -> u8 {
     let limit = arg_usize(&args, "limit", 0);
     let log_every = arg_usize(&args, "log-every", 50);
     let sample_every = arg_usize(&args, "sample-every", 0);
+    let save_path = arg(&args, "save", "");
+    let load_path = arg(&args, "load", "");
     let label_dropout = 0.1f32;
 
     let device = match Device::parse(&device_name) {
@@ -221,6 +303,15 @@ fn main() -> u8 {
         model.cfg.tokens(),
         g.parameter_values()
     );
+    if !load_path.is_empty() {
+        match rt_nn::checkpoint::load(&mut g, &load_path) {
+            Ok(()) => println!("loaded the parameters from {}", load_path),
+            Err(message) => {
+                eprintln!("{}", message);
+                return 1;
+            }
+        }
+    }
     let mut adam = Adam::new(&g, peak_lr, 0.9, 0.95, 1e-8, 0.01);
 
     // A grid of real digits for comparison.
@@ -344,20 +435,27 @@ fn main() -> u8 {
     let train_seconds = started.elapsed().as_secs_f64() - extra_seconds;
 
     save_loss_plot(&format!("{}/loss.png", out_dir), &loss_steps, &losses);
-    save_samples(&mut g, &model, &format!("{}/samples_final.png", out_dir), 10, sample_steps, cfg_scale, &mut rng);
+    let samples_canvas = save_samples(&mut g, &model, &format!("{}/samples_final.png", out_dir), 10, sample_steps, cfg_scale, &mut rng);
     // Also one grid without guidance, for comparison.
     save_samples(&mut g, &model, &format!("{}/samples_final_no_cfg.png", out_dir), 10, sample_steps, 1.0, &mut rng);
+    let trajectory = save_trajectory(&mut g, &model, &format!("{}/trajectory.png", out_dir), &[0, 2, 5, 7, 9], sample_steps, cfg_scale, &mut rng);
+    save_hero(&format!("{}/hero.png", out_dir), &samples_canvas, &trajectory, &loss_steps, &losses);
+    let checkpoint = if save_path.is_empty() { format!("{}/model.rtd", out_dir) } else { save_path.clone() };
+    match rt_nn::checkpoint::save(&g, &checkpoint) {
+        Ok(()) => println!("saved the parameters to {}", checkpoint),
+        Err(message) => eprintln!("{}", message),
+    }
     if device == Device::Cuda {
         rt_tensor::cuda_sync();
         println!("device memory in use at the end: {} MiB", rt_tensor::cuda_bytes_in_use() / (1 << 20));
     }
     let peak_mib = if device == Device::Cuda { rt_tensor::cuda_bytes_peak() as f64 / 1048576.0 } else { 0.0 };
-    let last_loss = losses[losses.len() - 1];
+    let last_loss = if losses.is_empty() { 0.0 } else { losses[losses.len() - 1] };
     println!(
         "summary example=mnist_flow device={:?} seconds={:.1} throughput={:.0} unit=images/s peak_mib={:.0} metric=final_loss value={:.4}",
         device,
         train_seconds,
-        (total_steps * batch_size) as f64 / train_seconds,
+        if total_steps == 0 { 0.0 } else { (total_steps * batch_size) as f64 / train_seconds },
         peak_mib,
         last_loss
     );

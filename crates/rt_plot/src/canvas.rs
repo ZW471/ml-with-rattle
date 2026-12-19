@@ -206,6 +206,15 @@ impl Canvas {
         }
     }
 
+    /// Copies `other` onto this canvas with its top-left corner at (x, y), clipped to the canvas.
+    pub fn blit(&mut self, x: i64, y: i64, other: &Canvas) {
+        for row in 0..other.height {
+            for col in 0..other.width {
+                self.set(x + col as i64, y + row as i64, other.get(col, row));
+            }
+        }
+    }
+
     /// The PNG encoding of the canvas.
     pub fn to_png(&self) -> Vec<u8> {
         crate::png::encode_png(self.width, self.height, &self.pixels)

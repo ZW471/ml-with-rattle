@@ -1,8 +1,8 @@
 <h1 align="center">ml-with-rattle</h1>
 
 <p align="center">
-  <b>A tiny torch, a tiny matplotlib, and a ViT flow-matching model that draws MNIST digits,<br>
-  all written in <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's Rust-like verified-systems language.</b>
+  <b>A tiny torch and a tiny matplotlib, written in <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
+  Anthropic's Rust-like verified-systems language.</b>
 </p>
 
 <p align="center">
@@ -14,25 +14,22 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/samples.png" width="46%" alt="Ten generated digits per class">
-  &nbsp;&nbsp;
-  <img src="docs/images/loss.png" width="50%" alt="Training loss">
+  <img src="docs/images/hero.png" width="96%" alt="Generated digits, the Euler integration from noise to digit, and the training loss">
 </p>
 
-<p align="center"><i>Left: ten generated digits per class after 30 epochs (50 Euler steps, guidance 2.5).
-Right: the flow-matching loss, plotted by the library's own plotting crate and written by its own PNG encoder.</i></p>
+<p align="center"><i>One of the examples, a vision transformer trained by flow matching to draw MNIST digits:
+ten samples per class, the Euler integration from noise to digit, and the training curve.
+Every pixel of this figure, the plot included, was produced by the code in this repository.</i></p>
 
 ---
 
-## Why
+## Machine learning in Rattle
 
 Rattle is a new language with Rust's syntax, a dependent type theory for contracts, and a verified
-backend. It has no machine-learning ecosystem at all: no tensors, no autograd, no plotting, no CUDA
-bindings. This repository builds the whole stack from scratch, compactly, and uses it to train a
-diffusion-style generative model on a GPU. Everything here, from the SIMD matmul to the bitmap font
-that labels the plots, is Rattle code, except for a 700-line CUDA/cuBLAS shim in C.
-
-## Highlights
+backend. It has no machine-learning ecosystem: no tensors, no autograd, no plotting, no CUDA bindings.
+This repository builds that stack from scratch, small enough to read in an afternoon, and uses it to
+train real models on a GPU. Everything from the SIMD matmul to the bitmap font that labels the plots
+is Rattle code, except for a 700-line CUDA/cuBLAS shim in C.
 
 - **`rt_tensor`, a simplified torch core.** f32 tensors of up to four dimensions on the CPU or a CUDA
   device, with one op set and one meaning on both: elementwise ops and broadcasts, GEMM and batched
@@ -42,35 +39,32 @@ that labels the plots, is Rattle code, except for a 700-line CUDA/cuBLAS shim in
 - **`rt_nn`, autograd without reference counting.** The graph is an arena: parameters are the first
   nodes, every op appends one, `backward` walks them in reverse, `reset` truncates. Layers are plain
   structs of handles: `Linear`, `LayerNorm`, `Embedding`, multi-head `Attention`, GLU and SiLU MLPs,
-  plus AdamW with a cosine schedule. Every op's gradient is checked against finite differences.
-- **`rt_plot`, a simplified matplotlib.** A raster canvas, a 5x8 bitmap font, line plots with nice
-  ticks, log axes and legends, image grids with labels, and a dependency-free PNG encoder.
-- **`rt_data` and the RTD format.** A 16-byte-header binary tensor format, an MNIST IDX importer and a
-  shuffling batcher. MNIST converts in 0.14 s.
-- **The demo.** A ViT with adaLN-Zero conditioning on class and time (as in DiT), trained by flow
-  matching, sampled with Euler steps and classifier-free guidance. 3.7M parameters, 30 epochs in
-  325 s on one shared H100, a final loss within 2% of a PyTorch re-implementation of the same model.
+  plus AdamW with a cosine schedule and checkpoints. Every op's gradient is checked against finite
+  differences.
+- **`rt_plot`, a simplified matplotlib.** A raster canvas, a 5x8 bitmap font, line and scatter plots
+  with nice ticks, log axes and legends, image grids with labels, and a dependency-free PNG encoder.
+- **`rt_data` and the RTD format.** A 16-byte-header binary tensor format, an MNIST IDX importer, a
+  text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.
 
 ## What's in the box
 
 | Path | Crate | Contents |
 |---|---|---|
 | `crates/rt_tensor` | `rt_tensor` | `Tensor`, `Shape`, `Device`, the op set, CPU kernels (`cpu.rs`), CUDA bindings (`cuda.rt`), a PRNG |
-| `crates/rt_nn` | `rt_nn` | `Graph`/`Var` autograd, layers, `Adam`, `cosine_schedule` |
+| `crates/rt_nn` | `rt_nn` | `Graph`/`Var` autograd, layers, `Adam`, `cosine_schedule`, `checkpoint` |
 | `crates/rt_plot` | `rt_plot` | `Canvas`, `LinePlot`, `ImageGrid`, PNG encoding |
-| `crates/rt_data` | `rt_data` | `Rtd` read/write, IDX import, `Mnist`, `Shuffler` |
+| `crates/rt_data` | `rt_data` | `Rtd` read/write, IDX import, `Mnist`, `Shuffler`, an argument parser |
 | `cuda/` | C | `rtcuda.cu` (the shim), `rtcuda.h`, `shim_test.c` (80 checks against a C reference), `build.sh` |
 | `tools/mnist_to_rtd`, `tools/text_to_rtd` | binaries | Convert the MNIST IDX files, or a text file's characters, to RTD |
-| `examples/mnist_flow` | binary | The ViT flow-matching model (`model.rs`), training, sampling and plotting (`main.rs`) |
-| `examples/mnist_mlp`, `mnist_ae`, `tiny_shakespeare`, `autograd_demo`, `bench` | binaries | [Five more examples](#more-examples): a classifier, a 2-d autoencoder, a character-level GPT, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
+| `examples/` | binaries | [Six examples](#examples): the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
 | `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100) |
-| `docs/DESIGN.md` | | Architecture notes |
+| `docs/DESIGN.md` | | Architecture notes, including the models used by the examples |
 | `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
 ```mermaid
 flowchart LR
     subgraph data[rt_data]
-        idx[MNIST IDX] --> rtd[(RTD files)] --> batch[Shuffler / Batch]
+        idx[MNIST IDX / text] --> rtd[(RTD files)] --> batch[Shuffler / Batch]
     end
     subgraph tensor[rt_tensor]
         ops[ops: matmul, softmax, layernorm, ...] --> cpu[CPU kernels<br/>f32x8 SIMD + threads]
@@ -82,82 +76,54 @@ flowchart LR
     subgraph plot[rt_plot]
         canvas[Canvas + font] --> png[PNG encoder]
     end
-    batch --> demo[mnist_flow: ViT + flow matching]
-    nn --> demo
+    batch --> ex[examples: ViT flow matching, MLP, autoencoder, GPT, ...]
+    nn --> ex
     tensor --> nn
-    demo --> plot
+    ex --> plot
 ```
 
-## Quick start
+## A taste of the API
 
-Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is
-built for `sm_90`; change `-arch` in `cuda/BUILD.bazel` for other GPUs).
-
-1. Clone [anthropics/rattle](https://github.com/anthropics/rattle) **next to this folder** as
-   `../rattle` and bootstrap its compiler (`cd rattle/rattle && ./bootstrap.sh`; a few hours).
-   `MODULE.bazel` refers to it as `../rattle/rattle`.
-2. Install [Bazelisk](https://bazel.build/install/bazelisk) as `bazel`, rustup with the nightly that
-   `rattle/antt/rust-toolchain.toml` pins (the C image is linked by rules_rust), gcc, and CUDA 12.
-3. Build, test, convert and train:
-
-```bash
-scripts/host_build.sh            # libraries, tools, the dev binary (about a minute)
-scripts/host_build.sh test       # the four test suites, each test in its own process
-scripts/host_build.sh o3         # the optimized training binary
-RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -> data/mnist/*.rtd
-scripts/host_run.sh train --epochs 30 --batch 256                  # picks the least-loaded GPU
+```rust
+let mut g = Graph::new(Device::Cuda);
+let layer = Linear::new(&mut g, 784, 10, true, &mut rng);      // parameters live in the graph
+let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
+for step in 0..steps {
+    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
+    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &targets, Device::Cuda));
+    let pred = layer.forward(&mut g, x);
+    let loss = g.mse(pred, y);
+    g.backward(loss);
+    adam.step(&mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
+    g.reset();                                                // drops every activation, keeps the parameters
+}
+let mut plot = LinePlot::new(900, 500);
+plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
+plot.render().save("loss.png").unwrap();
 ```
 
-`outputs/` then holds `real.png`, `loss.png`, one sample grid per epoch and `samples_final.png`.
-Every other example is built by the same command and runs as `bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME`
-(`--device cpu` for the CPU kernels; the GPT first needs
-`bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`).
-Developing from a Mac or another machine: copy `scripts/local.env.example` to `scripts/local.env`,
-then `scripts/sync.sh` pushes the tree over ssh and `scripts/fetch_outputs.sh` brings the plots back.
+## Examples
 
-Useful options of `mnist_flow`: `--device cpu|cuda`, `--epochs`, `--batch`, `--lr`, `--dim`, `--depth`,
-`--heads`, `--patch`, `--steps` (Euler steps), `--cfg` (guidance), `--limit` (train on a subset),
-`--tf32 0|1`, `--seed`.
+Each example is a self-contained program over the four crates, built with the same command and run as
+`bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (`--device cpu` for the CPU kernels). Each has a
+PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
+for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below.
 
-## The model
-
-An MNIST image is 49 patches of 4x4 pixels. Tokens get a learned positional embedding and pass through
-six transformer blocks of width 192 with four heads and a GLU feed-forward. The conditioning vector
-`c = SiLU(MLP(sinusoidal(t)) + Embedding(y))` modulates every block through adaLN-Zero: each branch is
-`x += gate * Branch(LN(x) * (1 + scale) + shift)` with `shift, scale, gate` linear in `c` and
-initialized to zero, so every block starts as the identity. Labels are dropped 10% of the time for
-classifier-free guidance.
-
-Training uses flow matching: `x_t = (1 - t) x0 + t x1` with Gaussian `x0`, uniform `t`, and the
-velocity target `x1 - x0`; sampling integrates `dx/dt = v` from `t = 0` to `1` in 50 Euler steps with
-`v = v_null + w (v_y - v_null)`.
-
-| | |
-|---|---|
-| Parameters | 3,747,088 |
-| Optimizer | AdamW, lr 1e-3, betas (0.9, 0.95), weight decay 0.01, 5% warmup, cosine decay |
-| Throughput (one shared H100) | about 22 steps/s at batch 256, 5,700 images/s |
-| Time for 30 epochs | 325 s |
-| Final loss | 0.159 (PyTorch copy of the model, `scripts/torch_reference.py`: 0.162) |
+| Example | What it does | Outputs |
+|---|---|---|
+| `mnist_flow` | A ViT (6 blocks, width 192, adaLN-Zero conditioning on class and time, as in DiT) trained by flow matching to generate MNIST digits, sampled with 50 Euler steps and classifier-free guidance; 3.7M parameters, 30 epochs in about 5 minutes on an H100. The figure at the top is its output. Details in [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching) | `hero.png`, `trajectory.png`, one sample grid per epoch, `loss.png`, `model.rtd` |
+| `mnist_mlp` | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
+| `mnist_ae` | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
+| `tiny_shakespeare` | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
+| `autograd_demo` | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | stdout |
+| `bench` | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
 
 <p align="center">
   <img src="docs/images/samples_epoch_01.png" width="31%" alt="samples after epoch 1">
   <img src="docs/images/samples_epoch_05.png" width="31%" alt="samples after epoch 5">
   <img src="docs/images/samples_no_guidance.png" width="31%" alt="final samples without guidance">
 </p>
-<p align="center"><i>After one epoch, after five, and the final model sampled without guidance.</i></p>
-
-## More examples
-
-Each example is a self-contained program over the four crates, with its PyTorch twin in `scripts/torch/`.
-
-| Example | What it does | Outputs |
-|---|---|---|
-| `mnist_mlp` | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
-| `mnist_ae` | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
-| `tiny_shakespeare` | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
-| `autograd_demo` | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | stdout |
-| `bench` | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
+<p align="center"><i>The flow-matching model after one epoch, after five, and the final model sampled without guidance.</i></p>
 
 <p align="center">
   <img src="docs/images/ae_latent.png" width="42%" alt="2-d latent space of the autoencoder">
@@ -197,11 +163,12 @@ And there yet them, to holds you shall and pay.
 
 Every example was run back to back with its PyTorch twin on the same GPU (an H100 80GB shared with other
 people's jobs, so treat the timings as roughly reproducible, not exact). Both sides use the same model,
-initialization scheme, batch, steps, optimizer and schedule, plain fp32, no `torch.compile`, no fused
-attention. The parameter counts match exactly (for instance 1,534,464 for the GPT) and so do the final
-losses. "Peak device memory" is `torch.cuda.max_memory_allocated()` for PyTorch and the shim's
-`rtc_bytes_peak()` for Rattle, which counts whole pool blocks (power-of-two size classes, every
-intermediate kept until `reset`), so it is an upper bound on what the tensors need.
+initialization scheme, batch, steps, optimizer and schedule, in plain fp32. The PyTorch twins run in
+eager mode: no `torch.compile`, no fused attention kernel. The parameter counts match exactly (for
+instance 1,534,464 for the GPT) and so do the final losses. "Peak device memory" is
+`torch.cuda.max_memory_allocated()` for PyTorch and the shim's `rtc_bytes_peak()` for Rattle, which
+counts whole pool blocks (power-of-two size classes, every intermediate kept until `reset`), so it is
+an upper bound on what the tensors need.
 
 | Example | Implementation | Wall time | Throughput | Peak device memory | Result |
 |---|---|---|---|---|---|
@@ -251,25 +218,35 @@ What the numbers say:
 Reproduce with `scripts/compare_tables.py LOG_DIR` over the programs' logs; the PyTorch twins take the
 MNIST IDX folder or the text file as their first argument.
 
-## A taste of the API
+## Quick start
 
-```rust
-let mut g = Graph::new(Device::Cuda);
-let layer = Linear::new(&mut g, 784, 10, true, &mut rng);      // parameters live in the graph
-let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
-for step in 0..steps {
-    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
-    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &targets, Device::Cuda));
-    let pred = layer.forward(&mut g, x);
-    let loss = g.mse(pred, y);
-    g.backward(loss);
-    adam.step(&mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
-    g.reset();                                                // drops every activation, keeps the parameters
-}
-let mut plot = LinePlot::new(900, 500);
-plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
-plot.render().save("loss.png").unwrap();
+Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is
+built for `sm_90`; change `-arch` in `cuda/BUILD.bazel` for other GPUs).
+
+1. Clone [anthropics/rattle](https://github.com/anthropics/rattle) **next to this folder** as
+   `../rattle` and bootstrap its compiler (`cd rattle/rattle && ./bootstrap.sh`; a few hours).
+   `MODULE.bazel` refers to it as `../rattle/rattle`.
+2. Install [Bazelisk](https://bazel.build/install/bazelisk) as `bazel`, rustup with the nightly that
+   `rattle/antt/rust-toolchain.toml` pins (the C image is linked by rules_rust), gcc, and CUDA 12.
+3. Build, test, convert and train:
+
+```bash
+scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
+scripts/host_build.sh test       # the four test suites, each test in its own process
+scripts/host_build.sh o3         # the optimized binaries
+RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -> data/mnist/*.rtd
+scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU
 ```
+
+`outputs/` then holds `hero.png`, `trajectory.png`, `loss.png`, one sample grid per epoch and the
+trained parameters as `model.rtd` (`--load model.rtd --epochs 0` only samples). The GPT first needs
+`bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`.
+Developing from a Mac or another machine: copy `scripts/local.env.example` to `scripts/local.env`,
+then `scripts/sync.sh` pushes the tree over ssh and `scripts/fetch_outputs.sh` brings the plots back.
+
+Useful options of `mnist_flow`: `--device cpu|cuda`, `--epochs`, `--batch`, `--lr`, `--dim`, `--depth`,
+`--heads`, `--patch`, `--steps` (Euler steps), `--cfg` (guidance), `--limit` (train on a subset),
+`--tf32 0|1`, `--seed`, `--save`, `--load`.
 
 ## Design notes
 
@@ -285,6 +262,8 @@ plot.render().save("loss.png").unwrap();
 - **Proofs are off.** The code is written in Rattle's Rust dialect, where overflow and bad indices
   panic instead of being proof obligations. Nothing here is verified; the point was to see how far an
   unverified Rattle program gets on a GPU, and to leave notes for the next person.
+
+More in [`docs/DESIGN.md`](docs/DESIGN.md), including the models behind the examples.
 
 ## Writing Rattle
 
@@ -305,9 +284,10 @@ their fixes. A few things that bit us:
 PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of
 magnitude slower than MKL (no cache blocking), and the CPU path spawns threads per matmul instead of
 keeping a pool. Attention is about 3 times slower than PyTorch's on the GPU and transformer training
-uses 3 to 4 times the device memory (no in-place ops, no fused attention, power-of-two pool blocks). The six adaLN projections per block could be one GEMM with a
-column-slice op. Kernel launches are not batched, so small models are launch-bound. None of the code
-is proved; Rattle's contracts and `proved = True` are the obvious next step for the kernels.
+uses 3 to 4 times the device memory (no in-place ops, no fused attention, power-of-two pool blocks).
+The six adaLN projections per block could be one GEMM with a column-slice op. Kernel launches are not
+batched, so small models are launch-bound. None of the code is proved; Rattle's contracts and
+`proved = True` are the obvious next step for the kernels.
 
 ## Acknowledgments
 
