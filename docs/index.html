@@ -118,22 +118,22 @@ plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span cla
       <a class="crate" href="api-ml.html#rt_tensor">
         <h3><code>rt_tensor</code>: a simplified torch core</h3>
         <p>f32 tensors of up to four dimensions on the CPU or CUDA with one op set: elementwise ops, broadcasts, (batched) GEMM, reductions, layout ops, and fused softmax, LayerNorm, cross-entropy, attention, adaLN and Adam kernels. 8-lane SIMD on the CPU, cuBLAS and a caching allocator on the GPU.</p>
-        <span class="more">API reference &rarr;</span>
+        <span class="more">ML API &rarr;</span>
       </a>
       <a class="crate" href="api-ml.html#rt_nn">
         <h3><code>rt_nn</code>: autograd without reference counting</h3>
         <p>The graph is an arena: parameters first, one node per op, a reverse loop for <code>backward</code> that frees each activation once used. <code>Linear</code>, <code>LayerNorm</code>, <code>Embedding</code>, <code>Attention</code>, GLU and SiLU MLPs, AdamW with a cosine schedule, checkpoints; every gradient checked against finite differences.</p>
-        <span class="more">API reference &rarr;</span>
+        <span class="more">ML API &rarr;</span>
       </a>
       <a class="crate" href="api-plot.html">
         <h3><code>rt_plot</code>: a simplified matplotlib</h3>
         <p>A raster canvas, a 5x8 bitmap font, line and scatter plots with nice ticks, log axes and legends, labelled image grids, and a dependency-free PNG encoder.</p>
-        <span class="more">Plotting API &rarr;</span>
+        <span class="more">Plot API &rarr;</span>
       </a>
       <a class="crate" href="api-ml.html#rt_data">
         <h3><code>rt_data</code> and the RTD format</h3>
         <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
-        <span class="more">API reference &rarr;</span>
+        <span class="more">ML API &rarr;</span>
       </a>
     </div>
     <figure class="diagram">

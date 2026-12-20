@@ -1,70 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 420" width="1080" height="420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7280"/>
-    </marker>
-    <marker id="arrowv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6d28d9"/>
-    </marker>
-  </defs>
+  <defs><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7280"/></marker><marker id="v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6d28d9"/></marker></defs>
   <rect width="1080" height="420" rx="16" fill="#ffffff"/>
-
-  <!-- lane: PyTorch -->
-  <text x="36" y="44" font-size="17" font-weight="700" fill="#374151">PyTorch: trust the code and the tests</text>
-  <g stroke="#9ca3af" stroke-width="1.5" fill="#f3f4f6">
-    <rect x="36" y="64" width="230" height="66" rx="12"/>
-    <rect x="296" y="64" width="230" height="66" rx="12"/>
-    <rect x="556" y="64" width="230" height="66" rx="12"/>
-    <rect x="816" y="64" width="230" height="66" rx="12"/>
+  <text x="27" y="44" font-size="17" font-weight="700" fill="#374151">PyTorch: trust the code and the tests</text>
+  <rect x="27" y="64" width="240" height="66" rx="12" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="147" y="92" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">Python model</text>
+  <text x="147" y="112" text-anchor="middle" font-size="12.5" fill="#4b5563">eager or compiled</text>
+  <rect x="289" y="64" width="240" height="66" rx="12" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="409" y="92" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">C++ and CUDA kernels</text>
+  <text x="409" y="112" text-anchor="middle" font-size="12.5" fill="#4b5563">hand-written, no proofs</text>
+  <rect x="551" y="64" width="240" height="66" rx="12" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="671" y="92" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">tests and sanitizers</text>
+  <text x="671" y="112" text-anchor="middle" font-size="12.5" fill="#4b5563">see only the runs they make</text>
+  <rect x="813" y="64" width="240" height="66" rx="12" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="933" y="92" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">memory bugs</text>
+  <text x="933" y="112" text-anchor="middle" font-size="12.5" fill="#4b5563">found at run time, if at all</text>
+  <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#g)">
+    <line x1="267" y1="97" x2="287" y2="97"/>
+    <line x1="529" y1="97" x2="549" y2="97"/>
+    <line x1="791" y1="97" x2="811" y2="97"/>
   </g>
-  <g fill="#1f2937" text-anchor="middle" font-size="15" font-weight="600">
-    <text x="151" y="92">Python model</text>
-    <text x="411" y="92">C++ and CUDA kernels</text>
-    <text x="671" y="92">tests and sanitizers</text>
-    <text x="931" y="92">memory bugs</text>
+  <text x="27" y="200" font-size="17" font-weight="700" fill="#4c1d95">ml-with-rattle: the build is the proof</text>
+  <rect x="27" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="147" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">Rattle source</text>
+  <text x="147" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">tensors, autograd, plots</text>
+  <rect x="289" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="409" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">proof obligations</text>
+  <text x="409" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">memory safety; contracts next</text>
+  <rect x="551" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="671" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">AnTT checks the proofs</text>
+  <text x="671" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">an open goal fails the build</text>
+  <rect x="813" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="933" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">verdict</text>
+  <text x="933" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">no undefined behaviour</text>
+  <g stroke="#7c3aed" stroke-width="1.5" fill="none" marker-end="url(#v)">
+    <line x1="267" y1="253" x2="287" y2="253"/>
+    <line x1="529" y1="253" x2="549" y2="253"/>
+    <line x1="791" y1="253" x2="811" y2="253"/>
   </g>
-  <g fill="#4b5563" text-anchor="middle" font-size="12.5">
-    <text x="151" y="112">eager or compiled</text>
-    <text x="411" y="112">hand-written, no proofs</text>
-    <text x="671" y="112">see only the runs they make</text>
-    <text x="931" y="112">found at run time, if at all</text>
-  </g>
-  <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
-    <line x1="266" y1="97" x2="292" y2="97"/>
-    <line x1="526" y1="97" x2="552" y2="97"/>
-    <line x1="786" y1="97" x2="812" y2="97"/>
-  </g>
-
-  <!-- lane: ml-with-rattle -->
-  <text x="36" y="200" font-size="17" font-weight="700" fill="#4c1d95">ml-with-rattle: the build is the proof</text>
-  <g stroke="#7c3aed" stroke-width="1.5" fill="#f5f3ff">
-    <rect x="36" y="220" width="230" height="66" rx="12"/>
-    <rect x="296" y="220" width="230" height="66" rx="12"/>
-    <rect x="556" y="220" width="230" height="66" rx="12"/>
-    <rect x="816" y="220" width="230" height="66" rx="12"/>
-  </g>
-  <g fill="#1f2937" text-anchor="middle" font-size="15" font-weight="600">
-    <text x="151" y="248">Rattle source</text>
-    <text x="411" y="248">proof obligations</text>
-    <text x="671" y="248">AnTT checks every proof</text>
-    <text x="931" y="248">verdict</text>
-  </g>
-  <g fill="#4b5563" text-anchor="middle" font-size="12.5">
-    <text x="151" y="268">tensors, autograd, plots</text>
-    <text x="411" y="268">memory safety; contracts next</text>
-    <text x="671" y="268">an open goal fails the build</text>
-    <text x="931" y="268">no undefined behaviour</text>
-  </g>
-  <g stroke="#6d28d9" stroke-width="1.5" fill="none" marker-end="url(#arrowv)">
-    <line x1="266" y1="253" x2="292" y2="253"/>
-    <line x1="526" y1="253" x2="552" y2="253"/>
-    <line x1="786" y1="253" x2="812" y2="253"/>
-  </g>
-  <!-- the C shim as the explicit assumption -->
-  <line x1="931" y1="286" x2="931" y2="318" stroke="#6d28d9" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <rect x="556" y="318" width="490" height="60" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="801" y="343" text-anchor="middle" font-size="14.5" font-weight="600" fill="#1f2937">assumed: the 51 C entry points of the CUDA shim</text>
-  <text x="801" y="363" text-anchor="middle" font-size="12.5" fill="#4b5563">each printed with its type in NAME.verdict.axioms</text>
-
-  <text x="36" y="404" font-size="12.5" fill="#6b7280">Both are tested for what they compute; only one is proved for what it must never do.</text>
+  <line x1="933" y1="286" x2="933" y2="318" stroke="#6d28d9" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="551" y="318" width="502" height="60" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="802" y="343" text-anchor="middle" font-size="14.5" font-weight="600" fill="#1f2937">assumed: the 51 C entry points of the CUDA shim</text>
+  <text x="802" y="363" text-anchor="middle" font-size="12.5" fill="#4b5563">each printed with its type in NAME.verdict.axioms</text>
+  <text x="27" y="404" font-size="12.5" fill="#6b7280">Both are tested for what they compute; only one is proved for what it must never do.</text>
 </svg>
