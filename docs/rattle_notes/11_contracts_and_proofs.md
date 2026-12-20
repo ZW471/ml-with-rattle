@@ -1,6 +1,6 @@
 # 11. Contracts and proofs in the Rust dialect
 
-What we learned proving `rt_tensor` and `rt_nn` (tiers 1 to 3 of `docs/PROVING.md`). Everything here was
+What we learned proving `rt_tensor` and `rt_nn` (the contracts and invariants `docs/PROVING.md` lists). Everything here was
 checked against Rattle's compiler in December 2026; names and file paths are the ones the compiler printed.
 
 ## Where a contract may go

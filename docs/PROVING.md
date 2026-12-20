@@ -31,18 +31,18 @@ the imports' declared types and contracts are axioms, printed in full in `NAME.v
 verdict holds if every axiom does. A `safe fn` with no clause is assumed to be safe at any arguments,
 to return valid values of its types, and not to exit.
 
-## Where we stand
+## What is proved
 
 | Claim | Status | How it is checked |
 |---|---|---|
-| Every Rattle crate and example is proved free of undefined behaviour | **Done** | `bazel build //...` with `proved = True` everywhere (`crates/*/BUILD.bazel`, `examples/examples.bzl`, `tools/*/BUILD.bazel`); each binary gets `NAME.verdict` |
-| The assumptions are explicit | **Done** | `NAME.verdict.axioms` lists the 51 C entry points of `cuda/rtcuda.cu` with their types; nothing else is assumed |
-| The tests are proved too | **Done** | `rattle_test` harnesses build with `proved = True` and `axioms = ["rt_tensor"]` |
-| Shape rules as compile-time obligations (tier 1) | **Done** | `Shape` carries an invariant (the element count is the product of the dimensions, and rows times cols); every CPU kernel in `cpu.rt` has a `requires` clause on its slice lengths and shape rules, and every call in `ops.rs` is proved to meet it. `Tensor` carries an invariant too: on the CPU the storage holds exactly `numel` values |
-| Index arithmetic of the CPU reference kernels proved in bounds and overflow-free (tier 2) | **Done**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
-| The graph's arena discipline as a type invariant (tier 3) | **Done** for the order, the parameter prefix and freeing | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
-| Numerics: no NaN out of finite inputs for cross-entropy and Adam (tier 4) | **Not done** | Feasible in principle with Rattle's IEEE library (see below), not attempted here |
-| Gradients proved to be derivatives | **Not feasible** with Rattle's proof system today | see "What is not provable" |
+| Every Rattle crate and example is free of undefined behaviour | **Proved** | `bazel build //...` with `proved = True` everywhere (`crates/*/BUILD.bazel`, `examples/examples.bzl`, `tools/*/BUILD.bazel`); each binary gets `NAME.verdict` |
+| The assumptions are explicit | **Proved** | `NAME.verdict.axioms` lists the 51 C entry points of `cuda/rtcuda.cu` with their types; nothing else is assumed |
+| The tests are proved too | **Proved** | `rattle_test` harnesses build with `proved = True` and `axioms = ["rt_tensor"]` |
+| Shape rules are compile-time obligations | **Proved** | `Shape` carries an invariant (the element count is the product of the dimensions, and rows times cols); every CPU kernel in `cpu.rt` has a `requires` clause on its slice lengths and shape rules, and every call in `ops.rs` is proved to meet it. `Tensor` carries an invariant too: on the CPU the storage holds exactly `numel` values |
+| The CPU reference kernels never index out of bounds or overflow | **Proved**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
+| The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
+| No NaN out of finite inputs for cross-entropy and Adam | **Not yet proved** | Statable with Rattle's IEEE library (see below); the float lemmas it needs are not written yet |
+| Gradients are derivatives | **Not provable** with Rattle today | see "What is not provable" |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -53,7 +53,7 @@ is a proved invariant.*
 
 ## What is proved, in detail
 
-### Tier 1: shapes and preconditions
+### Shapes and preconditions
 
 - `crates/rt_tensor/src/shape.rt` (dialect, with contracts). `Shape` keeps `dims`, `ndim`, `numel` and
   `rows` with the invariant `1 ≤ ndim ≤ 4`, `numel = product (take ndim dims)`, `rows = product (take
@@ -68,14 +68,14 @@ is a proved invariant.*
 - `crates/rt_tensor/src/cpu.rt`. Every kernel has a `requires` clause stating the lengths of its slices
   in terms of its size arguments (and the shape rules it needs: `0 < cols` for the causal softmax,
   `h * (d / h) = d` for attention, the strides of a batched GEMM, the windows of a modulation). The
-  index checks that `ops.rs` performs on the public API (shapes come from data) are what discharges them:
-  the proof shows that after the assert the kernel's contract holds. Three kernels take their size
-  arguments in a form that states the rule directly: `modulate` takes the shift window as an `Option`,
-  `patchify` takes the patch counts beside the image size, and `gather_rows`/`scatter_add_rows` take
-  the table's row count and require every index to be in range, which `rows_in_range` checks once and
-  whose result is a proved fact about the list of indices.
+  checks that `ops.rs` performs on the public API (shapes come from data) are what discharges them: the
+  proof shows that after the assert the kernel's contract holds. Three kernels take their size arguments
+  in a form that states the rule directly: `modulate` takes the shift window as an `Option`, `patchify`
+  takes the patch counts beside the image size, and `gather_rows`/`scatter_add_rows` take the table's
+  row count and require every index to be in range, which `rows_in_range` checks once and whose result
+  is a proved fact about the list of indices.
 
-### Tier 2: the CPU reference kernels
+### The CPU reference kernels
 
 - Every kernel of `cpu.rt` is `#[never_panics]`, except `permute4`. In this dialect every index and
   every `+`, `*`, `-` and `/` is a run-time check, so the mark is a proof that none of them can fire.
@@ -95,7 +95,7 @@ is a proved invariant.*
   index, so a bad call aborts and never touches memory.
 - Floats carry no claims: the kernels' arithmetic is checked for memory safety only.
 
-### Tier 3: the autograd arena
+### The autograd arena
 
 - `crates/rt_nn/src/graph.rt` (dialect, with contracts). `Graph` has the invariant `persistent ≤ nodes.len()
   × ordered nodes × unfreed_below persistent nodes`: the parameters are a prefix, every node's inputs
@@ -113,7 +113,7 @@ is a proved invariant.*
   frees it first), but that is a property of the forward-backward-reset protocol, not of the type, and
   is not stated as a contract.
 
-### Tier 4: numerics (not done)
+### Numerics (not yet proved)
 
 Rattle's floats have an IEEE semantics in AnTT (`RattleIeee`, with lemmas such as `is_nan-add`,
 `finite_mul_finite`, `div_finite_nonzero` and `sqrt_nonneg` in Rattle's proof library), and every f32
@@ -121,8 +121,8 @@ operation in the dialect comes with its IEEE value as a fact. So "Adam's update 
 inputs are finite and `eps > 0`" and "the log-sum-exp of finite logits is finite" are statable and
 provable in principle. They need per-element lemmas about rounding, signs and the `exp`/`ln` models
 that this repository does not have yet, and for Adam an invariant that the second moment stays
-non-negative across steps. The default tactic proves nothing about floats, so each step would be a
-hand-written AnTT lemma. This is the next piece of work if the numerics are to be proved.
+non-negative across steps. The default tactic proves nothing about floats, so each step is a
+hand-written AnTT lemma.
 
 ## What is not provable today, and how it is covered instead
 
@@ -135,8 +135,8 @@ hand-written AnTT lemma. This is the next piece of work if the numerics are to b
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.
   Rattle's dependent types live in its contract language, so shapes are tracked by `requires` and
-  `ensures` (tier 1), which gives the same compile-time guarantee for every call the compiler can see,
-  without turning every shape into a generic parameter.
+  `ensures`, which gives the same compile-time guarantee for every call the compiler can see, without
+  turning every shape into a generic parameter.
 
 ## Working on the proofs
 
