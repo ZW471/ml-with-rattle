@@ -1,0 +1,108 @@
+-- The numerics of a row's cross-entropy loss, over IEEE values: `exp` gives values that are not
+-- negative, sums of those stay so, `ln` of one is a number or an infinity, and adding or subtracting a
+-- finite value keeps a number or an infinity one.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+from Rattle.rt_tensor.specs use Plus
+use Rattle.core.specs.Numbers.Elementary as E
+from Rattle.core.specs.Lemmas.Numbers.Elementary.OfLogarithms use ln_no_nan
+from Rattle.core.specs.Lemmas.Numbers.Elementary.OfResults use Gave
+from RattleFloats.Ieee use
+    Float, add, binary32, canonicalize, down, fin, fits, inf, is_nan, is_sign_negative, nan, round, rounded,
+    sub, up
+from RattleFloats.Proofs.Bounds use Loosely-no_nan, Loosely-nonneg, NotNan, plus_zero, ◌≤ᶠ◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Class use is_infinite, is_sign_negative-with_sign
+from RattleSep.Proofs.Ieee.Nan use is_nan-add, is_nan-round, is_nan-sub
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from reals.Analysis.Exp use exp_nonneg
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from std.Bool use Bool, false, true, true≢false
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Values that are not negative (`Plus`): a number or an infinity with the sign +, so +0 but not -0
+
+pub nonneg_of_plus : (x : Float) → Plus x → plus_zero ≤ᶠ x
+nonneg_of_plus (fin false _ _) _ = grind_qf
+nonneg_of_plus (inf false) _ = refl
+nonneg_of_plus (fin true _ _) (_, never) = absurd (true≢false never)
+nonneg_of_plus (inf true) (_, never) = absurd (true≢false never)
+nonneg_of_plus (nan _ _ _) (never, _) = absurd (true≢false never)
+
+-- What `round` gives with the sign + is such a value.
+pub round_plus : (n c : ℕ) → Plus (round binary32 false n c)
+round_plus n c =
+    (is_nan-round binary32 false n c,
+      ap is_sign_negative (sym (with_sign-round false binary32 false n c))
+      ∙ is_sign_negative-with_sign false (round binary32 false n c))
+
+-- The sum of two such values is one.
+pub add_plus : (x y : Float) → Plus x → Plus y → Plus (add binary32 x y)
+add_plus (fin false m e) (fin false n d) _ _ =
+    round_plus (N.◌+◌ (N.◌*◌ (N.◌*◌ m (up e)) (down d)) (N.◌*◌ (N.◌*◌ n (up d)) (down e))) (N.◌*◌ (down e) (down d))
+add_plus (fin false _ _) (inf false) _ _ = (refl, refl)
+add_plus (inf false) (fin false _ _) _ _ = (refl, refl)
+add_plus (inf false) (inf false) _ _ = (refl, refl)
+add_plus (fin true _ _) _ (_, never) _ = absurd (true≢false never)
+add_plus (inf true) _ (_, never) _ = absurd (true≢false never)
+add_plus (nan _ _ _) _ (never, _) _ = absurd (true≢false never)
+add_plus _ (fin true _ _) _ (_, never) = absurd (true≢false never)
+add_plus _ (inf true) _ (_, never) = absurd (true≢false never)
+add_plus _ (nan _ _ _) _ (never, _) = absurd (true≢false never)
+
+-- `exp` of a number or an infinity is such a value.
+pub exp_plus : (x r : Float) → NotNan x → Gave binary32 (E.exp x) r → Plus r
+exp_plus (nan _ _ _) _ never _ = absurd (true≢false never)
+exp_plus (inf false) r _ same = (ap is_nan same, ap is_sign_negative same)
+exp_plus (inf true) r _ same = (ap is_nan same, ap is_sign_negative same)
+exp_plus (fin s m e) r _ loosely =
+    (Loosely-no_nan binary32 _ r loosely, (Loosely-nonneg binary32 _ r (exp_nonneg _) loosely).1)
+
+-- `ln` of such a value is a number or an infinity.
+pub ln_plus_no_nan : (x r : Float) → Plus x → Gave binary32 (E.ln x) r → NotNan r
+ln_plus_no_nan x r plus gave = ln_no_nan binary32 x r (nonneg_of_plus x plus) gave
+
+-- ---- Numbers and infinities
+
+-- A number or an infinity, plus or minus a number, is a number or an infinity.
+pub add_no_nan : (x y : Float) → NotNan x → IsFinite y → NotNan (add binary32 x y)
+unfolding is_infinite
+add_no_nan x (fin _ _ _) x_number _ = rw (is_nan-add binary32 x _, x_number) grind_qf
+add_no_nan _ (inf _) _ never = absurd never
+add_no_nan _ (nan _ _ _) _ never = absurd never
+
+pub sub_no_nan : (x y : Float) → NotNan x → IsFinite y → NotNan (sub binary32 x y)
+unfolding is_infinite
+sub_no_nan x (fin _ _ _) x_number _ = rw (is_nan-sub binary32 x _, x_number) grind_qf
+sub_no_nan _ (inf _) _ never = absurd never
+sub_no_nan _ (nan _ _ _) _ never = absurd never
+
+pub finite_no_nan : (x : Float) → IsFinite x → NotNan x
+finite_no_nan (fin _ _ _) _ = refl
+finite_no_nan (inf _) never = absurd never
+finite_no_nan (nan _ _ _) never = absurd never
+
+-- ---- From the facts of a goal to these lemmas
+
+-- A dialect operation whose IEEE value is a number or an infinity returns that value.
+pub result_of_number : (r v : Float) → canonicalize r ≡ v → NotNan v → r ≡ v
+result_of_number (fin _ _ _) _ same _ = same
+result_of_number (inf _) _ same _ = same
+result_of_number (nan _ _ _) v same number = absurd (true≢false (sym (ap is_nan (sym same)) ∙ number))
+
+pub canonical_of_number : (x : Float) → NotNan x → canonicalize x ≡ x
+canonical_of_number (fin _ _ _) _ = refl
+canonical_of_number (inf _) _ = refl
+canonical_of_number (nan _ _ _) never = absurd (true≢false never)
+
+-- A number or infinity of the format, converted to a `MaybeNan` of the same format, is itself.
+pub operand_of_number : (x : Float) → T (fits binary32 x) → NotNan x → rounded binary32 x ≡ x
+operand_of_number x held number = rounded_same binary32 x held ∙ canonical_of_number x number
+
+-- A -inf is below every number.
+pub below_minus_inf : (v : Float) → IsFinite v → RattleFloats.Ieee.lt (inf true) v ≡ true
+below_minus_inf (fin _ _ _) _ = refl
+below_minus_inf (inf _) never = absurd never
+below_minus_inf (nan _ _ _) never = absurd never

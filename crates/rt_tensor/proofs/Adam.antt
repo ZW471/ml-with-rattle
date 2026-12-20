@@ -1,0 +1,251 @@
+-- The numerics of one Adam step: with the inputs in the ranges of its clause, every intermediate
+-- value is finite, so the three results are finite and the second moment stays non-negative.
+from RattleGenerated.Prelude use ThisTarget, false, true
+mod Adam ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-adam_step-returns-goal
+from Rattle.rt_tensor.crate.proofs.Numerics use
+    Sized, add_has, add_sized, binary_step, bit30, div_sized, fl_of_fits, fl_pow2, mul_has, mul_sized,
+    nonneg_of_has, nonpos_of_has, one_mul, operand_of, pow2, pow2_add, pow2_fits, pow2_le, pow2_mul,
+    pow2_nonneg, result_of, sized_of_abs_le, sized_of_between, sized_of_has, sized_weaken, sqrt_sized,
+    sub_has, sub_sized
+from Rattle.rt_tensor.specs use big, big_square, one, plus_zero, small
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, of_bits, rounded, with_sign
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use le_iff, val-zero
+from RattleFloats.Proofs.Fractions use //_pos
+from RattleFloats.Proofs.RoundRat use bit_le_one
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use ◌^◌
+from reals.Rational.Rat use abs, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use //-mul, //_nonneg, mul_nonneg, total, ℚ_algebra, ≤_dec, ≤_trans
+from native.Rat use <_of_<_of_≤, ≤_of_≡, ≤_refl
+from reals.Solver.Order use abs_of_nonneg, ≤-abs
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The bounds of the clause, as rationals
+
+big_val : val big ≡ pow2 30
+unfolding val
+big_val = refl
+
+big_square_val : val big_square ≡ pow2 60
+unfolding val
+big_square_val = refl
+
+small_val : val small ≡ bit30
+unfolding val
+small_val = refl
+
+one_val : val one ≡ 𝟙
+unfolding val
+one_val = refl
+
+bit30_pos : 𝟘 < bit30
+bit30_pos = //_pos 1 (2 ^ 30) omega (pow_pos 30)
+
+-- The literal 1.0 of the kernel, as the goal writes it: converted to a `MaybeNan`.
+abbrev lit_one : Float
+lit_one = rounded binary32 (of_bits binary32 1065353216)
+
+lit_one_finite : IsFinite lit_one
+lit_one_finite = tt
+
+lit_one_val : val lit_one ≡ 𝟙
+unfolding val
+lit_one_val = refl
+
+lit_one_sized : Sized lit_one 𝟙
+lit_one_sized = (lit_one_finite, rw lit_one_val (≤_of_≡ _ _ (abs_of_nonneg ℚ_algebra 𝟙 (//_nonneg 1 1))))
+
+-- ---- The hypotheses, as sizes and signs
+
+moderate : (x : Float) → F.le (with_sign false x) big ≡ true → Sized x (pow2 30)
+moderate x bounded = subst (Sized x) big_val (sized_of_abs_le x big tt bounded)
+
+from_zero : (hi : Float) (b : ℚ) → val hi ≡ b → (x : Float) → IsFinite hi
+    → (F.le plus_zero x ≡ true) × (F.le x hi ≡ true) → Sized x b × (𝟘 ≤ val x)
+from_zero hi b same x hi_finite (above, below) =
+    let (sized, low) =
+      sized_of_between plus_zero hi x tt hi_finite (≤_of_≡ _ _ (sym (val-zero false (pos 0)))) above below in
+    (subst (Sized x) same sized, subst (λ z. z ≤ val x) (val-zero false (pos 0)) low)
+
+-- A decay rate: in [0, 1].
+rate_of : (x : Float) → (F.le plus_zero x ≡ true) × (F.le x one ≡ true) → Sized x 𝟙 × (𝟘 ≤ val x) × (val x ≤ 𝟙)
+rate_of x range =
+    let (sized, nonneg) = from_zero one 𝟙 one_val x tt range in
+    (sized, nonneg, ≤_trans _ _ _ (≤-abs ℚ_algebra (val x)) sized.1)
+
+-- 1 - b for a rate b is in [0, 1].
+unit_minus : (b : Float) → 𝟘 ≤ val b → val b ≤ 𝟙
+    → (𝟘 ≤ val lit_one - val b) × (abs (val lit_one - val b) ≤ 𝟙)
+unit_minus b nonneg below =
+    let nonneg_difference : 𝟘 ≤ val lit_one - val b = lin (below & lit_one_val) (reify atom) unfold follows in tt in
+    (nonneg_difference,
+      rw (abs_of_nonneg ℚ_algebra _ nonneg_difference) (lin (nonneg & lit_one_val) (reify atom) unfold follows in tt))
+
+-- A product c * g with c not negative has the sign of g, so multiplied by g again it is not negative.
+same_sign : (c g r : Float) → 𝟘 ≤ val c → HasVal r (fl binary32 (val c * val g)) → 𝟘 ≤ val r * val g
+same_sign c g r c_nonneg has = elim (≤_dec 𝟘 (val g)) [
+  | inl g_nonneg ↦ mul_nonneg _ _ (nonneg_of_has has (mul_nonneg _ _ c_nonneg g_nonneg)) g_nonneg
+  | inr negative ↦
+      let g_nonpos : val g ≤ 𝟘 = total _ _ negative in
+      let product_nonpos : val c * val g ≤ 𝟘 = lin (c_nonneg ✕ g_nonpos) (reify atom) unfold follows in tt in
+      let r_nonpos : val r ≤ 𝟘 = nonpos_of_has has product_nonpos in
+      lin (r_nonpos ✕ g_nonpos) (reify atom) unfold follows in tt
+]
+
+-- ---- The goal: each step of the update, in the kernel's order
+
+pub cpu-adam_step-returns {𝓁} : cpu-adam_step-returns-goal {𝓁}
+cpu-adam_step-returns known p_size g_size m_size v_range lr_size b1_rate b2_rate eps_range wd_size c1_size c2_range =
+    -- the inputs
+    let p_s = moderate known.args.p p_size in
+    let g_s = moderate known.args.g g_size in
+    let m_s = moderate known.args.m m_size in
+    let lr_s = moderate known.args.lr lr_size in
+    let wd_s = moderate known.args.wd wd_size in
+    let c1_s = moderate known.args.c1 c1_size in
+    let (v_s, v_nonneg) = from_zero big_square (pow2 60) big_square_val known.args.v tt v_range in
+    let (c2_s, c2_nonneg) = from_zero big (pow2 30) big_val known.args.c2 tt c2_range in
+    let (b1_s, b1_nonneg, b1_le) = rate_of known.args.b1 b1_rate in
+    let (b2_s, b2_nonneg, b2_le) = rate_of known.args.b2 b2_rate in
+    let (eps_s0, eps_low0) =
+      sized_of_between small big known.args.eps tt tt (subst (λ z. 𝟘 ≤ z) (sym small_val) (//_nonneg 1 (2 ^ 30)))
+        eps_range.0 eps_range.1 in
+    let eps_s : Sized known.args.eps (pow2 30) = subst (Sized known.args.eps) big_val eps_s0 in
+    let eps_low : bit30 ≤ val known.args.eps = subst (λ z. z ≤ val known.args.eps) small_val eps_low0 in
+    -- 1: b1 * m
+    let s1 = mul_sized b1_s m_s (≤_of_≡ _ _ (one_mul (pow2 30))) (fl_pow2 30) (pow2_fits 30 omega) in
+    let e1 = binary_step F.mul known.mul.result known.args.b1 known.args.m known.mul.ensures.value
+      known.ranges.b1.0 b1_s.0 known.ranges.m.0 m_s.0 s1.0 in
+    let r1 : Sized known.mul.result (pow2 30) = subst (λ z. Sized z (pow2 30)) (sym e1) s1 in
+    -- 2: 1 - b1
+    let d1_has = sub_has lit_one_sized b1_s (≤_of_≡ _ _ (pow2_add 0)) (pow2_fits 1 omega) in
+    let d1_s = sized_of_has d1_has (unit_minus known.args.b1 b1_nonneg b1_le).1 (fl_pow2 0) in
+    let e2 = result_of known.sub.result _
+      (known.sub.ensures.value ∙ ap (F.sub binary32 lit_one) (operand_of known.args.b1 known.ranges.b1.0 b1_s.0)) d1_s.0 in
+    let r2 : Sized known.sub.result 𝟙 = subst (λ z. Sized z 𝟙) (sym e2) d1_s in
+    -- 3: (1 - b1) * g
+    let s3 = mul_sized r2 g_s (≤_of_≡ _ _ (one_mul (pow2 30))) (fl_pow2 30) (pow2_fits 30 omega) in
+    let e3 = binary_step F.mul known.mul-2.result known.sub.result known.args.g known.mul-2.ensures.value
+      known.sub.range.0 r2.0 known.ranges.g.0 g_s.0 s3.0 in
+    let r3 : Sized known.mul-2.result (pow2 30) = subst (λ z. Sized z (pow2 30)) (sym e3) s3 in
+    -- 4: the new first moment
+    let s4 = add_sized r1 r3 (≤_of_≡ _ _ (pow2_add 30)) (fl_pow2 31) (pow2_fits 31 omega) in
+    let e4 = binary_step F.add known.add-mi.result known.mul.result known.mul-2.result known.add-mi.ensures.value
+      known.mul.range.0 r1.0 known.mul-2.range.0 r3.0 s4.0 in
+    let r4 : Sized known.add-mi.result (pow2 31) = subst (λ z. Sized z (pow2 31)) (sym e4) s4 in
+    -- 5: b2 * v
+    let h5 = mul_has b2_s v_s (≤_of_≡ _ _ (one_mul (pow2 60))) (pow2_fits 60 omega) in
+    let s5 = mul_sized b2_s v_s (≤_of_≡ _ _ (one_mul (pow2 60))) (fl_pow2 60) (pow2_fits 60 omega) in
+    let e5 = binary_step F.mul known.mul-3.result known.args.b2 known.args.v known.mul-3.ensures.value
+      known.ranges.b2.0 b2_s.0 known.ranges.v.0 v_s.0 s5.0 in
+    let r5 : Sized known.mul-3.result (pow2 60) = subst (λ z. Sized z (pow2 60)) (sym e5) s5 in
+    let n5 : 𝟘 ≤ val known.mul-3.result =
+      subst (λ z. 𝟘 ≤ val z) (sym e5) (nonneg_of_has h5 (mul_nonneg _ _ b2_nonneg v_nonneg)) in
+    -- 6: 1 - b2
+    let d2_has = sub_has lit_one_sized b2_s (≤_of_≡ _ _ (pow2_add 0)) (pow2_fits 1 omega) in
+    let (d2_nonneg, d2_size) = unit_minus known.args.b2 b2_nonneg b2_le in
+    let d2_s = sized_of_has d2_has d2_size (fl_pow2 0) in
+    let e6 = result_of known.sub-2.result _
+      (known.sub-2.ensures.value ∙ ap (F.sub binary32 lit_one) (operand_of known.args.b2 known.ranges.b2.0 b2_s.0)) d2_s.0 in
+    let r6 : Sized known.sub-2.result 𝟙 = subst (λ z. Sized z 𝟙) (sym e6) d2_s in
+    let n6 : 𝟘 ≤ val known.sub-2.result = subst (λ z. 𝟘 ≤ val z) (sym e6) (nonneg_of_has d2_has d2_nonneg) in
+    -- 7: (1 - b2) * g, which has the sign of g
+    let h7 = mul_has r6 g_s (≤_of_≡ _ _ (one_mul (pow2 30))) (pow2_fits 30 omega) in
+    let s7 = mul_sized r6 g_s (≤_of_≡ _ _ (one_mul (pow2 30))) (fl_pow2 30) (pow2_fits 30 omega) in
+    let e7 = binary_step F.mul known.mul-4.result known.sub-2.result known.args.g known.mul-4.ensures.value
+      known.sub-2.range.0 r6.0 known.ranges.g.0 g_s.0 s7.0 in
+    let r7 : Sized known.mul-4.result (pow2 30) = subst (λ z. Sized z (pow2 30)) (sym e7) s7 in
+    let h7' : HasVal known.mul-4.result (fl binary32 (val known.sub-2.result * val known.args.g)) =
+      subst (λ z. HasVal z (fl binary32 (val known.sub-2.result * val known.args.g))) (sym e7) h7 in
+    let n7 : 𝟘 ≤ val known.mul-4.result * val known.args.g = same_sign known.sub-2.result known.args.g known.mul-4.result n6 h7' in
+    -- 8: (1 - b2) * g * g
+    let h8 = mul_has r7 g_s (≤_of_≡ _ _ (pow2_mul 30 30)) (pow2_fits 60 omega) in
+    let s8 = mul_sized r7 g_s (≤_of_≡ _ _ (pow2_mul 30 30)) (fl_pow2 60) (pow2_fits 60 omega) in
+    let e8 = binary_step F.mul known.mul-5.result known.mul-4.result known.args.g known.mul-5.ensures.value
+      known.mul-4.range.0 r7.0 known.ranges.g.0 g_s.0 s8.0 in
+    let r8 : Sized known.mul-5.result (pow2 60) = subst (λ z. Sized z (pow2 60)) (sym e8) s8 in
+    let n8 : 𝟘 ≤ val known.mul-5.result = subst (λ z. 𝟘 ≤ val z) (sym e8) (nonneg_of_has h8 n7) in
+    -- 9: the new second moment
+    let h9 = add_has r5 r8 (≤_of_≡ _ _ (pow2_add 60)) (pow2_fits 61 omega) in
+    let s9 = add_sized r5 r8 (≤_of_≡ _ _ (pow2_add 60)) (fl_pow2 61) (pow2_fits 61 omega) in
+    let e9 = binary_step F.add known.add-vi.result known.mul-3.result known.mul-5.result known.add-vi.ensures.value
+      known.mul-3.range.0 r5.0 known.mul-5.range.0 r8.0 s9.0 in
+    let r9 : Sized known.add-vi.result (pow2 61) = subst (λ z. Sized z (pow2 61)) (sym e9) s9 in
+    let n9 : 𝟘 ≤ val known.add-vi.result =
+      subst (λ z. 𝟘 ≤ val z) (sym e9) (nonneg_of_has h9 (lin (n5 & n8) (reify atom) unfold follows in tt)) in
+    -- 10: mi * c1
+    let s10 = mul_sized r4 c1_s (≤_of_≡ _ _ (pow2_mul 31 30)) (fl_pow2 61) (pow2_fits 61 omega) in
+    let e10 = binary_step F.mul known.mul-6.result known.add-mi.result known.args.c1 known.mul-6.ensures.value
+      known.add-mi.range.0 r4.0 known.ranges.c1.0 c1_s.0 s10.0 in
+    let r10 : Sized known.mul-6.result (pow2 61) = subst (λ z. Sized z (pow2 61)) (sym e10) s10 in
+    -- 11: vi * c2
+    let h11 = mul_has r9 c2_s (≤_of_≡ _ _ (pow2_mul 61 30)) (pow2_fits 91 omega) in
+    let s11 = mul_sized r9 c2_s (≤_of_≡ _ _ (pow2_mul 61 30)) (fl_pow2 91) (pow2_fits 91 omega) in
+    let e11 = binary_step F.mul known.mul-7.result known.add-vi.result known.args.c2 known.mul-7.ensures.value
+      known.add-vi.range.0 r9.0 known.ranges.c2.0 c2_s.0 s11.0 in
+    let r11 : Sized known.mul-7.result (pow2 91) = subst (λ z. Sized z (pow2 91)) (sym e11) s11 in
+    let n11 : 𝟘 ≤ val known.mul-7.result =
+      subst (λ z. 𝟘 ≤ val z) (sym e11) (nonneg_of_has h11 (mul_nonneg _ _ n9 c2_nonneg)) in
+    -- 12: the square root, at most 2 ^ 46 up to the slack
+    let bound12 : val known.mul-7.result ≤ pow2 46 * pow2 46 =
+      rw (pow2_mul 46 46) (≤_trans _ _ _ (≤-abs ℚ_algebra _) (≤_trans _ _ _ r11.1 (pow2_le 91 92 omega))) in
+    let (s12, n12) = sqrt_sized r11.0 n11 bound12 (pow2_nonneg 46) (≤_trans _ _ _ (bit_le_one 2271) (pow2_le 0 46 omega))
+      (≤_of_≡ _ _ (pow2_add 46)) (fl_pow2 47) (pow2_fits 47 omega) in
+    let e12 = result_of known.sqrt.result _ known.sqrt.ensures.value s12.0 in
+    let r12 : Sized known.sqrt.result (pow2 47) = subst (λ z. Sized z (pow2 47)) (sym e12) s12 in
+    let n12' : 𝟘 ≤ val known.sqrt.result = subst (λ z. 𝟘 ≤ val z) (sym e12) n12 in
+    -- 13: the denominator, at least eps
+    let eps47 = sized_weaken eps_s (pow2_le 30 47 omega) in
+    let h13 = add_has r12 eps47 (≤_of_≡ _ _ (pow2_add 47)) (pow2_fits 48 omega) in
+    let s13 = add_sized r12 eps47 (≤_of_≡ _ _ (pow2_add 47)) (fl_pow2 48) (pow2_fits 48 omega) in
+    let e13 = binary_step F.add known.add.result known.sqrt.result known.args.eps known.add.ensures.value
+      known.sqrt.range.0 r12.0 known.ranges.eps.0 eps_s.0 s13.0 in
+    let r13 : Sized known.add.result (pow2 48) = subst (λ z. Sized z (pow2 48)) (sym e13) s13 in
+    let eps_pos : 𝟘 < val known.args.eps = <_of_<_of_≤ 𝟘 bit30 _ bit30_pos eps_low in
+    let fl_eps : fl binary32 (val known.args.eps) ≡ val known.args.eps = fl_of_fits known.args.eps known.ranges.eps.0 eps_pos in
+    let eps_le_sum : val known.args.eps ≤ fl binary32 (val known.sqrt.result + val known.args.eps) =
+      subst (λ z. z ≤ fl binary32 (val known.sqrt.result + val known.args.eps)) fl_eps
+        (fl_mono binary32 _ _ (lin n12' (reify atom) unfold follows in tt)) in
+    let low13 : bit30 ≤ val known.add.result =
+      subst (λ z. bit30 ≤ val z) (sym e13) (rw h13.1 (≤_trans _ _ _ eps_low eps_le_sum)) in
+    -- 14: the update
+    let unit : bit30 * pow2 30 ≡ 𝟙 = //-mul 1 (2 ^ 30) (pow_pos 30) in
+    let s14 = div_sized r10 r13.0 low13 bit30_pos (pow2_nonneg 30) unit (≤_of_≡ _ _ (pow2_mul 61 30)) (fl_pow2 91) (pow2_fits 91 omega) in
+    let e14 = binary_step F.div known.div-update.result known.mul-6.result known.add.result known.div-update.ensures.value
+      known.mul-6.range.0 r10.0 known.add.range.0 r13.0 s14.0 in
+    let r14 : Sized known.div-update.result (pow2 91) = subst (λ z. Sized z (pow2 91)) (sym e14) s14 in
+    -- 15: wd * p
+    let s15 = mul_sized wd_s p_s (≤_of_≡ _ _ (pow2_mul 30 30)) (fl_pow2 60) (pow2_fits 60 omega) in
+    let e15 = binary_step F.mul known.mul-8.result known.args.wd known.args.p known.mul-8.ensures.value
+      known.ranges.wd.0 wd_s.0 known.ranges.p.0 p_s.0 s15.0 in
+    let r15 : Sized known.mul-8.result (pow2 91) =
+      subst (λ z. Sized z (pow2 91)) (sym e15) (sized_weaken s15 (pow2_le 60 91 omega)) in
+    -- 16: update + wd * p
+    let s16 = add_sized r14 r15 (≤_of_≡ _ _ (pow2_add 91)) (fl_pow2 92) (pow2_fits 92 omega) in
+    let e16 = binary_step F.add known.add-2.result known.div-update.result known.mul-8.result known.add-2.ensures.value
+      known.div-update.range.0 r14.0 known.mul-8.range.0 r15.0 s16.0 in
+    let r16 : Sized known.add-2.result (pow2 92) = subst (λ z. Sized z (pow2 92)) (sym e16) s16 in
+    -- 17: lr * (update + wd * p)
+    let s17 = mul_sized lr_s r16 (≤_of_≡ _ _ (pow2_mul 30 92)) (fl_pow2 122) (pow2_fits 122 omega) in
+    let e17 = binary_step F.mul known.mul-9.result known.args.lr known.add-2.result known.mul-9.ensures.value
+      known.ranges.lr.0 lr_s.0 known.add-2.range.0 r16.0 s17.0 in
+    let r17 : Sized known.mul-9.result (pow2 122) = subst (λ z. Sized z (pow2 122)) (sym e17) s17 in
+    -- 18: the new parameter
+    let s18 = sub_sized (sized_weaken p_s (pow2_le 30 122 omega)) r17 (≤_of_≡ _ _ (pow2_add 122)) (fl_pow2 123) (pow2_fits 123 omega) in
+    let e18 = binary_step F.sub known.sub-3.result known.args.p known.mul-9.result known.sub-3.ensures.value
+      known.ranges.p.0 p_s.0 known.mul-9.range.0 r17.0 s18.0 in
+    let r18 : Sized known.sub-3.result (pow2 123) = subst (λ z. Sized z (pow2 123)) (sym e18) s18 in
+    -- the three results
+    (r4.0,
+      (r9.0, true_of_T _ ((le_iff plus_zero known.add-vi.result tt r9.0).1
+        (subst (λ z. z ≤ val known.add-vi.result) (sym (val-zero false (pos 0))) n9))),
+      r18.0)

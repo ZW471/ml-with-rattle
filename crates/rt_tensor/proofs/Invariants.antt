@@ -1,8 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given
-from Rattle.rt_tensor.specs use product
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given
+from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
+from RattleIeee.Float use inf
+from std.Bool use true
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from native.List use length, take, get_or, get_elem?
 from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
@@ -71,4 +73,13 @@ cpu-gemm_nn_serial = record {
   loop-j = λ now. now.j ≤ now.n;
   loop-j-then-beta-ne = λ now. now.j ≤ now.n;
   loop-p = λ now. ⊤;
+}
+
+-- row_loss takes the maximum of a row, then sums the exponentials of the row less its maximum. With
+-- finite logits the maximum is -inf before the first one and finite after it, and the sum is never
+-- negative (nor -0) while the picked logit stays finite.
+abbrev pub cpu-row_loss {𝓁} : cpu-row_loss-given {𝓁, _}
+cpu-row_loss = record {
+  loop-c = λ now. AllFinite now.row.now → ((now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → IsFinite now.m));
+  loop-c-2 = λ now. AllFinite now.row.now → IsFinite now.m → Plus now.s × IsFinite now.picked;
 }

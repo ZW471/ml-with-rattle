@@ -6,8 +6,13 @@ from RattleGenerated.Prelude use
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.Nat use mul_assoc, one-mul, mul-one, mul-le-mul_right, mul-le-mul, mul_comm, add-mul, mul-sub, suc-mul, le-mul_of_pos_right, not-suc-le-zero, le_of_suc-le-suc
 from std.Path use sym, ap, subst, ◌∙◌
-from native.List use get_or
+from native.List use get_or, get_elem?
 from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, fin, is_sign_negative, with_sign
+from RattleIntegers.Integer use negsuc, pos
+pub from RattleFloats.Value use IsFinite
+pub from RattleFloats.Proofs.Bounds use NotNan
 
 -- The product of a list of numbers: the element count of a shape.
 abbrev pub product : List ℕ → ℕ
@@ -70,3 +75,47 @@ index3-lt o m i outer mid inner lo lm li = grind (index2-lt o m outer mid lo lm,
 abbrev pub cpu_length : Storage → Option ℕ
 cpu_length (Cpu values) = Some (length values)
 cpu_length (Cuda _) = None
+
+-- ---- The ranges of Adam's inputs, for the numerics of `cpu::adam_step`
+
+abbrev pub plus_zero : Float
+plus_zero = fin false 0 (pos 0)
+
+abbrev pub one : Float
+one = fin false 1 (pos 0)
+
+-- 2 ^ 30, 2 ^ 60 and 2 ^ -30.
+abbrev pub big : Float
+big = fin false 1 (pos 30)
+
+abbrev pub big_square : Float
+big_square = fin false 1 (pos 60)
+
+abbrev pub small : Float
+small = fin false 1 (negsuc 29)
+
+-- |x| ≤ 2 ^ 30: finite, and small enough that every product and quotient of the update stays finite.
+abbrev pub Moderate : Float → Type 0
+Moderate x = le (with_sign false x) big ≡ true
+
+-- 0 ≤ x ≤ hi, so in particular finite.
+abbrev pub FromZeroTo : Float → Float → Type 0
+FromZeroTo hi x = (le plus_zero x ≡ true) × (le x hi ≡ true)
+
+-- 2 ^ -30 ≤ x ≤ 2 ^ 30: an epsilon that keeps the quotient finite.
+abbrev pub IsEpsilon : Float → Type 0
+IsEpsilon x = (le small x ≡ true) × (le x big ≡ true)
+
+-- 0 ≤ x
+abbrev pub NonNegative : Float → Type 0
+NonNegative x = le plus_zero x ≡ true
+
+-- ---- The logits of a row, for the numerics of `cpu::row_loss`
+
+-- Every element of a list of floats is finite.
+abbrev pub AllFinite : List Float → Type 0
+AllFinite xs = (i : ℕ) (x : Float) → i < length xs → get_elem? xs i ≡ Some x → IsFinite x
+
+-- A value that is not negative: a number or an infinity with the sign +, so +0 but not -0.
+abbrev pub Plus : Float → Type 0
+Plus x = NotNan x × (is_sign_negative x ≡ false)

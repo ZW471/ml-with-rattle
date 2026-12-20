@@ -1,5 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Numerics
+pub mod Adam
+pub mod Loss
+pub mod CrossEntropy
+pub from Rattle.rt_tensor.crate.proofs.Adam use cpu-adam_step-returns
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

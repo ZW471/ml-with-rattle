@@ -76,3 +76,60 @@ checked against Rattle's compiler in December 2026; names and file paths are the
   the fact the caller needs, split so that each needs one rewriting step.
 - Recursive predicates over lists (`ordered_from`, `unfreed_below`) with lemmas for `++ [x]`, `set` and
   `take`, proved by structural recursion in `specs/Lib.antt` and added to the ruleset.
+
+## Floats
+
+What we learned proving the two numeric clauses (`cpu::adam_step` and `cpu::row_loss`, "Numerics" in
+`docs/PROVING.md`). Everything here is what the compiler printed in December 2026.
+
+- **How a goal states a float operation.** Each operator is a step named after the variable it sets
+  (`add-mi`, `div-update`) or after the operator (`mul`, `mul-2`, `sub-3`), with `result : Float` and
+  `ensures.value : canonicalize STEP.result ≡ float_mul binary32 (converted rounding (floats (plain_float
+  binary32)) (floats (float_or_nan binary32)) a).result (converted ... b).result`. `float_mul` is
+  `RattleIeee.Arithmetic.mul`; the `converted` term is the plain-to-`MaybeNan` conversion of an operand
+  and unfolds to `rounded binary32 a`, which for a value of the format is `canonicalize a`
+  (`RattleSep.Proofs.Floats.rounded_same`) and for a non-NaN is `a`. A method call is a step with its
+  clauses: `sqrt.ensures.value : forget_nan_bits result ≡ plain_floats.sqrt binary32 self`;
+  `exp.ensures.near : Near32 (elementary.exp self) result` and `.same`, the same for `ln`. A
+  comparison `v > m` is `float_lt m v ≡ true` (or `≡ false`) in the arm's record. The literal `1.0` is
+  `float_of_bits binary32 1065353216`, and `val (rounded binary32 (of_bits binary32 1065353216)) ≡ 𝟙`
+  holds by `refl` under `unfolding val`.
+- **Range facts.** Every float argument has `ranges.x.0 : T (fits binary32 x)`, every step
+  `STEP.range.0`, an element read `ranges-v.v.0`, a loop variable `ranges-loop-c.m.0`. The second
+  component of these records is trivial for a plain float.
+- **Values.** `RattleFloats.Value.val : Float → ℚ` is a finite float's value and `fl f q` rounding on the
+  rationals; `RattleFloats.Proofs.FloatOps` has `add_val`, `sub_val`, `mul_val`, `div_val` and
+  `sqrt_val`: finite operands whose exact result is `InRange f` (at most the largest value in magnitude)
+  give `HasVal (op x y) (fl f (exact))`, that is, a finite result with that value. `fl` is monotone
+  (`fl_mono`), odd (`fl-neg`, so `abs-fl`), keeps signs (`fl_nonneg`) and fixes the values of the format:
+  `fl_of_steps` for `q * 2 ^ j` with `q < 2 ^ prec`, and `round_rat-val` with `val-round_rat` for any
+  positive value that `fits`. So track a power of two as the bound on each value (`Sized x b` in
+  `proofs/Numerics.antt`): products, sums, quotients and roots of bounded values are bounded, and the
+  bound itself rounds to itself. `RattleFloats.Solve.Rat` is the solver: `lin (h & k & h ✕ k) (reify
+  atom) unfold follows in tt` for linear arithmetic over ℚ with products of facts, `multiple z e` for an
+  equation times `z`, `ring (reify atom) unfold alike in tt` for identities; closed rational facts are
+  `refl` or `tt` under `unfolding val` (or `unfolding computes`).
+- **Signs and NaNs without values.** `RattleSep.Proofs.Ieee.Nan` has `is_nan-add`, `is_nan-sub`,
+  `is_nan-round` (exact characterizations), `Signs.with_sign-round` and `Class.is_sign_negative-with_sign`
+  give the sign of a rounded value. "Not negative" is best stated as `Plus x = NotNan x × (is_sign_negative
+  x ≡ false)`: it is closed under `add` by ten lines of constructor cases (`proofs/Loss.antt`), where
+  `0 ≤ x` is awkward because of `-0`.
+- **Elementary functions.** `Rattle.core.specs.Numbers.Elementary.exp` and `.ln` are outcomes (`a_nan`,
+  `exactly z`, or `near y` for a real y); `OfResults.of32` turns the clause's `Near32 o r` into `Gave
+  binary32 o r`, which `OfLogarithms.ln_no_nan`, `OfExponentials.exp_plus`, `exp_le_one`,
+  `one_le_exp`, `ln_nonneg`, `ln_bounded` and `RattleFloats.Proofs.Bounds.Loosely-nonneg` consume.
+  `ln (±0)` is `exactly (inf true)`, `exp (-inf)` is `+0`, `exp (+inf)` is `+inf`.
+- **Hypotheses.** A numeric claim's hypotheses go into the `ensures` as implications (`Moderate p → ...
+  → IsFinite result.0`), so the kernel's callers owe nothing; the goal then takes them as further
+  arguments of the answer. A loop invariant can be an implication too (`AllFinite now.row.now → ...`).
+  Several `requires` clauses may be named (`requires size { ... }`); a goal reads them as
+  `known.requires.size`.
+- **Finiteness, twice.** `RattleFloats.Value.IsFinite x = T (finite x)` unfolds; `RattleSep.Proofs.Ieee.Class.IsFinite`
+  is `T (is_finite x)` with `is_finite` unfoldable. The `RattleFloats` one is the convenient one; a
+  lemma of `RattleSep` that wants the other takes a case split. `RattleFloats.Proofs.Bounds.NotNan x` is
+  `is_nan x ≡ false`, `RattleSep`'s is `T (not (is_nan x))`.
+- **Closing a step.** From `canonicalize r ≡ v` and `IsFinite v` (or `NotNan v`), `r ≡ v` by cases on
+  `r` (`result_of`, `result_of_number`); with `operand_of a : rounded binary32 a ≡ a` for a finite
+  value of the format, a binary step is `binary_step op r a b ...`. An `if` that joins gives `branch :
+  inl way | inr way` with the test's `is` and `x-is` equations in each `way`; `elim known.if-....branch
+  [ | inl way ↦ ... | inr way ↦ ... ]` takes it apart.
