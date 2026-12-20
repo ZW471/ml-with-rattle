@@ -30,6 +30,7 @@ read a crate in one sitting, then change it.
 | `examples/*/src/main.rs` | mnist_flow (ViT + flow matching, `model.rs`), mnist_mlp, mnist_ae, tiny_shakespeare (GPT), autograd_demo, bench | `main` of each |
 | `examples/examples.bzl` | `rt_example(name, deps)`: a dev binary plus an `_o3` optimized twin | |
 | `scripts/` | `sync.sh` / `host_build.sh` / `host_run.sh` / `fetch_outputs.sh` for a remote Linux host; `torch/` PyTorch twins; `compare_tables.py` | |
+| `scripts/site/` | The GitHub Pages site in `docs/`: `python3 scripts/site/build_site.py` regenerates every page from `README.md` (through `index.tpl.html`), `docs/API_ML.md`, `docs/API_PLOT.md` and `examples/*/README.md`; `validate.py` checks the result | `build_site.py` |
 | `docs/API_ML.md`, `docs/API_PLOT.md` | Reference for the ML API and the plotting API | |
 | `docs/DESIGN.md` | Why things are built the way they are, the models behind the examples | |
 | `docs/rattle_notes/` | What Rattle's Rust dialect does and does not allow, with compile errors and fixes | `README.md` there |

@@ -389,6 +389,9 @@ their fixes. A few things that bit us:
 - `foreign_stack` is reserved out of the main thread's 8 MiB stack: asking for 8 MiB traps at startup.
 - `std` has no random numbers; `rng.rs` is a xorshift with Box-Muller.
 
+The site in `docs/` is generated: `python3 scripts/site/build_site.py` rebuilds every page from this
+README's tables and code blocks, `docs/API_ML.md`, `docs/API_PLOT.md` and the examples' READMEs.
+
 ## Contributing
 
 Pull requests from people and from agents are welcome: a kernel, an op, a layer, an example, a note
