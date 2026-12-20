@@ -5,7 +5,7 @@
 <h1 align="center">ml-with-rattle</h1>
 
 <p align="center">
-  <b>A proved machine-learning library, built with <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
+  <b>A <a href="docs/PROVING.md"><i>proved</i></a> machine-learning library, built with <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
   Anthropic's&nbsp;Rust-like&nbsp;verified-systems&nbsp;language.</b>
 </p>
 

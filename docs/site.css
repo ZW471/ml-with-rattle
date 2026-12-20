@@ -320,3 +320,12 @@ a.crate:hover h3 code { background: var(--accent); color: #fff; }
 .hero { padding-bottom: 0.4rem; }
 
 .hero .lede { max-width: 640px; margin: -0.6rem auto 1.5rem; font-size: 1rem; }
+
+/* the one word that matters most in the headline */
+.tagline .proved {
+  font-style: italic; font-weight: 700; color: var(--accent-dark); text-decoration: none;
+  padding: 0 0.12em 0.05em; border-radius: 4px;
+  background: linear-gradient(transparent 58%, #e4d7fb 58%);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.tagline .proved:hover { background: linear-gradient(transparent 0%, #e4d7fb 0%); color: var(--accent); }
