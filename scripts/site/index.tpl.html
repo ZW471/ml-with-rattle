@@ -98,7 +98,7 @@
       <li>Build, test, convert and train:</li>
     </ol>
 <pre><code class="language-bash">{{QUICK}}</code></pre>
-    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
+    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtdb</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
 
     <h3>Your first program</h3>
     <p>The <a href="#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
