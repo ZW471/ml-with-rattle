@@ -337,3 +337,10 @@ a.crate:hover h3 code { background: var(--accent); color: #fff; }
 .btn.repo .slash { opacity: 0.6; margin: 0 -0.15em; }
 .btn.repo .name { font-weight: 700; }
 .btn.repo .stars { margin-left: 0.25em; }
+
+/* Figures of pages generated from markdown */
+.doc p.figure { display: flex; flex-wrap: wrap; gap: 0.6rem; justify-content: center; margin: 1.2rem 0 0.4rem; }
+.doc p.figure img { flex: 1 1 260px; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; }
+.doc p.figure img:only-child { flex: none; width: auto; }
+.doc p.caption { color: var(--muted); font-size: 0.92rem; text-align: center; margin: 0 auto 1.4rem; max-width: 56rem; }
+.source a.more { font-weight: 600; }

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mnist_flow: a vision transformer that draws digits | ml-with-rattle</title>
+<meta name="description" content="mnist_flow: a vision transformer that draws digits: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var els = document.querySelectorAll(".stars");
+    if (!els.length || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      var text = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+      els.forEach(function (el) { el.textContent = text; });
+    }).catch(function () {});
+  }
+  // The menus open on hover and focus through CSS; a tap or click toggles them for touch screens.
+  function menus() {
+    var all = document.querySelectorAll(".menu");
+    all.forEach(function (menu) {
+      var button = menu.querySelector(".menu-button");
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var open = menu.classList.toggle("open");
+        all.forEach(function (other) { if (other !== menu) { other.classList.remove("open"); other.querySelector(".menu-button").setAttribute("aria-expanded", "false"); } });
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    document.addEventListener("click", function () { all.forEach(function (menu) { menu.classList.remove("open"); menu.querySelector(".menu-button").setAttribute("aria-expanded", "false"); }); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") all.forEach(function (menu) { menu.classList.remove("open"); }); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); menus(); });
+  else { addCopyButtons(); fillStars(); menus(); }
+})();
+</script>
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+<nav class="topnav" aria-label="Site">
+      <a href="get-started.html">Get started</a>
+      <div class="menu"><button type="button" class="menu-button current" aria-haspopup="true" aria-expanded="false">Explore<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="examples.html" aria-current="page">Examples</a>
+          <a href="benchmarks.html">Benchmarks</a>
+        </div></div>
+      <a href="proofs.html">Proofs</a>
+      <div class="menu right"><button type="button" class="menu-button" aria-haspopup="true" aria-expanded="false">API<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="api-ml.html">Machine-learning API</a>
+          <a href="api-plot.html">Plotting API</a>
+        </div></div>
+      <a class="gh" href="https://github.com/ZW471/ml-with-rattle" aria-label="The repository on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="stars" title="GitHub stars">&#9733;</span></a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#what-it-trains">What it trains</a></li>
+        <li class="toc-h2"><a href="#how-to-run">How to run</a></li>
+        <li class="toc-h2"><a href="#what-it-writes">What it writes</a></li>
+        <li class="toc-h2"><a href="#the-figures">The figures</a></li>
+        <li class="toc-h2"><a href="#against-pytorch">Against PyTorch</a></li>
+        <li class="toc-h2"><a href="#where-to-look">Where to look</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>mnist_flow: a vision transformer that draws digits</h1>
+<p>A vision transformer trained by flow matching to generate MNIST digits of a requested class, sampled by Euler integration with classifier-free guidance. It is the repository's headline example: the figure at the top of the <a href="https://github.com/ZW471/ml-with-rattle/blob/main/README.md">main README</a> is its <code>hero.png</code>. Thirty epochs take about a minute on an H100, 64 s against 73 s for the PyTorch twin in eager mode and 50 s with <code>torch.compile</code>.</p>
+<p class="figure"><img class="shot" src="images/trajectory.png" alt="five samples integrated from noise to a digit, one column per time step" loading="lazy"></p>
+<p class="caption"><em>Five samples on their way from noise to a digit: each row is one sample, each column its state at the time printed under it. The digit is recognizable by t = 0.5 and only sharpens after that.</em></p>
+<h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
+<ul><li><strong>The model</strong> (<a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs"><code>src/model.rs</code></a>): a ViT over the 28 by 28 image cut into 4 by 4 patches (49 tokens of 16 pixels each), 6 blocks of width 192 with 4 heads and an MLP of hidden size 384; 3,710,032 parameters. The conditioning is adaLN-Zero as in DiT: a class embedding and sinusoidal time features are summed into one condition vector, and in every block one zero-initialized linear layer turns it into six modulation vectors, the shift, scale and gate of the attention branch and of the MLP branch (<code>Graph::modulate</code> and <code>Graph::gate</code> read them at their column offsets, so the whole block's conditioning is one matmul and two fused ops).</li><li><strong>The objective</strong> is flow matching. For a data image x (pixels scaled to [-1, 1]) and a Gaussian noise image z, pick a time t uniformly in [0, 1], feed the mixture (1 - t) z + t x together with t and the class, and regress the velocity x - z with the mean squared error. In 10% of the examples the class is replaced by a null class, which is what makes guidance possible at sampling time.</li><li><strong>Sampling</strong> integrates the learned velocity field from t = 0 (noise) to t = 1 (image) in 50 Euler steps. At each step the velocity is evaluated twice, with the requested class and with the null class, and the guided velocity is v_null + cfg (v_class - v_null) with cfg = 2.5 by default; <code>--cfg 1</code> switches guidance off.</li><li><strong>The optimizer</strong> is Adam (betas 0.9 and 0.95, weight decay 0.01) with a linear warmup over the first 5% of the steps and a cosine decay to 5% of the peak rate of 1e-3, at batch 256. The PyTorch twin uses the same schedule.</li></ul>
+<h2 id="how-to-run"><a class="anchor" href="#how-to-run">How to run</a></h2>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span> o3                                            <span class="h-cm">  # the optimized binaries</span>
+<span class="h-ty">RT_MNIST_RAW=/path/to/gunzipped/idx</span> <span class="h-fn">scripts/host_run.sh</span> convert     <span class="h-cm">  # -&gt; data/mnist/*.rtd</span>
+<span class="h-fn">bazel-bin/examples/mnist_flow/mnist_flow_o3</span> <span class="h-kw">--data</span> data/mnist <span class="h-kw">--out</span> outputs/mnist_flow
+<span class="h-fn">bazel-bin/examples/mnist_flow/mnist_flow_o3</span> <span class="h-kw">--data</span> data/mnist <span class="h-kw">--out</span> outputs/mnist_flow \
+    <span class="h-fn">--load</span> outputs/mnist_flow/model.rtd <span class="h-kw">--epochs</span> <span class="h-num">0</span>                  <span class="h-cm">  # only sample from a saved model</span></code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--device cuda|cpu</code></td><td><code>cuda</code></td><td>where the tensors live; the CPU path is the proved reference kernels</td></tr>
+<tr><td><code>--epochs N</code>, <code>--batch N</code>, <code>--lr F</code></td><td>30, 256, 1e-3</td><td>the training run</td></tr>
+<tr><td><code>--dim N</code>, <code>--depth N</code>, <code>--heads N</code>, <code>--patch N</code>, <code>--mlp N</code></td><td>192, 6, 4, 4, 2 x dim</td><td>the architecture (<code>--load</code> needs the same)</td></tr>
+<tr><td><code>--steps N</code>, <code>--cfg F</code></td><td>50, 2.5</td><td>Euler steps and guidance strength when sampling</td></tr>
+<tr><td><code>--limit N</code></td><td>0 (all)</td><td>train on the first N images only, for quick experiments</td></tr>
+<tr><td><code>--log-every N</code>, <code>--sample-every N</code></td><td>50, 0</td><td>print the loss every N steps; write a sample grid every N steps</td></tr>
+<tr><td><code>--tf32 0|1</code></td><td>1</td><td>let cuBLAS use TF32 tensor cores (about 1e-3 relative error)</td></tr>
+<tr><td><code>--seed N</code></td><td>1</td><td>the random seed of the initialization, the noise and the batches</td></tr>
+<tr><td><code>--save PATH</code>, <code>--load PATH</code></td><td><code>OUT/model.rtd</code></td><td>where the parameters go, or come from</td></tr>
+</tbody></table></div>
+<h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
+<ul><li><code>hero.png</code>: the final sample grid, the trajectory and the loss curve in one image.</li><li><code>samples_epoch_NN.png</code>: ten samples per class after every epoch; <code>samples_final.png</code> and <code>samples_final_no_cfg.png</code> (the final model with guidance 2.5 and with none).</li><li><code>trajectory.png</code>: five samples at eleven moments of the integration.</li><li><code>loss.png</code>: the training loss per step; <code>real.png</code>: a grid of real digits to compare with.</li><li><code>model.rtd</code>: the parameters as one RTD tensor, written by <code>rt_nn::checkpoint</code>.</li></ul>
+<h2 id="the-figures"><a class="anchor" href="#the-figures">The figures</a></h2>
+<p class="figure"><img class="shot" src="images/samples_epoch_01.png" alt="samples after epoch 1" loading="lazy"> <img class="shot" src="images/samples_epoch_05.png" alt="samples after epoch 5" loading="lazy"> <img class="shot" src="images/samples_no_guidance.png" alt="final samples without guidance" loading="lazy"></p>
+<p class="caption"><em>Ten samples per class (the requested digit is printed under each image) after one epoch, after five, and from the final model sampled without guidance. Guidance trades variety for fidelity to the class: without it the digits are more varied and a few are ambiguous.</em></p>
+<p class="figure"><img class="shot" src="images/loss.png" alt="flow-matching training loss" loading="lazy"></p>
+<p class="caption"><em>The training loss per step over 30 epochs. The final value, 0.159, is the mean squared error of the predicted velocity; the PyTorch twin ends at 0.162.</em></p>
+<h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
+<p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch_reference.py"><code>scripts/torch_reference.py</code></a> is the same model, conditioning, objective, optimizer and schedule in PyTorch, with the fused qkv projection and one adaLN projection per block on both sides and the attention written out (no flash kernels). The parameter counts match exactly.</p>
+<pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch_reference.py /path/to/idx outputs/torch_flow <span class="h-kw">--epochs</span> <span class="h-num">30</span> <span class="h-kw">--lr</span> <span class="h-num">1e-3</span> [--compile]</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Final loss</th></tr></thead>
+<tbody>
+<tr><td>Rattle</td><td>64.1 s</td><td>28,049 images/s</td><td>1,909 MiB</td><td>0.159</td></tr>
+<tr><td>PyTorch</td><td>72.8 s</td><td>24,688 images/s</td><td>1,517 MiB</td><td>0.162</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>49.8 s</td><td>36,099 images/s</td><td>1,283 MiB</td><td>0.164</td></tr>
+</tbody></table></div>
+<p>Measured back to back on one shared H100; the <a href="benchmarks.html">main README</a> says how, and what the numbers mean.</p>
+<h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
+<ul><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs"><code>src/model.rs</code></a>: <code>Config</code>, <code>AdaLn</code> (the conditioning), <code>Block</code>, <code>FlowVit</code>, <code>time_features</code>.</li><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/main.rs"><code>src/main.rs</code></a>: the training loop in <code>main</code>, <code>sample</code> (the guided Euler integration), <code>save_samples</code>, <code>save_trajectory</code>, <code>save_hero</code>.</li><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching"><code>docs/DESIGN.md</code></a> for why the model is built this way.</li></ul>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/README.md">examples/mnist_flow/README.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>

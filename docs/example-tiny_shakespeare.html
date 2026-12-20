@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tiny_shakespeare: a character-level GPT | ml-with-rattle</title>
+<meta name="description" content="tiny_shakespeare: a character-level GPT: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var els = document.querySelectorAll(".stars");
+    if (!els.length || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      var text = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+      els.forEach(function (el) { el.textContent = text; });
+    }).catch(function () {});
+  }
+  // The menus open on hover and focus through CSS; a tap or click toggles them for touch screens.
+  function menus() {
+    var all = document.querySelectorAll(".menu");
+    all.forEach(function (menu) {
+      var button = menu.querySelector(".menu-button");
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var open = menu.classList.toggle("open");
+        all.forEach(function (other) { if (other !== menu) { other.classList.remove("open"); other.querySelector(".menu-button").setAttribute("aria-expanded", "false"); } });
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    document.addEventListener("click", function () { all.forEach(function (menu) { menu.classList.remove("open"); menu.querySelector(".menu-button").setAttribute("aria-expanded", "false"); }); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") all.forEach(function (menu) { menu.classList.remove("open"); }); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); menus(); });
+  else { addCopyButtons(); fillStars(); menus(); }
+})();
+</script>
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+<nav class="topnav" aria-label="Site">
+      <a href="get-started.html">Get started</a>
+      <div class="menu"><button type="button" class="menu-button current" aria-haspopup="true" aria-expanded="false">Explore<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="examples.html" aria-current="page">Examples</a>
+          <a href="benchmarks.html">Benchmarks</a>
+        </div></div>
+      <a href="proofs.html">Proofs</a>
+      <div class="menu right"><button type="button" class="menu-button" aria-haspopup="true" aria-expanded="false">API<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="api-ml.html">Machine-learning API</a>
+          <a href="api-plot.html">Plotting API</a>
+        </div></div>
+      <a class="gh" href="https://github.com/ZW471/ml-with-rattle" aria-label="The repository on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="stars" title="GitHub stars">&#9733;</span></a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#what-it-trains">What it trains</a></li>
+        <li class="toc-h2"><a href="#how-to-run">How to run</a></li>
+        <li class="toc-h2"><a href="#what-it-writes">What it writes</a></li>
+        <li class="toc-h2"><a href="#against-pytorch">Against PyTorch</a></li>
+        <li class="toc-h2"><a href="#where-to-look">Where to look</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>tiny_shakespeare: a character-level GPT</h1>
+<p>A GPT with 4 blocks, width 192, 4 heads, causal attention and a GLU feed-forward (1,534,464 parameters), trained to predict the next character of the tiny Shakespeare text. Three thousand steps of 64 windows of 128 characters take 18.9 s on an H100, 19.8 s for the PyTorch twin in eager mode and 16.2 s with <code>torch.compile</code>.</p>
+<p class="figure"><img class="shot" src="images/gpt_loss.png" alt="GPT training and validation loss" loading="lazy"></p>
+<p class="caption"><em>The training loss of every step (one batch each, hence the noise) and the validation loss every 250 steps. The gap that opens after step 1,500 is the model starting to memorize a 1 MB corpus; the final validation loss is 1.56 nats per character, the PyTorch twin's 1.55.</em></p>
+<h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
+<ul><li><strong>The data</strong>: the text is turned once into tokens by <code>tools/text_to_rtd</code>, which assigns every byte that occurs an index (65 of them for this corpus) and writes <code>tokens.rtd</code> and <code>vocab.rtd</code>. The first 90% of the tokens are the training text, the rest the validation text. A training batch is 64 random windows of 128 characters, each paired with the same window shifted by one character.</li><li><strong>The model</strong> (<code>Gpt</code> in <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs"><code>src/main.rs</code></a>): a token embedding plus a learned position embedding, then 4 pre-LayerNorm blocks, each with multi-head causal attention over a fused qkv projection (<code>Graph::attention</code>, one op with the causal mask built in) and a GLU feed-forward (<code>Graph::glu</code>), then a final LayerNorm and a linear layer to the vocabulary.</li><li><strong>The loss</strong> is the next-character cross-entropy over all 64 x 128 positions of the batch, as one op on integer labels. Every 250 steps the program measures it on 8 batches of the validation text.</li><li><strong>The optimizer</strong> is Adam with decoupled weight decay 0.01 (betas 0.9 and 0.95), a linear warmup over the first 5% of the steps and a cosine decay to a tenth of the peak rate of 1e-3.</li><li><strong>Sampling</strong>: at the end, the model continues the last block of the validation text by 600 characters, drawing each next character from the softmax of the logits divided by the temperature (0.8).</li></ul>
+<h2 id="how-to-run"><a class="anchor" href="#how-to-run">How to run</a></h2>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span> o3
+<span class="h-fn">bazel-bin/tools/text_to_rtd/text_to_rtd</span> input.txt data/tinyshakespeare    <span class="h-cm">  # the 1 MB tiny Shakespeare text</span>
+<span class="h-fn">bazel-bin/examples/tiny_shakespeare/tiny_shakespeare_o3</span> <span class="h-kw">--data</span> data/tinyshakespeare <span class="h-kw">--out</span> outputs/tiny_shakespeare</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--device cuda|cpu</code></td><td><code>cuda</code></td><td>where the tensors live</td></tr>
+<tr><td><code>--steps N</code>, <code>--batch N</code>, <code>--block N</code></td><td>3000, 64, 128</td><td>training steps, windows per batch, characters per window</td></tr>
+<tr><td><code>--dim N</code>, <code>--depth N</code>, <code>--heads N</code></td><td>192, 4, 4</td><td>the architecture</td></tr>
+<tr><td><code>--lr F</code></td><td>1e-3</td><td>the peak learning rate</td></tr>
+<tr><td><code>--eval-every N</code></td><td>250</td><td>how often the validation loss is measured</td></tr>
+<tr><td><code>--sample-chars N</code>, <code>--temperature F</code></td><td>600, 0.8</td><td>the sample written at the end</td></tr>
+<tr><td><code>--seed N</code></td><td>1</td><td>the random seed</td></tr>
+</tbody></table></div>
+<h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
+<ul><li><code>loss.png</code>: the figure above.</li><li><code>sample.txt</code>: the 600-character continuation. After 3,000 steps it reads like this:</li></ul>
+<pre><code>CORIOLANUS:
+You know thou might me, and wilt thou art,
+To sin with my son a little to make
+The death of thy son's means patience;
+But let us all the own battle days,
+And there and here were by the dead,
+Not with the town of the beast course o' the happier.
+
+POMPEY:
+I have born been willingly to hear it be;
+And there yet them, to holds you shall and pay.</code></pre>
+<h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
+<p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/tiny_shakespeare.py"><code>scripts/torch/tiny_shakespeare.py</code></a> is the same model with the attention written out explicitly, the same loss, optimizer and schedule:</p>
+<pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch/tiny_shakespeare.py input.txt [--steps <span class="h-num">3000]</span> [--batch <span class="h-num">64]</span> [--block <span class="h-num">128]</span> [--device cuda] [--compile]</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Validation loss</th></tr></thead>
+<tbody>
+<tr><td>Rattle</td><td>18.9 s</td><td>1,298,168 tokens/s</td><td>821 MiB</td><td>1.562</td></tr>
+<tr><td>PyTorch</td><td>19.8 s</td><td>1,239,818 tokens/s</td><td>568 MiB</td><td>1.548</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>16.2 s</td><td>1,513,649 tokens/s</td><td>516 MiB</td><td>1.553</td></tr>
+</tbody></table></div>
+<p>The transformer is where the GPU does real work, so the two eager implementations are close; every hot path in Rattle is one graph op with a short kernel sequence (attention over the fused projection, cross-entropy on integer labels, device-side losses). <code>torch.compile</code> stays ahead by fusing the remaining elementwise chains (bias, residual, LayerNorm) into generated kernels. Rattle keeps every activation that the backward pass needs until it has been used, hence the higher peak memory. See the <a href="benchmarks.html">main README</a>.</p>
+<h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
+<ul><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs"><code>src/main.rs</code></a>: <code>Gpt</code> (<code>new</code> and <code>forward</code>), <code>windows</code> (the random batches), <code>evaluate</code> (the validation loss), <code>sample</code> (the temperature sampling) and the training loop in <code>main</code>.</li><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/tools/text_to_rtd/src/main.rs"><code>tools/text_to_rtd</code></a> for the token files, and <a href="https://github.com/ZW471/ml-with-rattle/blob/main/crates/rt_nn/src/layers.rs"><code>crates/rt_nn/src/layers.rs</code></a> for <code>Attention</code> and <code>GluMlp</code>.</li></ul>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/README.md">examples/tiny_shakespeare/README.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>

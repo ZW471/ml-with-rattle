@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bench: how fast the kernels are | ml-with-rattle</title>
+<meta name="description" content="bench: how fast the kernels are: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var els = document.querySelectorAll(".stars");
+    if (!els.length || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      var text = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+      els.forEach(function (el) { el.textContent = text; });
+    }).catch(function () {});
+  }
+  // The menus open on hover and focus through CSS; a tap or click toggles them for touch screens.
+  function menus() {
+    var all = document.querySelectorAll(".menu");
+    all.forEach(function (menu) {
+      var button = menu.querySelector(".menu-button");
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var open = menu.classList.toggle("open");
+        all.forEach(function (other) { if (other !== menu) { other.classList.remove("open"); other.querySelector(".menu-button").setAttribute("aria-expanded", "false"); } });
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    document.addEventListener("click", function () { all.forEach(function (menu) { menu.classList.remove("open"); menu.querySelector(".menu-button").setAttribute("aria-expanded", "false"); }); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") all.forEach(function (menu) { menu.classList.remove("open"); }); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); menus(); });
+  else { addCopyButtons(); fillStars(); menus(); }
+})();
+</script>
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+<nav class="topnav" aria-label="Site">
+      <a href="get-started.html">Get started</a>
+      <div class="menu"><button type="button" class="menu-button current" aria-haspopup="true" aria-expanded="false">Explore<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="examples.html" aria-current="page">Examples</a>
+          <a href="benchmarks.html">Benchmarks</a>
+        </div></div>
+      <a href="proofs.html">Proofs</a>
+      <div class="menu right"><button type="button" class="menu-button" aria-haspopup="true" aria-expanded="false">API<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="api-ml.html">Machine-learning API</a>
+          <a href="api-plot.html">Plotting API</a>
+        </div></div>
+      <a class="gh" href="https://github.com/ZW471/ml-with-rattle" aria-label="The repository on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="stars" title="GitHub stars">&#9733;</span></a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#what-it-measures">What it measures</a></li>
+        <li class="toc-h2"><a href="#how-to-run">How to run</a></li>
+        <li class="toc-h2"><a href="#what-it-writes">What it writes</a></li>
+        <li class="toc-h2"><a href="#against-pytorch">Against PyTorch</a></li>
+        <li class="toc-h2"><a href="#where-to-look">Where to look</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>bench: how fast the kernels are</h1>
+<p>Three measurements, each on the CPU (32 threads) and on CUDA: square f32 matrix products of size 256, 512, 1024, 2048 and 4096; the forward and backward pass of one attention layer over 64 sequences of 128 tokens with 256 channels and 4 heads; and one training step of the MLP classifier at batch 256. It is the example to run after changing a kernel.</p>
+<p class="figure"><img class="shot" src="images/bench_gemm.png" alt="matmul throughput against matrix size" loading="lazy"></p>
+<p class="caption"><em>Matmul throughput against matrix size, on a log scale. The CUDA line is cuBLAS through the shim and reaches about 51 TFLOP/s at 4096, the same as PyTorch's call. The CPU line is this repository's own SIMD loop, which levels off around 350 GFLOP/s because it does no cache blocking; its job is to define what the CUDA kernels must compute.</em></p>
+<h2 id="what-it-measures"><a class="anchor" href="#what-it-measures">What it measures</a></h2>
+<ul><li><strong>Matmul throughput.</strong> Multiplying two n by n matrices takes n^3 multiply-adds, that is 2 n^3 floating-point operations, so dividing by the time gives a throughput in GFLOP/s that can be compared across sizes and against other libraries. Each size is timed as the best of several repeats after a warm-up, with a device synchronization around each; on the CPU the sizes above <code>--cpu-max</code> are skipped (too slow to be worth timing).</li><li><strong>An attention layer</strong>, forward and backward: the <code>Attention</code> layer of <code>rt_nn</code> over a fused qkv projection, the same shape as one layer of the GPT example with a longer context.</li><li><strong>An MLP training step</strong>: forward, cross-entropy, backward and the Adam update of the 784-512-256-10 classifier, the whole <code>mnist_mlp</code> step.</li></ul>
+<p>Every time is the wall clock around the op with the device synchronized, so it includes the launch overhead, which is the point: it is what a training step pays.</p>
+<h2 id="how-to-run"><a class="anchor" href="#how-to-run">How to run</a></h2>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span> o3
+<span class="h-fn">bazel-bin/examples/bench/bench_o3</span> <span class="h-kw">--out</span> outputs/bench</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--sizes a,b,c</code></td><td>256,512,1024,2048,4096</td><td>the matmul sizes</td></tr>
+<tr><td><code>--cpu-max N</code></td><td>2048</td><td>the largest size timed on the CPU</td></tr>
+<tr><td><code>--repeats N</code></td><td>5</td><td>repeats per measurement (CUDA uses 4 times as many)</td></tr>
+<tr><td><code>--no-cuda</code></td><td></td><td>CPU only</td></tr>
+<tr><td><code>--out DIR</code></td><td><code>outputs/bench</code></td><td>where the table and the plot go</td></tr>
+</tbody></table></div>
+<h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
+<ul><li><code>bench.md</code>: the measurements as a markdown table, and the same table on stdout together with the raw <code>bench ...</code> lines that <code>scripts/compare_tables.py</code> reads.</li><li><code>gemm.png</code>: the figure above.</li></ul>
+<h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
+<p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/bench.py"><code>scripts/torch/bench.py</code></a> runs the same three measurements with PyTorch (its CPU matmul is MKL); <code>--compile</code> wraps the matmul, the attention layer and the MLP in <code>torch.compile</code>:</p>
+<pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch/bench.py [--sizes <span class="h-num">256,512,1024,2048,4096]</span> [--cpu-max <span class="h-num">2048]</span> [--repeats <span class="h-num">5]</span> [--compile]</code></pre>
+<p>The side-by-side table is in the <a href="benchmarks.html">main README</a>. In short: the GPU matmuls are identical because both sides call cuBLAS; the attention layer's forward and backward take 0.75 ms in Rattle against 0.77 ms in eager PyTorch; the MLP step 0.18 ms against 0.70 ms; and the CPU matmul reaches 349 GFLOP/s at 2048 against MKL's 2,183.</p>
+<h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
+<ul><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/src/main.rs"><code>src/main.rs</code></a>: <code>time_gemm</code>, <code>time_attention</code>, <code>time_mlp_step</code> and the table and plot in <code>main</code>.</li><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/crates/rt_tensor/src/cpu.rt"><code>crates/rt_tensor/src/cpu.rt</code></a> for the CPU kernels being timed (<code>gemm</code> and its fork-join split, <code>attention_fwd</code>, <code>attention_bwd</code>) and <a href="https://github.com/ZW471/ml-with-rattle/blob/main/cuda/rtcuda.cu"><code>cuda/rtcuda.cu</code></a> for the CUDA side.</li></ul>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/README.md">examples/bench/README.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>

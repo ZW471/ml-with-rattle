@@ -153,7 +153,8 @@ Each example is a self-contained program over the four crates, built with the sa
 PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
 for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below (`scripts/torch/NAME.py`, and
 [`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT). All of the figures are
-`rt_plot` output: the plots, the image grids and their labels.
+`rt_plot` output: the plots, the image grids and their labels. Each example folder has a README of its own
+with the model, the flags, the outputs and the figures explained; this section is the short version.
 
 | Example | In one line | Outputs in `outputs/NAME/` |
 |---|---|---|
@@ -166,7 +167,7 @@ for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below (`scripts/
 
 ### `mnist_flow`: a vision transformer that draws digits
 
-Source: [`src/main.rs`](examples/mnist_flow/src/main.rs), [`src/model.rs`](examples/mnist_flow/src/model.rs).
+Full write-up: [`examples/mnist_flow/README.md`](examples/mnist_flow/README.md). Source: [`src/main.rs`](examples/mnist_flow/src/main.rs), [`src/model.rs`](examples/mnist_flow/src/model.rs).
 The model is a ViT (6 blocks, width 192, 3.7M parameters) with adaLN-Zero conditioning on the class and
 the time, as in DiT; [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching)
 has the details. It is trained by flow matching: for a noise image z and a data image x, the input is the
@@ -189,7 +190,7 @@ figure at the top of this page is the result; `trajectory.png` shows the integra
 
 ### `mnist_mlp`: a classifier
 
-Source: [`src/main.rs`](examples/mnist_mlp/src/main.rs). A 784-512-256-10 network with ReLU between the
+Full write-up: [`examples/mnist_mlp/README.md`](examples/mnist_mlp/README.md). Source: [`src/main.rs`](examples/mnist_mlp/src/main.rs). A 784-512-256-10 network with ReLU between the
 layers, trained with cross-entropy on integer labels (Adam with a cosine schedule, batch 256, 10 epochs).
 It reaches 98.1% test accuracy; the PyTorch twin, 98.07%.
 
@@ -200,7 +201,7 @@ It reaches 98.1% test accuracy; the PyTorch twin, 98.07%.
 
 ### `mnist_ae`: an autoencoder with a two-dimensional bottleneck
 
-Source: [`src/main.rs`](examples/mnist_ae/src/main.rs). A 784-256-64-**2**-64-256-784 autoencoder trained
+Full write-up: [`examples/mnist_ae/README.md`](examples/mnist_ae/README.md). Source: [`src/main.rs`](examples/mnist_ae/src/main.rs). A 784-256-64-**2**-64-256-784 autoencoder trained
 to reconstruct its input (mean squared error, 20 epochs): every image has to pass through two numbers,
 which makes the middle layer a map of the digits that can be drawn.
 
@@ -218,7 +219,7 @@ which makes the middle layer a map of the digits that can be drawn.
 
 ### `tiny_shakespeare`: a character-level GPT
 
-Source: [`src/main.rs`](examples/tiny_shakespeare/src/main.rs). A GPT with 4 blocks, width 192, 4 heads,
+Full write-up: [`examples/tiny_shakespeare/README.md`](examples/tiny_shakespeare/README.md). Source: [`src/main.rs`](examples/tiny_shakespeare/src/main.rs). A GPT with 4 blocks, width 192, 4 heads,
 causal attention and a GLU feed-forward (1.5M parameters) trained to predict the next character of the
 tiny Shakespeare text, which `tools/text_to_rtd` converts once into RTD tokens: 3,000 steps, each on 64
 windows of 128 characters. Every 250 steps it measures the validation loss (the cross-entropy per
@@ -247,7 +248,7 @@ And there yet them, to holds you shall and pay.
 
 ### `autograd_demo`: the gradients checked against finite differences
 
-Source: [`src/main.rs`](examples/autograd_demo/src/main.rs). A small graph built by hand, with no layer
+Full write-up: [`examples/autograd_demo/README.md`](examples/autograd_demo/README.md). Source: [`src/main.rs`](examples/autograd_demo/src/main.rs). A small graph built by hand, with no layer
 types: x times `w1`, plus `b1`, SiLU, LayerNorm scaled by `gamma`, times `w2`, softmax, and the mean
 squared error against a target. `backward` produces the analytic gradient of the loss for each of the 45
 parameter elements. The check measures each of those slopes directly, without autograd: it moves one
@@ -263,7 +264,7 @@ CUDA gradients with each other and times 1,000 forward and backward passes on ea
 
 ### `bench`: how fast the kernels are
 
-Source: [`src/main.rs`](examples/bench/src/main.rs). Three measurements, each on the CPU (32 threads)
+Full write-up: [`examples/bench/README.md`](examples/bench/README.md). Source: [`src/main.rs`](examples/bench/src/main.rs). Three measurements, each on the CPU (32 threads)
 and on CUDA: square f32 matrix products of size 256, 512, 1024, 2048 and 4096; the forward and backward
 pass of one attention layer over 64 sequences of 128 tokens with 256 channels and 4 heads; and one
 training step of the MLP classifier at batch 256. Multiplying two n by n matrices takes n^3 multiply-adds,
