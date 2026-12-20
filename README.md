@@ -116,6 +116,9 @@ discipline are proved as contracts and type invariants.
 
 [`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception, and
 what is not provable today.
+The site's [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#two-bugs) walks through two
+real bugs end to end: a Triton kernel that silently overwrites a neighbouring tensor, and the 32-bit
+index overflow PyTorch fixed in 2019, each next to the compiler refusing the same mistake in Rattle.
 
 ## For agents (and people in a hurry)
 

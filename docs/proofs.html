@@ -117,6 +117,92 @@
       </tbody>
     </table></div>
 
+    <h2 id="two-bugs">Two bugs, end to end</h2>
+    <p>The table is abstract. Here are two bugs of the kind that cost teams days, one run for this page and one from PyTorch's own history, each next to what this library's compiler says when the same mistake is written in Rattle. Each takes a minute to read.</p>
+
+    <h3>1. The kernel that writes past the end</h3>
+    <div class="crates">
+      <div class="crate">
+        <h3>In PyTorch, with Triton</h3>
+        <p>A vector add in blocks of 1,024 lanes. The author forgot the mask on the last block, a common Triton mistake:</p>
+<pre><code class="language-python">@triton.jit
+<span class="h-kw">def</span> <span class="h-fn">add_kernel</span>(x_ptr, y_ptr, out_ptr, n, <span class="h-ty">BLOCK</span>: tl.constexpr):
+    offs = tl.<span class="h-fn">program_id</span>(<span class="h-num">0</span>) * <span class="h-ty">BLOCK</span> + tl.<span class="h-fn">arange</span>(<span class="h-num">0</span>, <span class="h-ty">BLOCK</span>)
+    x = tl.<span class="h-fn">load</span>(x_ptr + offs)         <span class="h-cm"># no mask: the last block reads past the end</span>
+    y = tl.<span class="h-fn">load</span>(y_ptr + offs)
+    tl.<span class="h-fn">store</span>(out_ptr + offs, x + y)   <span class="h-cm"># and writes past the end of out</span></code></pre>
+        <p>The unit test adds two tensors of 2,048 elements, a multiple of the block, and passes. In production the tensors have 896 elements, and the next tensor in memory stands in for a layer's weights. Run on an H100 with torch 2.10 and Triton 3.6:</p>
+<pre><code class="language-text">test with 2048 elements: passed
+add(x, y) is correct: True
+weights before: [0.0, 0.0, 0.0, 0.0]  nonzero: 0
+weights after:  [1794.0, 1795.0, 1796.0, 1797.0]  nonzero: 128
+error raised: none</code></pre>
+        <p>The kernel's own result is right. 128 values of another tensor are not, and nothing says so: no exception, no NaN, a model slightly different from the one you think you trained. Had the overrun crossed into unmapped memory instead, the symptom would have been <code>CUDA error: an illegal memory access was encountered</code>, raised later at an unrelated line, with PyTorch's note that the stack trace may be wrong. Finding the cause means suspecting a kernel, reproducing the exact allocation pattern and running under <code>compute-sanitizer</code>.</p>
+      </div>
+      <div class="crate">
+        <h3>In Rattle</h3>
+        <p>The same kernel, written the way this library's CPU kernels are: a contract on the lengths, and the claim that it never panics.</p>
+<pre><code class="language-rust">#[never_panics]
+<span class="h-kw">pub</span> <span class="h-kw">fn</span> <span class="h-fn">add</span>(out: &amp;<span class="h-kw">mut</span> [f32], x: &amp;[f32], y: &amp;[f32])
+    requires { (length x.now ≡ length out.old) × (length y.now ≡ length out.old) }
+{
+    <span class="h-kw">let</span> n = out.<span class="h-fn">len</span>();
+    <span class="h-kw">for</span> b <span class="h-kw">in</span> <span class="h-num">0</span>..n / <span class="h-num">1024</span> + <span class="h-num">1</span> {
+        <span class="h-kw">for</span> lane <span class="h-kw">in</span> <span class="h-num">0</span>..<span class="h-num">1024</span> {
+            <span class="h-kw">let</span> i = b * <span class="h-num">1024</span> + lane; <span class="h-cm">// no mask: the last block runs past n</span>
+            out[i] = x[i] + y[i];
+        }
+    }
+}</code></pre>
+        <p>It does not build:</p>
+<pre><code class="language-text">error: `add` has goals that its tactic doesn't prove
+ --&gt; src/lib.rt:5:1
+    goal check_bound-allowed, line 12 :
+        (⟦len ≤ index⟧ where index = i.result, len = length args.x.now)
+        → (add-panics_only_if this-call args.out args.x args.y)</code></pre>
+        <p>One goal, for line 12 of the file, <code>out[i] = x[i] + y[i]</code>: the compiler cannot show that <code>i</code> stays below the length of <code>x</code>, because it does not (the compiler's hints on where to answer a goal, which follow, are left out here, and the path is shortened). Nothing ran and no input was needed; the message names the function, the line and the fact that is missing. Add the mask, <code>if i &lt; n</code>, and the same file builds, proof included.</p>
+      </div>
+    </div>
+
+    <h3>2. The index that overflows at two billion</h3>
+    <div class="crates">
+      <div class="crate">
+        <h3>In PyTorch's own kernels</h3>
+        <p>Until August 2019 the loop macro many of PyTorch's CUDA kernels use counted in 32-bit <code>int</code>:</p>
+<pre><code class="language-rust">#define <span class="h-ty">CUDA_KERNEL_LOOP</span>(i, n) \
+  <span class="h-kw">for</span> (int i = blockIdx.x * blockDim.x + threadIdx.x; i &lt; (n); i += blockDim.x * gridDim.x)</code></pre>
+        <p>An average pool over 2<sup>30</sup> + 1 half-precision values, a size PyTorch had checked fits an <code>int</code>, made the increment wrap to a negative number on the last step, and the loop carried on with a negative index. <code>cuda-memcheck</code> reported no errors, and the failure surfaced only with <code>CUDA_LAUNCH_BLOCKING=1</code>, as an illegal memory access in <code>nn.AvgPool2d</code> (issue 24309). <a href="https://github.com/pytorch/pytorch/pull/24818">Pull request 24818</a> fixed it by counting in <code>int64_t</code>. No test had caught it: no test tensor had a billion elements.</p>
+      </div>
+      <div class="crate">
+        <h3>In Rattle</h3>
+        <p>The same arithmetic, an index computed in 32 bits over a <code>[rows, cols]</code> matrix:</p>
+<pre><code class="language-rust">#[never_panics]
+<span class="h-kw">pub</span> <span class="h-kw">fn</span> <span class="h-fn">double</span>(out: &amp;<span class="h-kw">mut</span> [f32], x: &amp;[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+{
+    <span class="h-kw">for</span> r <span class="h-kw">in</span> <span class="h-num">0</span>..rows {
+        <span class="h-kw">for</span> c <span class="h-kw">in</span> <span class="h-num">0</span>..cols {
+            <span class="h-kw">let</span> i = (r <span class="h-kw">as</span> u32) * (cols <span class="h-kw">as</span> u32) + (c <span class="h-kw">as</span> u32); <span class="h-cm">// 32-bit index arithmetic</span>
+            out[i <span class="h-kw">as</span> usize] = <span class="h-num">2.0</span> * x[i <span class="h-kw">as</span> usize];
+        }
+    }
+}</code></pre>
+        <p>It does not build:</p>
+<pre><code class="language-text">error: `double` has goals that its tactic doesn't prove
+ --&gt; src/lib.rt:5:1
+    goal mul-allowed, line 10 :
+        ((2 ^ 32) ≤ ((loop-r.r % (2 ^ 32)) * (args.cols % (2 ^ 32))))
+        → (double-panics_only_if this-call args.out args.x args.rows args.cols)
+    goal add-i-allowed, line 10 :
+        ((2 ^ 32) ≤ (((loop-r.r % (2 ^ 32)) * (args.cols % (2 ^ 32))) + (loop-c.c % (2 ^ 32))))
+        → (double-panics_only_if this-call args.out args.x args.rows args.cols)</code></pre>
+        <p>The first goal says it plainly: the compiler cannot show that the 32-bit product <code>r * cols</code> stays below 2<sup>32</sup>, because for a large enough matrix it does not; the second says the same of the sum. Written in <code>usize</code>, the same loop builds, and the proof covers every <code>rows</code> and <code>cols</code> whose product fits a slice. That is how every kernel in <code>cpu.rt</code> is written.</p>
+      </div>
+    </div>
+
+    <h3>What this changes for agents</h3>
+    <p>The difference matters most when the one fixing the bug is a coding agent. In PyTorch the agent starts from a symptom far from the cause: an illegal memory access at hour six with a stack trace that PyTorch itself warns may be wrong, or a model that is slightly off with no error at all. It has to guess which kernel, build a reproducer, rerun under <code>compute-sanitizer</code>, and try fixes until the symptom goes away, never sure it found the cause rather than moved it. Here the compiler hands the agent the function, the line and the exact fact it could not establish, before anything runs. The agent adds the mask or widens the index, rebuilds, and the proof is the confirmation. This repository was built that way, by Claude Code; <a href="https://github.com/ZW471/ml-with-rattle/tree/main/docs/rattle_notes">docs/rattle_notes/</a> records the messages it met and how each was resolved.</p>
+
     <h2>How to read a verdict</h2>
     <p>A proved binary comes with <code>NAME.verdict.axioms</code>. Its first line says that the verdict is conditional, and every line after it is one assumption, spelled out as the compiler resolved it. For this repository the list is the C shim and nothing else:</p>
 <pre><code class="language-text">this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
