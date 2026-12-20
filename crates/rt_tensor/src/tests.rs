@@ -318,6 +318,18 @@ fn layout_ops_round_trip() {
     ops::scatter_add_rows_(&mut dtable, &dout, &idx);
     let dv = dtable.to_vec();
     assert!(dv[6] == 2.0 && dv[15] == 1.0 && dv[3] == 0.0);
+    // The out-of-place form starts from zeros: rows 5, 0 and 2 receive their sums, the others stay zero.
+    let src = random(Shape::d2(4, 3), 56);
+    let summed = ops::scatter_add_rows(&src, &idx, 6);
+    assert!(summed.shape.same(&Shape::d2(6, 3)));
+    let sv = summed.to_vec();
+    let s = src.to_vec();
+    for c in 0..3 {
+        assert!(sv[15 + c] == s[c]); // row 5 <- source row 0
+        assert!(sv[c] == s[3 + c]); // row 0 <- source row 1
+        assert!(close(&[sv[6 + c]], &[s[6 + c] + s[9 + c]], 1e-6)); // row 2 <- source rows 2 and 3
+        assert!(sv[3 + c] == 0.0 && sv[9 + c] == 0.0 && sv[12 + c] == 0.0);
+    }
 }
 
 #[test]
@@ -448,6 +460,8 @@ fn cuda_matches_cpu() {
     ops::scatter_add_rows_(&mut dt, &dout, &idx_cpu);
     ops::scatter_add_rows_(&mut gdt, &dout.to_device(Device::Cuda), &idx_gpu);
     assert!(close(&gdt.to_vec(), &dt.to_vec(), 1e-5));
+    let src = random(Shape::d2(4, 7), 72);
+    assert!(close(&ops::scatter_add_rows(&src.to_device(Device::Cuda), &idx_gpu, 4).to_vec(), &ops::scatter_add_rows(&src, &idx_cpu, 4).to_vec(), 1e-5));
     cuda_sync();
 }
 

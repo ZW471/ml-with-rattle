@@ -36,6 +36,7 @@ pub(crate) enum Op {
     Permute4 { x: Var, perm: [usize; 4] },
     Reshape { x: Var },
     Gather { table: Var, idx: Indices },
+    ScatterAdd { src: Var, idx: Indices },
     Patchify { x: Var, p: usize },
     Unpatchify { x: Var, p: usize },
 }
@@ -434,6 +435,14 @@ impl Graph {
         self.push(value, Op::Gather { table, idx }, needs)
     }
 
+    /// The rows of `src` summed into a [rows, cols] tensor of zeros at `idx`: out[idx[i], :] += src[i, :],
+    /// the sum over an edge index that graph networks take. Its gradient is the gather of `dout` at `idx`.
+    pub fn scatter_add(&mut self, src: Var, idx: Indices, rows: usize) -> Var {
+        let value = ops::scatter_add_rows(&self.nodes[src.0].value, &idx, rows);
+        let needs = self.nodes[src.0].needs_grad;
+        self.push(value, Op::ScatterAdd { src, idx }, needs)
+    }
+
     pub fn patchify(&mut self, x: Var, p: usize) -> Var {
         let value = ops::patchify(&self.nodes[x.0].value, p);
         let needs = self.nodes[x.0].needs_grad;
@@ -685,6 +694,10 @@ impl Graph {
                 let mut dtable = Tensor::zeros(self.nodes[table.0].value.shape, device);
                 ops::scatter_add_rows_(&mut dtable, &dout, idx);
                 out.push((table, dtable));
+            }
+            Op::ScatterAdd { src, idx } => {
+                let src = *src;
+                out.push((src, ops::gather_rows(&dout, idx)));
             }
             Op::Patchify { x, p } => {
                 let (x, p) = (*x, *p);

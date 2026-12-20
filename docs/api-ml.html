@@ -241,6 +241,7 @@
 <tbody>
 <tr><td><code>gather_rows(table: &amp;Tensor, idx: &amp;Indices) -&gt; Tensor</code></td><td><code>table [vocab, c]</code> -&gt; <code>[len, c]</code></td><td><code>out[i] = table[idx[i]]</code>; indices are bounds-checked on the host</td></tr>
 <tr><td><code>scatter_add_rows_(dtable: &amp;mut Tensor, dout: &amp;Tensor, idx: &amp;Indices)</code></td><td>the adjoint</td><td><code>dtable[idx[i]] += dout[i]</code> in place</td></tr>
+<tr><td><code>scatter_add_rows(src: &amp;Tensor, idx: &amp;Indices, rows: usize) -&gt; Tensor</code></td><td><code>src [len, c]</code> -&gt; <code>[rows, c]</code></td><td><code>out[idx[i]] += src[i]</code> into zeros: the segment sum over an index (torch_scatter's <code>scatter(src, index, dim=0, reduce="sum", dim_size=rows)</code>); rows no index names stay zero; indices are bounds-checked on the host</td></tr>
 </tbody></table></div>
 <p><strong>Fused ops.</strong></p>
 <div class="table-wrap"><table>
@@ -300,6 +301,7 @@
 <tr><td><code>transpose(x)</code>, <code>permute4(x, perm: [usize; 4])</code></td><td>layout</td></tr>
 <tr><td><code>reshape(x, shape: Shape)</code></td><td>same element count; an alias on CUDA</td></tr>
 <tr><td><code>gather(table: Var, idx: Indices)</code></td><td><code>[vocab, c] -&gt; [len, c]</code></td></tr>
+<tr><td><code>scatter_add(src: Var, idx: Indices, rows: usize)</code></td><td><code>[len, c] -&gt; [rows, c]</code>, <code>out[idx[i]] += src[i]</code> into zeros; the gradient is a gather</td></tr>
 <tr><td><code>patchify(x, p: usize)</code>, <code>unpatchify(x, channels, h, w, p)</code></td><td>images and patches</td></tr>
 </tbody></table></div>
 <p>Missing a function? Use <code>unary</code> with the right <code>UnOp</code> (<code>Sqrt</code>, <code>Abs</code>, <code>Pow</code>, <code>Sin</code>, ...); every <code>UnOp</code> has a backward. Ops that only add or reshape pass their gradient on without a copy.</p>

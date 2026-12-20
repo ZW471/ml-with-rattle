@@ -31,6 +31,7 @@ inputs_below (Op.Transpose x) i = x.field-0 < i
 inputs_below (Op.Permute4 x perm) i = x.field-0 < i
 inputs_below (Op.Reshape x) i = x.field-0 < i
 inputs_below (Op.Gather table idx) i = table.field-0 < i
+inputs_below (Op.ScatterAdd src idx) i = src.field-0 < i
 inputs_below (Op.Patchify x p) i = x.field-0 < i
 inputs_below (Op.Unpatchify x p) i = x.field-0 < i
 

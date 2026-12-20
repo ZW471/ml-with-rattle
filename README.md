@@ -64,7 +64,7 @@ for a 1000-line CUDA/cuBLAS shim in C.
 
 - **`rt_tensor`, a simplified torch core.** f32 tensors of up to four dimensions on the CPU or a CUDA
   device, with one op set and one meaning on both: elementwise ops and broadcasts, GEMM and batched
-  GEMM, reductions, layout ops (permute, patchify, gather), and fused kernels for softmax, LayerNorm,
+  GEMM, reductions, layout ops (permute, patchify, gather, scatter-add), and fused kernels for softmax, LayerNorm,
   cross-entropy, multi-head attention, adaLN modulation and the Adam step. CPU kernels use 8-lane SIMD
   and fork-join threads; CUDA kernels run through cuBLAS and the fused kernels behind a C FFI with a
   caching device allocator, all on one stream, with a built-in per-kernel profiler.

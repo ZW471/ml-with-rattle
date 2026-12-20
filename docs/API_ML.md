@@ -161,6 +161,7 @@ and `Pow` read `p0` (`Pow` is `x^p0`), `Clamp` clamps to `[p0, p1]`, the rest ig
 |---|---|---|
 | `gather_rows(table: &Tensor, idx: &Indices) -> Tensor` | `table [vocab, c]` -> `[len, c]` | `out[i] = table[idx[i]]`; indices are bounds-checked on the host |
 | `scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices)` | the adjoint | `dtable[idx[i]] += dout[i]` in place |
+| `scatter_add_rows(src: &Tensor, idx: &Indices, rows: usize) -> Tensor` | `src [len, c]` -> `[rows, c]` | `out[idx[i]] += src[i]` into zeros: the segment sum over an index (torch_scatter's `scatter(src, index, dim=0, reduce="sum", dim_size=rows)`); rows no index names stay zero; indices are bounds-checked on the host |
 
 **Fused ops.**
 
@@ -224,6 +225,7 @@ calls.
 | `transpose(x)`, `permute4(x, perm: [usize; 4])` | layout |
 | `reshape(x, shape: Shape)` | same element count; an alias on CUDA |
 | `gather(table: Var, idx: Indices)` | `[vocab, c] -> [len, c]` |
+| `scatter_add(src: Var, idx: Indices, rows: usize)` | `[len, c] -> [rows, c]`, `out[idx[i]] += src[i]` into zeros; the gradient is a gather |
 | `patchify(x, p: usize)`, `unpatchify(x, channels, h, w, p)` | images and patches |
 
 Missing a function? Use `unary` with the right `UnOp` (`Sqrt`, `Abs`, `Pow`, `Sin`, ...); every

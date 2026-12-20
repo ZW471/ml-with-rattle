@@ -200,6 +200,34 @@ fn layout_gradients() {
         let rows = g.gather(v[0], rt_tensor::Indices::new(vec![4, 0, 4, 2], Device::Cpu));
         weighted_sum(g, rows, 56)
     }, 8, 2e-2);
+    let src = random(Shape::d2(4, 3), 57, -1.0, 1.0);
+    check_gradients(vec![src.clone()], &|g, v| {
+        let summed = g.scatter_add(v[0], rt_tensor::Indices::new(vec![2, 0, 2, 4], Device::Cpu), 5);
+        weighted_sum(g, summed, 58)
+    }, 8, 2e-2);
+}
+
+#[test]
+fn scatter_add_is_the_one_hot_product() {
+    let mut g = Graph::new(Device::Cpu);
+    let src = g.input(random(Shape::d2(4, 3), 59, -1.0, 1.0));
+    let idx = vec![2i32, 0, 2, 4];
+    let summed = g.scatter_add(src, rt_tensor::Indices::new(idx.clone(), Device::Cpu), 5);
+    // The same sum as onehot^T @ src for the [4, 5] one-hot matrix of the indices.
+    let mut onehot = vec![0.0f32; 4 * 5];
+    for (i, &row) in idx.iter().enumerate() {
+        onehot[i * 5 + row as usize] = 1.0;
+    }
+    let oh = g.input(Tensor::from_vec(Shape::d2(4, 5), onehot));
+    let product = g.matmul(oh, src, true, false);
+    let a = g.value(summed).to_vec();
+    let b = g.value(product).to_vec();
+    assert_eq!(a.len(), 15);
+    for i in 0..a.len() {
+        assert!((a[i] - b[i]).abs() <= 1e-6, "element {}: {} vs {}", i, a[i], b[i]);
+    }
+    // Rows 1 and 3, which no index names, are zero.
+    assert!(a[3] == 0.0 && a[4] == 0.0 && a[5] == 0.0 && a[9] == 0.0 && a[10] == 0.0 && a[11] == 0.0);
 }
 
 #[test]

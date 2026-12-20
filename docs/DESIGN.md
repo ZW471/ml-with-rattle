@@ -53,7 +53,8 @@ them on random inputs. The op set is what the examples need:
   `[batch, tokens, 3 * dim]` projection, `modulate` (adaLN's `x * (1 + scale) + shift` with the
   vectors read at column offsets of one condition matrix), `adam_`, and their backward kernels.
 - Layout: `transpose`, `permute4`, `patchify` ([B, C, H, W] -> [B, (H/p)(W/p), C p p]) and
-  `unpatchify`, `gather_rows` (embedding lookup) and its adjoint `scatter_add_rows_`.
+  `unpatchify`, `gather_rows` (embedding lookup), its adjoint `scatter_add_rows_`, and `scatter_add_rows`,
+  the segment sum over an index that graph networks take over their edges, whose gradient is a gather.
 
 `Tensor::reshape` copies; `Tensor::alias` gives the same CUDA memory another shape without a copy (the
 owner must outlive it), which is what the graph uses for its reshapes.

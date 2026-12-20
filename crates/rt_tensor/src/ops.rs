@@ -519,6 +519,18 @@ pub fn scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices) {
     }
 }
 
+/// out[idx[i], :] += src[i, :] into a fresh [rows, cols] tensor of zeros: the sum over an index that
+/// graph networks take over their edges (torch_scatter's `scatter(src, index, dim=0, reduce="sum",
+/// dim_size=rows)`). `src` is [len, cols] with one index per row; a row of `out` that no index names
+/// stays zero. Every index is checked against `rows` on the host before the kernel runs.
+pub fn scatter_add_rows(src: &Tensor, idx: &Indices, rows: usize) -> Tensor {
+    assert!(src.shape.ndim() == 2, "scatter_add_rows: the source must be 2-d");
+    assert!(src.shape.rows() == idx.len(), "scatter_add_rows: one index per source row");
+    let mut out = Tensor::zeros(Shape::d2(rows, src.shape.cols()), src.device());
+    scatter_add_rows_(&mut out, src, idx);
+    out
+}
+
 /// One Adam step in place on `p`, with moments `m` and `v`.
 pub fn adam_(p: &mut Tensor, g: &Tensor, m: &mut Tensor, v: &mut Tensor, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) {
     assert!(p.numel() == g.numel() && m.numel() == g.numel() && v.numel() == g.numel(), "adam_: sizes differ");

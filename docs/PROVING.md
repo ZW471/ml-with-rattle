@@ -78,7 +78,9 @@ ranges gives finite results, and a row's cross-entropy loss of finite logits is 
   in a form that states the rule directly: `modulate` takes the shift window as an `Option`, `patchify`
   takes the patch counts beside the image size, and `gather_rows`/`scatter_add_rows` take the table's
   row count and require every index to be in range, which `rows_in_range` checks once and whose result
-  is a proved fact about the list of indices.
+  is a proved fact about the list of indices. The public `scatter_add` op, a segment sum over a
+  data-dependent index, is built from these two kernels: the index range is the one run-time check, and
+  under it the kernel is proved never to write outside its slices, for any `rows` and `cols`.
 
 ### The CPU reference kernels
 
