@@ -98,7 +98,7 @@
     <img class="hero-logo" src="images/logo.svg" width="112" height="112" alt="A rattle whose head is a 3x3 tensor">
     <h1>ml-with-<span>rattle</span></h1>
     <p class="tagline"><span class="line">A <a class="proved" href="proofs.html">proved</a> machine-learning library, built with <a href="https://github.com/anthropics/rattle">Rattle</a>,</span><br><span class="line">Anthropic's Rust-like verified-systems language</span></p>
-    <p class="lede">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
+    <p class="lede">Tensors, autograd, layers and plots in one small codebase. Every line of Rattle is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
     <div class="buttons">
       <a class="btn primary repo" href="https://github.com/ZW471/ml-with-rattle" aria-label="ZW471/ml-with-rattle on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="owner">ZW471</span><span class="slash">/</span><span class="name">ml-with-rattle</span><span class="stars" title="GitHub stars">&#9733;</span></a>
       <a class="btn" href="get-started.html">Get started</a>
@@ -115,17 +115,21 @@
 <pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(<span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>);
 <span class="h-kw">let</span> layer = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"out"</span>, <span class="h-num">784</span>, <span class="h-num">10</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng); <span class="h-cm">// parameters live in the graph, by name</span>
 <span class="h-kw">let</span> <span class="h-kw">mut</span> adam = <span class="h-ty">Adam</span>::<span class="h-fn">new</span>(&amp;g, <span class="h-num">1e-3</span>, <span class="h-num">0.9</span>, <span class="h-num">0.95</span>, <span class="h-num">1e-8</span>, <span class="h-num">0.01</span>);
+<span class="h-kw">let</span> steps = <span class="h-num">1_000</span>;
+<span class="h-kw">let</span> (<span class="h-kw">mut</span> xs, <span class="h-kw">mut</span> losses): (<span class="h-ty">Vec</span>&lt;f32&gt;, <span class="h-ty">Vec</span>&lt;f32&gt;) = (<span class="h-ty">Vec</span>::<span class="h-fn">new</span>(), <span class="h-ty">Vec</span>::<span class="h-fn">new</span>());
 <span class="h-kw">for</span> step <span class="h-kw">in</span> <span class="h-num">0</span>..steps {
     <span class="h-kw">let</span> x = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">256</span>, <span class="h-num">784</span>), &amp;images, <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>));
     <span class="h-kw">let</span> y = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">256</span>, <span class="h-num">10</span>), &amp;targets, <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>));
     <span class="h-kw">let</span> pred = layer.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, x);
     <span class="h-kw">let</span> loss = g.<span class="h-fn">mse</span>(pred, y);
+    xs.<span class="h-fn">push</span>(step <span class="h-kw">as</span> f32);
+    losses.<span class="h-fn">push</span>(g.<span class="h-fn">value</span>(loss).<span class="h-fn">to_vec</span>()[<span class="h-num">0</span>]);                   <span class="h-cm">// read before backward</span>
     g.<span class="h-fn">backward</span>(loss);
     adam.<span class="h-fn">step</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-fn">cosine_schedule</span>(step, steps, <span class="h-num">100</span>, <span class="h-num">1e-3</span>, <span class="h-num">0.05</span>));
     g.<span class="h-fn">reset</span>();                                                <span class="h-cm">// drops every activation, keeps the parameters</span>
 }
 <span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(<span class="h-num">900</span>, <span class="h-num">500</span>);
-plot.<span class="h-fn">set_title</span>(<span class="h-str">"loss"</span>).<span class="h-fn">set_log_y</span>(<span class="h-kw">true</span>).<span class="h-fn">add_series</span>(&amp;steps, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">"train"</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"loss"</span>).<span class="h-fn">set_log_y</span>(<span class="h-kw">true</span>).<span class="h-fn">add_series</span>(&amp;xs, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">"train"</span>);
 plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"loss.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
     <p><a href="get-started.html">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
   </section>
@@ -160,7 +164,7 @@ plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span cla
       </a>
       <a class="crate" href="api-ml.html#rt_data">
         <h3><code>rt_data</code> and the RTD format</h3>
-        <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
+        <p>A binary tensor format with an 8 + 8 x ndim byte header, a bundle of named tensors for checkpoints, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
         <span class="more">ML API &rarr;</span>
       </a>
     </div>
@@ -177,9 +181,9 @@ plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span cla
     <h2>Guides and results</h2>
     <div class="crates explore">
       <a class="crate" href="get-started.html"><h3>Get started</h3><p>Set up a Linux machine with the Rattle compiler and CUDA, read the training loop line by line, and build your first program.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="examples.html"><h3>Examples</h3><p>Six complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark, with their figures.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every example measured against its PyTorch twin, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="proofs.html"><h3>Proofs</h3><p>Why a proved build is a stronger claim than a tested one, what a bug does here and in PyTorch, how to read a verdict, and what is proved next.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="examples.html"><h3>Examples</h3><p>Seven complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a graph network over a planted-partition graph, an autograd check and a benchmark, with their figures.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every training example measured against its PyTorch twin on one H100: wall time, throughput, peak memory and the final metric.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="proofs.html"><h3>Proofs</h3><p>Why a proved build is a stronger claim than a tested one, what a bug does here and in PyTorch, how to read a verdict, and what is proved and what is not.</p><span class="more">Read more &rarr;</span></a>
     </div>
   </section>
 

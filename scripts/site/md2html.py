@@ -36,7 +36,11 @@ def repo_path(h, base):
     """A link relative to the markdown file (in the folder `base` of the repository), as a path from the repository root."""
     return posixpath.normpath(posixpath.join(base, h))
 
+SITE = "https://zw471.github.io/ml-with-rattle/"
+
+
 def fix_href(h, base):
+    if h.startswith(SITE): return h[len(SITE):] or "index.html"  # the site's own pages, relative
     if re.match(r"^[a-z]+:", h) or h.startswith("#"): return h
     path, _, frag = h.partition("#")
     full = repo_path(path, base)

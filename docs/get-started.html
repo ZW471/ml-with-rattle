@@ -103,15 +103,15 @@
       <li>Install <a href="https://bazel.build/install/bazelisk">Bazelisk</a> as <code>bazel</code>, rustup with the nightly that <code>rattle/antt/rust-toolchain.toml</code> pins, gcc, and CUDA 12.</li>
       <li>Build, test, convert and train:</li>
     </ol>
-<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span>          <span class="h-cm">  # libraries, tools, the dev binaries (about a minute)</span>
-<span class="h-fn">scripts/host_build.sh</span> test     <span class="h-cm">  # the four test suites, each test in its own process</span>
-<span class="h-fn">scripts/host_build.sh</span> o3       <span class="h-cm">  # the optimized binaries</span>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span>          <span class="h-cm">  # the libraries, the tools and every example's dev binary</span>
+<span class="h-fn">scripts/host_build.sh</span> test     <span class="h-cm">  # the same, then the four test suites, each test in its own process</span>
+<span class="h-fn">scripts/host_build.sh</span> o3       <span class="h-cm">  # every example's optimized binary, bazel-bin/examples/NAME/NAME_o3</span>
 <span class="h-ty">RT_MNIST_RAW=/path/to/gunzipped/idx</span> <span class="h-fn">scripts/host_run.sh</span> convert <span class="h-cm">  # -&gt; data/mnist/*.rtd</span>
 <span class="h-fn">scripts/host_run.sh</span> train <span class="h-kw">--epochs</span> <span class="h-num">30</span> <span class="h-kw">--batch</span> <span class="h-num">256</span>                <span class="h-cm">  # mnist_flow on the least-loaded GPU</span></code></pre>
     <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtdb</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
 
     <h3>Your first program</h3>
-    <p>The <a href="index.html#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
+    <p>The <a href="index.html#taste">training loop on the front page</a> is the shape of every example: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
     <ol class="steps">
       <li><strong>Make a graph on a device.</strong> <code>Graph::new(Device::Cuda)</code> after <code>rt_tensor::cuda_init(0)</code>; <code>Device::Cpu</code> needs no setup.</li>
       <li><strong>Create the parameters first.</strong> <code>Linear::new</code> calls <code>g.param</code>; parameters must exist before the first op, and <code>Adam::new</code> takes a snapshot of them.</li>

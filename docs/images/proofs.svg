@@ -25,7 +25,7 @@
   <text x="147" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">tensors, autograd, plots</text>
   <rect x="289" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
   <text x="409" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">proof obligations</text>
-  <text x="409" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">memory safety; contracts next</text>
+  <text x="409" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">memory safety, contracts, invariants</text>
   <rect x="551" y="220" width="240" height="66" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
   <text x="671" y="248" text-anchor="middle" font-size="15" font-weight="600" fill="#1f2937">AnTT checks the proofs</text>
   <text x="671" y="268" text-anchor="middle" font-size="12.5" fill="#4b5563">an open goal fails the build</text>

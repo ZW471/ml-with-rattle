@@ -17,30 +17,35 @@
   <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
 
-<p align="center">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
+<p align="center">Tensors, autograd, layers and plots in one small codebase. Every line of Rattle is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
 
 ---
 
 ## A taste of the API
 
-A complete training step on the GPU, with the loss curve plotted and saved by the library itself; the
-same code runs on the CPU with `Device::Cpu`. [Quick start](#quick-start) says how to build it.
+A training loop on the GPU, with the loss curve plotted and saved by the library itself; the same code
+runs on the CPU with `Device::Cpu`. `images` and `targets` are a batch as `Vec<f32>`, `rng` an
+`rt_tensor::Rng`. [Quick start](#quick-start) says how to build it.
 
 ```rust
 let mut g = Graph::new(Device::Cuda);
 let layer = Linear::new(&mut g, "out", 784, 10, true, &mut rng); // parameters live in the graph, by name
 let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
+let steps = 1_000;
+let (mut xs, mut losses): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
 for step in 0..steps {
     let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
     let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &targets, Device::Cuda));
     let pred = layer.forward(&mut g, x);
     let loss = g.mse(pred, y);
+    xs.push(step as f32);
+    losses.push(g.value(loss).to_vec()[0]);                   // read before backward
     g.backward(loss);
     adam.step(&mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
     g.reset();                                                // drops every activation, keeps the parameters
 }
 let mut plot = LinePlot::new(900, 500);
-plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
+plot.set_title("loss").set_log_y(true).add_series(&xs, &losses, Rgb::cycle(0), "train");
 plot.render().save("loss.png").unwrap();
 ```
 
@@ -85,7 +90,8 @@ for a 1000-line CUDA/cuBLAS shim in C.
   51 C entry points as the only assumptions, printed in each binary's `verdict.axioms`. On top of that,
   every shape rule is a compile-time obligation: each CPU kernel states the lengths it needs, and every
   call is proved to meet it. The CPU reference kernels, which define what the GPU must compute, are
-  proved never to index out of bounds or overflow. The autograd arena's rules (parameters first, inputs
+  proved never to index out of bounds or overflow, all but `permute4`, whose index bound stays a run-time
+  check. The autograd arena's rules (parameters first, inputs
   before their users, parameters never freed) are a proved type invariant.
   [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is not proved; gradients are checked by
   tests, against finite differences.
@@ -107,7 +113,7 @@ discipline are proved as contracts and type invariants.
 | Failure | PyTorch | ml-with-rattle |
 |---|---|---|
 | An out-of-bounds index | In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it | Proved impossible at compile time in every CPU reference kernel but one (`permute4`, whose bound rests on the permutation and stays a run-time check); everywhere else in the Rattle code a bad index aborts at that line with a message and never touches memory |
-| Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in the CPU reference kernels; aborts with a message elsewhere |
+| Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in every CPU reference kernel but `permute4`; aborts with a message elsewhere |
 | Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant |
 | Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
 | A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU; not provable with Rattle's tools today |
@@ -145,7 +151,7 @@ equally welcome; see [Contributing](#contributing).
 | `examples/` | binaries | [Seven examples](#examples): the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a graph network over a planted-partition graph, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
 | `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100); `export_weights.py` moves [weights](#saving-models-and-weights-from-pytorch) between the twins and the examples |
 | `docs/DESIGN.md` | | Architecture notes, including the models used by the examples |
-| `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
+| `docs/rattle_notes/` | | Eleven reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
 <p align="center">
   <img src="docs/images/architecture.svg" width="96%" alt="The four crates, the C shim under rt_tensor, and the seven examples that use them">
@@ -154,10 +160,11 @@ equally welcome; see [Contributing](#contributing).
 ## Examples
 
 Each example is a self-contained program over the four crates, built with the same command and run as
-`bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (`--device cpu` for the CPU kernels). Each has a
-PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
-for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below (`scripts/torch/NAME.py`, and
-[`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT). All of the figures are
+`bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (the five training examples take `--device cpu` for
+the CPU kernels; `autograd_demo` and `bench` run both devices). Each has a PyTorch twin in `scripts/torch/`
+with the same model, initialization, batch, steps and optimizer (`scripts/torch/NAME.py`, and
+[`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT); all but the graph network are
+timed in the [comparison tables](#rattle-versus-pytorch-on-one-h100) below. All of the figures are
 `rt_plot` output: the plots, the image grids and their labels. Each example folder has a README of its own
 with the model, the flags, the outputs and the figures explained; this section is the short version.
 
@@ -302,9 +309,9 @@ beside the same measurements in PyTorch.
 ## Saving models, and weights from PyTorch
 
 Parameters are saved and loaded the way `torch.save(model.state_dict())` and `load_state_dict` work.
-The four training examples take `--save PATH` (after training; the default is `OUT/model.rtdb`) and
+The five training examples take `--save PATH` (after training; the default is `OUT/model.rtdb`) and
 `--load PATH` (before it), and with `--epochs 0` (`--steps 0` for the GPT) a run loads a model and only
-evaluates it, writing nothing unless `--save` asks for it:
+evaluates it: its figures and samples are still written, a checkpoint only if `--save` asks for one:
 
 ```bash
 bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out outputs/mnist_mlp --save mlp.rtdb
@@ -312,14 +319,16 @@ bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out /tmp/mlp --loa
 ```
 
 A checkpoint is an RTD bundle: one file with one f32 record per parameter under its name (`first.weight`,
-`blocks.0.attention.qkv.bias`, the names PyTorch would give), each with its shape; `load` matches by name
-and checks every shape before writing anything (`rt_nn::checkpoint`, `rt_data::Bundle`).
+`blocks.0.attention.qkv.bias`), each with its shape; `load` matches by name and checks every shape before
+writing anything (`rt_nn::checkpoint`, `rt_data::Bundle`).
 One tensor saves and loads the same way, with `t.save("w.rtd")` and `Tensor::load("w.rtd", device)`.
 
 `scripts/torch/export_weights.py` converts a PyTorch twin's `state_dict` to such a bundle and back,
 transposing `Linear` weights (rt_nn keeps them as `[in, out]`) and flattening the GPT's position table.
-The twins take `--save` and `--load` too, so a model trained in PyTorch runs in Rattle, and the other way
-around:
+The twins of the MLP, the autoencoder, the GPT and the graph network take `--save` and `--load` too, so a
+model trained in PyTorch runs in Rattle, and the other way around (the GPT's and the graph network's
+parameter names are PyTorch's own; the MLP's and the autoencoder's are mapped from `nn.Sequential`'s
+numbered keys; the ViT is not covered):
 
 ```bash
 python3 scripts/torch/mnist_mlp.py /path/to/idx --save mlp.pt
@@ -335,13 +344,14 @@ both file formats from NumPy, for any other framework.
 
 ## Rattle versus PyTorch on one H100
 
-In short: the small models train 2 to 3 times faster than PyTorch (an MLP training step takes 0.18 ms
+In short: the small models train 2 to 4 times faster than PyTorch (an MLP training step takes 0.18 ms
 against 0.70 ms), because no interpreter, autograd engine or dispatcher sits between the program and
 the kernels; the transformers match eager PyTorch (the GPT in 18.9 s against 19.8 s, the ViT in 64 s
-against 73 s) and trail `torch.compile`, which fuses the remaining elementwise chains, by 15 to 25%; the
-GPU matmuls are identical because both sides call cuBLAS; the CPU kernels are plain reference loops,
-far behind MKL; and Rattle uses 1.3 to 1.4 times PyTorch's device memory on the transformers and much
-less on the small models. The details:
+against 73 s) and trail `torch.compile`, which fuses the remaining elementwise chains, by 17 to 29%; the
+GPU matmuls are identical because both sides call cuBLAS; the CPU matmul is a SIMD loop without cache
+blocking and the fused CPU kernels are plain reference loops, both far behind MKL; and Rattle uses 1.3
+to 1.5 times eager PyTorch's device memory on the transformers and much less on the small models. The
+details:
 
 Every example was run back to back with its PyTorch twin on the same machine (an H100 80GB node shared
 with other people's jobs; each run had an idle GPU to itself, so treat the timings as roughly
@@ -408,22 +418,30 @@ built for `sm_90`; change `-arch` in `cuda/BUILD.bazel` for other GPUs).
 
 1. Clone [anthropics/rattle](https://github.com/anthropics/rattle) **next to this folder** as
    `../rattle` and bootstrap its compiler (`cd rattle/rattle && ./bootstrap.sh`; a few hours).
-   `MODULE.bazel` refers to it as `../rattle/rattle`.
+   `MODULE.bazel` refers to it as `../rattle/rattle`. This repository was built and proved against
+   Rattle commit `3237c1496`.
 2. Install [Bazelisk](https://bazel.build/install/bazelisk) as `bazel`, rustup with the nightly that
    `rattle/antt/rust-toolchain.toml` pins (the C image is linked by rules_rust), gcc, and CUDA 12.
-3. Build, test, convert and train:
+   The PyTorch twins need Python 3 with `torch`, `numpy` and `Pillow` (the tables used torch 2.10.0).
+3. Get the data: the four MNIST IDX files (`train-images-idx3-ubyte` and the other three, gunzipped)
+   from [yann.lecun.com/exdb/mnist](http://yann.lecun.com/exdb/mnist/) or any mirror of them, and the
+   tiny Shakespeare text,
+   [`input.txt`](https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt).
+   The graph network generates its own data.
+4. Build, test, convert and train:
 
 ```bash
-scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
-scripts/host_build.sh test       # the four test suites, each test in its own process
-scripts/host_build.sh o3         # the optimized binaries
+scripts/host_build.sh            # the libraries, the tools and every example's dev binary
+scripts/host_build.sh test       # the same, then the four test suites, each test in its own process
+scripts/host_build.sh o3         # every example's optimized binary, bazel-bin/examples/NAME/NAME_o3
 RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -> data/mnist/*.rtd
 scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU
 ```
 
 `outputs/` then holds `hero.png`, `trajectory.png`, `loss.png`, one sample grid per epoch and the
 trained parameters as `model.rtdb` (`--load model.rtdb --epochs 0` only samples). The GPT first needs
-`bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`.
+`bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`. Machine-specific Bazel
+settings go in a `user.bazelrc` of your own (not checked in) or in `RT_BAZEL_FLAGS`.
 Developing from a Mac or another machine: copy `scripts/local.env.example` to `scripts/local.env`,
 then `scripts/sync.sh` pushes the tree over ssh and `scripts/fetch_outputs.sh` brings the plots back.
 

@@ -31,7 +31,7 @@
     <img class="hero-logo" src="images/logo.svg" width="112" height="112" alt="A rattle whose head is a 3x3 tensor">
     <h1>ml-with-<span>rattle</span></h1>
     <p class="tagline"><span class="line">A <a class="proved" href="proofs.html">proved</a> machine-learning library, built with <a href="https://github.com/anthropics/rattle">Rattle</a>,</span><br><span class="line">Anthropic's Rust-like verified-systems language</span></p>
-    <p class="lede">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
+    <p class="lede">Tensors, autograd, layers and plots in one small codebase. Every line of Rattle is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
     <div class="buttons">
       <a class="btn primary repo" href="https://github.com/ZW471/ml-with-rattle" aria-label="ZW471/ml-with-rattle on GitHub">{{GH_MARK}}<span class="owner">ZW471</span><span class="slash">/</span><span class="name">ml-with-rattle</span><span class="stars" title="GitHub stars">&#9733;</span></a>
       <a class="btn" href="#get-started">Get started</a>
@@ -75,7 +75,7 @@
       </a>
       <a class="crate" href="api-ml.html#rt_data">
         <h3><code>rt_data</code> and the RTD format</h3>
-        <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
+        <p>A binary tensor format with an 8 + 8 x ndim byte header, a bundle of named tensors for checkpoints, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
         <span class="more">ML API &rarr;</span>
       </a>
     </div>
@@ -101,7 +101,7 @@
     <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtdb</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
 
     <h3>Your first program</h3>
-    <p>The <a href="#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
+    <p>The <a href="index.html#taste">training loop on the front page</a> is the shape of every example: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
     <ol class="steps">
       <li><strong>Make a graph on a device.</strong> <code>Graph::new(Device::Cuda)</code> after <code>rt_tensor::cuda_init(0)</code>; <code>Device::Cpu</code> needs no setup.</li>
       <li><strong>Create the parameters first.</strong> <code>Linear::new</code> calls <code>g.param</code>; parameters must exist before the first op, and <code>Adam::new</code> takes a snapshot of them.</li>
@@ -133,7 +133,7 @@ bazel-bin/examples/hello/hello_o3</code></pre>
   <section id="examples">
     <p class="eyebrow">Gallery</p>
     <h2>Examples</h2>
-    <p class="lead">Six self-contained programs over the four crates, each with a PyTorch twin that uses the same model, initialization, batch, steps and optimizer. Every figure below was drawn by <code>rt_plot</code>.</p>
+    <p class="lead">Seven self-contained programs over the four crates, each with a PyTorch twin that uses the same model, initialization, batch, steps and optimizer. Every figure below was drawn by <code>rt_plot</code>.</p>
     <div class="gallery">
       <article class="card wide">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_flow"><code>mnist_flow</code></a>: a ViT that draws digits</h3>

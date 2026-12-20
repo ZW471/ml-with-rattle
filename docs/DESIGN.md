@@ -8,7 +8,7 @@ by flow matching to draw MNIST digits (`examples/mnist_flow`).
 Rattle compiles only to x86-64 Linux, so everything is built and run on a Linux host with an H100 (see
 `scripts/`). The code is written in Rattle's Rust dialect and built with proofs on: every crate and
 binary carries the compiler's verdict that it has no undefined behaviour, with the C shim's entry
-points as its printed assumptions (`PROVING.md` has the exact claim and the plan for contracts). The
+points as its printed assumptions (`PROVING.md` has the exact claims). The
 reference pages are `API_ML.md` and `API_PLOT.md`; this page says why things are the way they are.
 
 ## Layout
@@ -195,9 +195,11 @@ and measurement points (and a `--compile` flag).
 
 PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of magnitude
 slower than MKL (no cache blocking), the CPU attention is a plain loop, and the CPU path spawns threads
-per matmul instead of keeping a pool. On the GPU the transformers are within 10% of eager PyTorch and 20
-to 30% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
+per matmul instead of keeping a pool. On the GPU the transformers are level with eager PyTorch (the GPT
+5% faster, the ViT 12% faster) and 17 to 29% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
 one step's launches into a CUDA graph and replays it (the shim already runs everything on one stream),
 the bias folded into the GEMM epilogue, one batched GEMM over all heads instead of one per head, and a
 multi-tensor Adam. Everything is proved memory-safe, the CPU kernels carry contracts and are proved in
-bounds, and the arena's discipline is a type invariant (`PROVING.md`); the float numerics are not proved.
+bounds (all but `permute4`), and the arena's discipline is a type invariant (`PROVING.md`); of the float
+numerics, two clauses are proved (one Adam element is finite on bounded inputs, one cross-entropy row is
+not NaN) and nothing else.

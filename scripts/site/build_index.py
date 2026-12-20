@@ -80,7 +80,7 @@ def build_index(root):
     tpl = open(os.path.join(SITE, "index.tpl.html"), encoding="utf-8").read()
     return (tpl.replace("{{T1}}", t1).replace("{{T2}}", t2)
             .replace("{{GPT}}", block(readme, "After 3,000 steps the GPT", ""))
-            .replace("{{QUICK}}", block(readme, "3. Build, test, convert and train", "bash"))
+            .replace("{{QUICK}}", block(readme, "Build, test, convert and train", "bash"))
             .replace("{{BIB}}", block(readme, "## Citation", "bibtex"))
             .replace("{{API}}", block(readme, "## A taste of the API", "rust"))
             .replace("{{GH_MARK}}", MARK))

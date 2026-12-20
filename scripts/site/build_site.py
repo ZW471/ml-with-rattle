@@ -67,9 +67,9 @@ EXPLORE = '''  <section id="explore">
     <h2>Guides and results</h2>
     <div class="crates explore">
       <a class="crate" href="get-started.html"><h3>Get started</h3><p>Set up a Linux machine with the Rattle compiler and CUDA, read the training loop line by line, and build your first program.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="examples.html"><h3>Examples</h3><p>Six complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark, with their figures.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every example measured against its PyTorch twin, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric.</p><span class="more">Read more &rarr;</span></a>
-      <a class="crate" href="proofs.html"><h3>Proofs</h3><p>Why a proved build is a stronger claim than a tested one, what a bug does here and in PyTorch, how to read a verdict, and what is proved next.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="examples.html"><h3>Examples</h3><p>Seven complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a graph network over a planted-partition graph, an autograd check and a benchmark, with their figures.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every training example measured against its PyTorch twin on one H100: wall time, throughput, peak memory and the final metric.</p><span class="more">Read more &rarr;</span></a>
+      <a class="crate" href="proofs.html"><h3>Proofs</h3><p>Why a proved build is a stronger claim than a tested one, what a bug does here and in PyTorch, how to read a verdict, and what is proved and what is not.</p><span class="more">Read more &rarr;</span></a>
     </div>
   </section>
 
@@ -100,11 +100,11 @@ write("index.html", "ml-with-rattle: a proved machine-learning library built wit
       "wrap", [HERO, SECTIONS["taste"], SHOWCASE, SECTIONS["ml-in-rattle"], EXPLORE, SECTIONS["contributing"], SECTIONS["citation"]])
 write("get-started.html", "Get started | ml-with-rattle", "How to set up, run and extend ml-with-rattle, " + DESC[0].lower() + DESC[1:] + ".",
       "wrap page", [page_section(SECTIONS["get-started"])])
-write("examples.html", "Examples | ml-with-rattle", "The six example programs of ml-with-rattle and their figures: a flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark.",
+write("examples.html", "Examples | ml-with-rattle", "The seven example programs of ml-with-rattle and their figures: a flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark.",
       "wrap page", [page_section(SECTIONS["examples"])])
-write("proofs.html", "Proofs | ml-with-rattle", "Why ml-with-rattle is proved and not only tested: what a bug does here and in PyTorch, how to read a verdict, and the plan for proving shapes, kernels and the autograd arena.",
+write("proofs.html", "Proofs | ml-with-rattle", "Why ml-with-rattle is proved and not only tested: what a bug does here and in PyTorch, how to read a verdict, and what is proved: the shapes, the CPU kernels, the autograd arena and two float clauses.",
       "wrap page", [open(os.path.join(SITE, "proofs.tpl.html"), encoding="utf-8").read()])
-write("benchmarks.html", "Benchmarks | ml-with-rattle", "ml-with-rattle measured against PyTorch, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric of every example.",
+write("benchmarks.html", "Benchmarks | ml-with-rattle", "ml-with-rattle measured against PyTorch on one H100: wall time, throughput, peak memory and the final metric of every example.",
       "wrap page", [page_section(SECTIONS["versus-pytorch"])])
 
 # The reference pages and one page per example, from their markdown.
