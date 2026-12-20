@@ -7,32 +7,34 @@
   </defs>
   <!-- tile -->
   <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#bg)"/>
-  <!-- the rattle, tilted -->
-  <g transform="rotate(-28 128 134)">
-    <!-- handle -->
-    <rect x="115" y="156" width="26" height="70" rx="13" fill="#f5f3ff"/>
-    <!-- collar between head and handle -->
-    <rect x="108" y="152" width="40" height="14" rx="7" fill="#c4b5fd"/>
-    <!-- knob at the end of the handle -->
-    <circle cx="128" cy="226" r="15" fill="#f5f3ff"/>
-    <!-- head -->
-    <circle cx="128" cy="100" r="60" fill="#f5f3ff"/>
-    <!-- the 3x3 tensor spelling a 7 -->
-    <g transform="translate(87 59)">
-      <rect x="0"  y="0"  width="24" height="24" rx="6" fill="#4c1d95"/>
-      <rect x="29" y="0"  width="24" height="24" rx="6" fill="#4c1d95"/>
-      <rect x="58" y="0"  width="24" height="24" rx="6" fill="#4c1d95"/>
-      <rect x="0"  y="29" width="24" height="24" rx="6" fill="#c4b5fd"/>
-      <rect x="29" y="29" width="24" height="24" rx="6" fill="#c4b5fd"/>
-      <rect x="58" y="29" width="24" height="24" rx="6" fill="#4c1d95"/>
-      <rect x="0"  y="58" width="24" height="24" rx="6" fill="#c4b5fd"/>
-      <rect x="29" y="58" width="24" height="24" rx="6" fill="#4c1d95"/>
-      <rect x="58" y="58" width="24" height="24" rx="6" fill="#c4b5fd"/>
-    </g>
-  </g>
-  <!-- rattle sound: two arcs at the top right -->
+  <!-- sound marks on both sides of the head -->
   <g fill="none" stroke="#ede9fe" stroke-width="7" stroke-linecap="round" opacity="0.9">
-    <path d="M 194 46 a 34 34 0 0 1 14 30"/>
-    <path d="M 210 28 a 56 56 0 0 1 22 50"/>
+    <path d="M 40 70 a 40 40 0 0 0 -6 36"/>
+    <path d="M 216 70 a 40 40 0 0 1 6 36"/>
+    <path d="M 54 52 a 60 60 0 0 0 -10 56"/>
+    <path d="M 202 52 a 60 60 0 0 1 10 56"/>
+  </g>
+  <!-- the rattle, slightly tilted -->
+  <g transform="rotate(10 128 140)">
+    <!-- handle: short, with a round pommel -->
+    <rect x="116" y="152" width="24" height="46" rx="12" fill="#f5f3ff"/>
+    <circle cx="128" cy="212" r="21" fill="#f5f3ff"/>
+    <!-- ring where the handle meets the head -->
+    <rect x="98" y="148" width="60" height="18" rx="9" fill="#c4b5fd"/>
+    <!-- head: a ball with a rim -->
+    <circle cx="128" cy="96" r="60" fill="#f5f3ff"/>
+    <circle cx="128" cy="96" r="60" fill="none" stroke="#ddd6fe" stroke-width="6"/>
+    <!-- the 3x3 tensor spelling a 7 -->
+    <g transform="translate(89 57)">
+      <rect x="0"  y="0"  width="22" height="22" rx="6" fill="#4c1d95"/>
+      <rect x="28" y="0"  width="22" height="22" rx="6" fill="#4c1d95"/>
+      <rect x="56" y="0"  width="22" height="22" rx="6" fill="#4c1d95"/>
+      <rect x="0"  y="28" width="22" height="22" rx="6" fill="#c4b5fd"/>
+      <rect x="28" y="28" width="22" height="22" rx="6" fill="#c4b5fd"/>
+      <rect x="56" y="28" width="22" height="22" rx="6" fill="#4c1d95"/>
+      <rect x="0"  y="56" width="22" height="22" rx="6" fill="#c4b5fd"/>
+      <rect x="28" y="56" width="22" height="22" rx="6" fill="#4c1d95"/>
+      <rect x="56" y="56" width="22" height="22" rx="6" fill="#c4b5fd"/>
+    </g>
   </g>
 </svg>
