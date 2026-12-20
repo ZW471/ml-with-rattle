@@ -135,26 +135,9 @@ equally welcome; see [Contributing](#contributing).
 | `docs/DESIGN.md` | | Architecture notes, including the models used by the examples |
 | `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
-```mermaid
-flowchart LR
-    subgraph data[rt_data]
-        idx[MNIST IDX / text] --> rtd[(RTD files)] --> batch[Shuffler / Batch]
-    end
-    subgraph tensor[rt_tensor]
-        ops[ops: matmul, softmax, layernorm, ...] --> cpu[CPU kernels<br/>f32x8 SIMD + threads]
-        ops --> cuda[cuda.rt FFI] --> shim[rtcuda.cu<br/>cuBLAS + fused kernels]
-    end
-    subgraph nn[rt_nn]
-        autograd[Graph arena autograd] --> layers[Linear, LayerNorm, Attention, GLU MLP] --> adam[AdamW]
-    end
-    subgraph plot[rt_plot]
-        canvas[Canvas + font] --> png[PNG encoder]
-    end
-    batch --> ex[examples: ViT flow matching, MLP, autoencoder, GPT, ...]
-    nn --> ex
-    tensor --> nn
-    ex --> plot
-```
+<p align="center">
+  <img src="docs/images/architecture.svg" width="96%" alt="The four crates, the C shim under rt_tensor, and the six examples that use them">
+</p>
 
 ## Examples
 

@@ -8,6 +8,52 @@
 <link rel="stylesheet" href="site.css">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var el = document.getElementById("stars");
+    if (!el || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+    }).catch(function () {});
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); });
+  else { addCopyButtons(); fillStars(); }
+})();
+</script>
 </head>
 <body>
 <header class="topbar">
@@ -55,20 +101,20 @@
 
     <h3>Make it a program</h3>
     <p>Put the code in <code>examples/hello/src/main.rs</code> inside <code>fn main() -&gt; u8</code> and declare it in <code>examples/hello/BUILD.bazel</code>; the macro gives every example a dev binary and an optimized <code>_o3</code> twin.</p>
-<pre><code class="language-python">load("//examples:examples.bzl", "rt_example")
+<pre><code class="language-python"><span class="h-fn">load</span>(<span class="h-str">"//examples:examples.bzl"</span>, <span class="h-str">"rt_example"</span>)
 
-rt_example(
-    name = "hello",
+<span class="h-fn">rt_example</span>(
+    name = <span class="h-str">"hello"</span>,
     deps = [
-        "//crates/rt_data",
-        "//crates/rt_nn",
-        "//crates/rt_plot",
-        "//crates/rt_tensor",
-        "@rattle//library/std",
+        <span class="h-str">"//crates/rt_data"</span>,
+        <span class="h-str">"//crates/rt_nn"</span>,
+        <span class="h-str">"//crates/rt_plot"</span>,
+        <span class="h-str">"//crates/rt_tensor"</span>,
+        <span class="h-str">"@rattle//library/std"</span>,
     ],
 )</code></pre>
-<pre><code class="language-bash">bazel build //examples/hello:hello_o3
-bazel-bin/examples/hello/hello_o3</code></pre>
+<pre><code class="language-bash"><span class="h-fn">bazel</span> build //examples/hello:hello_o3
+<span class="h-fn">bazel-bin/examples/hello/hello_o3</span></code></pre>
     <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the six <a href="examples.html">examples</a> are complete programs to copy from.</p>
   </section>
 </main>
@@ -76,16 +122,5 @@ bazel-bin/examples/hello/hello_o3</code></pre>
 <footer class="footer">
   <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
 </footer>
-<script>
-(function () {
-  var el = document.getElementById("stars");
-  if (!el || !window.fetch) return;
-  fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-    if (!d || typeof d.stargazers_count !== "number") return;
-    var n = d.stargazers_count;
-    el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
-  }).catch(function () {});
-})();
-</script>
 </body>
 </html>
