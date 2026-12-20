@@ -45,10 +45,13 @@ bazel-bin/examples/tiny_shakespeare/tiny_shakespeare_o3 --data data/tinyshakespe
 | `--eval-every N` | 250 | how often the validation loss is measured |
 | `--sample-chars N`, `--temperature F` | 600, 0.8 | the sample written at the end |
 | `--seed N` | 1 | the random seed |
+| `--save PATH` | `OUT/model.rtdb` | where the parameters go after training |
+| `--load PATH` | none | parameters to start from; with `--steps 0` the run only measures their validation loss and writes a sample |
 
 ## What it writes
 
 - `loss.png`: the figure above.
+- `model.rtdb`: the parameters, an RTD bundle written by `rt_nn::checkpoint`.
 - `sample.txt`: the 600-character continuation. After 3,000 steps it reads like this:
 
 ```

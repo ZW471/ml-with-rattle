@@ -485,3 +485,25 @@ fn cross_entropy_matches_the_definition_and_causal_softmax_masks() {
         assert!((sum - 1.0).abs() < 1e-5);
     }
 }
+
+#[test]
+fn tensors_round_trip_through_rtd_files() {
+    let t = random(Shape::d3(2, 3, 4), 7);
+    let rtd = t.to_rtd();
+    assert_eq!(rtd.dims, vec![2usize, 3, 4]);
+    let back = Tensor::from_rtd(&rtd, Device::Cpu).unwrap();
+    assert!(back.shape.same(&t.shape));
+    assert_eq!(back.to_vec(), t.to_vec());
+    let path = "/tmp/rt_tensor_io_test.rtd";
+    t.save(path).unwrap();
+    let loaded = Tensor::load(path, Device::Cpu).unwrap();
+    assert!(loaded.shape.same(&t.shape));
+    assert_eq!(loaded.to_vec(), t.to_vec());
+    // Integer records become f32; a record with five dimensions, or none, is refused.
+    let bytes = Tensor::from_rtd(&rt_data::Rtd::from_u8(&[2], vec![3, 250]), Device::Cpu).unwrap();
+    assert_eq!(bytes.to_vec(), vec![3.0f32, 250.0]);
+    assert!(Tensor::from_rtd(&rt_data::Rtd::from_f32(&[1, 1, 1, 1, 1], &[1.0]), Device::Cpu).is_err());
+    let no_dims: Vec<usize> = Vec::new();
+    assert!(Tensor::from_rtd(&rt_data::Rtd::from_f32(&no_dims, &[1.0]), Device::Cpu).is_err());
+    assert!(Tensor::load("/nonexistent/tensor.rtd", Device::Cpu).is_err());
+}

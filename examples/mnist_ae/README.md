@@ -32,6 +32,8 @@ bazel-bin/examples/mnist_ae/mnist_ae_o3 --data data/mnist --out outputs/mnist_ae
 | `--device cuda\|cpu` | `cuda` | where the tensors live |
 | `--epochs N`, `--batch N`, `--lr F` | 20, 256, 1e-3 | the training run |
 | `--seed N` | 1 | the random seed |
+| `--save PATH` | `OUT/model.rtdb` | where the parameters go after training |
+| `--load PATH` | none | parameters to start from; with `--epochs 0` the run only evaluates them and draws the figures |
 
 ## What it writes
 
@@ -39,6 +41,7 @@ bazel-bin/examples/mnist_ae/mnist_ae_o3 --data data/mnist --out outputs/mnist_ae
 - `manifold.png`: the decoder run on a 12 by 12 grid of points of that plane.
 - `reconstructions.png`: ten test images above their reconstructions.
 - `loss.png`: the training loss per step, on a log scale.
+- `model.rtdb`: the parameters, an RTD bundle written by `rt_nn::checkpoint`.
 
 ## The figures
 

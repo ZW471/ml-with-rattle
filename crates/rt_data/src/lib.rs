@@ -1,4 +1,5 @@
-//! rt_data: the RTD tensor file format, MNIST import from IDX files, and batching.
+//! rt_data: the RTD tensor file format, bundles of named tensors, MNIST import from IDX files, and
+//! batching.
 //!
 //! An RTD file is a row-major tensor with a 8 + 8 * ndim byte header, little-endian throughout:
 //!
@@ -9,6 +10,20 @@
 //! offset 6   pad    u16  (zero)
 //! offset 8   dims   ndim x u64
 //! then       data   numel x size_of(dtype) bytes
+//! ```
+//!
+//! An RTD bundle holds several named tensors in one file, the way `torch.save(model.state_dict())`
+//! does (`rt_nn::checkpoint` writes one per model, `scripts/torch/rtd.py` reads and writes both
+//! formats from Python):
+//!
+//! ```text
+//! offset 0   magic  "RTDB"
+//! offset 4   count  u32  (records)
+//! then, per record:
+//!            name_len  u32
+//!            name      name_len bytes of UTF-8
+//!            size      u64  (bytes of the record)
+//!            record    one RTD tensor, exactly as `Rtd::encode` writes it
 //! ```
 
 pub mod cli;
@@ -175,6 +190,9 @@ impl Rtd {
 
     /// Parses a file's bytes.
     pub fn decode(bytes: &[u8]) -> Result<Rtd, String> {
+        if bytes.len() >= 4 && bytes[0..4] == BUNDLE_MAGIC {
+            return Err(String::from("this is an RTD bundle of several tensors, not one tensor: use Bundle::load"));
+        }
         if bytes.len() < 8 || bytes[0..4] != MAGIC {
             return Err(String::from("not an RTD file: bad magic"));
         }
@@ -192,10 +210,16 @@ impl Rtd {
             raw.copy_from_slice(&bytes[at..at + 8]);
             let d = u64::from_le_bytes(raw) as usize;
             dims.push(d);
-            numel *= d;
+            numel = match numel.checked_mul(d) {
+                Some(n) => n,
+                None => return Err(String::from("RTD dimensions overflow")),
+            };
         }
-        let expected = numel * dtype.size();
-        if bytes.len() != header + expected {
+        let expected = match numel.checked_mul(dtype.size()) {
+            Some(n) => n,
+            None => return Err(String::from("RTD dimensions overflow")),
+        };
+        if bytes.len() - header != expected {
             return Err(format!("RTD data has {} bytes but the shape needs {}", bytes.len() - header, expected));
         }
         let mut data = Vec::with_capacity(bytes.len() - header);
@@ -213,4 +237,140 @@ impl Rtd {
             Err(_) => Err(format!("can't read {path}")),
         }
     }
+}
+
+const BUNDLE_MAGIC: [u8; 4] = [b'R', b'T', b'D', b'B'];
+
+/// Several named tensors in one file, in order: what a PyTorch state_dict is to a model. `rt_nn::checkpoint`
+/// stores a model as one, `Tensor::to_rtd` makes the records, and `scripts/torch/rtd.py` reads and
+/// writes the same bytes from Python. The layout is in the crate documentation.
+pub struct Bundle {
+    pub entries: Vec<(String, Rtd)>,
+}
+
+impl Bundle {
+    pub fn new() -> Bundle {
+        Bundle { entries: Vec::new() }
+    }
+
+    /// Whether `bytes` start like a bundle (rather than a single RTD tensor, or something else).
+    pub fn has_magic(bytes: &[u8]) -> bool {
+        bytes.len() >= 4 && bytes[0..4] == BUNDLE_MAGIC
+    }
+
+    /// Appends a record. Names should be unique; `get` finds the first.
+    pub fn push(&mut self, name: &str, rtd: Rtd) {
+        self.entries.push((String::from(name), rtd));
+    }
+
+    /// The number of records.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The record called `name`, if there is one.
+    pub fn get(&self, name: &str) -> Option<&Rtd> {
+        for (n, rtd) in self.entries.iter() {
+            if n.as_str() == name {
+                return Some(rtd);
+            }
+        }
+        None
+    }
+
+    /// The names, in order.
+    pub fn names(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.entries.len());
+        for (n, _) in self.entries.iter() {
+            out.push(n.clone());
+        }
+        out
+    }
+
+    /// The file's bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&BUNDLE_MAGIC);
+        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        for (name, rtd) in self.entries.iter() {
+            let name_bytes = name.as_bytes();
+            out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+            out.extend_from_bytes(name_bytes);
+            let record = rtd.encode();
+            out.extend_from_slice(&(record.len() as u64).to_le_bytes());
+            out.extend_from_bytes(&record);
+        }
+        out
+    }
+
+    /// Parses a file's bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Bundle, String> {
+        if bytes.len() >= 4 && bytes[0..4] == MAGIC {
+            return Err(String::from("this is one RTD tensor, not a bundle: use Rtd::load"));
+        }
+        if bytes.len() < 8 || bytes[0..4] != BUNDLE_MAGIC {
+            return Err(String::from("not an RTD bundle: bad magic"));
+        }
+        let count = le_u32(bytes, 4)? as usize;
+        let mut at = 8usize;
+        let mut entries: Vec<(String, Rtd)> = Vec::new();
+        for _ in 0..count {
+            let name_len = le_u32(bytes, at)? as usize;
+            at += 4;
+            if bytes.len() - at < name_len {
+                return Err(String::from("RTD bundle is cut short in a name"));
+            }
+            let mut name_bytes = Vec::with_capacity(name_len);
+            name_bytes.extend_from_bytes(&bytes[at..at + name_len]);
+            let name = match String::from_utf8(name_bytes) {
+                Ok(n) => n,
+                Err(_) => return Err(String::from("an RTD bundle record has a name that is not UTF-8")),
+            };
+            at += name_len;
+            let size = le_u64(bytes, at)? as usize;
+            at += 8;
+            if bytes.len() - at < size {
+                return Err(format!("RTD bundle is cut short in record {}", name));
+            }
+            let rtd = match Rtd::decode(&bytes[at..at + size]) {
+                Ok(r) => r,
+                Err(message) => return Err(format!("record {} of the RTD bundle: {}", name, message)),
+            };
+            at += size;
+            entries.push((name, rtd));
+        }
+        if at != bytes.len() {
+            return Err(format!("RTD bundle has {} bytes after its last record", bytes.len() - at));
+        }
+        Ok(Bundle { entries })
+    }
+
+    pub fn save(&self, path: &str) -> std::io::Result<()> {
+        std::fs::write(path, self.encode())
+    }
+
+    pub fn load(path: &str) -> Result<Bundle, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => Bundle::decode(&bytes),
+            Err(_) => Err(format!("can't read {path}")),
+        }
+    }
+}
+
+/// The little-endian u32 at `at`, or an error if the bytes end first.
+fn le_u32(bytes: &[u8], at: usize) -> Result<u32, String> {
+    if bytes.len() < at + 4 {
+        return Err(String::from("RTD bundle is cut short"));
+    }
+    Ok(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]))
+}
+
+/// The little-endian u64 at `at`, or an error if the bytes end first.
+fn le_u64(bytes: &[u8], at: usize) -> Result<u64, String> {
+    if bytes.len() < at + 8 {
+        return Err(String::from("RTD bundle is cut short"));
+    }
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(&bytes[at..at + 8]);
+    Ok(u64::from_le_bytes(raw))
 }

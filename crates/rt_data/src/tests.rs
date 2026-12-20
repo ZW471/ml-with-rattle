@@ -75,3 +75,72 @@ fn batches_scale_pixels_and_shuffle_everything() {
     // The next call starts a new epoch without panicking.
     assert_eq!(shuffler.next_batch().len(), 3);
 }
+
+#[test]
+fn bundles_keep_names_order_and_dtypes() {
+    let mut bundle = Bundle::new();
+    bundle.push("w", Rtd::from_f32(&[2, 2], &[1.0, 2.0, 3.0, 4.0]));
+    bundle.push("labels", Rtd::from_u8(&[3], vec![7, 8, 9]));
+    bundle.push("ids", Rtd::from_i32(&[1], &[-5]));
+    let bytes = bundle.encode();
+    // The layout as documented: the magic, the record count, then each record's name, size and bytes.
+    assert!(eq_bytes(&bytes[0..4], b"RTDB"));
+    assert!(eq_bytes(&bytes[4..8], &[3, 0, 0, 0]));
+    assert!(eq_bytes(&bytes[8..12], &[1, 0, 0, 0]));
+    assert_eq!(bytes[12], b'w');
+    assert!(eq_bytes(&bytes[13..21], &[40, 0, 0, 0, 0, 0, 0, 0])); // a 24-byte header and 16 data bytes
+    assert!(eq_bytes(&bytes[21..25], b"RTD1"));
+    assert!(Bundle::has_magic(&bytes));
+    assert!(!Bundle::has_magic(b"RTD1"));
+
+    let back = Bundle::decode(&bytes).unwrap();
+    assert_eq!(back.len(), 3);
+    assert!(back.names()[1].as_str() == "labels");
+    assert_eq!(back.get("w").unwrap().dims, vec![2usize, 2]);
+    assert_eq!(back.get("w").unwrap().to_f32(), vec![1.0f32, 2.0, 3.0, 4.0]);
+    assert!(eq_bytes(back.get("labels").unwrap().as_u8(), &[7, 8, 9]));
+    assert_eq!(back.get("ids").unwrap().to_i32(), vec![-5i32]);
+    assert!(back.get("missing").is_none());
+    assert_eq!(Bundle::decode(&Bundle::new().encode()).unwrap().len(), 0);
+
+    // A bundle is not a tensor and a tensor is not a bundle; cut or padded files are refused.
+    assert!(Rtd::decode(&bytes).is_err());
+    assert!(Bundle::decode(&Rtd::from_u8(&[1], vec![1]).encode()).is_err());
+    assert!(Bundle::decode(&bytes[..bytes.len() - 1]).is_err());
+    assert!(Bundle::decode(&bytes[..20]).is_err());
+    let mut padded = bytes.clone();
+    padded.push(0);
+    assert!(Bundle::decode(&padded).is_err());
+
+    let path = "/tmp/rt_data_bundle_test.rtdb";
+    bundle.save(path).unwrap();
+    let loaded = Bundle::load(path).unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert_eq!(loaded.get("ids").unwrap().to_i32(), vec![-5i32]);
+    assert!(Bundle::load("/nonexistent/bundle.rtdb").is_err());
+}
+
+#[test]
+fn corrupt_dimensions_are_an_error_not_a_panic() {
+    // One dimension that claims usize::MAX elements; then two dimensions of 2^33, whose product overflows.
+    let mut huge = Rtd::from_f32(&[1], &[1.0]).encode();
+    for b in huge[8..16].iter_mut() {
+        *b = 0xFF;
+    }
+    assert!(Rtd::decode(&huge).is_err());
+    let mut two = Rtd::from_f32(&[1, 1], &[1.0]).encode();
+    two[8] = 0;
+    two[12] = 2;
+    two[16] = 0;
+    two[20] = 2;
+    assert!(Rtd::decode(&two).is_err());
+    // The same record inside a bundle: its dimension is the 8 bytes before its 4 data bytes.
+    let mut bundle = Bundle::new();
+    bundle.push("x", Rtd::from_f32(&[1], &[1.0]));
+    let mut bytes = bundle.encode();
+    let n = bytes.len();
+    for b in bytes[n - 12..n - 4].iter_mut() {
+        *b = 0xFF;
+    }
+    assert!(Bundle::decode(&bytes).is_err());
+}

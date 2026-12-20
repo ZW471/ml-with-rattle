@@ -2,9 +2,11 @@
 //! the loss and the accuracy.
 //!
 //!     mnist_mlp --data DIR --out DIR [--device cuda|cpu] [--epochs 10] [--batch 256] [--lr 1e-3]
-//!               [--hidden 512] [--seed 1]
+//!               [--hidden 512] [--seed 1] [--save PATH] [--load PATH]
 //!
-//! DIR holds the RTD files that tools/mnist_to_rtd writes (train and test).
+//! DIR holds the RTD files that tools/mnist_to_rtd writes (train and test). The parameters are saved
+//! as an RTD bundle (default OUT/model.rtdb); `--load PATH --epochs 0` only measures the test accuracy
+//! of a saved model, which may come from PyTorch through scripts/torch/export_weights.py.
 
 use std::time::Instant;
 
@@ -77,6 +79,8 @@ fn main() -> u8 {
     let peak_lr = args.f32("lr", 1e-3);
     let hidden = args.usize("hidden", 512);
     let seed = args.usize("seed", 1) as u64;
+    let save_path = args.text("save", "");
+    let load_path = args.text("load", "");
     if device == Device::Cuda {
         if !rt_tensor::cuda_available() {
             eprintln!("no CUDA device is visible");
@@ -110,6 +114,15 @@ fn main() -> u8 {
     let mut rng = Rng::new(seed);
     let mut g = Graph::new(device);
     let model = Classifier::new(&mut g, pixels, hidden, 10, &mut rng);
+    if !load_path.is_empty() {
+        match rt_nn::checkpoint::load(&mut g, &load_path) {
+            Ok(()) => println!("loaded the parameters from {}", load_path),
+            Err(message) => {
+                eprintln!("{}", message);
+                return 1;
+            }
+        }
+    }
     let mut adam = Adam::new(&g, peak_lr, 0.9, 0.999, 1e-8, 0.0);
     println!("mlp {}-{}-{}-10 with {} parameters on {:?}; {} training and {} test images", pixels, hidden, hidden / 2, g.parameter_values(), device, train.count, test.count);
 
@@ -168,20 +181,38 @@ fn main() -> u8 {
     if device == Device::Cuda {
         rt_tensor::cuda_sync();
     }
-    let final_accuracy = test_accuracies[test_accuracies.len() - 1];
+    let final_accuracy = if test_accuracies.is_empty() {
+        // No training: measure the loaded model once.
+        let test_accuracy = accuracy(&mut g, &model, &test, device);
+        println!("test acc {:.2}%", 100.0 * test_accuracy);
+        test_accuracy
+    } else {
+        test_accuracies[test_accuracies.len() - 1]
+    };
 
-    let mut plot = LinePlot::new(900, 500);
-    plot.set_title("mnist_mlp: cross-entropy loss").set_labels("step", "loss").set_log_y(true);
-    plot.add_series(&steps, &losses, Rgb::cycle(0), "train");
-    if plot.render().save(&format!("{}/loss.png", out_dir)).is_err() {
-        eprintln!("can't write the loss plot");
+    if total > 0 {
+        let mut plot = LinePlot::new(900, 500);
+        plot.set_title("mnist_mlp: cross-entropy loss").set_labels("step", "loss").set_log_y(true);
+        plot.add_series(&steps, &losses, Rgb::cycle(0), "train");
+        if plot.render().save(&format!("{}/loss.png", out_dir)).is_err() {
+            eprintln!("can't write the loss plot");
+        }
+        let mut plot = LinePlot::new(900, 500);
+        plot.set_title("mnist_mlp: accuracy per epoch").set_labels("epoch", "accuracy");
+        plot.add_series(&epoch_marks, &train_accuracies, Rgb::cycle(1), "train");
+        plot.add_series(&epoch_marks, &test_accuracies, Rgb::cycle(0), "test");
+        if plot.render().save(&format!("{}/accuracy.png", out_dir)).is_err() {
+            eprintln!("can't write the accuracy plot");
+        }
     }
-    let mut plot = LinePlot::new(900, 500);
-    plot.set_title("mnist_mlp: accuracy per epoch").set_labels("epoch", "accuracy");
-    plot.add_series(&epoch_marks, &train_accuracies, Rgb::cycle(1), "train");
-    plot.add_series(&epoch_marks, &test_accuracies, Rgb::cycle(0), "test");
-    if plot.render().save(&format!("{}/accuracy.png", out_dir)).is_err() {
-        eprintln!("can't write the accuracy plot");
+    // After training, the parameters go to --save or OUT/model.rtdb; a run without training writes
+    // nothing unless --save asks for it.
+    if total > 0 || !save_path.is_empty() {
+        let checkpoint = if save_path.is_empty() { format!("{}/model.rtdb", out_dir) } else { save_path.clone() };
+        match rt_nn::checkpoint::save(&g, &checkpoint) {
+            Ok(()) => println!("saved the parameters to {}", checkpoint),
+            Err(message) => eprintln!("{}", message),
+        }
     }
     let peak_mib = if device == Device::Cuda { rt_tensor::cuda_bytes_peak() as f64 / 1048576.0 } else { 0.0 };
     println!(

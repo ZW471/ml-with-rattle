@@ -5,7 +5,7 @@
 //!                [--seed N] [--tf32 0|1] [--limit N] [--log-every N] [--sample-every N]
 //!                [--save PATH] [--load PATH]
 //!
-//! The parameters are saved as one RTD tensor (default OUT/model.rtd); `--load PATH --epochs 0` only
+//! The parameters are saved as an RTD bundle (default OUT/model.rtdb); `--load PATH --epochs 0` only
 //! samples from a saved model built with the same --dim/--depth/--heads/--patch.
 //!
 //! DIR for --data holds train_images.rtd and train_labels.rtd (see tools/mnist_to_rtd). The output
@@ -434,16 +434,22 @@ fn main() -> u8 {
     }
     let train_seconds = started.elapsed().as_secs_f64() - extra_seconds;
 
-    save_loss_plot(&format!("{}/loss.png", out_dir), &loss_steps, &losses);
+    if total_steps > 0 {
+        save_loss_plot(&format!("{}/loss.png", out_dir), &loss_steps, &losses);
+    }
     let samples_canvas = save_samples(&mut g, &model, &format!("{}/samples_final.png", out_dir), 10, sample_steps, cfg_scale, &mut rng);
     // Also one grid without guidance, for comparison.
     save_samples(&mut g, &model, &format!("{}/samples_final_no_cfg.png", out_dir), 10, sample_steps, 1.0, &mut rng);
     let trajectory = save_trajectory(&mut g, &model, &format!("{}/trajectory.png", out_dir), &[0, 2, 5, 7, 9], sample_steps, cfg_scale, &mut rng);
     save_hero(&format!("{}/hero.png", out_dir), &samples_canvas, &trajectory, &loss_steps, &losses);
-    let checkpoint = if save_path.is_empty() { format!("{}/model.rtd", out_dir) } else { save_path.clone() };
-    match rt_nn::checkpoint::save(&g, &checkpoint) {
-        Ok(()) => println!("saved the parameters to {}", checkpoint),
-        Err(message) => eprintln!("{}", message),
+    // After training, the parameters go to --save or OUT/model.rtdb; a run without training writes
+    // nothing unless --save asks for it.
+    if total_steps > 0 || !save_path.is_empty() {
+        let checkpoint = if save_path.is_empty() { format!("{}/model.rtdb", out_dir) } else { save_path.clone() };
+        match rt_nn::checkpoint::save(&g, &checkpoint) {
+            Ok(()) => println!("saved the parameters to {}", checkpoint),
+            Err(message) => eprintln!("{}", message),
+        }
     }
     if device == Device::Cuda {
         rt_tensor::cuda_sync();

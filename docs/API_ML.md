@@ -1,7 +1,7 @@
 # The machine-learning API
 
 Reference for `rt_tensor` (tensors and ops), `rt_nn` (autograd, layers, optimizer, checkpoints) and
-`rt_data` (the RTD format, MNIST, batching, arguments). Signatures are copied from the source; when
+`rt_data` (the RTD format and bundles of named tensors, MNIST, batching, arguments). Signatures are copied from the source; when
 this page and the source disagree, the source is right. The plotting crate is in
 [`API_PLOT.md`](API_PLOT.md). Working programs that use everything below are in `examples/*/src/main.rs`.
 
@@ -78,6 +78,8 @@ CUDA buffer. All values are f32. `Clone` makes a deep copy on the same device.
 | `reshape_(&mut self, shape)` | Changes the shape in place. |
 | `fill_(&mut self, value)`, `copy_from(&mut self, other: &Tensor)` | In-place writes; `copy_from` needs equal size and device. |
 | `sum(&self) -> f32`, `mean(&self) -> f32` | Reductions to the host. |
+| `to_rtd(&self) -> Rtd`, `Tensor::from_rtd(rtd: &Rtd, device) -> Result<Tensor, String>` | To and from an `rt_data::Rtd` record (f32, with the shape; u8 and i32 records convert; more than four dimensions fail). |
+| `save(&self, path: &str) -> Result<(), String>`, `Tensor::load(path: &str, device) -> Result<Tensor, String>` | One tensor to and from an RTD file, like `torch.save` and `torch.load`. |
 
 `Indices` holds integer row indices for gathers, scatters and cross-entropy, with a host copy and, on
 CUDA, a device copy: `Indices::new(values: Vec<i32>, device)`, `len()`, `values() -> &[i32]`,
@@ -258,10 +260,22 @@ first op.
 
 ### Checkpoints (`rt_nn::checkpoint`)
 
+A checkpoint is an RTD bundle (`rt_data::Bundle`, below) with one f32 record per parameter, named
+`param.0`, `param.1`, ... in creation order, each with its shape: what `torch.save(model.state_dict())`
+writes, except that the graph has no parameter names, so the order of creation identifies a
+parameter. Build the model the same way before loading.
+
 | Function | Meaning |
 |---|---|
-| `save(g: &Graph, path: &str) -> Result<(), String>` | All parameter values, in creation order, as one 1-d f32 RTD tensor. |
-| `load(g: &mut Graph, path: &str) -> Result<(), String>` | Overwrites every parameter; fails if the total count differs. The model must be built with the same architecture in the same order (shapes are not stored). |
+| `save(g: &Graph, path: &str) -> Result<(), String>` | Every parameter, in creation order, as a bundle of named f32 records with their shapes. |
+| `load(g: &mut Graph, path: &str) -> Result<(), String>` | Overwrites every parameter; fails, naming the first difference, if the count or a shape differs. Also reads the older flat format. |
+| `to_bundle(g: &Graph) -> Bundle`, `from_bundle(g: &mut Graph, bundle: &Bundle) -> Result<(), String>` | The same, in memory. |
+| `record_name(index: usize) -> String` | `"param.{index}"`. |
+| `save_flat(g: &Graph, path: &str) -> Result<(), String>` | The older format: all values in one 1-d f32 RTD tensor, without shapes. |
+
+`scripts/torch/export_weights.py` converts a PyTorch twin's `state_dict` to such a bundle and back
+(`Linear` weights transposed, since rt_nn keeps `[in, out]`; the GPT's position table flattened), and
+`scripts/torch/rtd.py` reads and writes both file formats from NumPy.
 
 ### Common flows
 
@@ -321,14 +335,17 @@ let logits = g.reshape(head.forward(&mut g, h2), Shape::d2(batch * block, vocab)
 let loss = g.cross_entropy(logits, &targets);                           // targets: [batch * block] i32
 ```
 
-Saving and loading:
+Saving and loading, a model or one tensor:
 
 ```rust
-rt_nn::checkpoint::save(&g, "outputs/model.rtd")?;
+rt_nn::checkpoint::save(&g, "outputs/model.rtdb")?;
 // Later: build the same model in the same order, then
 let mut g = Graph::new(device);
 let model = Classifier::new(&mut g, 784, 512, 10, &mut rng);
-rt_nn::checkpoint::load(&mut g, "outputs/model.rtd")?;
+rt_nn::checkpoint::load(&mut g, "outputs/model.rtdb")?;
+// One tensor, like torch.save and torch.load:
+g.value(model.first.w).save("w.rtd")?;
+let w = Tensor::load("w.rtd", device)?;
 ```
 
 ## rt_data
@@ -359,10 +376,27 @@ then       data   numel x size_of(dtype) bytes
 
 ```rust
 let t = Tensor::randn(Shape::d2(3, 4), 1.0, &mut rng, Device::Cpu);
-Rtd::from_f32(&t.shape.to_vec(), &t.to_vec()).save("w.rtd").unwrap();
-let back = Rtd::load("w.rtd")?;
-let t2 = Tensor::from_vec(Shape::new(&back.dims), back.to_f32());
+t.save("w.rtd")?;                                 // Tensor::to_rtd(&self) -> Rtd, then Rtd::save
+let back = Tensor::load("w.rtd", Device::Cuda)?;  // Rtd::load, then Tensor::from_rtd(&rtd, device)
 ```
+
+### Bundles
+
+Several named tensors in one file, in order (`rt_data::Bundle`), the way `torch.save` stores a
+`state_dict`: the magic `"RTDB"`, a `u32` record count, then per record a `u32` name length, the
+UTF-8 name, a `u64` size and one RTD tensor exactly as `Rtd::encode` writes it.
+`pub struct Bundle { pub entries: Vec<(String, Rtd)> }`:
+
+| Function | Meaning |
+|---|---|
+| `Bundle::new()`, `push(&mut self, name: &str, rtd: Rtd)`, `len()` | Build in order; names should be unique (`get` finds the first). |
+| `get(&self, name: &str) -> Option<&Rtd>`, `names() -> Vec<String>` | Look up by name; the names in file order. |
+| `encode() -> Vec<u8>`, `Bundle::decode(bytes: &[u8]) -> Result<Bundle, String>` | Bytes in memory; `decode` checks the magic, every length, and that nothing follows the last record. |
+| `save(&self, path) -> std::io::Result<()>`, `Bundle::load(path) -> Result<Bundle, String>` | Files. |
+| `Bundle::has_magic(bytes: &[u8]) -> bool` | Whether bytes start like a bundle, so a reader can accept either format (as `rt_nn::checkpoint::load` does). |
+
+`Rtd::decode` on a bundle, and `Bundle::decode` on a single tensor, fail with a message that says which
+to use.
 
 `rt_data::idx` imports IDX files: `parse_idx(bytes) -> Result<Rtd, String>` (u8, i32 and f32),
 `load_idx(path)`, and `convert_mnist(idx_dir, out_dir) -> Result<Vec<String>, String>`, which

@@ -3,9 +3,11 @@
 //!
 //!     tiny_shakespeare --data DIR --out DIR [--device cuda|cpu] [--steps 3000] [--batch 64] [--block 128]
 //!                      [--dim 192] [--depth 4] [--heads 4] [--lr 1e-3] [--eval-every 250]
-//!                      [--sample-chars 600] [--temperature 0.8] [--seed 1]
+//!                      [--sample-chars 600] [--temperature 0.8] [--seed 1] [--save PATH] [--load PATH]
 //!
-//! DIR holds tokens.rtd and vocab.rtd, written by tools/text_to_rtd.
+//! DIR holds tokens.rtd and vocab.rtd, written by tools/text_to_rtd. The parameters are saved as an
+//! RTD bundle (default OUT/model.rtdb); `--load PATH --steps 0` only measures the validation loss of
+//! a saved model (built with the same --block/--dim/--depth/--heads) and samples from it.
 
 use std::time::Instant;
 
@@ -166,6 +168,8 @@ fn main() -> u8 {
     let sample_chars = args.usize("sample-chars", 600);
     let temperature = args.f32("temperature", 0.8);
     let seed = args.usize("seed", 1) as u64;
+    let save_path = args.text("save", "");
+    let load_path = args.text("load", "");
     if heads == 0 || dim % heads != 0 || block == 0 || batch == 0 {
         eprintln!("--heads must divide --dim, and --block and --batch must be positive");
         return 2;
@@ -206,6 +210,15 @@ fn main() -> u8 {
     let mut rng = Rng::new(seed);
     let mut g = Graph::new(device);
     let model = Gpt::new(&mut g, vocab.len(), block, dim, depth, heads, &mut rng);
+    if !load_path.is_empty() {
+        match rt_nn::checkpoint::load(&mut g, &load_path) {
+            Ok(()) => println!("loaded the parameters from {}", load_path),
+            Err(message) => {
+                eprintln!("{}", message);
+                return 1;
+            }
+        }
+    }
     let mut adam = Adam::new(&g, peak_lr, 0.9, 0.95, 1e-8, 0.01);
     println!(
         "gpt: vocabulary {}, block {}, dim {}, depth {}, heads {}, {} parameters on {:?}; {} training and {} validation characters",
@@ -251,7 +264,14 @@ fn main() -> u8 {
         rt_tensor::cuda_sync();
         rt_tensor::cuda_profile_report();
     }
-    let final_val = val_losses[val_losses.len() - 1];
+    let final_val = if val_losses.is_empty() {
+        // No training: measure the loaded model once.
+        let val_loss = evaluate(&mut g, &model, validation, batch, 8, &mut rng);
+        println!("val loss {:.4}", val_loss);
+        val_loss
+    } else {
+        val_losses[val_losses.len() - 1]
+    };
 
     let generated = sample(&mut g, &model, validation, sample_chars, temperature, &mut rng);
     let text = decode(&generated, &vocab);
@@ -260,12 +280,23 @@ fn main() -> u8 {
         eprintln!("can't write the sample");
     }
 
-    let mut plot = LinePlot::new(900, 500);
-    plot.set_title("tiny_shakespeare: next-character cross-entropy").set_labels("step", "loss");
-    plot.add_series(&loss_steps, &losses, Rgb::cycle(0), "train");
-    plot.add_series(&val_steps, &val_losses, Rgb::cycle(1), "validation");
-    if plot.render().save(&format!("{}/loss.png", out_dir)).is_err() {
-        eprintln!("can't write the loss plot");
+    if steps > 0 {
+        let mut plot = LinePlot::new(900, 500);
+        plot.set_title("tiny_shakespeare: next-character cross-entropy").set_labels("step", "loss");
+        plot.add_series(&loss_steps, &losses, Rgb::cycle(0), "train");
+        plot.add_series(&val_steps, &val_losses, Rgb::cycle(1), "validation");
+        if plot.render().save(&format!("{}/loss.png", out_dir)).is_err() {
+            eprintln!("can't write the loss plot");
+        }
+    }
+    // After training, the parameters go to --save or OUT/model.rtdb; a run without training writes
+    // nothing unless --save asks for it.
+    if steps > 0 || !save_path.is_empty() {
+        let checkpoint = if save_path.is_empty() { format!("{}/model.rtdb", out_dir) } else { save_path.clone() };
+        match rt_nn::checkpoint::save(&g, &checkpoint) {
+            Ok(()) => println!("saved the parameters to {}", checkpoint),
+            Err(message) => eprintln!("{}", message),
+        }
     }
     let peak_mib = if device == Device::Cuda { rt_tensor::cuda_bytes_peak() as f64 / 1048576.0 } else { 0.0 };
     println!(

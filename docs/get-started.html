@@ -108,7 +108,7 @@
 <span class="h-fn">scripts/host_build.sh</span> o3       <span class="h-cm">  # the optimized binaries</span>
 <span class="h-ty">RT_MNIST_RAW=/path/to/gunzipped/idx</span> <span class="h-fn">scripts/host_run.sh</span> convert <span class="h-cm">  # -&gt; data/mnist/*.rtd</span>
 <span class="h-fn">scripts/host_run.sh</span> train <span class="h-kw">--epochs</span> <span class="h-num">30</span> <span class="h-kw">--batch</span> <span class="h-num">256</span>                <span class="h-cm">  # mnist_flow on the least-loaded GPU</span></code></pre>
-    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
+    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtdb</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
 
     <h3>Your first program</h3>
     <p>The <a href="index.html#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>

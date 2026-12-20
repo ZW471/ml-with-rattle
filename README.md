@@ -76,8 +76,9 @@ for a 1000-line CUDA/cuBLAS shim in C.
   differences.
 - **`rt_plot`, a simplified matplotlib.** A raster canvas, a 5x8 bitmap font, line and scatter plots
   with nice ticks, log axes and legends, image grids with labels, and a dependency-free PNG encoder.
-- **`rt_data` and the RTD format.** A 16-byte-header binary tensor format, an MNIST IDX importer, a
-  text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.
+- **`rt_data` and the RTD format.** A binary tensor format with an 8 + 8 x ndim byte header, a bundle
+  of named tensors for checkpoints, an MNIST IDX importer, a text-to-tokens converter and a shuffling
+  batcher. MNIST converts in 0.14 s.
 - **Proved, not only tested.** Every crate, tool and example builds with Rattle's proofs on
   (`proved = True`): the compiler and the AnTT proof checker establish that the Rattle code has no
   undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's
@@ -134,11 +135,11 @@ equally welcome; see [Contributing](#contributing).
 | `crates/rt_tensor` | `rt_tensor` | `Tensor`, `Shape`, `Device`, the op set, CPU kernels (`cpu.rt`, with contracts), CUDA bindings (`cuda.rt`), a PRNG, and the AnTT specs and proofs |
 | `crates/rt_nn` | `rt_nn` | `Graph`/`Var` autograd, layers, `Adam`, `cosine_schedule`, `checkpoint` |
 | `crates/rt_plot` | `rt_plot` | `Canvas`, `LinePlot`, `ImageGrid`, PNG encoding |
-| `crates/rt_data` | `rt_data` | `Rtd` read/write, IDX import, `Mnist`, `Shuffler`, an argument parser |
+| `crates/rt_data` | `rt_data` | `Rtd` and `Bundle` read/write, IDX import, `Mnist`, `Shuffler`, an argument parser |
 | `cuda/` | C | `rtcuda.cu` (the shim), `rtcuda.h`, `shim_test.c` (80 checks against a C reference), `build.sh` |
 | `tools/mnist_to_rtd`, `tools/text_to_rtd` | binaries | Convert the MNIST IDX files, or a text file's characters, to RTD |
 | `examples/` | binaries | [Six examples](#examples): the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
-| `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100) |
+| `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100); `export_weights.py` moves [weights](#saving-models-and-weights-from-pytorch) between the twins and the examples |
 | `docs/DESIGN.md` | | Architecture notes, including the models used by the examples |
 | `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
@@ -158,7 +159,7 @@ with the model, the flags, the outputs and the figures explained; this section i
 
 | Example | In one line | Outputs in `outputs/NAME/` |
 |---|---|---|
-| [`mnist_flow`](#mnist_flow-a-vision-transformer-that-draws-digits) | A vision transformer trained by flow matching to generate MNIST digits | `hero.png`, `trajectory.png`, a sample grid per epoch, `loss.png`, `model.rtd` |
+| [`mnist_flow`](#mnist_flow-a-vision-transformer-that-draws-digits) | A vision transformer trained by flow matching to generate MNIST digits | `hero.png`, `trajectory.png`, a sample grid per epoch, `loss.png`, `model.rtdb` |
 | [`mnist_mlp`](#mnist_mlp-a-classifier) | A 784-512-256-10 classifier | `loss.png`, `accuracy.png` |
 | [`mnist_ae`](#mnist_ae-an-autoencoder-with-a-two-dimensional-bottleneck) | An autoencoder squeezed through two numbers | `latent.png`, `manifold.png`, `reconstructions.png`, `loss.png` |
 | [`tiny_shakespeare`](#tiny_shakespeare-a-character-level-gpt) | A character-level GPT on tiny Shakespeare | `loss.png`, `sample.txt` |
@@ -277,6 +278,39 @@ beside the same measurements in PyTorch.
 </p>
 <p align="center"><i>Matmul throughput against matrix size, on a log scale. The CUDA line is cuBLAS through the shim and reaches about 51 TFLOP/s at 4096, the same as PyTorch's call. The CPU line is this repository's own SIMD loop, which levels off around 350 GFLOP/s because it does no cache blocking; its job is to define what the CUDA kernels must compute.</i></p>
 
+## Saving models, and weights from PyTorch
+
+Parameters are saved and loaded the way `torch.save(model.state_dict())` and `load_state_dict` work.
+The four training examples take `--save PATH` (after training; the default is `OUT/model.rtdb`) and
+`--load PATH` (before it), and with `--epochs 0` (`--steps 0` for the GPT) a run loads a model and only
+evaluates it, writing nothing unless `--save` asks for it:
+
+```bash
+bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out outputs/mnist_mlp --save mlp.rtdb
+bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out /tmp/mlp --load mlp.rtdb --epochs 0
+```
+
+A checkpoint is an RTD bundle: one file with one named f32 record per parameter, `param.0`, `param.1`,
+... in creation order, each with its shape, which `load` checks (`rt_nn::checkpoint`, `rt_data::Bundle`).
+One tensor saves and loads the same way, with `t.save("w.rtd")` and `Tensor::load("w.rtd", device)`.
+
+`scripts/torch/export_weights.py` converts a PyTorch twin's `state_dict` to such a bundle and back,
+transposing `Linear` weights (rt_nn keeps them as `[in, out]`) and flattening the GPT's position table.
+The twins take `--save` and `--load` too, so a model trained in PyTorch runs in Rattle, and the other way
+around:
+
+```bash
+python3 scripts/torch/mnist_mlp.py /path/to/idx --save mlp.pt
+python3 scripts/torch/export_weights.py to-rattle mnist_mlp mlp.pt mlp.rtdb
+bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out /tmp/mlp --load mlp.rtdb --epochs 0
+```
+
+Checked on the CPU: a two-epoch PyTorch MLP scores 95.49% on the test set in PyTorch and 95.49% once
+loaded here, a one-epoch Rattle MLP scores 93.15% in both, the autoencoder's test error agrees to four
+digits, and the GPT's validation loss agrees within its random validation windows. A bundle for another
+architecture is refused with the first shape that differs. `scripts/torch/rtd.py` reads and writes
+both file formats from NumPy, for any other framework.
+
 ## Rattle versus PyTorch on one H100
 
 In short: the small models train 2 to 3 times faster than PyTorch (an MLP training step takes 0.18 ms
@@ -366,7 +400,7 @@ scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow 
 ```
 
 `outputs/` then holds `hero.png`, `trajectory.png`, `loss.png`, one sample grid per epoch and the
-trained parameters as `model.rtd` (`--load model.rtd --epochs 0` only samples). The GPT first needs
+trained parameters as `model.rtdb` (`--load model.rtdb --epochs 0` only samples). The GPT first needs
 `bazel-bin/tools/text_to_rtd/text_to_rtd input.txt data/tinyshakespeare`.
 Developing from a Mac or another machine: copy `scripts/local.env.example` to `scripts/local.env`,
 then `scripts/sync.sh` pushes the tree over ssh and `scripts/fetch_outputs.sh` brings the plots back.

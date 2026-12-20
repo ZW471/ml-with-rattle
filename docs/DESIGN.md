@@ -98,7 +98,9 @@ Layers are plain structs of `Var`s with `forward(&self, g: &mut Graph, x: Var) -
 `Attention` (one `Linear(dim, 3 dim)`, the attention op, one output `Linear`; `new_causal` for language
 models), `GluMlp` and `Mlp`. `Adam` owns `m` and `v` per parameter and applies the fused Adam kernel with
 decoupled weight decay and bias correction; 1-d parameters get no weight decay. `checkpoint::save` and
-`load` move every parameter to and from one RTD file.
+`load` move every parameter to and from an RTD bundle: one named f32 record per parameter, in creation
+order, with its shape, so `load` refuses another architecture with a message. `load` also reads the older
+flat file of all values, and `scripts/torch/export_weights.py` fills a bundle from a PyTorch `state_dict`.
 
 ## The model: a ViT with adaLN-Zero conditioning, trained by flow matching
 
@@ -128,7 +130,7 @@ Defaults: D = 192, L = 6, 4 heads, GLU hidden 2D, batch 256, 30 epochs.
 
 The program writes a sample grid per epoch, `trajectory.png` (the Euler integration of five digits, one
 snapshot every tenth of the way), `hero.png` (samples, trajectory and loss curve composed on one canvas
-with `Canvas::blit`), and the parameters as one RTD tensor (`rt_nn::checkpoint`), which `--load` restores.
+with `Canvas::blit`), and the parameters as an RTD bundle (`rt_nn::checkpoint`), which `--load` restores.
 
 ## rt_data: the RTD format
 
@@ -147,6 +149,11 @@ MNIST becomes `train_images.rtd` ([60000, 28, 28] u8), `train_labels.rtd` ([6000
 for the 10000 test images. `Mnist::load(dir, "train")` reads a split, `Mnist::batch` gives f32 images
 scaled to [-1, 1] with their labels, and `Shuffler` hands out a permutation in batches, epoch by epoch.
 `tools/text_to_rtd` stores a text's characters as `[n] i32` tokens plus a `vocab.rtd` for the GPT.
+
+An RTD bundle (`rt_data::Bundle`) puts several named tensors in one file: the magic `RTDB`, a record
+count, then per record its name, its size and one RTD tensor. It is the checkpoint format, the
+equivalent of a saved `state_dict`, and `scripts/torch/rtd.py` reads and writes both formats from NumPy
+so weights move between PyTorch and Rattle in either direction.
 
 ## rt_plot
 

@@ -111,6 +111,7 @@
         <li class="toc-h3"><a href="#common-flows">Common flows</a></li>
         <li class="toc-h2"><a href="#rt_data">rt_data</a></li>
         <li class="toc-h3"><a href="#the-rtd-format">The RTD format</a></li>
+        <li class="toc-h3"><a href="#bundles">Bundles</a></li>
         <li class="toc-h3"><a href="#mnist-and-batches">MNIST and batches</a></li>
         <li class="toc-h3"><a href="#args">Args</a></li>
       </ul>
@@ -118,7 +119,7 @@
   </aside>
   <main class="doc">
 <h1>The machine-learning API</h1>
-<p>Reference for <code>rt_tensor</code> (tensors and ops), <code>rt_nn</code> (autograd, layers, optimizer, checkpoints) and <code>rt_data</code> (the RTD format, MNIST, batching, arguments). Signatures are copied from the source; when this page and the source disagree, the source is right. The plotting crate is in <a href="api-plot.html"><code>API_PLOT.md</code></a>. Working programs that use everything below are in <code>examples/*/src/main.rs</code>.</p>
+<p>Reference for <code>rt_tensor</code> (tensors and ops), <code>rt_nn</code> (autograd, layers, optimizer, checkpoints) and <code>rt_data</code> (the RTD format and bundles of named tensors, MNIST, batching, arguments). Signatures are copied from the source; when this page and the source disagree, the source is right. The plotting crate is in <a href="api-plot.html"><code>API_PLOT.md</code></a>. Working programs that use everything below are in <code>examples/*/src/main.rs</code>.</p>
 <h2 id="rules-that-bite"><a class="anchor" href="#rules-that-bite">Rules that bite</a></h2>
 <ol><li><strong>Parameters come first.</strong> <code>Graph::param</code> panics once any op or input has been added. Build every layer (and the <code>Adam</code> that snapshots them) before the first forward pass.</li><li><strong>Read values before <code>backward</code>.</strong> <code>backward</code> frees every intermediate node's value once its gradient has been propagated. Parameters, inputs and the loss keep theirs; anything else read after <code>backward</code> panics with "node N was freed by backward".</li><li><strong><code>Graph::reshape</code> is an alias on CUDA, <code>Tensor::reshape</code> is a copy.</strong> The graph's reshape shares device memory with its input; <code>Tensor::alias</code> does the same outside a graph and requires the original to outlive the alias. On the CPU both copy.</li><li><strong>Integer labels are <code>&amp;[i32]</code>.</strong> <code>Graph::cross_entropy</code> and <code>Embedding::forward</code> take <code>&amp;[i32]</code>; the lower-level <code>ops::cross_entropy</code> and <code>ops::gather_rows</code> take <code>&amp;Indices</code>.</li><li><strong><code>Attention</code> expects <code>[batch, tokens, dim]</code>.</strong> A 2-d input panics. <code>Linear</code> accepts any leading dimensions.</li><li><strong>Call <code>rt_tensor::cuda_init(0)</code> before creating a CUDA tensor</strong>, after checking <code>cuda_available()</code>.</li><li><strong>One graph, one device.</strong> Every tensor pushed into a <code>Graph</code> is moved to <code>g.device</code>; ops on tensors of different devices panic.</li></ol>
 <h2 id="rt_tensor"><a class="anchor" href="#rt_tensor">rt_tensor</a></h2>
@@ -169,6 +170,8 @@
 <tr><td><code>reshape_(&amp;mut self, shape)</code></td><td>Changes the shape in place.</td></tr>
 <tr><td><code>fill_(&amp;mut self, value)</code>, <code>copy_from(&amp;mut self, other: &amp;Tensor)</code></td><td>In-place writes; <code>copy_from</code> needs equal size and device.</td></tr>
 <tr><td><code>sum(&amp;self) -&gt; f32</code>, <code>mean(&amp;self) -&gt; f32</code></td><td>Reductions to the host.</td></tr>
+<tr><td><code>to_rtd(&amp;self) -&gt; Rtd</code>, <code>Tensor::from_rtd(rtd: &amp;Rtd, device) -&gt; Result&lt;Tensor, String&gt;</code></td><td>To and from an <code>rt_data::Rtd</code> record (f32, with the shape; u8 and i32 records convert; more than four dimensions fail).</td></tr>
+<tr><td><code>save(&amp;self, path: &amp;str) -&gt; Result&lt;(), String&gt;</code>, <code>Tensor::load(path: &amp;str, device) -&gt; Result&lt;Tensor, String&gt;</code></td><td>One tensor to and from an RTD file, like <code>torch.save</code> and <code>torch.load</code>.</td></tr>
 </tbody></table></div>
 <p><code>Indices</code> holds integer row indices for gathers, scatters and cross-entropy, with a host copy and, on CUDA, a device copy: <code>Indices::new(values: Vec&lt;i32&gt;, device)</code>, <code>len()</code>, <code>values() -&gt; &amp;[i32]</code>, <code>device()</code>, <code>dev_ptr()</code>.</p>
 <p><code>Rng</code> (<code>rt_tensor::Rng</code>) is a deterministic xorshift64* generator: <code>Rng::new(seed: u64)</code>, <code>next_u64()</code>, <code>uniform() -&gt; f32</code> in [0, 1), <code>uniform_range(low, high)</code>, <code>below(n: usize) -&gt; usize</code>, <code>normal() -&gt; f32</code> (Box-Muller), <code>fill_uniform(&amp;mut [f32], low, high)</code>, <code>fill_normal(&amp;mut [f32], mean, std)</code>, <code>shuffle&lt;T&gt;(&amp;mut [T])</code>.</p>
@@ -328,12 +331,17 @@
 <tr><td><code>cosine_schedule(step, total, warmup, peak: f32, floor: f32) -&gt; f32</code></td><td>Linear warmup over <code>warmup</code> steps, then cosine decay from <code>peak</code> to <code>floor * peak</code>.</td></tr>
 </tbody></table></div>
 <h3 id="checkpoints-rt_nncheckpoint"><a class="anchor" href="#checkpoints-rt_nncheckpoint">Checkpoints (<code>rt_nn::checkpoint</code>)</a></h3>
+<p>A checkpoint is an RTD bundle (<code>rt_data::Bundle</code>, below) with one f32 record per parameter, named <code>param.0</code>, <code>param.1</code>, ... in creation order, each with its shape: what <code>torch.save(model.state_dict())</code> writes, except that the graph has no parameter names, so the order of creation identifies a parameter. Build the model the same way before loading.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>save(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>All parameter values, in creation order, as one 1-d f32 RTD tensor.</td></tr>
-<tr><td><code>load(g: &amp;mut Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Overwrites every parameter; fails if the total count differs. The model must be built with the same architecture in the same order (shapes are not stored).</td></tr>
+<tr><td><code>save(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Every parameter, in creation order, as a bundle of named f32 records with their shapes.</td></tr>
+<tr><td><code>load(g: &amp;mut Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Overwrites every parameter; fails, naming the first difference, if the count or a shape differs. Also reads the older flat format.</td></tr>
+<tr><td><code>to_bundle(g: &amp;Graph) -&gt; Bundle</code>, <code>from_bundle(g: &amp;mut Graph, bundle: &amp;Bundle) -&gt; Result&lt;(), String&gt;</code></td><td>The same, in memory.</td></tr>
+<tr><td><code>record_name(index: usize) -&gt; String</code></td><td><code>"param.{index}"</code>.</td></tr>
+<tr><td><code>save_flat(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>The older format: all values in one 1-d f32 RTD tensor, without shapes.</td></tr>
 </tbody></table></div>
+<p><code>scripts/torch/export_weights.py</code> converts a PyTorch twin's <code>state_dict</code> to such a bundle and back (<code>Linear</code> weights transposed, since rt_nn keeps <code>[in, out]</code>; the GPT's position table flattened), and <code>scripts/torch/rtd.py</code> reads and writes both file formats from NumPy.</p>
 <h3 id="common-flows"><a class="anchor" href="#common-flows">Common flows</a></h3>
 <p>A training step (from <code>examples/mnist_mlp</code>):</p>
 <pre><code class="language-rust"><span class="h-kw">use</span> rt_data::mnist::<span class="h-ty">Shuffler</span>;
@@ -378,12 +386,15 @@ g.<span class="h-fn">reset</span>();</code></pre>
 <span class="h-kw">let</span> h2 = attention.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, h);                                  <span class="h-cm">// Attention::new_causal</span>
 <span class="h-kw">let</span> logits = g.<span class="h-fn">reshape</span>(head.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, h2), <span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(batch * block, vocab));
 <span class="h-kw">let</span> loss = g.<span class="h-fn">cross_entropy</span>(logits, &amp;targets);                           <span class="h-cm">// targets: [batch * block] i32</span></code></pre>
-<p>Saving and loading:</p>
-<pre><code class="language-rust">rt_nn::checkpoint::<span class="h-fn">save</span>(&amp;g, <span class="h-str">"outputs/model.rtd"</span>)?;
+<p>Saving and loading, a model or one tensor:</p>
+<pre><code class="language-rust">rt_nn::checkpoint::<span class="h-fn">save</span>(&amp;g, <span class="h-str">"outputs/model.rtdb"</span>)?;
 <span class="h-cm">// Later: build the same model in the same order, then</span>
 <span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(device);
 <span class="h-kw">let</span> model = <span class="h-ty">Classifier</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">784</span>, <span class="h-num">512</span>, <span class="h-num">10</span>, &amp;<span class="h-kw">mut</span> rng);
-rt_nn::checkpoint::<span class="h-fn">load</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"outputs/model.rtd"</span>)?;</code></pre>
+rt_nn::checkpoint::<span class="h-fn">load</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"outputs/model.rtdb"</span>)?;
+<span class="h-cm">// One tensor, like torch.save and torch.load:</span>
+g.<span class="h-fn">value</span>(model.first.w).<span class="h-fn">save</span>(<span class="h-str">"w.rtd"</span>)?;
+<span class="h-kw">let</span> w = <span class="h-ty">Tensor</span>::<span class="h-fn">load</span>(<span class="h-str">"w.rtd"</span>, device)?;</code></pre>
 <h2 id="rt_data"><a class="anchor" href="#rt_data">rt_data</a></h2>
 <h3 id="the-rtd-format"><a class="anchor" href="#the-rtd-format">The RTD format</a></h3>
 <p>One row-major tensor per file, little-endian:</p>
@@ -404,9 +415,20 @@ then       data   numel x size_of(dtype) bytes</code></pre>
 <tr><td><code>save(&amp;self, path) -&gt; std::io::Result&lt;()&gt;</code>, <code>Rtd::load(path) -&gt; Result&lt;Rtd, String&gt;</code></td><td>Files.</td></tr>
 </tbody></table></div>
 <pre><code class="language-rust"><span class="h-kw">let</span> t = <span class="h-ty">Tensor</span>::<span class="h-fn">randn</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">3</span>, <span class="h-num">4</span>), <span class="h-num">1.0</span>, &amp;<span class="h-kw">mut</span> rng, <span class="h-ty">Device</span>::<span class="h-ty">Cpu</span>);
-<span class="h-ty">Rtd</span>::<span class="h-fn">from_f32</span>(&amp;t.shape.<span class="h-fn">to_vec</span>(), &amp;t.<span class="h-fn">to_vec</span>()).<span class="h-fn">save</span>(<span class="h-str">"w.rtd"</span>).<span class="h-fn">unwrap</span>();
-<span class="h-kw">let</span> back = <span class="h-ty">Rtd</span>::<span class="h-fn">load</span>(<span class="h-str">"w.rtd"</span>)?;
-<span class="h-kw">let</span> t2 = <span class="h-ty">Tensor</span>::<span class="h-fn">from_vec</span>(<span class="h-ty">Shape</span>::<span class="h-fn">new</span>(&amp;back.dims), back.<span class="h-fn">to_f32</span>());</code></pre>
+t.<span class="h-fn">save</span>(<span class="h-str">"w.rtd"</span>)?;                                 <span class="h-cm">// Tensor::to_rtd(&amp;self) -&gt; Rtd, then Rtd::save</span>
+<span class="h-kw">let</span> back = <span class="h-ty">Tensor</span>::<span class="h-fn">load</span>(<span class="h-str">"w.rtd"</span>, <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>)?;  <span class="h-cm">// Rtd::load, then Tensor::from_rtd(&amp;rtd, device)</span></code></pre>
+<h3 id="bundles"><a class="anchor" href="#bundles">Bundles</a></h3>
+<p>Several named tensors in one file, in order (<code>rt_data::Bundle</code>), the way <code>torch.save</code> stores a <code>state_dict</code>: the magic <code>"RTDB"</code>, a <code>u32</code> record count, then per record a <code>u32</code> name length, the UTF-8 name, a <code>u64</code> size and one RTD tensor exactly as <code>Rtd::encode</code> writes it. <code>pub struct Bundle { pub entries: Vec&lt;(String, Rtd)&gt; }</code>:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>Bundle::new()</code>, <code>push(&amp;mut self, name: &amp;str, rtd: Rtd)</code>, <code>len()</code></td><td>Build in order; names should be unique (<code>get</code> finds the first).</td></tr>
+<tr><td><code>get(&amp;self, name: &amp;str) -&gt; Option&lt;&amp;Rtd&gt;</code>, <code>names() -&gt; Vec&lt;String&gt;</code></td><td>Look up by name; the names in file order.</td></tr>
+<tr><td><code>encode() -&gt; Vec&lt;u8&gt;</code>, <code>Bundle::decode(bytes: &amp;[u8]) -&gt; Result&lt;Bundle, String&gt;</code></td><td>Bytes in memory; <code>decode</code> checks the magic, every length, and that nothing follows the last record.</td></tr>
+<tr><td><code>save(&amp;self, path) -&gt; std::io::Result&lt;()&gt;</code>, <code>Bundle::load(path) -&gt; Result&lt;Bundle, String&gt;</code></td><td>Files.</td></tr>
+<tr><td><code>Bundle::has_magic(bytes: &amp;[u8]) -&gt; bool</code></td><td>Whether bytes start like a bundle, so a reader can accept either format (as <code>rt_nn::checkpoint::load</code> does).</td></tr>
+</tbody></table></div>
+<p><code>Rtd::decode</code> on a bundle, and <code>Bundle::decode</code> on a single tensor, fail with a message that says which to use.</p>
 <p><code>rt_data::idx</code> imports IDX files: <code>parse_idx(bytes) -&gt; Result&lt;Rtd, String&gt;</code> (u8, i32 and f32), <code>load_idx(path)</code>, and <code>convert_mnist(idx_dir, out_dir) -&gt; Result&lt;Vec&lt;String&gt;, String&gt;</code>, which <code>tools/mnist_to_rtd</code> calls.</p>
 <h3 id="mnist-and-batches"><a class="anchor" href="#mnist-and-batches">MNIST and batches</a></h3>
 <div class="table-wrap"><table>

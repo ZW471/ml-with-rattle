@@ -118,7 +118,7 @@
 <span class="h-ty">RT_MNIST_RAW=/path/to/gunzipped/idx</span> <span class="h-fn">scripts/host_run.sh</span> convert     <span class="h-cm">  # -&gt; data/mnist/*.rtd</span>
 <span class="h-fn">bazel-bin/examples/mnist_flow/mnist_flow_o3</span> <span class="h-kw">--data</span> data/mnist <span class="h-kw">--out</span> outputs/mnist_flow
 <span class="h-fn">bazel-bin/examples/mnist_flow/mnist_flow_o3</span> <span class="h-kw">--data</span> data/mnist <span class="h-kw">--out</span> outputs/mnist_flow \
-    <span class="h-fn">--load</span> outputs/mnist_flow/model.rtd <span class="h-kw">--epochs</span> <span class="h-num">0</span>                  <span class="h-cm">  # only sample from a saved model</span></code></pre>
+    <span class="h-fn">--load</span> outputs/mnist_flow/model.rtdb <span class="h-kw">--epochs</span> <span class="h-num">0</span>                 <span class="h-cm">  # only sample from a saved model</span></code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
@@ -130,10 +130,11 @@
 <tr><td><code>--log-every N</code>, <code>--sample-every N</code></td><td>50, 0</td><td>print the loss every N steps; write a sample grid every N steps</td></tr>
 <tr><td><code>--tf32 0|1</code></td><td>1</td><td>let cuBLAS use TF32 tensor cores (about 1e-3 relative error)</td></tr>
 <tr><td><code>--seed N</code></td><td>1</td><td>the random seed of the initialization, the noise and the batches</td></tr>
-<tr><td><code>--save PATH</code>, <code>--load PATH</code></td><td><code>OUT/model.rtd</code></td><td>where the parameters go, or come from</td></tr>
+<tr><td><code>--save PATH</code></td><td><code>OUT/model.rtdb</code></td><td>where the parameters go after training</td></tr>
+<tr><td><code>--load PATH</code></td><td>none</td><td>parameters to start from; with <code>--epochs 0</code> the run only samples from them</td></tr>
 </tbody></table></div>
 <h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
-<ul><li><code>hero.png</code>: the final sample grid, the trajectory and the loss curve in one image.</li><li><code>samples_epoch_NN.png</code>: ten samples per class after every epoch; <code>samples_final.png</code> and <code>samples_final_no_cfg.png</code> (the final model with guidance 2.5 and with none).</li><li><code>trajectory.png</code>: five samples at eleven moments of the integration.</li><li><code>loss.png</code>: the training loss per step; <code>real.png</code>: a grid of real digits to compare with.</li><li><code>model.rtd</code>: the parameters as one RTD tensor, written by <code>rt_nn::checkpoint</code>.</li></ul>
+<ul><li><code>hero.png</code>: the final sample grid, the trajectory and the loss curve in one image.</li><li><code>samples_epoch_NN.png</code>: ten samples per class after every epoch; <code>samples_final.png</code> and <code>samples_final_no_cfg.png</code> (the final model with guidance 2.5 and with none).</li><li><code>trajectory.png</code>: five samples at eleven moments of the integration.</li><li><code>loss.png</code>: the training loss per step; <code>real.png</code>: a grid of real digits to compare with.</li><li><code>model.rtdb</code>: the parameters, an RTD bundle written by <code>rt_nn::checkpoint</code> (one named record per parameter, with its shape).</li></ul>
 <h2 id="the-figures"><a class="anchor" href="#the-figures">The figures</a></h2>
 <p class="figure"><img class="shot" src="images/samples_epoch_01.png" alt="samples after epoch 1" loading="lazy"> <img class="shot" src="images/samples_epoch_05.png" alt="samples after epoch 5" loading="lazy"> <img class="shot" src="images/samples_no_guidance.png" alt="final samples without guidance" loading="lazy"></p>
 <p class="caption"><em>Ten samples per class (the requested digit is printed under each image) after one epoch, after five, and from the final model sampled without guidance. Guidance trades variety for fidelity to the class: without it the digits are more varied and a few are ambiguous.</em></p>

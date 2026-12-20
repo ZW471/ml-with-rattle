@@ -2,6 +2,10 @@
 MSE, Adam with the same cosine schedule, and the test reconstruction error.
 
     python3 scripts/torch/mnist_ae.py IDX_DIR [--epochs 20] [--batch 256] [--lr 1e-3] [--device cuda] [--compile]
+                                      [--save state_dict.pt] [--load state_dict.pt]
+
+`--save` and `--load` write and read the model's state_dict; scripts/torch/export_weights.py converts one to
+and from an ml-with-rattle checkpoint, and `--load X --epochs 0` only measures the test reconstruction error.
 """
 import argparse
 import sys
@@ -23,6 +27,8 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
+    parser.add_argument("--save", default="", help="write the trained state_dict here (torch.save)")
+    parser.add_argument("--load", default="", help="start from this state_dict; with no training steps, only evaluate")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = args.device
@@ -32,6 +38,10 @@ def main():
     encoder = nn.Sequential(nn.Linear(784, 256), nn.SiLU(), nn.Linear(256, 64), nn.SiLU(), nn.Linear(64, 2))
     decoder = nn.Sequential(nn.Linear(2, 64), nn.SiLU(), nn.Linear(64, 256), nn.SiLU(), nn.Linear(256, 784), nn.Tanh())
     model = nn.Sequential(encoder, decoder).to(device)
+    if args.load:
+        model.load_state_dict(torch.load(args.load, map_location=device))
+        print("loaded the parameters from", args.load)
+    base = model  # the plain module, for state_dict, before torch.compile wraps it
     print("parameters", sum(p.numel() for p in model.parameters()))
     opt = torch.optim.Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.999), eps=1e-8)
     steps_per_epoch = x_train.shape[0] // args.batch
@@ -66,6 +76,9 @@ def main():
         shown = x_test[:5000]
         test_mse = F.mse_loss(model(shown), shown).item()
     print(f"test reconstruction mse {test_mse:.4f} over {shown.shape[0]} images")
+    if args.save:
+        torch.save(base.state_dict(), args.save)
+        print("saved the parameters to", args.save)
     summary("mnist_ae", device, seconds, total * args.batch / seconds, "images/s", "test_mse", test_mse,
             "compiled" if args.compile else "eager")
 

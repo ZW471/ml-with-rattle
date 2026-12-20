@@ -3,6 +3,10 @@ attention, pre-LayerNorm blocks with a GLU feed-forward, AdamW with the same cos
 validation loss every 250 steps, and a temperature sample.
 
     python3 scripts/torch/tiny_shakespeare.py INPUT.txt [--steps 3000] [--batch 64] [--block 128] [--device cuda] [--compile]
+                                              [--save state_dict.pt] [--load state_dict.pt]
+
+`--save` and `--load` write and read the model's state_dict; scripts/torch/export_weights.py converts one to
+and from an ml-with-rattle checkpoint, and `--load X --steps 0` only measures the validation loss and samples.
 """
 import argparse
 import math
@@ -27,7 +31,7 @@ class Block(nn.Module):
         self.norm2 = nn.LayerNorm(dim)
         self.up = nn.Linear(dim, 4 * dim)      # GLU: 2 * hidden with hidden = 2 * dim
         self.down = nn.Linear(2 * dim, dim)
-        self.register_buffer("mask", torch.triu(torch.full((block, block), -1e9), diagonal=1))
+        self.register_buffer("mask", torch.triu(torch.full((block, block), -1e9), diagonal=1), persistent=False)
 
     def attention(self, x):
         b, t, d = x.shape
@@ -101,6 +105,8 @@ def main():
     parser.add_argument("--eval-every", type=int, default=250)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
+    parser.add_argument("--save", default="", help="write the trained state_dict here (torch.save)")
+    parser.add_argument("--load", default="", help="start from this state_dict; with no training steps, only evaluate")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = args.device
@@ -111,6 +117,10 @@ def main():
     split = len(tokens) * 9 // 10
     train, val = tokens[:split], tokens[split:]
     model = Gpt(len(vocab_bytes), args.block, args.dim, args.depth, args.heads).to(device)
+    if args.load:
+        model.load_state_dict(torch.load(args.load, map_location=device))
+        print("loaded the parameters from", args.load)
+    base = model  # the plain module, for state_dict, before torch.compile wraps it
     print("parameters", sum(p.numel() for p in model.parameters()))
     decay = [p for p in model.parameters() if p.ndim >= 2]
     no_decay = [p for p in model.parameters() if p.ndim < 2]
@@ -146,6 +156,12 @@ def main():
     if device == "cuda":
         torch.cuda.synchronize()
     seconds = time.time() - started - eval_seconds
+    if args.steps == 0:
+        val_loss = evaluate(model, val, args.batch, args.block, 8, device)
+        print(f"val loss {val_loss:.4f}")
+    if args.save:
+        torch.save(base.state_dict(), args.save)
+        print("saved the parameters to", args.save)
     print("--- sample ---")
     print(sample(model, val, 600, 0.8, vocab_bytes, device))
     print("---")

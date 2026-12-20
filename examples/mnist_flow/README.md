@@ -38,7 +38,7 @@ scripts/host_build.sh o3                                              # the opti
 RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert       # -> data/mnist/*.rtd
 bazel-bin/examples/mnist_flow/mnist_flow_o3 --data data/mnist --out outputs/mnist_flow
 bazel-bin/examples/mnist_flow/mnist_flow_o3 --data data/mnist --out outputs/mnist_flow \
-    --load outputs/mnist_flow/model.rtd --epochs 0                    # only sample from a saved model
+    --load outputs/mnist_flow/model.rtdb --epochs 0                   # only sample from a saved model
 ```
 
 | Flag | Default | Meaning |
@@ -51,7 +51,8 @@ bazel-bin/examples/mnist_flow/mnist_flow_o3 --data data/mnist --out outputs/mnis
 | `--log-every N`, `--sample-every N` | 50, 0 | print the loss every N steps; write a sample grid every N steps |
 | `--tf32 0\|1` | 1 | let cuBLAS use TF32 tensor cores (about 1e-3 relative error) |
 | `--seed N` | 1 | the random seed of the initialization, the noise and the batches |
-| `--save PATH`, `--load PATH` | `OUT/model.rtd` | where the parameters go, or come from |
+| `--save PATH` | `OUT/model.rtdb` | where the parameters go after training |
+| `--load PATH` | none | parameters to start from; with `--epochs 0` the run only samples from them |
 
 ## What it writes
 
@@ -60,7 +61,7 @@ bazel-bin/examples/mnist_flow/mnist_flow_o3 --data data/mnist --out outputs/mnis
   `samples_final_no_cfg.png` (the final model with guidance 2.5 and with none).
 - `trajectory.png`: five samples at eleven moments of the integration.
 - `loss.png`: the training loss per step; `real.png`: a grid of real digits to compare with.
-- `model.rtd`: the parameters as one RTD tensor, written by `rt_nn::checkpoint`.
+- `model.rtdb`: the parameters, an RTD bundle written by `rt_nn::checkpoint` (one named record per parameter, with its shape).
 
 ## The figures
 

@@ -123,9 +123,11 @@
 <tr><td><code>--device cuda|cpu</code></td><td><code>cuda</code></td><td>where the tensors live</td></tr>
 <tr><td><code>--epochs N</code>, <code>--batch N</code>, <code>--lr F</code></td><td>20, 256, 1e-3</td><td>the training run</td></tr>
 <tr><td><code>--seed N</code></td><td>1</td><td>the random seed</td></tr>
+<tr><td><code>--save PATH</code></td><td><code>OUT/model.rtdb</code></td><td>where the parameters go after training</td></tr>
+<tr><td><code>--load PATH</code></td><td>none</td><td>parameters to start from; with <code>--epochs 0</code> the run only evaluates them and draws the figures</td></tr>
 </tbody></table></div>
 <h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
-<ul><li><code>latent.png</code>: the figure above, the test set encoded to the plane.</li><li><code>manifold.png</code>: the decoder run on a 12 by 12 grid of points of that plane.</li><li><code>reconstructions.png</code>: ten test images above their reconstructions.</li><li><code>loss.png</code>: the training loss per step, on a log scale.</li></ul>
+<ul><li><code>latent.png</code>: the figure above, the test set encoded to the plane.</li><li><code>manifold.png</code>: the decoder run on a 12 by 12 grid of points of that plane.</li><li><code>reconstructions.png</code>: ten test images above their reconstructions.</li><li><code>loss.png</code>: the training loss per step, on a log scale.</li><li><code>model.rtdb</code>: the parameters, an RTD bundle written by <code>rt_nn::checkpoint</code>.</li></ul>
 <h2 id="the-figures"><a class="anchor" href="#the-figures">The figures</a></h2>
 <p class="figure"><img class="shot" src="images/ae_manifold.png" alt="the decoder over a grid of latent points" loading="lazy"></p>
 <p class="caption"><em>The decoder evaluated on a 12 by 12 grid of latent points: walking across the plane morphs one digit into the next, the ones into sevens along the top, twos and eights into ones down the left.</em></p>

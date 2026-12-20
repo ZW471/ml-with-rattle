@@ -8,6 +8,7 @@
 
 pub mod cpu;
 mod cuda;
+mod io;
 pub mod ops;
 pub mod rng;
 pub mod shape;

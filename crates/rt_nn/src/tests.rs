@@ -299,14 +299,39 @@ fn checkpoints_round_trip() {
     let mut g = Graph::new(Device::Cpu);
     let layer = Linear::new(&mut g, 3, 2, true, &mut rng);
     let before = g.value(layer.w).to_vec();
-    let path = String::from("/tmp/rt_nn_checkpoint_test.rtd");
+    let path = String::from("/tmp/rt_nn_checkpoint_test.rtdb");
     crate::checkpoint::save(&g, &path).unwrap();
     g.set_value(layer.w, Tensor::zeros(Shape::d2(3, 2), Device::Cpu));
     crate::checkpoint::load(&mut g, &path).unwrap();
     assert_eq!(g.value(layer.w).to_vec(), before);
+    // The file is a bundle that names the parameters in creation order and keeps their shapes.
+    let bundle = rt_data::Bundle::load(&path).unwrap();
+    assert_eq!(bundle.len(), 2);
+    assert_eq!(bundle.get("param.0").unwrap().dims, vec![3usize, 2]);
+    assert_eq!(bundle.get("param.1").unwrap().dims, vec![2usize]);
+    assert_eq!(bundle.get("param.0").unwrap().to_f32(), before);
+    // Another architecture is refused: a different parameter count, or the same count with other shapes.
     let mut other = Graph::new(Device::Cpu);
     Linear::new(&mut other, 4, 2, true, &mut rng);
     assert!(crate::checkpoint::load(&mut other, &path).is_err());
+    let mut third = Graph::new(Device::Cpu);
+    Linear::new(&mut third, 2, 3, false, &mut rng);
+    Linear::new(&mut third, 3, 2, false, &mut rng);
+    assert!(crate::checkpoint::load(&mut third, &path).is_err());
+    // The older flat format (every value in one 1-d tensor) still loads.
+    let flat = String::from("/tmp/rt_nn_checkpoint_test_flat.rtd");
+    crate::checkpoint::save_flat(&g, &flat).unwrap();
+    g.set_value(layer.w, Tensor::zeros(Shape::d2(3, 2), Device::Cpu));
+    crate::checkpoint::load(&mut g, &flat).unwrap();
+    assert_eq!(g.value(layer.w).to_vec(), before);
+    assert!(crate::checkpoint::load(&mut other, &flat).is_err());
+    assert!(crate::checkpoint::load(&mut g, "/nonexistent/model.rtdb").is_err());
+    // A refused bundle leaves every parameter as it was, even those whose records were fine.
+    let mut mixed = rt_data::Bundle::new();
+    mixed.push("param.0", rt_data::Rtd::from_f32(&[3, 2], &[0.0; 6]));
+    mixed.push("param.1", rt_data::Rtd::from_f32(&[3], &[0.0; 3]));
+    assert!(crate::checkpoint::from_bundle(&mut g, &mixed).is_err());
+    assert_eq!(g.value(layer.w).to_vec(), before);
 }
 
 #[test]

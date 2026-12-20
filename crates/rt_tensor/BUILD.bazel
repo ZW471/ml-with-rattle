@@ -4,7 +4,10 @@ rattle_library(
     name = "rt_tensor",
     cc_deps = ["//cuda:rtcuda"],
     proved = True,
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//crates/rt_data",
+        "@rattle//library/std",
+    ],
 )
 
 rattle_test(

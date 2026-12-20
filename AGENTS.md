@@ -21,15 +21,16 @@ read a crate in one sitting, then change it.
 | `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow | `gemm`, `softmax_rows`, `attention_fwd` |
 | `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`); `Numerics.antt` and `Loss.antt` hold the IEEE lemmas behind the two numeric clauses, `Adam.antt` and `CrossEntropy.antt` their goal answers | `specs/Lib.antt` |
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
+| `crates/rt_tensor/src/io.rs` | `Tensor::save`/`load` and `to_rtd`/`from_rtd`: one tensor to and from an RTD file | |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
 | `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed) is proved | `enum Op`, `backward`, `local_gradients` |
 | `crates/rt_nn/src/layers.rs` | `Linear`, `LayerNorm`, `Embedding`, `Attention`, `GluMlp`, `Mlp`, `argmax_rows` | `Attention::forward` |
-| `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from one RTD file | |
+| `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from an RTD bundle (one named record per parameter, with its shape; the older flat file still loads) | |
 | `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
-| `crates/rt_data/src/` | The RTD format (`idx.rs` imports MNIST), `Mnist`, `Shuffler`, `Args` | `lib.rs` |
+| `crates/rt_data/src/` | The RTD format and `Bundle` (named tensors in one file; `idx.rs` imports MNIST), `Mnist`, `Shuffler`, `Args` | `lib.rs` |
 | `examples/*/src/main.rs` | mnist_flow (ViT + flow matching, `model.rs`), mnist_mlp, mnist_ae, tiny_shakespeare (GPT), autograd_demo, bench | `main` of each |
 | `examples/examples.bzl` | `rt_example(name, deps)`: a dev binary plus an `_o3` optimized twin | |
-| `scripts/` | `sync.sh` / `host_build.sh` / `host_run.sh` / `fetch_outputs.sh` for a remote Linux host; `torch/` PyTorch twins; `compare_tables.py` | |
+| `scripts/` | `sync.sh` / `host_build.sh` / `host_run.sh` / `fetch_outputs.sh` for a remote Linux host; `torch/` PyTorch twins, `torch/export_weights.py` (a twin's weights to and from a checkpoint) and `torch/rtd.py` (RTD from NumPy); `compare_tables.py` | |
 | `docs/API_ML.md`, `docs/API_PLOT.md` | Reference for the ML API and the plotting API | |
 | `docs/DESIGN.md` | Why things are built the way they are, the models behind the examples | |
 | `docs/rattle_notes/` | What Rattle's Rust dialect does and does not allow, with compile errors and fixes | `README.md` there |
@@ -102,10 +103,13 @@ differences. Run them before and after any change to an op.
   `main.rs` using `rt_data::Args` for flags; print one `summary example=... device=... seconds=...
   throughput=... unit=... peak_mib=... metric=... value=...` line so `scripts/compare_tables.py` can
   table it, and add a PyTorch twin under `scripts/torch/` with the same model and hyperparameters.
+  Give it `--save PATH` and `--load PATH` through `rt_nn::checkpoint` like the others, and list its
+  parameters, in creation order, in `scripts/torch/export_weights.py` so the twin's weights convert.
 - **A new plot type:** build on `Canvas` (`figure.rs` shows how `LinePlot` lays out axes, ticks and
   legends); write PNGs through `Canvas::save`.
-- **A new data format or dataset:** `rt_data` reads and writes RTD (a 16-byte header: magic, dtype,
-  ndim, then dims) and converts from IDX and text; follow `tools/mnist_to_rtd`.
+- **A new data format or dataset:** `rt_data` reads and writes RTD (an 8 + 8 x ndim byte header: magic,
+  dtype, ndim, then one u64 per dimension), bundles of named RTD tensors (`Bundle`), and converts from
+  IDX and text; follow `tools/mnist_to_rtd`.
 
 ## Measuring
 

@@ -126,9 +126,11 @@
 <tr><td><code>--eval-every N</code></td><td>250</td><td>how often the validation loss is measured</td></tr>
 <tr><td><code>--sample-chars N</code>, <code>--temperature F</code></td><td>600, 0.8</td><td>the sample written at the end</td></tr>
 <tr><td><code>--seed N</code></td><td>1</td><td>the random seed</td></tr>
+<tr><td><code>--save PATH</code></td><td><code>OUT/model.rtdb</code></td><td>where the parameters go after training</td></tr>
+<tr><td><code>--load PATH</code></td><td>none</td><td>parameters to start from; with <code>--steps 0</code> the run only measures their validation loss and writes a sample</td></tr>
 </tbody></table></div>
 <h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
-<ul><li><code>loss.png</code>: the figure above.</li><li><code>sample.txt</code>: the 600-character continuation. After 3,000 steps it reads like this:</li></ul>
+<ul><li><code>loss.png</code>: the figure above.</li><li><code>model.rtdb</code>: the parameters, an RTD bundle written by <code>rt_nn::checkpoint</code>.</li><li><code>sample.txt</code>: the 600-character continuation. After 3,000 steps it reads like this:</li></ul>
 <pre><code>CORIOLANUS:
 You know thou might me, and wilt thou art,
 To sin with my son a little to make
