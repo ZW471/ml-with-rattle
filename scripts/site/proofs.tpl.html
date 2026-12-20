@@ -1,0 +1,44 @@
+  <section id="proofs">
+    <p class="eyebrow">Proved, not only tested</p>
+    <h1 class="page-title">Why the proofs matter</h1>
+    <p>Every machine-learning framework is tested. This one is also <em>proved</em>: each crate, tool and example builds with Rattle's proofs on, and the build fails unless the compiler and the AnTT proof checker can show that the Rattle code has no undefined behaviour for any input and any thread schedule. That is a statement about every run, not about the runs a test suite happened to try.</p>
+    <figure class="diagram">
+      <img class="shot" src="images/proofs.svg" width="1080" height="420" alt="PyTorch trusts hand-written C++ kernels and tests; ml-with-rattle's build proves memory safety with the C shim as the only printed assumption">
+      <figcaption>What stands between the source and the claim. PyTorch's kernels are C++ and CUDA that nothing checks but tests; here the Rattle code carries a proof, and the C shim behind the GPU is an explicit, printed list of assumptions.</figcaption>
+    </figure>
+
+    <h2>What a bug does, here and there</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Failure</th><th>PyTorch</th><th>ml-with-rattle</th></tr></thead>
+      <tbody>
+        <tr><td>An out-of-bounds index in Rattle code</td><td>In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it</td><td>Proved impossible at compile time in every CPU reference kernel but one (<code>permute4</code>, whose bound rests on the permutation and stays a run-time check); everywhere else a bad index aborts at that line with a message and never touches memory</td></tr>
+        <tr><td>Integer overflow in index arithmetic</td><td>Wraps silently</td><td>Proved impossible at compile time in the CPU reference kernels; aborts with a message elsewhere</td></tr>
+        <tr><td>Use after free, double free, data race</td><td>Possible in C++; prevented by review and sanitizers</td><td>Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant</td></tr>
+        <tr><td>Mismatched shapes</td><td>A run-time error from the kernel</td><td>A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and the checks in <code>ops.rs</code> are proved to establish them</td></tr>
+        <tr><td>A wrong gradient</td><td>Tests (gradcheck)</td><td>Tests: central finite differences on every op, and CUDA against CPU; not provable with Rattle's tools today</td></tr>
+        <tr><td>A NaN from finite inputs</td><td>Tests</td><td>Tests, plus two proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, and one row of the cross-entropy loss is not NaN for finite logits; the other numerics are tested only</td></tr>
+        <tr><td>What you must trust</td><td>The whole C++/CUDA code base and its tests</td><td>The 51 C entry points of the shim, printed with each verdict, and Rattle's trusted base</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>How to read a verdict</h2>
+    <p>A proved binary comes with <code>NAME.verdict.axioms</code>. Its first line says that the verdict is conditional, and every line after it is one assumption, spelled out as the compiler resolved it. For this repository the list is the C shim and nothing else:</p>
+<pre><code class="language-text">this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom rt_tensor::cuda::rtc_gemm, of the symbol `rtc_gemm`
+    // Its type is `fn(i32, i32, i32, i32, i32, f32, u64, u64, f32, u64) -> i32`.
+    safe fn rtc_gemm(trans_a: i32, trans_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: u64, b: u64, beta: f32, c: u64) -> i32;
+...</code></pre>
+    <p>A <code>safe fn</code> with no clause is assumed to be safe at any arguments, to return valid values of its types and not to exit. Nothing about what the kernels compute is assumed; that is what the CUDA-versus-CPU parity test checks.</p>
+
+    <h2>What is proved, and what is not</h2>
+    <div class="crates">
+      <div class="crate"><h3>Memory safety</h3><p>No undefined behaviour in any crate, tool, example or test harness, with the shim's entry points as the only assumptions. The proved binaries run the same GPU code as the measured ones.</p></div>
+      <div class="crate"><h3>Shapes</h3><p><code>Shape</code> and <code>Tensor</code> carry invariants; every CPU kernel in <code>cpu.rt</code> states the lengths and shape rules it needs in a <code>requires</code> clause, and every call in <code>ops.rs</code> is proved to meet it.</p></div>
+      <div class="crate"><h3>Kernels</h3><p>Every CPU reference kernel, the fork-join GEMM and attention included, is <code>#[never_panics]</code>: no index out of bounds, no overflow, for any sizes that meet its contract. The one exception is <code>permute4</code>, whose index bound rests on the permutation and stays a run-time check.</p></div>
+      <div class="crate"><h3>The arena</h3><p><code>Graph</code> has a proved invariant: the parameters are the first nodes, every node's inputs are earlier nodes, and no parameter is ever freed; <code>reset</code> is proved to truncate to the parameters and <code>backward</code>'s loops keep the invariant.</p></div>
+      <div class="crate"><h3>Numerics</h3><p>Two clauses, proved by hand from Rattle's IEEE library. One element of Adam (<code>adam_step</code>, the loop body of <code>adam</code>) gives finite results and a non-negative second moment whenever its inputs are in stated ranges: magnitudes up to 2<sup>30</sup>, rates in [0, 1], a second moment up to 2<sup>60</sup>, eps between 2<sup>-30</sup> and 2<sup>30</sup>. The ranges are needed: in f32, finite inputs alone can give <code>inf / inf</code>. One row of the cross-entropy loss (<code>row_loss</code>) is not NaN for finite logits. Nothing else is claimed about floats: no bound on the loss, no error bounds, nothing about the mean over rows.</p></div>
+      <div class="crate"><h3>Not provable today</h3><p>That a backward kernel is the derivative of its forward: AnTT has no real analysis yet. Gradients stay checked by finite differences and by the CUDA-versus-CPU parity test.</p></div>
+    </div>
+    <p>The exact claims, how each is checked, and how to work on the proofs are in <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/PROVING.md">docs/PROVING.md</a>.</p>
+  </section>
