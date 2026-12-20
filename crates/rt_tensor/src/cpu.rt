@@ -5,7 +5,8 @@
 //!
 //! The contracts say what each kernel needs of its slices; with them, the kernels marked
 //! `#[never_panics]` are proved never to index out of bounds or overflow (in this dialect every such
-//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims.
+//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims, except
+//! the two numeric clauses of `adam_step` and `row_loss`, which `docs/PROVING.md` describes.
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;
@@ -15,6 +16,7 @@ use crate::ops::{BinOp, ReduceOp, UnOp};
 
 ghost { from native.List use get_or as item_or };
 ghost { from native.List use get_elem? as item_at };
+ghost { from Rattle.rt_tensor.specs use Moderate, FromZeroTo, IsEpsilon, NonNegative, IsFinite, one, big, big_square, AllFinite, NotNan };
 
 const LANES: usize = 8;
 type F8 = f32x8;
@@ -771,6 +773,28 @@ pub fn scatter_add_rows(dtable: &mut [f32], dout: &[f32], idx: &[i32], rows: usi
     }
 }
 
+/// One element of Adam, in the kernel's order of operations: the new first moment, second moment
+/// and parameter. The clause: when the parameter, gradient, first moment, learning rate, weight decay
+/// and first bias correction are at most 2^30 in magnitude, the second moment is in [0, 2^60], the
+/// second bias correction in [0, 2^30], both decay rates in [0, 1] and eps in [2^-30, 2^30], every
+/// intermediate value is finite, so the three results are finite (hence not NaN) and the second
+/// moment stays non-negative. Without such ranges the claim is false: in f32 an infinite corrected
+/// moment over an infinite root, or a zero learning rate times an infinite update, is a NaN from finite
+/// inputs.
+#[never_panics]
+fn adam_step(p: f32, g: f32, m: f32, v: f32, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) -> (f32, f32, f32)
+    ensures {
+        Moderate p → Moderate g → Moderate m → FromZeroTo big_square v → Moderate lr → FromZeroTo one b1
+        → FromZeroTo one b2 → IsEpsilon eps → Moderate wd → Moderate c1 → FromZeroTo big c2
+        → IsFinite result.0 × (IsFinite result.1 × NonNegative result.1) × IsFinite result.2
+    }
+{
+    let mi = b1 * m + (1.0 - b1) * g;
+    let vi = b2 * v + (1.0 - b2) * g * g;
+    let update = (mi * c1) / ((vi * c2).sqrt() + eps);
+    (mi, vi, p - lr * (update + wd * p))
+}
+
 /// Adam with decoupled weight decay; c1 and c2 are the bias corrections 1/(1-b1^t) and 1/(1-b2^t).
 #[never_panics]
 pub fn adam(p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32)
@@ -778,13 +802,10 @@ pub fn adam(p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32, b1:
 {
     let n = p.len();
     for i in 0..n {
-        let gi = g[i];
-        let mi = b1 * m[i] + (1.0 - b1) * gi;
-        let vi = b2 * v[i] + (1.0 - b2) * gi * gi;
+        let (mi, vi, pi) = adam_step(p[i], g[i], m[i], v[i], lr, b1, b2, eps, wd, c1, c2);
         m[i] = mi;
         v[i] = vi;
-        let update = (mi * c1) / ((vi * c2).sqrt() + eps);
-        p[i] -= lr * (update + wd * p[i]);
+        p[i] = pi;
     }
 }
 
@@ -977,6 +998,35 @@ pub fn softmax_causal(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scal
     }
 }
 
+/// The loss of one row of logits against its label: the log-sum-exp of the row, whose maximum is
+/// subtracted before `exp` so that every exponent is at most 0, less the logit of the label. The
+/// clause: when the logits are finite and the row is not empty, the loss is not NaN. The maximum is
+/// then finite, every `exp` is a number or +inf that is not negative, so the sum is too, `ln` of such
+/// a sum is a number or an infinity, and adding the finite maximum and subtracting the finite picked
+/// logit keeps it one.
+#[never_panics]
+fn row_loss(row: &[f32], label: i32) -> f32
+    ensures { AllFinite row.now → 0 < length row.now → NotNan result }
+{
+    let mut m = f32::NEG_INFINITY;
+    for c in 0..row.len() {
+        let v = row[c];
+        if v > m {
+            m = v;
+        }
+    }
+    let mut s = 0.0f32;
+    let mut picked = 0.0f32;
+    for c in 0..row.len() {
+        let v = row[c];
+        s += (v - m).exp();
+        if c as i32 == label {
+            picked = v;
+        }
+    }
+    s.ln() + m - picked
+}
+
 /// The mean cross-entropy of logits [rows, cols] against integer labels; `probs` receives the softmax
 /// of every row for the backward pass.
 #[never_panics]
@@ -986,23 +1036,7 @@ pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: us
     softmax_rows(probs, logits, rows, cols, 1.0);
     let mut total = 0.0f32;
     for r in 0..rows {
-        let row = &logits[r * cols..(r + 1) * cols];
-        let label = labels[r];
-        let mut m = f32::NEG_INFINITY;
-        for &v in row {
-            if v > m {
-                m = v;
-            }
-        }
-        let mut s = 0.0f32;
-        let mut picked = 0.0f32;
-        for (c, &v) in row.iter().enumerate() {
-            s += (v - m).exp();
-            if c as i32 == label {
-                picked = v;
-            }
-        }
-        total += s.ln() + m - picked;
+        total += row_loss(&logits[r * cols..(r + 1) * cols], labels[r]);
     }
     if rows == 0 { 0.0 } else { total / rows as f32 }
 }

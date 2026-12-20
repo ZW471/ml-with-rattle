@@ -19,7 +19,7 @@ read a crate in one sitting, then change it.
 | `crates/rt_tensor/src/shape.rt` | `Shape`: up to four dimensions with their element and row counts, proved by an invariant and `ensures` clauses | `Shape::new` |
 | `crates/rt_tensor/src/ops.rs` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA | the function list (`grep "pub fn"`) |
 | `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow | `gemm`, `softmax_rows`, `attention_fwd` |
-| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`) | `specs/Lib.antt` |
+| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`); `Numerics.antt` and `Loss.antt` hold the IEEE lemmas behind the two numeric clauses, `Adam.antt` and `CrossEntropy.antt` their goal answers | `specs/Lib.antt` |
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
 | `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed) is proved | `enum Op`, `backward`, `local_gradients` |
@@ -69,8 +69,11 @@ differences. Run them before and after any change to an op.
   needs) in a `requires` clause and is `#[never_panics]`; `ops.rs` keeps the public API's run-time
   asserts, and the compiler proves that after them the kernel's contract holds. A loop that walks an
   accumulator or a SIMD stride needs an invariant in `proofs/Invariants.antt`; a loop that slices
-  `&x[k * S..(k + 1) * S]` out of a slice of length `K * S` needs nothing. `bazel run
-  //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the facts they may use.
+  `&x[k * S..(k + 1) * S]` out of a slice of length `K * S` needs nothing. A claim about float values
+  is a conditional `ensures` on a per-element helper (`adam_step`, `row_loss`), proved by hand in
+  `proofs/` from Rattle's IEEE library (`docs/rattle_notes/11_contracts_and_proofs.md`, "Floats").
+  `bazel run //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the facts
+  they may use.
 - **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its
   declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rt` (with
   its `requires` clause and `#[never_panics]`), the shape-checked entry point in `ops.rs`, and (if it is

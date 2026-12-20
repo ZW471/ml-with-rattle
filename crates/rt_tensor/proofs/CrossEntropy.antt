@@ -1,0 +1,71 @@
+-- The numerics of a row's cross-entropy: with finite logits and a non-empty row, the loss
+-- `ln s + m - picked` is not NaN.
+from RattleGenerated.Prelude use ThisTarget, length
+mod CrossEntropy ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-row_loss-loop-c-2-preserved-goal, cpu-row_loss-returns-goal
+from Rattle.rt_tensor.crate.proofs.Loss use
+    add_no_nan, add_plus, exp_plus, finite_no_nan, ln_plus_no_nan, operand_of_number, result_of_number, sub_no_nan
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from Rattle.rt_tensor.specs use Plus
+from Rattle.core.specs.Lemmas.Numbers.Elementary.OfResults use of32
+from RattleFloats.Ieee use Float, add, binary32, sub
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Value use IsFinite
+from std.Logic use inl, inr
+from std.Path use ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- The sum loop: v - m is a number, its exponential is not negative, so the sum stays so; the picked
+-- logit is finite either way.
+pub cpu-row_loss-loop-c-2-preserved {𝓁} : cpu-row_loss-loop-c-2-preserved-goal {𝓁}
+cpu-row_loss-loop-c-2-preserved known all m_finite =
+    let (s_plus, picked_finite) = known.loop-c-2.invariant all m_finite in
+    let v_finite : IsFinite known.element-row.value =
+      all known.loop-c-2.c known.element-row.value known.check_bound-2.ensures.value known.element-row.is in
+    let difference_number : NotNan (sub binary32 known.element-row.value known.loop-c.m) =
+      sub_no_nan _ _ (finite_no_nan _ v_finite) m_finite in
+    let difference_is : known.sub.result ≡ sub binary32 known.element-row.value known.loop-c.m =
+      result_of_number _ _
+        (known.sub.ensures.value
+          ∙ ap₂ (sub binary32) (operand_of _ known.ranges-v.v.0 v_finite) (operand_of _ known.ranges-loop-c.m.0 m_finite))
+        difference_number in
+    let exponent_plus : Plus known.exp.result =
+      exp_plus known.sub.result known.exp.result (subst NotNan (sym difference_is) difference_number)
+        (of32 _ _ known.exp.ensures.near) in
+    let sum_plus : Plus (add binary32 known.loop-c-2.s known.exp.result) = add_plus _ _ s_plus exponent_plus in
+    let sum_is : known.add-s.result ≡ add binary32 known.loop-c-2.s known.exp.result =
+      result_of_number _ _
+        (known.add-s.ensures.value
+          ∙ ap₂ (add binary32) (operand_of_number _ known.ranges-loop-c-2.s.0 s_plus.0)
+              (operand_of_number _ known.exp.range.0 exponent_plus.0))
+        sum_plus.0 in
+    (subst Plus (sym sum_is) sum_plus,
+      elim known.if-truncating_cast-label.branch [
+        | inl way ↦ subst IsFinite (sym way.picked-is) v_finite
+        | inr way ↦ subst IsFinite (sym way.picked-is) picked_finite
+      ])
+
+pub cpu-row_loss-returns {𝓁} : cpu-row_loss-returns-goal {𝓁}
+cpu-row_loss-returns known all positive =
+    let count : known.loop-c.c ≡ length known.args.row.now =
+      omega only (known.loop-c.is-between, known.loop-c-test.is, known.len.ensures.value) in
+    let m_finite : IsFinite known.loop-c.m = (known.loop-c.invariant all).1 (omega only (count, positive)) in
+    let (s_plus, picked_finite) = known.loop-c-2.invariant all m_finite in
+    let ln_number : NotNan known.ln.result =
+      ln_plus_no_nan known.loop-c-2.s known.ln.result s_plus (of32 _ _ known.ln.ensures.near) in
+    let sum_number : NotNan (add binary32 known.ln.result known.loop-c.m) = add_no_nan _ _ ln_number m_finite in
+    let sum_is : known.add.result ≡ add binary32 known.ln.result known.loop-c.m =
+      result_of_number _ _
+        (known.add.ensures.value
+          ∙ ap₂ (add binary32) (operand_of_number _ known.ln.range.0 ln_number) (operand_of _ known.ranges-loop-c.m.0 m_finite))
+        sum_number in
+    let sum_number' : NotNan known.add.result = subst NotNan (sym sum_is) sum_number in
+    let difference_number : NotNan (sub binary32 known.add.result known.loop-c-2.picked) =
+      sub_no_nan _ _ sum_number' picked_finite in
+    let difference_is : known.sub-2.result ≡ sub binary32 known.add.result known.loop-c-2.picked =
+      result_of_number _ _
+        (known.sub-2.ensures.value
+          ∙ ap₂ (sub binary32) (operand_of_number _ known.add.range.0 sum_number')
+              (operand_of _ known.ranges-loop-c-2.picked.0 picked_finite))
+        difference_number in
+    subst NotNan (sym difference_is) difference_number

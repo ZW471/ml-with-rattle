@@ -1,0 +1,249 @@
+-- Bounds on the values of binary32 operations, for the numerics of the kernels. A finite float is
+-- `Sized` by a rational bound on its magnitude; each lemma says how a bound passes through one
+-- operation when the result cannot overflow and the bound is a value of the format, so that rounding
+-- leaves it alone. The values come from RattleFloats: a finite float stands for a rational, and an
+-- operation rounds its exact result with `fl`, which is monotone and odd.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, nan, rounded, with_sign
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.Bounds use finite_between, val_mono
+from RattleFloats.Proofs.FloatOps use InRange, abs_val, add_val, div_val, mul_val, sqrt_val, sub_val
+from RattleFloats.Proofs.Fractions use //_same
+from RattleFloats.Proofs.RoundRat use round_rat-val, val-round_rat
+from RattleFloats.Proofs.Rounding use abs-fl, fl-neg, fl_mono, fl_nonneg, fl_of_steps
+from RattleFloats.Proofs.Sqrt use root_nonneg, root_squares, root_to_round_near
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow-add, pow-lt, pow_mono, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, root, root_to_round, step, val
+from RattleSep.Proofs.Floats use rounded_same
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, mul-one, mul_comm, mul_nonneg, nat-add, nat-mul, nat_mono, total, ℚ_algebra, ≤_antisymm, ≤_trans
+from native.Rat use inv-pos, mul-inv_of_pos, <_irrefl, <_of_<_of_≤, ≤_of_≡, ≤_refl
+from reals.Solver.Order use abs-add, abs-mul, abs-neg, abs_nonneg, abs_of_nonneg, mul_mono₂, neg-≤-abs, ≤-abs, ≤_of_squares
+from std.Bool use Bool, false, false≢true, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sizes
+
+-- x is finite and its magnitude is at most b.
+abbrev pub Sized : Float → ℚ → Type 0
+Sized x b = IsFinite x × (abs (val x) ≤ b)
+
+pub sized_weaken : {x : Float} {a b : ℚ} → Sized x a → a ≤ b → Sized x b
+sized_weaken (finite, size) order = (finite, ≤_trans _ _ _ size order)
+
+-- A value of magnitude at most b lies in the range of the format if b does.
+pub in_range : (q b : ℚ) → abs q ≤ b → b ≤ largest binary32 → InRange binary32 q
+in_range q b size small =
+    (lin (neg-≤-abs ℚ_algebra q & size & small) (reify atom) unfold follows in tt,
+      lin (≤-abs ℚ_algebra q & size & small) (reify atom) unfold follows in tt)
+
+-- The magnitude of a rounded value is at most the rounding of a bound on the exact value.
+pub sized_of_has : {z : Float} {q b : ℚ} → HasVal z (fl binary32 q) → abs q ≤ b → fl binary32 b ≡ b → Sized z b
+sized_of_has {z} {q} {b} (finite, value) size exact =
+    (finite, rw (value, abs-fl binary32 q, ← exact) (fl_mono binary32 (abs q) b size))
+
+-- The sign of a rounded value follows the exact value's.
+pub nonneg_of_has : {z : Float} {q : ℚ} → HasVal z (fl binary32 q) → 𝟘 ≤ q → 𝟘 ≤ val z
+nonneg_of_has (_, value) nonneg = rw value (fl_nonneg binary32 _ nonneg)
+
+pub fl_zero : fl binary32 𝟘 ≡ 𝟘
+fl_zero =
+    let neg_zero : neg 𝟘 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    let flipped : fl binary32 𝟘 ≡ neg (fl binary32 𝟘) = ap (fl binary32) (sym neg_zero) ∙ fl-neg binary32 𝟘 in
+    let nonneg : 𝟘 ≤ fl binary32 𝟘 = fl_nonneg binary32 𝟘 (≤_refl 𝟘) in
+    ≤_antisymm _ _ (lin (flipped & nonneg) (reify atom) unfold follows in tt) nonneg
+
+pub nonpos_of_has : {z : Float} {q : ℚ} → HasVal z (fl binary32 q) → q ≤ 𝟘 → val z ≤ 𝟘
+nonpos_of_has (_, value) nonpos = rw value (≤_trans _ _ _ (fl_mono binary32 _ _ nonpos) (≤_of_≡ _ _ fl_zero))
+
+-- ---- Powers of two are values of the format, so rounding keeps them
+
+abbrev pub pow2 : ℕ → ℚ
+pow2 k = nat (2 ^ k)
+
+-- 2 ^ -30
+abbrev pub bit30 : ℚ
+bit30 = 1 // 2 ^ 30
+
+pub one_mul : (x : ℚ) → 𝟙 * x ≡ x
+one_mul x = mul_comm 𝟙 x ∙ mul-one x
+
+pub fl_pow2 : (k : ℕ) → fl binary32 (pow2 k) ≡ pow2 k
+fl_pow2 k =
+    let as_step : nat 1 * step binary32 (k N.+ 149) ≡ pow2 k =
+      one_mul _ ∙ //_same (2 ^ (k N.+ 149)) (2 ^ 149) (2 ^ k) 1 (pow_pos 149) (pow_pos 0) (omega only (pow-add 2 k 149)) in
+    rw (← as_step) (fl_of_steps binary32 1 (k N.+ 149) (pow-lt {i = 0} {j = 24} omega))
+
+pub fl_bit30 : fl binary32 bit30 ≡ bit30
+fl_bit30 =
+    let as_step : nat 1 * step binary32 119 ≡ bit30 =
+      one_mul _ ∙ //_same (2 ^ 119) (2 ^ 149) 1 (2 ^ 30) (pow_pos 149) (pow_pos 30) (omega only (pow-add 2 119 30)) in
+    rw (← as_step) (fl_of_steps binary32 1 119 (pow-lt {i = 0} {j = 24} omega))
+
+pub pow2_mul : (a b : ℕ) → pow2 a * pow2 b ≡ pow2 (a N.+ b)
+pow2_mul a b = sym (nat-mul (2 ^ a) (2 ^ b)) ∙ ap nat (omega only (pow-add 2 a b))
+
+pub pow2_add : (a : ℕ) → pow2 a + pow2 a ≡ pow2 (a N.+ 1)
+pow2_add a = sym (nat-add (2 ^ a) (2 ^ a)) ∙ ap nat (omega only (pow-add 2 a 1))
+
+pub pow2_le : (a b : ℕ) → a N.≤ b → pow2 a ≤ pow2 b
+pow2_le a b order = nat_mono _ _ (pow_mono order)
+
+pub pow2_nonneg : (k : ℕ) → 𝟘 ≤ pow2 k
+pow2_nonneg k = //_nonneg _ _
+
+-- Below 2 ^ 128 - 2 ^ 104, the largest value of the format.
+pub pow2_fits : (k : ℕ) → k N.≤ 127 → pow2 k ≤ largest binary32
+pow2_fits k order = nat_mono _ _ (omega only (pow_mono order, pow_mono {i = 104} {j = 127} omega, pow-add 2 127 1))
+
+-- ---- Finiteness and values from the comparisons in a hypothesis
+
+-- Below a finite bound in magnitude, a float is finite.
+pub finite_of_abs_le : (x hi : Float) → IsFinite hi → F.le (with_sign false x) hi ≡ true → IsFinite x
+finite_of_abs_le (fin _ _ _) _ _ _ = tt
+finite_of_abs_le (inf _) (fin _ _ _) _ never = absurd (false≢true never)
+finite_of_abs_le (inf _) (inf _) never _ = absurd never
+finite_of_abs_le (inf _) (nan _ _ _) never _ = absurd never
+finite_of_abs_le (nan _ _ _) _ _ never = absurd (false≢true never)
+
+pub sized_of_abs_le : (x hi : Float) → IsFinite hi → F.le (with_sign false x) hi ≡ true → Sized x (val hi)
+sized_of_abs_le x hi hi_finite bounded =
+    let finite = finite_of_abs_le x hi hi_finite bounded in
+    let (size_finite, size_value) = abs_val x finite in
+    (finite, rw (← size_value) (val_mono (with_sign false x) hi size_finite hi_finite bounded))
+
+-- Between two finite bounds, the lower one not negative, a float is finite and its value is between theirs.
+pub sized_of_between : (lo hi x : Float) → IsFinite lo → IsFinite hi → 𝟘 ≤ val lo
+    → F.le lo x ≡ true → F.le x hi ≡ true → Sized x (val hi) × (val lo ≤ val x)
+sized_of_between lo hi x lo_finite hi_finite lo_nonneg above below =
+    let finite = finite_between lo hi x lo_finite hi_finite above below in
+    let at_least = val_mono lo x lo_finite finite above in
+    let at_most = val_mono x hi finite hi_finite below in
+    ((finite, rw (abs_of_nonneg ℚ_algebra (val x) (≤_trans _ _ _ lo_nonneg at_least)) at_most), at_least)
+
+-- A positive value of the format rounds to itself.
+pub finite_of_pos : (z : Float) → 𝟘 < val z → IsFinite z
+unfolding val
+finite_of_pos (fin _ _ _) _ = tt
+finite_of_pos (inf _) never = absurd (<_irrefl 𝟘 never)
+finite_of_pos (nan _ _ _) never = absurd (<_irrefl 𝟘 never)
+
+pub fl_of_fits : (z : Float) → T (fits binary32 z) → 𝟘 < val z → fl binary32 (val z) ≡ val z
+fl_of_fits z held pos =
+    let same : round_rat binary32 (val z) ≡ z = round_rat-val binary32 z held pos in
+    let finite : IsFinite (round_rat binary32 (val z)) = rw same (finite_of_pos z pos) in
+    sym (val-round_rat binary32 (val z) finite) ∙ ap val same
+
+-- ---- Each operation on sized operands: its exact value rounded, and a bound on the result
+
+pub product_size : (x y : Float) {a b : ℚ} → abs (val x) ≤ a → abs (val y) ≤ b → abs (val x * val y) ≤ a * b
+product_size x y p q =
+    rw (abs-mul ℚ_algebra (val x) (val y))
+      (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) (abs_nonneg ℚ_algebra _) p q)
+
+pub sum_size : (x y : Float) {a b : ℚ} → abs (val x) ≤ a → abs (val y) ≤ b → abs (val x + val y) ≤ a + b
+sum_size x y p q = lin (abs-add ℚ_algebra (val x) (val y) & p & q) (reify atom) unfold follows in tt
+
+pub difference_size : (x y : Float) {a b : ℚ} → abs (val x) ≤ a → abs (val y) ≤ b → abs (val x - val y) ≤ a + b
+difference_size x y p q =
+    lin (abs-add ℚ_algebra (val x) (neg (val y)) & abs-neg ℚ_algebra (val y) & p & q) (reify atom)
+      unfold follows in tt
+
+mod _ {x y : Float} {a b c : ℚ} (p : Sized x a) (q : Sized y b) where
+  pub mul_has : a * b ≤ c → c ≤ largest binary32 → HasVal (F.mul binary32 x y) (fl binary32 (val x * val y))
+  mul_has small bound =
+      mul_val binary32 x y p.0 q.0 (in_range _ c (≤_trans _ _ _ (product_size x y p.1 q.1) small) bound)
+
+  pub mul_sized : a * b ≤ c → fl binary32 c ≡ c → c ≤ largest binary32 → Sized (F.mul binary32 x y) c
+  mul_sized small exact bound =
+      sized_of_has (mul_has small bound) (≤_trans _ _ _ (product_size x y p.1 q.1) small) exact
+
+  pub add_has : a + b ≤ c → c ≤ largest binary32 → HasVal (F.add binary32 x y) (fl binary32 (val x + val y))
+  add_has small bound =
+      add_val binary32 x y p.0 q.0 (in_range _ c (≤_trans _ _ _ (sum_size x y p.1 q.1) small) bound)
+
+  pub add_sized : a + b ≤ c → fl binary32 c ≡ c → c ≤ largest binary32 → Sized (F.add binary32 x y) c
+  add_sized small exact bound =
+      sized_of_has (add_has small bound) (≤_trans _ _ _ (sum_size x y p.1 q.1) small) exact
+
+  pub sub_has : a + b ≤ c → c ≤ largest binary32 → HasVal (F.sub binary32 x y) (fl binary32 (val x - val y))
+  sub_has small bound =
+      sub_val binary32 x y p.0 q.0 (in_range _ c (≤_trans _ _ _ (difference_size x y p.1 q.1) small) bound)
+
+  pub sub_sized : a + b ≤ c → fl binary32 c ≡ c → c ≤ largest binary32 → Sized (F.sub binary32 x y) c
+  sub_sized small exact bound =
+      sized_of_has (sub_has small bound) (≤_trans _ _ _ (difference_size x y p.1 q.1) small) exact
+
+-- A quotient by a value at least c > 0, where r is the reciprocal of c: |x / y| ≤ a * r.
+mod _ {x y : Float} {a c r d : ℚ} (p : Sized x a) (y_finite : IsFinite y) (above : c ≤ val y) (c_pos : 𝟘 < c)
+    (r_nonneg : 𝟘 ≤ r) (unit : c * r ≡ 𝟙) where
+  y_pos : 𝟘 < val y
+  y_pos = <_of_<_of_≤ 𝟘 c (val y) c_pos above
+
+  quotient_size : abs (val x / val y) ≤ a * r
+  quotient_size =
+      let w_nonneg : 𝟘 ≤ inv (val y) = total _ _ (inv-pos (val y) y_pos) in
+      let inverse : val y * inv (val y) ≡ 𝟙 = mul-inv_of_pos (val y) y_pos in
+      let cw_le : c * inv (val y) ≤ 𝟙 = lin (above ✕ w_nonneg & inverse) (reify atom) unfold follows in tt in
+      let w_le : inv (val y) ≤ r =
+        lin (r_nonneg ✕ cw_le & multiple (inv (val y)) unit) (reify atom) unfold follows in tt in
+      rw (abs-mul ℚ_algebra (val x) (inv (val y)), abs_of_nonneg ℚ_algebra _ w_nonneg)
+        (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) w_nonneg p.1 w_le)
+
+  pub div_has : a * r ≤ d → d ≤ largest binary32 → HasVal (F.div binary32 x y) (fl binary32 (val x / val y))
+  div_has small bound =
+      let nonzero : ¬ (val y ≡ 𝟘) = λ zero. <_irrefl 𝟘 (subst (λ z. 𝟘 < z) zero y_pos) in
+      div_val binary32 x y p.0 y_finite nonzero (in_range _ d (≤_trans _ _ _ quotient_size small) bound)
+
+  pub div_sized : a * r ≤ d → fl binary32 d ≡ d → d ≤ largest binary32 → Sized (F.div binary32 x y) d
+  div_sized small exact bound = sized_of_has (div_has small bound) (≤_trans _ _ _ quotient_size small) exact
+
+-- The square root of a value at most a * a is at most a, up to the slack of `root_to_round`.
+mod _ {x : Float} {a c : ℚ} (finite : IsFinite x) (nonneg : 𝟘 ≤ val x) (bound : val x ≤ a * a) (a_nonneg : 𝟘 ≤ a)
+    (slack : root_slack ≤ a) where
+  root_size : (𝟘 ≤ root_to_round (val x)) × (abs (root_to_round (val x)) ≤ a + a)
+  root_size =
+      let (squared, _) = root_squares (val x) nonneg in
+      let below : root (val x) ≤ a = ≤_of_squares ℚ_algebra (root (val x)) a a_nonneg (≤_trans _ _ _ squared bound) in
+      let (above_root, near_root) = root_to_round_near (val x) in
+      let t_nonneg : 𝟘 ≤ root_to_round (val x) = ≤_trans _ _ _ (root_nonneg (val x)) above_root in
+      (t_nonneg,
+        rw (abs_of_nonneg ℚ_algebra _ t_nonneg) (lin (near_root & below & slack) (reify atom) unfold follows in tt))
+
+  pub sqrt_has : a + a ≤ c → c ≤ largest binary32 → HasVal (F.sqrt binary32 x) (fl binary32 (root_to_round (val x)))
+  sqrt_has small fits_c = sqrt_val binary32 x finite nonneg (in_range _ c (≤_trans _ _ _ root_size.1 small) fits_c)
+
+  pub sqrt_sized : a + a ≤ c → fl binary32 c ≡ c → c ≤ largest binary32
+      → Sized (F.sqrt binary32 x) c × (𝟘 ≤ val (F.sqrt binary32 x))
+  sqrt_sized small exact fits_c =
+      let has = sqrt_has small fits_c in
+      (sized_of_has has (≤_trans _ _ _ root_size.1 small) exact, nonneg_of_has has root_size.0)
+
+-- ---- From the facts of a goal to these lemmas
+
+-- A dialect operation whose IEEE value is finite returns that value.
+pub result_of : (r v : Float) → canonicalize r ≡ v → IsFinite v → r ≡ v
+result_of (fin _ _ _) _ same _ = same
+result_of (inf _) _ same _ = same
+result_of (nan _ _ _) v same finite = absurd (subst IsFinite (sym same) finite)
+
+pub canonical_of_finite : (x : Float) → IsFinite x → canonicalize x ≡ x
+canonical_of_finite (fin _ _ _) _ = refl
+canonical_of_finite (inf _) never = absurd never
+canonical_of_finite (nan _ _ _) never = absurd never
+
+-- A finite value of the format, converted to a `MaybeNan` of the same format, is itself.
+pub operand_of : (x : Float) → T (fits binary32 x) → IsFinite x → rounded binary32 x ≡ x
+operand_of x held finite = rounded_same binary32 x held ∙ canonical_of_finite x finite
+
+-- A binary step whose operands are finite values of the format and whose exact result is finite.
+pub binary_step : (op : Format → Float → Float → Float) (r a b : Float)
+    → canonicalize r ≡ op binary32 (rounded binary32 a) (rounded binary32 b)
+    → T (fits binary32 a) → IsFinite a → T (fits binary32 b) → IsFinite b → IsFinite (op binary32 a b)
+    → r ≡ op binary32 a b
+binary_step op r a b same a_held a_finite b_held b_finite finite =
+    result_of r _ (same ∙ ap₂ (op binary32) (operand_of a a_held a_finite) (operand_of b b_held b_finite)) finite

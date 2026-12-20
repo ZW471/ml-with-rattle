@@ -41,15 +41,16 @@ to return valid values of its types, and not to exit.
 | Shape rules as compile-time obligations (tier 1) | **Done** | `Shape` carries an invariant (the element count is the product of the dimensions, and rows times cols); every CPU kernel in `cpu.rt` has a `requires` clause on its slice lengths and shape rules, and every call in `ops.rs` is proved to meet it. `Tensor` carries an invariant too: on the CPU the storage holds exactly `numel` values |
 | Index arithmetic of the CPU reference kernels proved in bounds and overflow-free (tier 2) | **Done**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
 | The graph's arena discipline as a type invariant (tier 3) | **Done** for the order, the parameter prefix and freeing | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
-| Numerics: no NaN out of finite inputs for cross-entropy and Adam (tier 4) | **Not done** | Feasible in principle with Rattle's IEEE library (see below), not attempted here |
+| Numerics: no NaN out of finite inputs for Adam and the cross-entropy (tier 4) | **Done** for one element and one row, as two conditional clauses | `cpu::adam_step` (one element of Adam): with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss` (one row of the cross-entropy): with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Proved by hand in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
 | Gradients proved to be derivatives | **Not feasible** with Rattle's proof system today | see "What is not provable" |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
 compiler, with the C shim's 51 entry points as the only, printed, assumptions; the CPU reference kernels,
 which define what the GPU must compute, are proved never to index out of bounds or overflow, every shape
-rule is a compile-time obligation on every call the compiler sees, and the autograd arena's discipline
-is a proved invariant.*
+rule is a compile-time obligation on every call the compiler sees, the autograd arena's discipline is a
+proved invariant, and two numeric facts hold of the reference kernels: an Adam step on inputs in stated
+ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN.*
 
 ## What is proved, in detail
 
@@ -113,16 +114,52 @@ is a proved invariant.*
   frees it first), but that is a property of the forward-backward-reset protocol, not of the type, and
   is not stated as a contract.
 
-### Tier 4: numerics (not done)
+### Tier 4: numerics
 
-Rattle's floats have an IEEE semantics in AnTT (`RattleIeee`, with lemmas such as `is_nan-add`,
-`finite_mul_finite`, `div_finite_nonzero` and `sqrt_nonneg` in Rattle's proof library), and every f32
-operation in the dialect comes with its IEEE value as a fact. So "Adam's update is not NaN when its
-inputs are finite and `eps > 0`" and "the log-sum-exp of finite logits is finite" are statable and
-provable in principle. They need per-element lemmas about rounding, signs and the `exp`/`ln` models
-that this repository does not have yet, and for Adam an invariant that the second moment stays
-non-negative across steps. The default tactic proves nothing about floats, so each step would be a
-hand-written AnTT lemma. This is the next piece of work if the numerics are to be proved.
+Rattle's floats have an IEEE semantics in AnTT (`RattleIeee`), every f32 operation in the dialect comes
+with its IEEE value as a fact, and `RattleFloats` gives a finite float its value as a rational, with
+rounding as a monotone function `fl` on the rationals. The two clauses below are proved on that basis, by
+hand, in `crates/rt_tensor/proofs/Numerics.antt` and `Loss.antt` (the lemmas) and `Adam.antt` and
+`CrossEntropy.antt` (the goals). The default tactic proves nothing about floats; it did, however, close
+the invariant of the maximum loop of `row_loss` on its own.
+
+- **Adam, one element.** The body of `adam`'s loop is the helper `cpu::adam_step(p, g, m, v, lr, b1, b2,
+  eps, wd, c1, c2) -> (m', v', p')`, the same eighteen operations in the same order. Its `ensures`: if
+  `|p|, |g|, |m|, |lr|, |wd|, |c1| ≤ 2^30`, `0 ≤ v ≤ 2^60`, `0 ≤ c2 ≤ 2^30`, `0 ≤ b1, b2 ≤ 1` and
+  `2^-30 ≤ eps ≤ 2^30` (as IEEE comparisons, so every input is finite), then `m'`, `v'` and `p'` are
+  finite and `0 ≤ v'`. The proof tracks a power-of-two bound on the magnitude of every intermediate
+  value (`Sized`): a bound passes through `+`, `-`, `*`, `/` and `sqrt` by `RattleFloats`'s `*_val`
+  lemmas and the monotonicity of `fl`, and a power of two is a value of the format, so rounding leaves
+  the bound alone; the signs of the second-moment chain follow from `fl` being odd. The ranges are
+  needed: *finite inputs alone do not give a NaN-free step.* In f32, `m = f32::MAX` with `c1 = 2^30`
+  makes `mi * c1` infinite; a gradient of `2^100` then makes `vi`, so the root and the denominator,
+  infinite too, and `inf / inf` is a NaN; with a small gradient instead the update is infinite, and
+  `lr = 0` gives `0 * inf`, a NaN. In both cases every input is finite, the rates are in [0, 1], `v ≥ 0`,
+  `c2 ≥ 0` and `eps > 0` (checked in f32 arithmetic). The ranges are generous for any real training run
+  (about 10^9), but they are hypotheses, and the clause is an implication, so `adam` itself keeps its
+  contract and owes nothing at the call.
+- **Cross-entropy, one row.** The body of `cross_entropy`'s loop over rows is `cpu::row_loss(row, label)
+  -> f32`: the maximum `m` of the row, then `s`, the sum of `exp(v - m)` over the row, then
+  `s.ln() + m - picked`; the same operations in the same order (the two loops now run over indices
+  instead of an iterator). Its `ensures`: if every logit of the row is finite and the row is not empty,
+  the result is not NaN. The proof: the maximum is `-inf` before the first logit and finite after it;
+  each `v - m` is a number, so `exp` of it is a number or `+inf` with the sign `+` (never `-0`), and the
+  sum of two such values is one again, so `s` stays one (a loop invariant, `Plus s`); `ln` of a value
+  that is at least `+0` is a number or an infinity (`ln (+0) = -inf`); adding the finite `m` and
+  subtracting the finite `picked` keeps that. The `exp` and `ln` models of Rattle's library
+  (`Rattle.core.specs.Numbers.Elementary`, with `OfExponentials` and `OfLogarithms`) give exactly the
+  sign and NaN facts this needs; no model fact was missing.
+- **What is not claimed.** Both clauses are per element and per row. `adam` has no slice-level clause
+  (it would need the hypotheses for every element and a loop invariant over the arrays), and
+  `cross_entropy` has none: a row's loss may be `±inf` in principle (an `exp` can overflow, `ln` of a sum
+  that overflowed is `+inf`), and a sum of row losses of unlike infinite signs would be a NaN, so the
+  mean over rows is not covered. No magnitude bounds are proved for the loss, no bound on the error of
+  any kernel, nothing about the GPU kernels (C), and nothing about the other kernels' floats. The
+  README's row says exactly this.
+- **Run time.** Nothing changed at run time: the helpers are the loop bodies, extracted, with the same
+  operations in the same order, and the optimized build inlines them; the CUDA kernels, launches and
+  allocations are untouched, so the measured GPU numbers stand. The parity test and the gradient checks
+  pass, as before.
 
 ## What is not provable today, and how it is covered instead
 
@@ -130,7 +167,8 @@ hand-written AnTT lemma. This is the next piece of work if the numerics are to b
   over the reals and a proof that the floating-point backward kernel computes it; no real-analysis
   library exists for AnTT yet. The backward kernels are checked by central finite differences on every
   op (`crates/rt_nn/src/tests.rs`) and by the CUDA-versus-CPU parity test. The README says exactly that.
-- **Numerical error bounds** beyond the narrow lemmas above.
+- **Numerical error bounds** beyond the two clauses above. The tools exist (`RattleFloats` has `fl_error`
+  and the `Rounds`/`RoundsWithin` relations), but every bound would be a hand-written proof per kernel.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.
@@ -155,6 +193,11 @@ hand-written AnTT lemma. This is the next piece of work if the numerics are to b
   `requires` of a small `#[never_panics]` helper whose `ensures` states them), lengths with two
   representations (state one, derive the other in a helper such as `rows_as_bands`), and loops over
   accumulators (an invariant in `Invariants.antt`).
+- Floats: a value's facts come from `RattleFloats` (`val`, `fl`, `IsFinite`, `HasVal`), the IEEE
+  operations from `RattleIeee`, the sign and NaN lemmas from `RattleSep.Proofs.Ieee`, and the `exp`/`ln`
+  models from `Rattle.core.specs.Numbers.Elementary`; `docs/rattle_notes/11_contracts_and_proofs.md`
+  ("Floats") says how a goal states a float operation and which lemmas close it. State the hypotheses of
+  a numeric claim as implications in the `ensures`, so that the kernel's callers owe nothing.
 - Never pass a build by weakening a contract, strengthening a `requires` or adding `proved = False`.
   If a goal cannot be closed, the status table above says so.
 - The `_o3` binaries are the measured ones. Proving adds proof steps beside the same compile steps and

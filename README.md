@@ -110,7 +110,7 @@ discipline are proved as contracts and type invariants.
 | Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant |
 | Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
 | A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU; not provable with Rattle's tools today |
-| A NaN from finite inputs | Tests | Tests; statable in Rattle's IEEE library, not proved here |
+| A NaN from finite inputs | Tests | Tests, plus two proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, and one row of the cross-entropy loss is not NaN for finite logits; the other numerics are tested only |
 | What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base |
 
 [`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception, and
