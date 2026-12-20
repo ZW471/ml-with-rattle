@@ -1,7 +1,7 @@
 """A PyTorch reference of examples/mnist_flow: the same ViT, conditioning, flow-matching objective,
 optimizer and schedule, so the Rattle run's loss curve and samples can be compared against it.
 
-    python3 scripts/torch_reference.py IDX_DIR OUT_DIR [--epochs 3] [--batch 256] [--compile]
+    python3 scripts/torch_reference.py IDX_DIR OUT_DIR [--epochs 3] [--batch 256] [--compile] [--tf32]
 """
 import argparse
 import math
@@ -150,9 +150,13 @@ def main():
     parser.add_argument("--batch", type=int, default=256)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--compile", action="store_true", help="wrap the model in torch.compile")
+    parser.add_argument("--tf32", action="store_true", help="let cuBLAS use TF32 tensor cores for matmuls, as mnist_flow --tf32 1 does")
     args = parser.parse_args()
     torch.manual_seed(1)
     device = "cuda"
+    if args.tf32:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
     images = read_idx(f"{args.idx_dir}/train-images-idx3-ubyte").astype(np.float32) / 127.5 - 1.0
     labels = read_idx(f"{args.idx_dir}/train-labels-idx1-ubyte").astype(np.int64)
     x_all = torch.from_numpy(images).to(device)[:, None]

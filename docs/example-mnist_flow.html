@@ -108,7 +108,7 @@
   </aside>
   <main class="doc">
 <h1>mnist_flow: a vision transformer that draws digits</h1>
-<p>A vision transformer trained by flow matching to generate MNIST digits of a requested class, sampled by Euler integration with classifier-free guidance. It is the repository's headline example: the figure at the top of the <a href="https://github.com/ZW471/ml-with-rattle/blob/main/README.md">main README</a> is its <code>hero.png</code>. Thirty epochs take about a minute on an H100, 64 s against 73 s for the PyTorch twin in eager mode and 50 s with <code>torch.compile</code>.</p>
+<p>A vision transformer trained by flow matching to generate MNIST digits of a requested class, sampled by Euler integration with classifier-free guidance. It is the repository's headline example: the figure at the top of the <a href="https://github.com/ZW471/ml-with-rattle/blob/main/README.md">main README</a> is its <code>hero.png</code>. Thirty epochs take about a minute on an H100, 92 s in plain fp32 against 88 s for the PyTorch twin in eager mode and 68 s with <code>torch.compile</code>; with TF32 tensor cores on both sides, the example's default, 64 s against 75 s and 51 s.</p>
 <p class="figure"><img class="shot" src="images/trajectory.png" alt="five samples integrated from noise to a digit, one column per time step" loading="lazy"></p>
 <p class="caption"><em>Five samples on their way from noise to a digit: each row is one sample, each column its state at the time printed under it. The digit is recognizable by t = 0.5 and only sharpens after that.</em></p>
 <h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
@@ -128,7 +128,7 @@
 <tr><td><code>--steps N</code>, <code>--cfg F</code></td><td>50, 2.5</td><td>Euler steps and guidance strength when sampling</td></tr>
 <tr><td><code>--limit N</code></td><td>0 (all)</td><td>train on the first N images only, for quick experiments</td></tr>
 <tr><td><code>--log-every N</code>, <code>--sample-every N</code></td><td>50, 0</td><td>print the loss every N steps; write a sample grid every N steps</td></tr>
-<tr><td><code>--tf32 0|1</code></td><td>1</td><td>let cuBLAS use TF32 tensor cores (about 1e-3 relative error)</td></tr>
+<tr><td><code>--tf32 0|1</code></td><td>1</td><td>let cuBLAS use TF32 tensor cores (about 1e-3 relative error); the comparison table was measured with <code>--tf32 0</code></td></tr>
 <tr><td><code>--seed N</code></td><td>1</td><td>the random seed of the initialization, the noise and the batches</td></tr>
 <tr><td><code>--save PATH</code></td><td><code>OUT/model.rtdb</code></td><td>where the parameters go after training</td></tr>
 <tr><td><code>--load PATH</code></td><td>none</td><td>parameters to start from; with <code>--epochs 0</code> the run only samples from them</td></tr>
@@ -139,16 +139,16 @@
 <p class="figure"><img class="shot" src="images/samples_epoch_01.png" alt="samples after epoch 1" loading="lazy"> <img class="shot" src="images/samples_epoch_05.png" alt="samples after epoch 5" loading="lazy"> <img class="shot" src="images/samples_no_guidance.png" alt="final samples without guidance" loading="lazy"></p>
 <p class="caption"><em>Ten samples per class (the requested digit is printed under each image) after one epoch, after five, and from the final model sampled without guidance. Guidance trades variety for fidelity to the class: without it the digits are more varied and a few are ambiguous.</em></p>
 <p class="figure"><img class="shot" src="images/loss.png" alt="flow-matching training loss" loading="lazy"></p>
-<p class="caption"><em>The training loss per step over 30 epochs. The final value, 0.159, is the mean squared error of the predicted velocity; the PyTorch twin ends at 0.162.</em></p>
+<p class="caption"><em>The training loss per step over 30 epochs. The final value, 0.158, is the mean squared error of the predicted velocity; the PyTorch twin ends at 0.162.</em></p>
 <h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
 <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch_reference.py"><code>scripts/torch_reference.py</code></a> is the same model, conditioning, objective, optimizer and schedule in PyTorch, with the fused qkv projection and one adaLN projection per block on both sides and the attention written out (no flash kernels). The parameter counts match exactly.</p>
 <pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch_reference.py /path/to/idx outputs/torch_flow <span class="h-kw">--epochs</span> <span class="h-num">30</span> <span class="h-kw">--lr</span> <span class="h-num">1e-3</span> [--compile]</code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Final loss</th></tr></thead>
 <tbody>
-<tr><td>Rattle</td><td>64.1 s</td><td>28,049 images/s</td><td>1,909 MiB</td><td>0.159</td></tr>
-<tr><td>PyTorch</td><td>72.8 s</td><td>24,688 images/s</td><td>1,517 MiB</td><td>0.162</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td>49.8 s</td><td>36,099 images/s</td><td>1,283 MiB</td><td>0.164</td></tr>
+<tr><td>Rattle</td><td>91.7 s</td><td>19,593 images/s</td><td>1,909 MiB</td><td>0.158</td></tr>
+<tr><td>PyTorch</td><td>87.9 s</td><td>20,434 images/s</td><td>1,517 MiB</td><td>0.162</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>67.6 s</td><td>26,590 images/s</td><td>1,282 MiB</td><td>0.164</td></tr>
 </tbody></table></div>
 <p>Measured back to back on one shared H100; the <a href="benchmarks.html">main README</a> says how, and what the numbers mean.</p>
 <h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>

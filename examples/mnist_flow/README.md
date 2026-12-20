@@ -3,7 +3,8 @@
 A vision transformer trained by flow matching to generate MNIST digits of a requested class, sampled
 by Euler integration with classifier-free guidance. It is the repository's headline example: the figure
 at the top of the [main README](../../README.md) is its `hero.png`. Thirty epochs take about a minute on
-an H100, 64 s against 73 s for the PyTorch twin in eager mode and 50 s with `torch.compile`.
+an H100, 92 s in plain fp32 against 88 s for the PyTorch twin in eager mode and 68 s with `torch.compile`;
+with TF32 tensor cores on both sides, the example's default, 64 s against 75 s and 51 s.
 
 ![five samples integrated from noise to a digit, one column per time step](../../docs/images/trajectory.png)
 
@@ -49,7 +50,7 @@ bazel-bin/examples/mnist_flow/mnist_flow_o3 --data data/mnist --out outputs/mnis
 | `--steps N`, `--cfg F` | 50, 2.5 | Euler steps and guidance strength when sampling |
 | `--limit N` | 0 (all) | train on the first N images only, for quick experiments |
 | `--log-every N`, `--sample-every N` | 50, 0 | print the loss every N steps; write a sample grid every N steps |
-| `--tf32 0\|1` | 1 | let cuBLAS use TF32 tensor cores (about 1e-3 relative error) |
+| `--tf32 0\|1` | 1 | let cuBLAS use TF32 tensor cores (about 1e-3 relative error); the comparison table was measured with `--tf32 0` |
 | `--seed N` | 1 | the random seed of the initialization, the noise and the batches |
 | `--save PATH` | `OUT/model.rtdb` | where the parameters go after training |
 | `--load PATH` | none | parameters to start from; with `--epochs 0` the run only samples from them |
@@ -73,7 +74,7 @@ without it the digits are more varied and a few are ambiguous.*
 
 ![flow-matching training loss](../../docs/images/loss.png)
 
-*The training loss per step over 30 epochs. The final value, 0.159, is the mean squared error of the
+*The training loss per step over 30 epochs. The final value, 0.158, is the mean squared error of the
 predicted velocity; the PyTorch twin ends at 0.162.*
 
 ## Against PyTorch
@@ -89,9 +90,9 @@ python3 scripts/torch_reference.py /path/to/idx outputs/torch_flow --epochs 30 -
 
 | Implementation | Wall time | Throughput | Peak device memory | Final loss |
 |---|---|---|---|---|
-| Rattle | 64.1 s | 28,049 images/s | 1,909 MiB | 0.159 |
-| PyTorch | 72.8 s | 24,688 images/s | 1,517 MiB | 0.162 |
-| PyTorch (torch.compile) | 49.8 s | 36,099 images/s | 1,283 MiB | 0.164 |
+| Rattle | 91.7 s | 19,593 images/s | 1,909 MiB | 0.158 |
+| PyTorch | 87.9 s | 20,434 images/s | 1,517 MiB | 0.162 |
+| PyTorch (torch.compile) | 67.6 s | 26,590 images/s | 1,282 MiB | 0.164 |
 
 Measured back to back on one shared H100; the [main README](../../README.md#rattle-versus-pytorch-on-one-h100)
 says how, and what the numbers mean.

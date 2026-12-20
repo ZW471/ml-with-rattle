@@ -1,7 +1,7 @@
 # mnist_mlp: a classifier
 
 The smallest example that trains: a 784-512-256-10 network with ReLU between the layers, trained with
-cross-entropy on MNIST. Ten epochs take 0.9 s on an H100 and reach 98.1% test accuracy. It is the
+cross-entropy on MNIST. Ten epochs take 1.0 s on an H100 and reach 98.1% test accuracy. It is the
 example to read first, and the one to copy when starting something new.
 
 ![classifier accuracy per epoch](../../docs/images/mlp_accuracy.png)
@@ -56,11 +56,11 @@ python3 scripts/torch/mnist_mlp.py /path/to/idx [--epochs 10] [--batch 256] [--l
 
 | Implementation | Wall time | Throughput | Peak device memory | Test accuracy |
 |---|---|---|---|---|
-| Rattle | 0.90 s | 639,287 images/s | 18 MiB | 98.11% |
-| PyTorch | 2.2 s | 277,544 images/s | 288 MiB | 98.07% |
-| PyTorch (torch.compile) | 2.6 s | 232,174 images/s | 287 MiB | 98.02% |
+| Rattle | 1.0 s | 627,405 images/s | 18 MiB | 98.11% |
+| PyTorch | 2.2 s | 276,570 images/s | 288 MiB | 98.10% |
+| PyTorch (torch.compile) | 2.7 s | 219,678 images/s | 287 MiB | 98.16% |
 
-Rattle is 2.4 times faster here because nothing sits between the program and the kernels: a step is a
+Rattle is 2.2 times faster here because nothing sits between the program and the kernels: a step is a
 fixed sequence of launches with no interpreter, autograd engine or dispatcher in between, which is the
 whole cost of a model this small. `torch.compile` cannot remove that overhead from PyTorch, so it does
 not help. See the [main README](../../README.md#rattle-versus-pytorch-on-one-h100).

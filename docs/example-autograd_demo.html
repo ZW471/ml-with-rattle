@@ -123,9 +123,9 @@
 <div class="table-wrap"><table>
 <thead><tr><th>Implementation</th><th>1,000 passes on CUDA</th><th>Throughput</th><th>Peak device memory</th><th>Max gradient error</th></tr></thead>
 <tbody>
-<tr><td>Rattle</td><td>0.10 s</td><td>10,371 iterations/s</td><td>5 KiB</td><td>4.5e-03</td></tr>
-<tr><td>PyTorch</td><td>0.33 s</td><td>3,012 iterations/s</td><td>64 MiB</td><td>4.3e-03</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td>0.55 s</td><td>1,829 iterations/s</td><td>82 MiB</td><td>4.3e-03</td></tr>
+<tr><td>Rattle</td><td>0.10 s</td><td>9,494 iterations/s</td><td>5 KiB</td><td>4.5e-03</td></tr>
+<tr><td>PyTorch</td><td>0.42 s</td><td>2,371 iterations/s</td><td>64 MiB</td><td>4.3e-03</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>0.54 s</td><td>1,853 iterations/s</td><td>82 MiB</td><td>4.3e-03</td></tr>
 </tbody></table></div>
 <p>The tensors here are a few hundred bytes, so the time is pure per-op overhead: about 96 us per pass in Rattle against 330 us in PyTorch. On the CPU a pass takes 2.5 us in Rattle and about 300 us in PyTorch. The 64 MiB on the PyTorch side is mostly the cuBLAS workspace, which its allocator counts and Rattle's pool does not.</p>
 <h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>

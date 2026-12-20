@@ -125,9 +125,9 @@ Defaults: D = 192, L = 6, 4 heads, GLU hidden 2D, batch 256, 30 epochs.
 |---|---|
 | Parameters | 3,710,032 (the PyTorch twin, `scripts/torch_reference.py`, has the same count) |
 | Optimizer | AdamW, lr 1e-3, betas (0.9, 0.95), weight decay 0.01, 5% warmup, cosine decay |
-| Throughput (one shared H100) | about 110 steps/s at batch 256, 28,000 images/s |
-| Time for 30 epochs | 64 s (PyTorch eager 73 s, `torch.compile` see the README) |
-| Final loss | 0.159 (PyTorch: 0.162) |
+| Throughput (one idle H100) | about 77 steps/s at batch 256, 19,600 images/s in fp32; 110 steps/s, 28,000 images/s with TF32, the default |
+| Time for 30 epochs | 92 s in fp32 (PyTorch eager 88 s, `torch.compile` 68 s); 64 s with TF32 (PyTorch with TF32: 75 s and 51 s) |
+| Final loss | 0.158 (PyTorch: 0.162) |
 
 The program writes a sample grid per epoch, `trajectory.png` (the Euler integration of five digits, one
 snapshot every tenth of the way), `hero.png` (samples, trajectory and loss curve composed on one canvas
@@ -195,8 +195,8 @@ and measurement points (and a `--compile` flag).
 
 PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of magnitude
 slower than MKL (no cache blocking), the CPU attention is a plain loop, and the CPU path spawns threads
-per matmul instead of keeping a pool. On the GPU the transformers are level with eager PyTorch (the GPT
-5% faster, the ViT 12% faster) and 17 to 29% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
+per matmul instead of keeping a pool. On the GPU the transformers are level with eager PyTorch in fp32 (the GPT
+5% faster, the ViT 4% slower) and 13 to 36% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
 one step's launches into a CUDA graph and replays it (the shim already runs everything on one stream),
 the bias folded into the GEMM epilogue, one batched GEMM over all heads instead of one per head, and a
 multi-tensor Adam. Everything is proved memory-safe, the CPU kernels carry contracts and are proved in

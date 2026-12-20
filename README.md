@@ -345,19 +345,21 @@ both file formats from NumPy, for any other framework.
 ## Rattle versus PyTorch on one H100
 
 In short: the small models train 2 to 4 times faster than PyTorch (an MLP training step takes 0.18 ms
-against 0.70 ms), because no interpreter, autograd engine or dispatcher sits between the program and
-the kernels; the transformers match eager PyTorch (the GPT in 18.9 s against 19.8 s, the ViT in 64 s
-against 73 s) and trail `torch.compile`, which fuses the remaining elementwise chains, by 17 to 29%; the
-GPU matmuls are identical because both sides call cuBLAS; the CPU matmul is a SIMD loop without cache
-blocking and the fused CPU kernels are plain reference loops, both far behind MKL; and Rattle uses 1.3
-to 1.5 times eager PyTorch's device memory on the transformers and much less on the small models. The
-details:
+against 0.75 ms), because no interpreter, autograd engine or dispatcher sits between the program and
+the kernels; the transformers are level with eager PyTorch in fp32 (the GPT in 18.9 s against 19.8 s,
+the ViT in 92 s against 88 s) and trail `torch.compile`, which fuses the remaining elementwise chains,
+by 13 to 36%; the GPU matmuls are identical because both sides call cuBLAS; the CPU matmul is a SIMD
+loop without cache blocking and the fused CPU kernels are plain reference loops, both far behind MKL;
+and Rattle uses 1.3 to 1.5 times eager PyTorch's device memory on the transformers and much less on the
+small models. The details:
 
-Every example was run back to back with its PyTorch twin on the same machine (an H100 80GB node shared
-with other people's jobs; each run had an idle GPU to itself, so treat the timings as roughly
-reproducible, not exact). Both sides use the same model, initialization scheme, batch, steps,
-optimizer and schedule in plain fp32, with a fused qkv projection, one adaLN projection per block and
-the attention math written out (no flash kernels) on both sides. "PyTorch" is eager mode;
+Every example was run back to back with its PyTorch twin on one idle H100 80GB of a shared node, in one
+session (PyTorch 2.10.0+cu129), so treat the timings as roughly reproducible, not exact. Both sides use
+the same model, initialization scheme, batch, steps, optimizer and schedule in plain fp32, with a fused
+qkv projection, one adaLN projection per block and the attention math written out (no flash kernels) on
+both sides. The ViT ran with `--tf32 0`; its default, `--tf32 1`, lets cuBLAS use TF32 tensor cores for
+the matmuls, and with TF32 on both sides (the twin's `--tf32`) the same GPU gives 63.8 s for Rattle,
+74.7 s for eager PyTorch and 50.8 s for `torch.compile`. "PyTorch" is eager mode;
 "PyTorch (torch.compile)" wraps the model in `torch.compile` (default mode) and compiles on two warm-up
 steps outside the timer. The parameter counts match exactly (3,710,032 for the ViT, 1,534,464 for the
 GPT) and so do the final losses. "Peak device memory" is `torch.cuda.max_memory_allocated()` for
@@ -367,21 +369,21 @@ GPU code and time the same within noise, see [`docs/PROVING.md`](docs/PROVING.md
 
 | Example | Implementation | Wall time | Throughput | Peak device memory | Result |
 |---|---|---|---|---|---|
-| ViT flow matching on MNIST, 30 epochs | Rattle | 64.1 s | 28,049 images/s | 1,909 MiB | final loss 0.159 |
-| ViT flow matching on MNIST, 30 epochs | PyTorch | 72.8 s | 24,688 images/s | 1,517 MiB | final loss 0.162 |
-| ViT flow matching on MNIST, 30 epochs | PyTorch (torch.compile) | 49.8 s | 36,099 images/s | 1,283 MiB | final loss 0.164 |
-| MLP classifier on MNIST, 10 epochs | Rattle | 0.90 s | 639,287 images/s | 18 MiB | test accuracy 98.11% |
-| MLP classifier on MNIST, 10 epochs | PyTorch | 2.2 s | 277,544 images/s | 288 MiB | test accuracy 98.07% |
-| MLP classifier on MNIST, 10 epochs | PyTorch (torch.compile) | 2.6 s | 232,174 images/s | 287 MiB | test accuracy 98.02% |
-| 2-d autoencoder on MNIST, 20 epochs | Rattle | 2.1 s | 569,503 images/s | 25 MiB | test MSE 0.155 |
-| 2-d autoencoder on MNIST, 20 epochs | PyTorch | 5.4 s | 220,223 images/s | 329 MiB | test MSE 0.153 |
-| 2-d autoencoder on MNIST, 20 epochs | PyTorch (torch.compile) | 7.3 s | 163,221 images/s | 364 MiB | test MSE 0.153 |
-| char-level GPT, 3,000 steps of 64 x 128 tokens | Rattle | 18.9 s | 1,298,168 tokens/s | 821 MiB | validation loss 1.562 |
-| char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch | 19.8 s | 1,239,818 tokens/s | 568 MiB | validation loss 1.548 |
-| char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch (torch.compile) | 16.2 s | 1,513,649 tokens/s | 516 MiB | validation loss 1.553 |
-| toy graph, 1,000 forward + backward passes | Rattle | 0.10 s | 10,371 iterations/s | 5 KiB | max gradient error 4.5e-03 |
-| toy graph, 1,000 forward + backward passes | PyTorch | 0.33 s | 3,012 iterations/s | 64 MiB | max gradient error 4.3e-03 |
-| toy graph, 1,000 forward + backward passes | PyTorch (torch.compile) | 0.55 s | 1,829 iterations/s | 82 MiB | max gradient error 4.3e-03 |
+| ViT flow matching on MNIST, 30 epochs | Rattle | 91.7 s | 19,593 images/s | 1,909 MiB | final loss 0.158 |
+| ViT flow matching on MNIST, 30 epochs | PyTorch | 87.9 s | 20,434 images/s | 1,517 MiB | final loss 0.162 |
+| ViT flow matching on MNIST, 30 epochs | PyTorch (torch.compile) | 67.6 s | 26,590 images/s | 1,282 MiB | final loss 0.164 |
+| MLP classifier on MNIST, 10 epochs | Rattle | 1.0 s | 627,405 images/s | 18 MiB | test accuracy 98.11% |
+| MLP classifier on MNIST, 10 epochs | PyTorch | 2.2 s | 276,570 images/s | 288 MiB | test accuracy 98.10% |
+| MLP classifier on MNIST, 10 epochs | PyTorch (torch.compile) | 2.7 s | 219,678 images/s | 287 MiB | test accuracy 98.16% |
+| 2-d autoencoder on MNIST, 20 epochs | Rattle | 2.2 s | 542,177 images/s | 25 MiB | test MSE 0.155 |
+| 2-d autoencoder on MNIST, 20 epochs | PyTorch | 5.7 s | 210,200 images/s | 329 MiB | test MSE 0.153 |
+| 2-d autoencoder on MNIST, 20 epochs | PyTorch (torch.compile) | 7.1 s | 168,624 images/s | 364 MiB | test MSE 0.153 |
+| char-level GPT, 3,000 steps of 64 x 128 tokens | Rattle | 18.9 s | 1,301,484 tokens/s | 821 MiB | validation loss 1.562 |
+| char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch | 19.8 s | 1,242,451 tokens/s | 568 MiB | validation loss 1.548 |
+| char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch (torch.compile) | 16.8 s | 1,463,226 tokens/s | 516 MiB | validation loss 1.550 |
+| toy graph, 1,000 forward + backward passes | Rattle | 0.10 s | 9,494 iterations/s | 5 KiB | max gradient error 4.5e-03 |
+| toy graph, 1,000 forward + backward passes | PyTorch | 0.42 s | 2,371 iterations/s | 64 MiB | max gradient error 4.3e-03 |
+| toy graph, 1,000 forward + backward passes | PyTorch (torch.compile) | 0.54 s | 1,853 iterations/s | 82 MiB | max gradient error 4.3e-03 |
 
 Wall time is the training loop only (evaluation, sampling and plotting excluded; the toy graph's time is
 for the CUDA loop, its CPU loop takes about 3 us per pass in Rattle and about 300 us in PyTorch). The
@@ -393,13 +395,13 @@ sides; PyTorch's CPU matmul is MKL.
 
 | Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU | PyTorch CUDA |
 |---|---|---|---|---|
-| matmul 256 x 256 x 256 | 2.32 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.040 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
-| matmul 512 x 512 x 512 | 2.72 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.180 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s |
-| matmul 1024 x 1024 x 1024 | 8.33 ms, 258 GFLOP/s | 0.067 ms, 31,964 GFLOP/s | 1.15 ms, 1,874 GFLOP/s | 0.071 ms, 30,124 GFLOP/s |
-| matmul 2048 x 2048 x 2048 | 49.2 ms, 349 GFLOP/s | 0.350 ms, 49,119 GFLOP/s | 7.87 ms, 2,183 GFLOP/s | 0.353 ms, 48,622 GFLOP/s |
-| matmul 4096 x 4096 x 4096 | skipped | 2.67 ms, 51,485 GFLOP/s | skipped | 2.67 ms, 51,460 GFLOP/s |
-| attention forward + backward, [64, 128, 256], 4 heads | 559.5 ms | 0.75 ms | 10.8 ms | 0.77 ms |
-| MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.29 ms | 0.70 ms |
+| matmul 256 x 256 x 256 | 2.30 ms, 15 GFLOP/s | 0.020 ms, 1,673 GFLOP/s | 0.040 ms, 765 GFLOP/s | 0.023 ms, 1,466 GFLOP/s |
+| matmul 512 x 512 x 512 | 2.81 ms, 95 GFLOP/s | 0.027 ms, 10,122 GFLOP/s | 0.170 ms, 1,570 GFLOP/s | 0.033 ms, 8,042 GFLOP/s |
+| matmul 1024 x 1024 x 1024 | 8.37 ms, 256 GFLOP/s | 0.067 ms, 31,945 GFLOP/s | 1.19 ms, 1,808 GFLOP/s | 0.074 ms, 28,962 GFLOP/s |
+| matmul 2048 x 2048 x 2048 | 47.6 ms, 361 GFLOP/s | 0.350 ms, 49,096 GFLOP/s | 7.91 ms, 2,171 GFLOP/s | 0.353 ms, 48,688 GFLOP/s |
+| matmul 4096 x 4096 x 4096 | skipped | 2.66 ms, 51,671 GFLOP/s | skipped | 2.67 ms, 51,428 GFLOP/s |
+| attention forward + backward, [64, 128, 256], 4 heads | 571.5 ms | 0.752 ms | 12.1 ms | 0.823 ms |
+| MLP 784-512-256-10 training step, batch 256 | 17.6 ms | 0.182 ms | 2.78 ms | 0.752 ms |
 
 How it got there: the first version was 3 to 4 times slower than PyTorch on the transformers. The shim
 has a profiler (`RTC_PROFILE=1` records an event per launch and `cuda_profile_report()` prints the GPU

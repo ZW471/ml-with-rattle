@@ -3,7 +3,7 @@
 A GPT with 4 blocks, width 192, 4 heads, causal attention and a GLU feed-forward (1,534,464
 parameters), trained to predict the next character of the tiny Shakespeare text. Three thousand steps
 of 64 windows of 128 characters take 18.9 s on an H100, 19.8 s for the PyTorch twin in eager mode and
-16.2 s with `torch.compile`.
+16.8 s with `torch.compile`.
 
 ![GPT training and validation loss](../../docs/images/gpt_loss.png)
 
@@ -79,9 +79,9 @@ python3 scripts/torch/tiny_shakespeare.py input.txt [--steps 3000] [--batch 64] 
 
 | Implementation | Wall time | Throughput | Peak device memory | Validation loss |
 |---|---|---|---|---|
-| Rattle | 18.9 s | 1,298,168 tokens/s | 821 MiB | 1.562 |
-| PyTorch | 19.8 s | 1,239,818 tokens/s | 568 MiB | 1.548 |
-| PyTorch (torch.compile) | 16.2 s | 1,513,649 tokens/s | 516 MiB | 1.553 |
+| Rattle | 18.9 s | 1,301,484 tokens/s | 821 MiB | 1.562 |
+| PyTorch | 19.8 s | 1,242,451 tokens/s | 568 MiB | 1.548 |
+| PyTorch (torch.compile) | 16.8 s | 1,463,226 tokens/s | 516 MiB | 1.550 |
 
 The transformer is where the GPU does real work, so the two eager implementations are close; every hot
 path in Rattle is one graph op with a short kernel sequence (attention over the fused projection,

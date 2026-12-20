@@ -59,7 +59,7 @@ python3 scripts/torch/bench.py [--sizes 256,512,1024,2048,4096] [--cpu-max 2048]
 
 The side-by-side table is in the [main README](../../README.md#rattle-versus-pytorch-on-one-h100). In
 short: the GPU matmuls are identical because both sides call cuBLAS; the attention layer's forward and
-backward take 0.75 ms in Rattle against 0.77 ms in eager PyTorch; the MLP step 0.18 ms against 0.70 ms;
+backward take 0.75 ms in Rattle against 0.82 ms in eager PyTorch; the MLP step 0.18 ms against 0.75 ms;
 and the CPU matmul reaches 349 GFLOP/s at 2048 against MKL's 2,183.
 
 ## Where to look

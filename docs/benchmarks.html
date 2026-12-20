@@ -97,47 +97,47 @@
   <section id="versus-pytorch">
     <p class="eyebrow">Measured</p>
     <h1 class="page-title">Rattle versus PyTorch on one H100</h1>
-    <p class="highlights">In short: the small models train 2 to 3 times faster than PyTorch (an MLP training step takes 0.18 ms against 0.70 ms), because no interpreter, autograd engine or dispatcher sits between the program and the kernels; the transformers match eager PyTorch (the GPT in 18.9 s against 19.8 s, the ViT in 64 s against 73 s) and trail <code>torch.compile</code>, which fuses the remaining elementwise chains, by 15 to 25%; the GPU matmuls are identical because both sides call cuBLAS; the CPU kernels are plain reference loops, far behind MKL; and Rattle uses 1.3 to 1.4 times PyTorch's device memory on the transformers and much less on the small models.</p>
-    <p>Each example ran back to back with its PyTorch twin on the same machine: same model, initialization, batch, steps, optimizer and schedule in plain fp32. &ldquo;PyTorch&rdquo; is eager mode; &ldquo;torch.compile&rdquo; compiles before the timer starts. Parameter counts match exactly. Wall time is the training loop only. The GPU was shared with other jobs, so treat timings as roughly reproducible, not exact.</p>
+    <p class="highlights">In short: the small models train 2 to 4 times faster than PyTorch (an MLP training step takes 0.18 ms against 0.75 ms), because no interpreter, autograd engine or dispatcher sits between the program and the kernels; the transformers are level with eager PyTorch in fp32 (the GPT in 18.9 s against 19.8 s, the ViT in 92 s against 88 s) and trail <code>torch.compile</code>, which fuses the remaining elementwise chains, by 13 to 36%; the GPU matmuls are identical because both sides call cuBLAS; the CPU matmul is a SIMD loop without cache blocking and the fused CPU kernels are plain reference loops, both far behind MKL; and Rattle uses 1.3 to 1.5 times eager PyTorch's device memory on the transformers and much less on the small models. The details:</p>
+    <p>Each example ran back to back with its PyTorch twin on one idle H100 80GB of a shared node, in one session (PyTorch 2.10.0+cu129): same model, initialization, batch, steps, optimizer and schedule in plain fp32. The ViT ran with <code>--tf32 0</code>; its default, <code>--tf32 1</code>, lets cuBLAS use TF32 tensor cores for the matmuls, and with TF32 on both sides (the twin's <code>--tf32</code>) the same GPU gives 63.8 s for Rattle, 74.7 s for eager PyTorch and 50.8 s for <code>torch.compile</code>. &ldquo;PyTorch&rdquo; is eager mode; &ldquo;torch.compile&rdquo; compiles before the timer starts. Parameter counts match exactly. Wall time is the training loop only. The GPU was shared with other jobs, so treat timings as roughly reproducible, not exact.</p>
 <div class="table-wrap"><table class="groups">
 <thead><tr><th>Example</th><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Result</th></tr></thead>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">ViT flow matching on MNIST, 30 epochs</td><td>Rattle</td><td class="num">64.1 s</td><td class="num">28,049 images/s</td><td class="num">1,909 MiB</td><td class="num">final loss 0.159</td></tr>
-<tr><td>PyTorch</td><td class="num">72.8 s</td><td class="num">24,688 images/s</td><td class="num">1,517 MiB</td><td class="num">final loss 0.162</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">49.8 s</td><td class="num">36,099 images/s</td><td class="num">1,283 MiB</td><td class="num">final loss 0.164</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">ViT flow matching on MNIST, 30 epochs</td><td>Rattle</td><td class="num">91.7 s</td><td class="num">19,593 images/s</td><td class="num">1,909 MiB</td><td class="num">final loss 0.158</td></tr>
+<tr><td>PyTorch</td><td class="num">87.9 s</td><td class="num">20,434 images/s</td><td class="num">1,517 MiB</td><td class="num">final loss 0.162</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">67.6 s</td><td class="num">26,590 images/s</td><td class="num">1,282 MiB</td><td class="num">final loss 0.164</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">0.90 s</td><td class="num">639,287 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
-<tr><td>PyTorch</td><td class="num">2.2 s</td><td class="num">277,544 images/s</td><td class="num">288 MiB</td><td class="num">test accuracy 98.07%</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">2.6 s</td><td class="num">232,174 images/s</td><td class="num">287 MiB</td><td class="num">test accuracy 98.02%</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">1.0 s</td><td class="num">627,405 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
+<tr><td>PyTorch</td><td class="num">2.2 s</td><td class="num">276,570 images/s</td><td class="num">288 MiB</td><td class="num">test accuracy 98.10%</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">2.7 s</td><td class="num">219,678 images/s</td><td class="num">287 MiB</td><td class="num">test accuracy 98.16%</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">2-d autoencoder on MNIST, 20 epochs</td><td>Rattle</td><td class="num">2.1 s</td><td class="num">569,503 images/s</td><td class="num">25 MiB</td><td class="num">test MSE 0.155</td></tr>
-<tr><td>PyTorch</td><td class="num">5.4 s</td><td class="num">220,223 images/s</td><td class="num">329 MiB</td><td class="num">test MSE 0.153</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">7.3 s</td><td class="num">163,221 images/s</td><td class="num">364 MiB</td><td class="num">test MSE 0.153</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">2-d autoencoder on MNIST, 20 epochs</td><td>Rattle</td><td class="num">2.2 s</td><td class="num">542,177 images/s</td><td class="num">25 MiB</td><td class="num">test MSE 0.155</td></tr>
+<tr><td>PyTorch</td><td class="num">5.7 s</td><td class="num">210,200 images/s</td><td class="num">329 MiB</td><td class="num">test MSE 0.153</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">7.1 s</td><td class="num">168,624 images/s</td><td class="num">364 MiB</td><td class="num">test MSE 0.153</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">char-level GPT, 3,000 steps of 64 x 128 tokens</td><td>Rattle</td><td class="num">18.9 s</td><td class="num">1,298,168 tokens/s</td><td class="num">821 MiB</td><td class="num">validation loss 1.562</td></tr>
-<tr><td>PyTorch</td><td class="num">19.8 s</td><td class="num">1,239,818 tokens/s</td><td class="num">568 MiB</td><td class="num">validation loss 1.548</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">16.2 s</td><td class="num">1,513,649 tokens/s</td><td class="num">516 MiB</td><td class="num">validation loss 1.553</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">char-level GPT, 3,000 steps of 64 x 128 tokens</td><td>Rattle</td><td class="num">18.9 s</td><td class="num">1,301,484 tokens/s</td><td class="num">821 MiB</td><td class="num">validation loss 1.562</td></tr>
+<tr><td>PyTorch</td><td class="num">19.8 s</td><td class="num">1,242,451 tokens/s</td><td class="num">568 MiB</td><td class="num">validation loss 1.548</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">16.8 s</td><td class="num">1,463,226 tokens/s</td><td class="num">516 MiB</td><td class="num">validation loss 1.550</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.10 s</td><td class="num">10,371 iterations/s</td><td class="num">5 KiB</td><td class="num">max gradient error 4.5e-03</td></tr>
-<tr><td>PyTorch</td><td class="num">0.33 s</td><td class="num">3,012 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.10 s</td><td class="num">9,494 iterations/s</td><td class="num">5 KiB</td><td class="num">max gradient error 4.5e-03</td></tr>
+<tr><td>PyTorch</td><td class="num">0.42 s</td><td class="num">2,371 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">0.54 s</td><td class="num">1,853 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
 </tbody>
 </table></div>
     <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
 <tbody>
-<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
-<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
-<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
-<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
-<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td></tr>
-<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
-<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
+<tr><td>matmul 256 x 256 x 256</td><td class="num">2.30 ms, 15 GFLOP/s</td><td class="num">0.020 ms, 1,673 GFLOP/s</td><td class="num">0.040 ms, 765 GFLOP/s</td><td class="num">0.023 ms, 1,466 GFLOP/s</td></tr>
+<tr><td>matmul 512 x 512 x 512</td><td class="num">2.81 ms, 95 GFLOP/s</td><td class="num">0.027 ms, 10,122 GFLOP/s</td><td class="num">0.170 ms, 1,570 GFLOP/s</td><td class="num">0.033 ms, 8,042 GFLOP/s</td></tr>
+<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.37 ms, 256 GFLOP/s</td><td class="num">0.067 ms, 31,945 GFLOP/s</td><td class="num">1.19 ms, 1,808 GFLOP/s</td><td class="num">0.074 ms, 28,962 GFLOP/s</td></tr>
+<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">47.6 ms, 361 GFLOP/s</td><td class="num">0.350 ms, 49,096 GFLOP/s</td><td class="num">7.91 ms, 2,171 GFLOP/s</td><td class="num">0.353 ms, 48,688 GFLOP/s</td></tr>
+<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.66 ms, 51,671 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,428 GFLOP/s</td></tr>
+<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">571.5 ms</td><td class="num">0.752 ms</td><td class="num">12.1 ms</td><td class="num">0.823 ms</td></tr>
+<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">17.6 ms</td><td class="num">0.182 ms</td><td class="num">2.78 ms</td><td class="num">0.752 ms</td></tr>
 </tbody></table></div>
   </section>
 </main>

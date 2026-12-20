@@ -2,7 +2,7 @@
 
 A 784-256-64-**2**-64-256-784 autoencoder trained to reconstruct MNIST digits: every image has to pass
 through two numbers, which makes the middle layer a map of the digits that can be drawn and looked at.
-Twenty epochs take 2.1 s on an H100.
+Twenty epochs take 2.2 s on an H100.
 
 ![2-d latent space of the autoencoder](../../docs/images/ae_latent.png)
 
@@ -66,9 +66,9 @@ python3 scripts/torch/mnist_ae.py /path/to/idx [--epochs 20] [--batch 256] [--lr
 
 | Implementation | Wall time | Throughput | Peak device memory | Test MSE |
 |---|---|---|---|---|
-| Rattle | 2.1 s | 569,503 images/s | 25 MiB | 0.155 |
-| PyTorch | 5.4 s | 220,223 images/s | 329 MiB | 0.153 |
-| PyTorch (torch.compile) | 7.3 s | 163,221 images/s | 364 MiB | 0.153 |
+| Rattle | 2.2 s | 542,177 images/s | 25 MiB | 0.155 |
+| PyTorch | 5.7 s | 210,200 images/s | 329 MiB | 0.153 |
+| PyTorch (torch.compile) | 7.1 s | 168,624 images/s | 364 MiB | 0.153 |
 
 As with the classifier, the model is too small for the GPU to be the bottleneck, so the time is the
 per-step overhead, which Rattle does not have. See the

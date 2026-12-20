@@ -108,7 +108,7 @@
   </aside>
   <main class="doc">
 <h1>mnist_ae: an autoencoder with a two-dimensional bottleneck</h1>
-<p>A 784-256-64-<strong>2</strong>-64-256-784 autoencoder trained to reconstruct MNIST digits: every image has to pass through two numbers, which makes the middle layer a map of the digits that can be drawn and looked at. Twenty epochs take 2.1 s on an H100.</p>
+<p>A 784-256-64-<strong>2</strong>-64-256-784 autoencoder trained to reconstruct MNIST digits: every image has to pass through two numbers, which makes the middle layer a map of the digits that can be drawn and looked at. Twenty epochs take 2.2 s on an H100.</p>
 <p class="figure"><img class="shot" src="images/ae_latent.png" alt="2-d latent space of the autoencoder" loading="lazy"></p>
 <p class="caption"><em>Every test image encoded to its two numbers, colored by its digit. The encoder never saw a label, yet the ones and the sevens get regions of their own, while the rounder digits (0, 3, 5, 8) overlap, which is what two numbers can hold.</em></p>
 <h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
@@ -139,9 +139,9 @@
 <div class="table-wrap"><table>
 <thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Test MSE</th></tr></thead>
 <tbody>
-<tr><td>Rattle</td><td>2.1 s</td><td>569,503 images/s</td><td>25 MiB</td><td>0.155</td></tr>
-<tr><td>PyTorch</td><td>5.4 s</td><td>220,223 images/s</td><td>329 MiB</td><td>0.153</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td>7.3 s</td><td>163,221 images/s</td><td>364 MiB</td><td>0.153</td></tr>
+<tr><td>Rattle</td><td>2.2 s</td><td>542,177 images/s</td><td>25 MiB</td><td>0.155</td></tr>
+<tr><td>PyTorch</td><td>5.7 s</td><td>210,200 images/s</td><td>329 MiB</td><td>0.153</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>7.1 s</td><td>168,624 images/s</td><td>364 MiB</td><td>0.153</td></tr>
 </tbody></table></div>
 <p>As with the classifier, the model is too small for the GPU to be the bottleneck, so the time is the per-step overhead, which Rattle does not have. See the <a href="benchmarks.html">main README</a>.</p>
 <h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>

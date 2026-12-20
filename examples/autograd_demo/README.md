@@ -50,9 +50,9 @@ python3 scripts/torch/autograd_demo.py [--iterations 1000] [--compile]
 
 | Implementation | 1,000 passes on CUDA | Throughput | Peak device memory | Max gradient error |
 |---|---|---|---|---|
-| Rattle | 0.10 s | 10,371 iterations/s | 5 KiB | 4.5e-03 |
-| PyTorch | 0.33 s | 3,012 iterations/s | 64 MiB | 4.3e-03 |
-| PyTorch (torch.compile) | 0.55 s | 1,829 iterations/s | 82 MiB | 4.3e-03 |
+| Rattle | 0.10 s | 9,494 iterations/s | 5 KiB | 4.5e-03 |
+| PyTorch | 0.42 s | 2,371 iterations/s | 64 MiB | 4.3e-03 |
+| PyTorch (torch.compile) | 0.54 s | 1,853 iterations/s | 82 MiB | 4.3e-03 |
 
 The tensors here are a few hundred bytes, so the time is pure per-op overhead: about 96 us per pass
 in Rattle against 330 us in PyTorch. On the CPU a pass takes 2.5 us in Rattle and about 300 us in

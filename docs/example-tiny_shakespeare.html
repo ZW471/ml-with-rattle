@@ -107,7 +107,7 @@
   </aside>
   <main class="doc">
 <h1>tiny_shakespeare: a character-level GPT</h1>
-<p>A GPT with 4 blocks, width 192, 4 heads, causal attention and a GLU feed-forward (1,534,464 parameters), trained to predict the next character of the tiny Shakespeare text. Three thousand steps of 64 windows of 128 characters take 18.9 s on an H100, 19.8 s for the PyTorch twin in eager mode and 16.2 s with <code>torch.compile</code>.</p>
+<p>A GPT with 4 blocks, width 192, 4 heads, causal attention and a GLU feed-forward (1,534,464 parameters), trained to predict the next character of the tiny Shakespeare text. Three thousand steps of 64 windows of 128 characters take 18.9 s on an H100, 19.8 s for the PyTorch twin in eager mode and 16.8 s with <code>torch.compile</code>.</p>
 <p class="figure"><img class="shot" src="images/gpt_loss.png" alt="GPT training and validation loss" loading="lazy"></p>
 <p class="caption"><em>The training loss of every step (one batch each, hence the noise) and the validation loss every 250 steps. The gap that opens after step 1,500 is the model starting to memorize a 1 MB corpus; the final validation loss is 1.56 nats per character, the PyTorch twin's 1.55.</em></p>
 <h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
@@ -148,9 +148,9 @@ And there yet them, to holds you shall and pay.</code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Validation loss</th></tr></thead>
 <tbody>
-<tr><td>Rattle</td><td>18.9 s</td><td>1,298,168 tokens/s</td><td>821 MiB</td><td>1.562</td></tr>
-<tr><td>PyTorch</td><td>19.8 s</td><td>1,239,818 tokens/s</td><td>568 MiB</td><td>1.548</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td>16.2 s</td><td>1,513,649 tokens/s</td><td>516 MiB</td><td>1.553</td></tr>
+<tr><td>Rattle</td><td>18.9 s</td><td>1,301,484 tokens/s</td><td>821 MiB</td><td>1.562</td></tr>
+<tr><td>PyTorch</td><td>19.8 s</td><td>1,242,451 tokens/s</td><td>568 MiB</td><td>1.548</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>16.8 s</td><td>1,463,226 tokens/s</td><td>516 MiB</td><td>1.550</td></tr>
 </tbody></table></div>
 <p>The transformer is where the GPU does real work, so the two eager implementations are close; every hot path in Rattle is one graph op with a short kernel sequence (attention over the fused projection, cross-entropy on integer labels, device-side losses). <code>torch.compile</code> stays ahead by fusing the remaining elementwise chains (bias, residual, LayerNorm) into generated kernels. Rattle keeps every activation that the backward pass needs until it has been used, hence the higher peak memory. See the <a href="benchmarks.html">main README</a>.</p>
 <h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
