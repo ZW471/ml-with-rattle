@@ -329,3 +329,11 @@ a.crate:hover h3 code { background: var(--accent); color: #fff; }
   transition: background 0.2s ease, color 0.2s ease;
 }
 .tagline .proved:hover { background: linear-gradient(transparent 0%, #e4d7fb 0%); color: var(--accent); }
+
+/* the repository button in the hero: mark, owner / name, stars */
+.btn.repo { display: inline-flex; align-items: center; gap: 0.45em; padding-left: 0.85rem; }
+.btn.repo .gh-mark { width: 1.15em; height: 1.15em; }
+.btn.repo .owner { opacity: 0.85; font-weight: 500; }
+.btn.repo .slash { opacity: 0.6; margin: 0 -0.15em; }
+.btn.repo .name { font-weight: 700; }
+.btn.repo .stars { margin-left: 0.25em; }
