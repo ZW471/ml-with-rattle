@@ -14,10 +14,9 @@
   <div class="topbar-inner">
     <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
     <nav class="topnav">
-      <a href="#taste">API</a>
-      <a href="#get-started">Get started</a>
-      <a href="#examples">Examples</a>
-      <a href="#versus-pytorch">Benchmarks</a>
+      <a href="get-started.html">Get started</a>
+      <a href="examples.html">Examples</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a href="api-ml.html">ML API</a>
       <a href="api-plot.html">Plot API</a>
       <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
@@ -32,7 +31,7 @@
     <p class="tagline"><span class="line">A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,</span><br><span class="line">Anthropic's Rust-like verified-systems language</span></p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/ZW471/ml-with-rattle">View on GitHub <span class="stars" id="stars" title="GitHub stars">&#9733;</span></a>
-      <a class="btn" href="#get-started">Get started</a>
+      <a class="btn" href="get-started.html">Get started</a>
       <a class="btn" href="api-ml.html">Machine-learning API</a>
       <a class="btn" href="api-plot.html">Plotting API</a>
       <a class="btn" href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a>
@@ -62,9 +61,8 @@ for step in 0..steps {
 let mut plot = LinePlot::new(900, 500);
 plot.set_title("loss").set_log_y(true).add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "train");
 plot.render().save("loss.png").unwrap();</code></pre>
-    <p><a href="#get-started">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
+    <p><a href="get-started.html">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
   </section>
-
   <section id="ml-in-rattle">
     <p class="eyebrow">The stack</p>
     <h2>Machine learning in Rattle</h2>
@@ -88,170 +86,15 @@ plot.render().save("loss.png").unwrap();</code></pre>
       </div>
     </div>
   </section>
-
-  <section id="get-started">
-    <p class="eyebrow">Start here</p>
-    <h2>Get started</h2>
-    <p>Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is built for <code>sm_90</code>; change <code>-arch</code> in <code>cuda/BUILD.bazel</code> for other GPUs). Three steps set a machine up:</p>
-    <ol class="steps">
-      <li>Clone <a href="https://github.com/anthropics/rattle">anthropics/rattle</a> next to this folder as <code>../rattle</code> and bootstrap its compiler (<code>cd rattle/rattle &amp;&amp; ./bootstrap.sh</code>; a few hours).</li>
-      <li>Install <a href="https://bazel.build/install/bazelisk">Bazelisk</a> as <code>bazel</code>, rustup with the nightly that <code>rattle/antt/rust-toolchain.toml</code> pins, gcc, and CUDA 12.</li>
-      <li>Build, test, convert and train:</li>
-    </ol>
-<pre><code class="language-bash">scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
-scripts/host_build.sh test       # the four test suites, each test in its own process
-scripts/host_build.sh o3         # the optimized binaries
-RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -&gt; data/mnist/*.rtd
-scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU</code></pre>
-    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
-
-    <h3>Your first program</h3>
-    <p>The <a href="#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
-    <ol class="steps">
-      <li><strong>Make a graph on a device.</strong> <code>Graph::new(Device::Cuda)</code> after <code>rt_tensor::cuda_init(0)</code>; <code>Device::Cpu</code> needs no setup.</li>
-      <li><strong>Create the parameters first.</strong> <code>Linear::new</code> calls <code>g.param</code>; parameters must exist before the first op, and <code>Adam::new</code> takes a snapshot of them.</li>
-      <li><strong>Feed a batch.</strong> <code>g.input</code> turns a tensor into a constant node of this step; <code>Tensor::from_slice</code> uploads host data.</li>
-      <li><strong>Forward and loss.</strong> Every op appends a node: <code>layer.forward</code>, <code>g.mse</code>, or <code>g.cross_entropy(logits, &amp;labels)</code> with integer labels.</li>
-      <li><strong>Backward, step, reset.</strong> <code>g.backward(loss)</code> fills the parameter gradients and frees the activations (read the loss value before calling it), <code>adam.step</code> updates every parameter, <code>g.reset()</code> drops the step's nodes.</li>
-      <li><strong>Plot.</strong> <code>LinePlot</code> renders to a <code>Canvas</code>, and <code>save</code> writes a PNG with no dependencies.</li>
-    </ol>
-
-    <h3>Make it a program</h3>
-    <p>Put the code in <code>examples/hello/src/main.rs</code> inside <code>fn main() -&gt; u8</code> and declare it in <code>examples/hello/BUILD.bazel</code>; the macro gives every example a dev binary and an optimized <code>_o3</code> twin.</p>
-<pre><code class="language-python">load("//examples:examples.bzl", "rt_example")
-
-rt_example(
-    name = "hello",
-    deps = [
-        "//crates/rt_data",
-        "//crates/rt_nn",
-        "//crates/rt_plot",
-        "//crates/rt_tensor",
-        "@rattle//library/std",
-    ],
-)</code></pre>
-<pre><code class="language-bash">bazel build //examples/hello:hello_o3
-bazel-bin/examples/hello/hello_o3</code></pre>
-    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the six <a href="#examples">examples</a> are complete programs to copy from.</p>
-  </section>
-
-  <section id="examples">
-    <p class="eyebrow">Gallery</p>
-    <h2>Examples</h2>
-    <p class="lead">Six self-contained programs over the four crates, each with a PyTorch twin that uses the same model, initialization, batch, steps and optimizer. Every figure below was drawn by <code>rt_plot</code>.</p>
-    <div class="gallery">
-      <article class="card wide">
-        <h3><code>mnist_flow</code>: a ViT that draws digits</h3>
-        <p>A 3.7M-parameter vision transformer with adaLN-Zero conditioning on class and time (as in DiT), trained by flow matching and sampled with 50 Euler steps and classifier-free guidance; 30 epochs take about a minute on an H100. Below: after one epoch, after five, and the final model without guidance.</p>
-        <div class="figs three">
-          <img class="shot" src="images/samples_epoch_01.png" width="604" height="724" alt="samples after epoch 1" loading="lazy">
-          <img class="shot" src="images/samples_epoch_05.png" width="604" height="724" alt="samples after epoch 5" loading="lazy">
-          <img class="shot" src="images/samples_no_guidance.png" width="604" height="724" alt="final samples without guidance" loading="lazy">
-        </div>
-        <div class="figs">
-          <img class="shot" src="images/trajectory.png" width="664" height="374" alt="snapshots of the Euler integration from noise to digit" loading="lazy">
-          <img class="shot" src="images/loss.png" width="900" height="500" alt="flow-matching training loss" loading="lazy">
-        </div>
-      </article>
-      <article class="card">
-        <h3><code>mnist_ae</code>: a 2-d autoencoder</h3>
-        <p>A 784-256-64-2-64-256-784 autoencoder: the test set's 2-d latent space colored by digit, and the decoder's output over a grid of latent points.</p>
-        <div class="figs">
-          <img class="shot" src="images/ae_latent.png" width="900" height="900" alt="2-d latent space of the autoencoder" loading="lazy">
-          <img class="shot" src="images/ae_manifold.png" width="724" height="724" alt="the decoder over a grid of latent points" loading="lazy">
-        </div>
-        <img class="shot" src="images/ae_reconstructions.png" width="604" height="144" alt="originals above reconstructions" loading="lazy">
-      </article>
-      <article class="card">
-        <h3><code>mnist_mlp</code>: a classifier</h3>
-        <p>A 784-512-256-10 ReLU network trained with cross-entropy, with the test accuracy after every epoch. Ten epochs take 0.9 s on the GPU.</p>
-        <img class="shot" src="images/mlp_accuracy.png" width="900" height="500" alt="classifier accuracy per epoch" loading="lazy">
-      </article>
-      <article class="card wide">
-        <h3><code>tiny_shakespeare</code>: a character-level GPT</h3>
-        <p>Four blocks, width 192, causal attention and a GLU feed-forward on tiny Shakespeare. After 3,000 steps it writes things like this (temperature 0.8):</p>
-        <div class="figs">
-<pre><code>CORIOLANUS:
-You know thou might me, and wilt thou art,
-To sin with my son a little to make
-The death of thy son's means patience;
-But let us all the own battle days,
-And there and here were by the dead,
-Not with the town of the beast course o' the happier.
-
-POMPEY:
-I have born been willingly to hear it be;
-And there yet them, to holds you shall and pay.</code></pre>
-          <img class="shot" src="images/gpt_loss.png" width="900" height="500" alt="GPT training and validation loss" loading="lazy">
-        </div>
-      </article>
-      <article class="card">
-        <h3><code>bench</code>: CPU versus CUDA</h3>
-        <p>Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step on both devices.</p>
-        <img class="shot" src="images/bench_gemm.png" width="900" height="500" alt="matmul throughput on the CPU and on CUDA" loading="lazy">
-      </article>
-      <article class="card">
-        <h3><code>autograd_demo</code>: gradients by hand</h3>
-        <p>A graph built from matmul, SiLU, LayerNorm, softmax and MSE; every gradient is checked against finite differences and CPU against CUDA, then timed. It prints to stdout, so it has no figure; in the comparison below its largest gradient error is 4.5e-03 at 10,371 iterations/s on CUDA.</p>
-      </article>
+  <section id="explore">
+    <p class="eyebrow">Go deeper</p>
+    <h2>Guides and results</h2>
+    <div class="crates explore">
+      <a class="crate" href="get-started.html"><h3>Get started</h3><p>Set up a Linux machine with the Rattle compiler and CUDA, read the training loop line by line, and build your first program.</p></a>
+      <a class="crate" href="examples.html"><h3>Examples</h3><p>Six complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark, with their figures.</p></a>
+      <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every example measured against its PyTorch twin, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric.</p></a>
     </div>
   </section>
-
-  <section id="versus-pytorch">
-    <p class="eyebrow">Measured</p>
-    <h2>Rattle versus PyTorch on one H100</h2>
-    <p>Each example ran back to back with its PyTorch twin on the same machine: same model, initialization, batch, steps, optimizer and schedule in plain fp32. &ldquo;PyTorch&rdquo; is eager mode; &ldquo;torch.compile&rdquo; compiles before the timer starts. Parameter counts match exactly. Wall time is the training loop only. The GPU was shared with other jobs, so treat timings as roughly reproducible, not exact.</p>
-<div class="table-wrap"><table class="groups">
-<thead><tr><th>Example</th><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Result</th></tr></thead>
-<tbody>
-<tr class="rattle"><td rowspan="3" class="group">ViT flow matching on MNIST, 30 epochs</td><td>Rattle</td><td class="num">64.1 s</td><td class="num">28,049 images/s</td><td class="num">1,909 MiB</td><td class="num">final loss 0.159</td></tr>
-<tr><td>PyTorch</td><td class="num">72.8 s</td><td class="num">24,688 images/s</td><td class="num">1,517 MiB</td><td class="num">final loss 0.162</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">49.8 s</td><td class="num">36,099 images/s</td><td class="num">1,283 MiB</td><td class="num">final loss 0.164</td></tr>
-</tbody>
-<tbody>
-<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">0.90 s</td><td class="num">639,287 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
-<tr><td>PyTorch</td><td class="num">2.2 s</td><td class="num">277,544 images/s</td><td class="num">288 MiB</td><td class="num">test accuracy 98.07%</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">2.6 s</td><td class="num">232,174 images/s</td><td class="num">287 MiB</td><td class="num">test accuracy 98.02%</td></tr>
-</tbody>
-<tbody>
-<tr class="rattle"><td rowspan="3" class="group">2-d autoencoder on MNIST, 20 epochs</td><td>Rattle</td><td class="num">2.1 s</td><td class="num">569,503 images/s</td><td class="num">25 MiB</td><td class="num">test MSE 0.155</td></tr>
-<tr><td>PyTorch</td><td class="num">5.4 s</td><td class="num">220,223 images/s</td><td class="num">329 MiB</td><td class="num">test MSE 0.153</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">7.3 s</td><td class="num">163,221 images/s</td><td class="num">364 MiB</td><td class="num">test MSE 0.153</td></tr>
-</tbody>
-<tbody>
-<tr class="rattle"><td rowspan="3" class="group">char-level GPT, 3,000 steps of 64 x 128 tokens</td><td>Rattle</td><td class="num">18.9 s</td><td class="num">1,298,168 tokens/s</td><td class="num">821 MiB</td><td class="num">validation loss 1.562</td></tr>
-<tr><td>PyTorch</td><td class="num">19.8 s</td><td class="num">1,239,818 tokens/s</td><td class="num">568 MiB</td><td class="num">validation loss 1.548</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">16.2 s</td><td class="num">1,513,649 tokens/s</td><td class="num">516 MiB</td><td class="num">validation loss 1.553</td></tr>
-</tbody>
-<tbody>
-<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.10 s</td><td class="num">10,371 iterations/s</td><td class="num">5 KiB</td><td class="num">max gradient error 4.5e-03</td></tr>
-<tr><td>PyTorch</td><td class="num">0.33 s</td><td class="num">3,012 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
-</tbody>
-</table></div>
-    <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
-<div class="table-wrap"><table>
-<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
-<tbody>
-<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
-<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
-<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
-<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
-<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td></tr>
-<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
-<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
-</tbody></table></div>
-    <h3>What the numbers say</h3>
-    <ul class="takeaways">
-      <li><strong>The GPU matmuls are identical:</strong> both sides call cuBLAS.</li>
-      <li><strong>Small models run 2 to 3 times faster in Rattle:</strong> no interpreter, autograd engine or dispatcher sits between the program and the kernels.</li>
-      <li><strong>The transformers match eager PyTorch:</strong> the GPT trains in 18.9 s against 19.8 s, the ViT in 64 s against 73 s.</li>
-      <li><strong><code>torch.compile</code> stays ahead on the transformers</strong> (ViT 50 s, GPT 16 s) by fusing the remaining elementwise chains.</li>
-      <li><strong>The CPU kernels are far behind MKL</strong> (349 against 2,183 GFLOP/s at 2048); they exist to define what the CUDA kernels must compute.</li>
-      <li><strong>Rattle uses 1.4 times the device memory of PyTorch on the transformers,</strong> and less on the small models.</li>
-    </ul>
-  </section>
-
 
   <section id="contributing">
     <p class="eyebrow">Join in</p>
@@ -262,7 +105,6 @@ And there yet them, to holds you shall and pay.</code></pre>
     </div>
     <p>Further reading: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/DESIGN.md">DESIGN.md</a> for why things are built the way they are, and <a href="https://github.com/ZW471/ml-with-rattle/tree/main/docs/rattle_notes">rattle_notes</a> for what Rattle's Rust dialect allows and the compile errors you will meet.</p>
   </section>
-
   <section id="citation">
     <p class="eyebrow">Cite</p>
     <h2>Citation</h2>

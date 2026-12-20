@@ -218,3 +218,15 @@ tr.rattle td { background: #ebe1fc; }
   html { scroll-padding-top: 0; }
   .topbar-inner { padding: 0.6rem 1rem; row-gap: 0.3rem; }
 }
+
+/* dedicated pages and the home page's links to them */
+main.page { padding-top: 0.5rem; }
+.page-title { font-size: 2rem; letter-spacing: -0.01em; margin: 0.2rem 0 1rem; }
+.explore { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+a.crate { display: block; color: inherit; text-decoration: none; }
+a.crate:hover { border-color: var(--accent); }
+a.crate h3 { color: var(--accent-dark); }
+@media (max-width: 720px) {
+  .explore { grid-template-columns: 1fr; }
+  .page-title { font-size: 1.6rem; }
+}

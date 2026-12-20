@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks | ml-with-rattle</title>
+<meta name="description" content="ml-with-rattle measured against PyTorch, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric of every example.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+    <nav class="topnav">
+      <a href="get-started.html">Get started</a>
+      <a href="examples.html">Examples</a>
+      <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+      <a href="api-ml.html">ML API</a>
+      <a href="api-plot.html">Plot API</a>
+      <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap page">
+  <section id="versus-pytorch">
+    <p class="eyebrow">Measured</p>
+    <h1 class="page-title">Rattle versus PyTorch on one H100</h1>
+    <p>Each example ran back to back with its PyTorch twin on the same machine: same model, initialization, batch, steps, optimizer and schedule in plain fp32. &ldquo;PyTorch&rdquo; is eager mode; &ldquo;torch.compile&rdquo; compiles before the timer starts. Parameter counts match exactly. Wall time is the training loop only. The GPU was shared with other jobs, so treat timings as roughly reproducible, not exact.</p>
+<div class="table-wrap"><table class="groups">
+<thead><tr><th>Example</th><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Result</th></tr></thead>
+<tbody>
+<tr class="rattle"><td rowspan="3" class="group">ViT flow matching on MNIST, 30 epochs</td><td>Rattle</td><td class="num">64.1 s</td><td class="num">28,049 images/s</td><td class="num">1,909 MiB</td><td class="num">final loss 0.159</td></tr>
+<tr><td>PyTorch</td><td class="num">72.8 s</td><td class="num">24,688 images/s</td><td class="num">1,517 MiB</td><td class="num">final loss 0.162</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">49.8 s</td><td class="num">36,099 images/s</td><td class="num">1,283 MiB</td><td class="num">final loss 0.164</td></tr>
+</tbody>
+<tbody>
+<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">0.90 s</td><td class="num">639,287 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
+<tr><td>PyTorch</td><td class="num">2.2 s</td><td class="num">277,544 images/s</td><td class="num">288 MiB</td><td class="num">test accuracy 98.07%</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">2.6 s</td><td class="num">232,174 images/s</td><td class="num">287 MiB</td><td class="num">test accuracy 98.02%</td></tr>
+</tbody>
+<tbody>
+<tr class="rattle"><td rowspan="3" class="group">2-d autoencoder on MNIST, 20 epochs</td><td>Rattle</td><td class="num">2.1 s</td><td class="num">569,503 images/s</td><td class="num">25 MiB</td><td class="num">test MSE 0.155</td></tr>
+<tr><td>PyTorch</td><td class="num">5.4 s</td><td class="num">220,223 images/s</td><td class="num">329 MiB</td><td class="num">test MSE 0.153</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">7.3 s</td><td class="num">163,221 images/s</td><td class="num">364 MiB</td><td class="num">test MSE 0.153</td></tr>
+</tbody>
+<tbody>
+<tr class="rattle"><td rowspan="3" class="group">char-level GPT, 3,000 steps of 64 x 128 tokens</td><td>Rattle</td><td class="num">18.9 s</td><td class="num">1,298,168 tokens/s</td><td class="num">821 MiB</td><td class="num">validation loss 1.562</td></tr>
+<tr><td>PyTorch</td><td class="num">19.8 s</td><td class="num">1,239,818 tokens/s</td><td class="num">568 MiB</td><td class="num">validation loss 1.548</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">16.2 s</td><td class="num">1,513,649 tokens/s</td><td class="num">516 MiB</td><td class="num">validation loss 1.553</td></tr>
+</tbody>
+<tbody>
+<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.10 s</td><td class="num">10,371 iterations/s</td><td class="num">5 KiB</td><td class="num">max gradient error 4.5e-03</td></tr>
+<tr><td>PyTorch</td><td class="num">0.33 s</td><td class="num">3,012 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+</tbody>
+</table></div>
+    <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
+<tbody>
+<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
+<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
+<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
+<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
+<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td></tr>
+<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
+<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
+</tbody></table></div>
+    <h3>What the numbers say</h3>
+    <ul class="takeaways">
+      <li><strong>The GPU matmuls are identical:</strong> both sides call cuBLAS.</li>
+      <li><strong>Small models run 2 to 3 times faster in Rattle:</strong> no interpreter, autograd engine or dispatcher sits between the program and the kernels.</li>
+      <li><strong>The transformers match eager PyTorch:</strong> the GPT trains in 18.9 s against 19.8 s, the ViT in 64 s against 73 s.</li>
+      <li><strong><code>torch.compile</code> stays ahead on the transformers</strong> (ViT 50 s, GPT 16 s) by fusing the remaining elementwise chains.</li>
+      <li><strong>The CPU kernels are far behind MKL</strong> (349 against 2,183 GFLOP/s at 2048); they exist to define what the CUDA kernels must compute.</li>
+      <li><strong>Rattle uses 1.4 times the device memory of PyTorch on the transformers,</strong> and less on the small models.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+(function () {
+  var el = document.getElementById("stars");
+  if (!el || !window.fetch) return;
+  fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || typeof d.stargazers_count !== "number") return;
+    var n = d.stargazers_count;
+    el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>

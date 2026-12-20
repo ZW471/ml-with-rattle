@@ -14,7 +14,9 @@
   <div class="topbar-inner">
     <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
     <nav class="topnav">
-      <a href="index.html">Home</a>
+      <a href="get-started.html">Get started</a>
+      <a href="examples.html">Examples</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a href="api-ml.html" aria-current="page">ML API</a>
       <a href="api-plot.html">Plot API</a>
       <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
@@ -61,7 +63,6 @@
 <tr><td><code>cuda_init(device: i32)</code></td><td>Selects the device and creates the cuBLAS handle; panics on failure.</td></tr>
 <tr><td><code>cuda_set_tf32(enabled: bool)</code></td><td>Lets cuBLAS use TF32 tensor cores (about 1e-3 relative error).</td></tr>
 <tr><td><code>cuda_sync()</code></td><td>Waits for all CUDA work; panics on an asynchronous error. Call before reading wall time.</td></tr>
-
 <tr><td><code>cuda_profile_report()</code></td><td>Prints the per-kernel GPU-time profile when <code>RTC_PROFILE=1</code>, then starts a new one.</td></tr>
 <tr><td><code>cuda_bytes_in_use() -&gt; usize</code>, <code>cuda_bytes_peak() -&gt; usize</code></td><td>Device memory held by live tensors, now and at the peak (pool blocks).</td></tr>
 <tr><td><code>cpu_threads() -&gt; usize</code></td><td>Threads the CPU kernels may use.</td></tr>
@@ -360,7 +361,7 @@ let epochs = args.usize("epochs", 10);</code></pre>
   </main>
 </div>
 <footer class="footer">
-  <p>Apache 2.0 license, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
 </footer>
 <script>
 // Highlight the table-of-contents entry for the section in view.

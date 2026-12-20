@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started | ml-with-rattle</title>
+<meta name="description" content="How to set up, run and extend ml-with-rattle, a machine-learning library for Rattle, Anthropic's Rust-like verified-systems language.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+    <nav class="topnav">
+      <a href="get-started.html" aria-current="page">Get started</a>
+      <a href="examples.html">Examples</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="api-ml.html">ML API</a>
+      <a href="api-plot.html">Plot API</a>
+      <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap page">
+  <section id="get-started">
+    <p class="eyebrow">Start here</p>
+    <h1 class="page-title">Get started</h1>
+    <p>Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is built for <code>sm_90</code>; change <code>-arch</code> in <code>cuda/BUILD.bazel</code> for other GPUs). Three steps set a machine up:</p>
+    <ol class="steps">
+      <li>Clone <a href="https://github.com/anthropics/rattle">anthropics/rattle</a> next to this folder as <code>../rattle</code> and bootstrap its compiler (<code>cd rattle/rattle &amp;&amp; ./bootstrap.sh</code>; a few hours).</li>
+      <li>Install <a href="https://bazel.build/install/bazelisk">Bazelisk</a> as <code>bazel</code>, rustup with the nightly that <code>rattle/antt/rust-toolchain.toml</code> pins, gcc, and CUDA 12.</li>
+      <li>Build, test, convert and train:</li>
+    </ol>
+<pre><code class="language-bash">scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
+scripts/host_build.sh test       # the four test suites, each test in its own process
+scripts/host_build.sh o3         # the optimized binaries
+RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -&gt; data/mnist/*.rtd
+scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU</code></pre>
+    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
+
+    <h3>Your first program</h3>
+    <p>The <a href="index.html#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
+    <ol class="steps">
+      <li><strong>Make a graph on a device.</strong> <code>Graph::new(Device::Cuda)</code> after <code>rt_tensor::cuda_init(0)</code>; <code>Device::Cpu</code> needs no setup.</li>
+      <li><strong>Create the parameters first.</strong> <code>Linear::new</code> calls <code>g.param</code>; parameters must exist before the first op, and <code>Adam::new</code> takes a snapshot of them.</li>
+      <li><strong>Feed a batch.</strong> <code>g.input</code> turns a tensor into a constant node of this step; <code>Tensor::from_slice</code> uploads host data.</li>
+      <li><strong>Forward and loss.</strong> Every op appends a node: <code>layer.forward</code>, <code>g.mse</code>, or <code>g.cross_entropy(logits, &amp;labels)</code> with integer labels.</li>
+      <li><strong>Backward, step, reset.</strong> <code>g.backward(loss)</code> fills the parameter gradients and frees the activations (read the loss value before calling it), <code>adam.step</code> updates every parameter, <code>g.reset()</code> drops the step's nodes.</li>
+      <li><strong>Plot.</strong> <code>LinePlot</code> renders to a <code>Canvas</code>, and <code>save</code> writes a PNG with no dependencies.</li>
+    </ol>
+
+    <h3>Make it a program</h3>
+    <p>Put the code in <code>examples/hello/src/main.rs</code> inside <code>fn main() -&gt; u8</code> and declare it in <code>examples/hello/BUILD.bazel</code>; the macro gives every example a dev binary and an optimized <code>_o3</code> twin.</p>
+<pre><code class="language-python">load("//examples:examples.bzl", "rt_example")
+
+rt_example(
+    name = "hello",
+    deps = [
+        "//crates/rt_data",
+        "//crates/rt_nn",
+        "//crates/rt_plot",
+        "//crates/rt_tensor",
+        "@rattle//library/std",
+    ],
+)</code></pre>
+<pre><code class="language-bash">bazel build //examples/hello:hello_o3
+bazel-bin/examples/hello/hello_o3</code></pre>
+    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the six <a href="examples.html">examples</a> are complete programs to copy from.</p>
+  </section>
+</main>
+
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+(function () {
+  var el = document.getElementById("stars");
+  if (!el || !window.fetch) return;
+  fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || typeof d.stargazers_count !== "number") return;
+    var n = d.stargazers_count;
+    el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>
