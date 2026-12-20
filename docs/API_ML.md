@@ -188,7 +188,8 @@ persistent prefix; every input and op appends a node; `reset` truncates back to 
 | Function | Meaning |
 |---|---|
 | `Graph::new(device: Device) -> Graph` | An empty graph; `g.device` is public. |
-| `param(&mut self, value: Tensor) -> Var` | A trainable leaf, moved to the graph's device. Panics after the first op. |
+| `param(&mut self, name: &str, value: Tensor) -> Var` | A trainable leaf with a unique name (what checkpoints record), moved to the graph's device. Panics after the first op, or on a repeated name. |
+| `param_name(&self, v: Var) -> &str`, `param_names() -> Vec<String>`, `param_named(&self, name: &str) -> Option<Var>` | Names in creation order; a parameter by name. |
 | `input(&mut self, value: Tensor) -> Var` | A constant leaf for this step (no gradient). |
 | `value(&self, v: Var) -> &Tensor` | The node's value; panics if `backward` freed it. |
 | `shape(&self, v: Var) -> Shape` | The node's shape. |
@@ -233,23 +234,25 @@ Missing a function? Use `unary` with the right `UnOp` (`Sqrt`, `Abs`, `Pow`, `Si
 
 ### Layers
 
-Layers are plain structs of public `Var`s. Constructors call `g.param`, so they must run before the
-first op.
+Layers are plain structs of public `Var`s. Constructors take the layer's name and call `g.param` with
+PyTorch's names under it (`weight`, `bias`; `qkv`, `o`; `up`, `down`; `first`, `second`), so a model
+named `blocks.0.attention` yields `blocks.0.attention.qkv.weight`; `sub(prefix, child)` joins names.
+Constructors must run before the first op.
 
 | Item | Meaning |
 |---|---|
-| `Linear::new(g: &mut Graph, in_dim, out_dim, bias: bool, rng: &mut Rng) -> Linear` | `y = x W + b`, `W [in, out]`, uniform init in `+-1/sqrt(in)`, zero bias. |
-| `Linear::zeros(g, in_dim, out_dim, bias) -> Linear` | All-zero init (adaLN-Zero). |
+| `Linear::new(g: &mut Graph, name: &str, in_dim, out_dim, bias: bool, rng: &mut Rng) -> Linear` | `y = x W + b`, `W [in, out]`, uniform init in `+-1/sqrt(in)`, zero bias. |
+| `Linear::zeros(g, name, in_dim, out_dim, bias) -> Linear` | All-zero init (adaLN-Zero). |
 | `Linear::forward(&self, g, x: Var) -> Var` | `x [.., in] -> [.., out]`; leading dimensions are flattened and restored with reshapes. |
-| `LayerNorm::new(g, dim, affine: bool) -> LayerNorm` | `eps = 1e-5`; with `affine`, `gamma = 1`, `beta = 0`. |
+| `LayerNorm::new(g, name, dim, affine: bool) -> LayerNorm` | `eps = 1e-5`; with `affine`, `gamma = 1` (named `weight`), `beta = 0` (`bias`). |
 | `LayerNorm::forward(&self, g, x) -> Var` | Normalizes the last dimension. |
-| `Embedding::new(g, count, dim, std: f32, rng) -> Embedding` | A `[count, dim]` table drawn from Normal(0, std). |
+| `Embedding::new(g, name, count, dim, std: f32, rng) -> Embedding` | A `[count, dim]` table (`weight`) drawn from Normal(0, std). |
 | `Embedding::forward(&self, g, indices: &[i32]) -> Var` | `[indices.len(), dim]` (2-d; reshape for a batch of sequences). |
-| `Attention::new(g, dim, heads, rng) -> Attention` | Fused `qkv: Linear(dim, 3 dim)`, `attention`, `o: Linear(dim, dim)`. |
-| `Attention::new_causal(g, dim, heads, rng)` | Same with `causal = true` (each token sees itself and earlier tokens). |
+| `Attention::new(g, name, dim, heads, rng) -> Attention` | Fused `qkv: Linear(dim, 3 dim)`, `attention`, `o: Linear(dim, dim)`. |
+| `Attention::new_causal(g, name, dim, heads, rng)` | Same with `causal = true` (each token sees itself and earlier tokens). |
 | `Attention::forward(&self, g, x) -> Var` | `x [batch, tokens, dim]` only. |
-| `GluMlp::new(g, dim, hidden, rng)`, `forward` | `down(glu(up(x)))`, `up: dim -> 2 hidden`, `down: hidden -> dim`. |
-| `Mlp::new(g, in_dim, hidden, out_dim, rng)`, `forward` | `second(silu(first(x)))`. |
+| `GluMlp::new(g, name, dim, hidden, rng)`, `forward` | `down(glu(up(x)))`, `up: dim -> 2 hidden`, `down: hidden -> dim`. |
+| `Mlp::new(g, name, in_dim, hidden, out_dim, rng)`, `forward` | `second(silu(first(x)))`. |
 | `argmax_rows(values: &[f32], classes: usize) -> Vec<usize>` | Host helper: the arg max of each row of a flattened `[n, classes]` array. |
 
 ### Adam and the schedule
@@ -262,17 +265,17 @@ first op.
 
 ### Checkpoints (`rt_nn::checkpoint`)
 
-A checkpoint is an RTD bundle (`rt_data::Bundle`, below) with one f32 record per parameter, named
-`param.0`, `param.1`, ... in creation order, each with its shape: what `torch.save(model.state_dict())`
-writes, except that the graph has no parameter names, so the order of creation identifies a
-parameter. Build the model the same way before loading.
+A checkpoint is an RTD bundle (`rt_data::Bundle`, below) with one f32 record per parameter under the
+parameter's name, each with its shape: what `torch.save(model.state_dict())` writes. `load` matches by
+name, in any order, and checks every shape first. Bundles from before parameters had names
+(`param.0`, `param.1`, ...) load by position, and the oldest flat files still load too.
 
 | Function | Meaning |
 |---|---|
-| `save(g: &Graph, path: &str) -> Result<(), String>` | Every parameter, in creation order, as a bundle of named f32 records with their shapes. |
-| `load(g: &mut Graph, path: &str) -> Result<(), String>` | Overwrites every parameter; fails, naming the first difference, if the count or a shape differs. Also reads the older flat format. |
+| `save(g: &Graph, path: &str) -> Result<(), String>` | Every parameter as a bundle of f32 records under its name, with its shape. |
+| `load(g: &mut Graph, path: &str) -> Result<(), String>` | Overwrites every parameter, matched by name; fails, naming the first difference, if the count, a name or a shape differs, and changes nothing then. Also reads the positional and the flat older formats. |
 | `to_bundle(g: &Graph) -> Bundle`, `from_bundle(g: &mut Graph, bundle: &Bundle) -> Result<(), String>` | The same, in memory. |
-| `record_name(index: usize) -> String` | `"param.{index}"`. |
+| `record_name(index: usize) -> String` | `"param.{index}"`, the record names of the older positional bundles. |
 | `save_flat(g: &Graph, path: &str) -> Result<(), String>` | The older format: all values in one 1-d f32 RTD tensor, without shapes. |
 
 `scripts/torch/export_weights.py` converts a PyTorch twin's `state_dict` to such a bundle and back
@@ -294,8 +297,8 @@ let device = Device::Cuda;
 let train = Mnist::load("data/mnist", "train")?;
 let mut rng = Rng::new(1);
 let mut g = Graph::new(device);
-let fc1 = Linear::new(&mut g, 784, 256, true, &mut rng);   // every parameter first
-let fc2 = Linear::new(&mut g, 256, 10, true, &mut rng);
+let fc1 = Linear::new(&mut g, "fc1", 784, 256, true, &mut rng);   // every parameter first, named
+let fc2 = Linear::new(&mut g, "fc2", 256, 10, true, &mut rng);
 let mut adam = Adam::new(&g, 1e-3, 0.9, 0.999, 1e-8, 0.0); // after the parameters
 let mut shuffler = Shuffler::new(train.count, 256, 1);
 let total = 10 * shuffler.batches_per_epoch();

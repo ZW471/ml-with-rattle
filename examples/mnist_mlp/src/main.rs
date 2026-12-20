@@ -25,9 +25,9 @@ struct Classifier {
 impl Classifier {
     fn new(g: &mut Graph, inputs: usize, hidden: usize, classes: usize, rng: &mut Rng) -> Classifier {
         Classifier {
-            first: Linear::new(g, inputs, hidden, true, rng),
-            second: Linear::new(g, hidden, hidden / 2, true, rng),
-            out: Linear::new(g, hidden / 2, classes, true, rng),
+            first: Linear::new(g, "first", inputs, hidden, true, rng),
+            second: Linear::new(g, "second", hidden, hidden / 2, true, rng),
+            out: Linear::new(g, "out", hidden / 2, classes, true, rng),
         }
     }
 

@@ -265,7 +265,8 @@
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>Graph::new(device: Device) -&gt; Graph</code></td><td>An empty graph; <code>g.device</code> is public.</td></tr>
-<tr><td><code>param(&amp;mut self, value: Tensor) -&gt; Var</code></td><td>A trainable leaf, moved to the graph's device. Panics after the first op.</td></tr>
+<tr><td><code>param(&amp;mut self, name: &amp;str, value: Tensor) -&gt; Var</code></td><td>A trainable leaf with a unique name (what checkpoints record), moved to the graph's device. Panics after the first op, or on a repeated name.</td></tr>
+<tr><td><code>param_name(&amp;self, v: Var) -&gt; &amp;str</code>, <code>param_names() -&gt; Vec&lt;String&gt;</code>, <code>param_named(&amp;self, name: &amp;str) -&gt; Option&lt;Var&gt;</code></td><td>Names in creation order; a parameter by name.</td></tr>
 <tr><td><code>input(&amp;mut self, value: Tensor) -&gt; Var</code></td><td>A constant leaf for this step (no gradient).</td></tr>
 <tr><td><code>value(&amp;self, v: Var) -&gt; &amp;Tensor</code></td><td>The node's value; panics if <code>backward</code> freed it.</td></tr>
 <tr><td><code>shape(&amp;self, v: Var) -&gt; Shape</code></td><td>The node's shape.</td></tr>
@@ -306,22 +307,22 @@
 </tbody></table></div>
 <p>Missing a function? Use <code>unary</code> with the right <code>UnOp</code> (<code>Sqrt</code>, <code>Abs</code>, <code>Pow</code>, <code>Sin</code>, ...); every <code>UnOp</code> has a backward. Ops that only add or reshape pass their gradient on without a copy.</p>
 <h3 id="layers"><a class="anchor" href="#layers">Layers</a></h3>
-<p>Layers are plain structs of public <code>Var</code>s. Constructors call <code>g.param</code>, so they must run before the first op.</p>
+<p>Layers are plain structs of public <code>Var</code>s. Constructors take the layer's name and call <code>g.param</code> with PyTorch's names under it (<code>weight</code>, <code>bias</code>; <code>qkv</code>, <code>o</code>; <code>up</code>, <code>down</code>; <code>first</code>, <code>second</code>), so a model named <code>blocks.0.attention</code> yields <code>blocks.0.attention.qkv.weight</code>; <code>sub(prefix, child)</code> joins names. Constructors must run before the first op.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Item</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>Linear::new(g: &amp;mut Graph, in_dim, out_dim, bias: bool, rng: &amp;mut Rng) -&gt; Linear</code></td><td><code>y = x W + b</code>, <code>W [in, out]</code>, uniform init in <code>+-1/sqrt(in)</code>, zero bias.</td></tr>
-<tr><td><code>Linear::zeros(g, in_dim, out_dim, bias) -&gt; Linear</code></td><td>All-zero init (adaLN-Zero).</td></tr>
+<tr><td><code>Linear::new(g: &amp;mut Graph, name: &amp;str, in_dim, out_dim, bias: bool, rng: &amp;mut Rng) -&gt; Linear</code></td><td><code>y = x W + b</code>, <code>W [in, out]</code>, uniform init in <code>+-1/sqrt(in)</code>, zero bias.</td></tr>
+<tr><td><code>Linear::zeros(g, name, in_dim, out_dim, bias) -&gt; Linear</code></td><td>All-zero init (adaLN-Zero).</td></tr>
 <tr><td><code>Linear::forward(&amp;self, g, x: Var) -&gt; Var</code></td><td><code>x [.., in] -&gt; [.., out]</code>; leading dimensions are flattened and restored with reshapes.</td></tr>
-<tr><td><code>LayerNorm::new(g, dim, affine: bool) -&gt; LayerNorm</code></td><td><code>eps = 1e-5</code>; with <code>affine</code>, <code>gamma = 1</code>, <code>beta = 0</code>.</td></tr>
+<tr><td><code>LayerNorm::new(g, name, dim, affine: bool) -&gt; LayerNorm</code></td><td><code>eps = 1e-5</code>; with <code>affine</code>, <code>gamma = 1</code> (named <code>weight</code>), <code>beta = 0</code> (<code>bias</code>).</td></tr>
 <tr><td><code>LayerNorm::forward(&amp;self, g, x) -&gt; Var</code></td><td>Normalizes the last dimension.</td></tr>
-<tr><td><code>Embedding::new(g, count, dim, std: f32, rng) -&gt; Embedding</code></td><td>A <code>[count, dim]</code> table drawn from Normal(0, std).</td></tr>
+<tr><td><code>Embedding::new(g, name, count, dim, std: f32, rng) -&gt; Embedding</code></td><td>A <code>[count, dim]</code> table (<code>weight</code>) drawn from Normal(0, std).</td></tr>
 <tr><td><code>Embedding::forward(&amp;self, g, indices: &amp;[i32]) -&gt; Var</code></td><td><code>[indices.len(), dim]</code> (2-d; reshape for a batch of sequences).</td></tr>
-<tr><td><code>Attention::new(g, dim, heads, rng) -&gt; Attention</code></td><td>Fused <code>qkv: Linear(dim, 3 dim)</code>, <code>attention</code>, <code>o: Linear(dim, dim)</code>.</td></tr>
-<tr><td><code>Attention::new_causal(g, dim, heads, rng)</code></td><td>Same with <code>causal = true</code> (each token sees itself and earlier tokens).</td></tr>
+<tr><td><code>Attention::new(g, name, dim, heads, rng) -&gt; Attention</code></td><td>Fused <code>qkv: Linear(dim, 3 dim)</code>, <code>attention</code>, <code>o: Linear(dim, dim)</code>.</td></tr>
+<tr><td><code>Attention::new_causal(g, name, dim, heads, rng)</code></td><td>Same with <code>causal = true</code> (each token sees itself and earlier tokens).</td></tr>
 <tr><td><code>Attention::forward(&amp;self, g, x) -&gt; Var</code></td><td><code>x [batch, tokens, dim]</code> only.</td></tr>
-<tr><td><code>GluMlp::new(g, dim, hidden, rng)</code>, <code>forward</code></td><td><code>down(glu(up(x)))</code>, <code>up: dim -&gt; 2 hidden</code>, <code>down: hidden -&gt; dim</code>.</td></tr>
-<tr><td><code>Mlp::new(g, in_dim, hidden, out_dim, rng)</code>, <code>forward</code></td><td><code>second(silu(first(x)))</code>.</td></tr>
+<tr><td><code>GluMlp::new(g, name, dim, hidden, rng)</code>, <code>forward</code></td><td><code>down(glu(up(x)))</code>, <code>up: dim -&gt; 2 hidden</code>, <code>down: hidden -&gt; dim</code>.</td></tr>
+<tr><td><code>Mlp::new(g, name, in_dim, hidden, out_dim, rng)</code>, <code>forward</code></td><td><code>second(silu(first(x)))</code>.</td></tr>
 <tr><td><code>argmax_rows(values: &amp;[f32], classes: usize) -&gt; Vec&lt;usize&gt;</code></td><td>Host helper: the arg max of each row of a flattened <code>[n, classes]</code> array.</td></tr>
 </tbody></table></div>
 <h3 id="adam-and-the-schedule"><a class="anchor" href="#adam-and-the-schedule">Adam and the schedule</a></h3>
@@ -333,14 +334,14 @@
 <tr><td><code>cosine_schedule(step, total, warmup, peak: f32, floor: f32) -&gt; f32</code></td><td>Linear warmup over <code>warmup</code> steps, then cosine decay from <code>peak</code> to <code>floor * peak</code>.</td></tr>
 </tbody></table></div>
 <h3 id="checkpoints-rt_nncheckpoint"><a class="anchor" href="#checkpoints-rt_nncheckpoint">Checkpoints (<code>rt_nn::checkpoint</code>)</a></h3>
-<p>A checkpoint is an RTD bundle (<code>rt_data::Bundle</code>, below) with one f32 record per parameter, named <code>param.0</code>, <code>param.1</code>, ... in creation order, each with its shape: what <code>torch.save(model.state_dict())</code> writes, except that the graph has no parameter names, so the order of creation identifies a parameter. Build the model the same way before loading.</p>
+<p>A checkpoint is an RTD bundle (<code>rt_data::Bundle</code>, below) with one f32 record per parameter under the parameter's name, each with its shape: what <code>torch.save(model.state_dict())</code> writes. <code>load</code> matches by name, in any order, and checks every shape first. Bundles from before parameters had names (<code>param.0</code>, <code>param.1</code>, ...) load by position, and the oldest flat files still load too.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>save(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Every parameter, in creation order, as a bundle of named f32 records with their shapes.</td></tr>
-<tr><td><code>load(g: &amp;mut Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Overwrites every parameter; fails, naming the first difference, if the count or a shape differs. Also reads the older flat format.</td></tr>
+<tr><td><code>save(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Every parameter as a bundle of f32 records under its name, with its shape.</td></tr>
+<tr><td><code>load(g: &amp;mut Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>Overwrites every parameter, matched by name; fails, naming the first difference, if the count, a name or a shape differs, and changes nothing then. Also reads the positional and the flat older formats.</td></tr>
 <tr><td><code>to_bundle(g: &amp;Graph) -&gt; Bundle</code>, <code>from_bundle(g: &amp;mut Graph, bundle: &amp;Bundle) -&gt; Result&lt;(), String&gt;</code></td><td>The same, in memory.</td></tr>
-<tr><td><code>record_name(index: usize) -&gt; String</code></td><td><code>"param.{index}"</code>.</td></tr>
+<tr><td><code>record_name(index: usize) -&gt; String</code></td><td><code>"param.{index}"</code>, the record names of the older positional bundles.</td></tr>
 <tr><td><code>save_flat(g: &amp;Graph, path: &amp;str) -&gt; Result&lt;(), String&gt;</code></td><td>The older format: all values in one 1-d f32 RTD tensor, without shapes.</td></tr>
 </tbody></table></div>
 <p><code>scripts/torch/export_weights.py</code> converts a PyTorch twin's <code>state_dict</code> to such a bundle and back (<code>Linear</code> weights transposed, since rt_nn keeps <code>[in, out]</code>; the GPT's position table flattened), and <code>scripts/torch/rtd.py</code> reads and writes both file formats from NumPy.</p>
@@ -356,8 +357,8 @@ rt_tensor::<span class="h-fn">cuda_init</span>(<span class="h-num">0</span>);
 <span class="h-kw">let</span> train = <span class="h-ty">Mnist</span>::<span class="h-fn">load</span>(<span class="h-str">"data/mnist"</span>, <span class="h-str">"train"</span>)?;
 <span class="h-kw">let</span> <span class="h-kw">mut</span> rng = <span class="h-ty">Rng</span>::<span class="h-fn">new</span>(<span class="h-num">1</span>);
 <span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(device);
-<span class="h-kw">let</span> fc1 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">784</span>, <span class="h-num">256</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);   <span class="h-cm">// every parameter first</span>
-<span class="h-kw">let</span> fc2 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">256</span>, <span class="h-num">10</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);
+<span class="h-kw">let</span> fc1 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"fc1"</span>, <span class="h-num">784</span>, <span class="h-num">256</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);   <span class="h-cm">// every parameter first, named</span>
+<span class="h-kw">let</span> fc2 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"fc2"</span>, <span class="h-num">256</span>, <span class="h-num">10</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);
 <span class="h-kw">let</span> <span class="h-kw">mut</span> adam = <span class="h-ty">Adam</span>::<span class="h-fn">new</span>(&amp;g, <span class="h-num">1e-3</span>, <span class="h-num">0.9</span>, <span class="h-num">0.999</span>, <span class="h-num">1e-8</span>, <span class="h-num">0.0</span>); <span class="h-cm">// after the parameters</span>
 <span class="h-kw">let</span> <span class="h-kw">mut</span> shuffler = <span class="h-ty">Shuffler</span>::<span class="h-fn">new</span>(train.count, <span class="h-num">256</span>, <span class="h-num">1</span>);
 <span class="h-kw">let</span> total = <span class="h-num">10</span> * shuffler.<span class="h-fn">batches_per_epoch</span>();

@@ -1,8 +1,19 @@
-//! Layers: plain structs of parameter handles with a `forward` over a `Graph`.
+//! Layers: plain structs of parameter handles with a `forward` over a `Graph`. Every constructor takes
+//! the layer's name and names its parameters under it the way PyTorch does (`first.weight`,
+//! `first.bias`, `blocks.0.attention.qkv.weight`), which is what checkpoints record.
 
 use rt_tensor::{BinOp, Indices, Rng, Shape, Tensor};
 
 use crate::graph::{Graph, Var};
+
+/// `prefix.child`, or `child` alone under an empty prefix: how layers name what they own.
+pub fn sub(prefix: &str, child: &str) -> String {
+    if prefix.is_empty() {
+        String::from(child)
+    } else {
+        format!("{}.{}", prefix, child)
+    }
+}
 
 /// y = x W + b, with W of shape [in, out]. Inputs may have any leading dimensions.
 pub struct Linear {
@@ -14,17 +25,17 @@ pub struct Linear {
 
 impl Linear {
     /// Uniform initialization in +-1/sqrt(in), as torch does.
-    pub fn new(g: &mut Graph, in_dim: usize, out_dim: usize, bias: bool, rng: &mut Rng) -> Linear {
+    pub fn new(g: &mut Graph, name: &str, in_dim: usize, out_dim: usize, bias: bool, rng: &mut Rng) -> Linear {
         let bound = 1.0 / (in_dim as f32).sqrt();
-        let w = g.param(Tensor::rand_uniform(Shape::d2(in_dim, out_dim), -bound, bound, rng, g.device));
-        let b = if bias { Some(g.param(Tensor::zeros(Shape::d1(out_dim), g.device))) } else { None };
+        let w = g.param(&sub(name, "weight"), Tensor::rand_uniform(Shape::d2(in_dim, out_dim), -bound, bound, rng, g.device));
+        let b = if bias { Some(g.param(&sub(name, "bias"), Tensor::zeros(Shape::d1(out_dim), g.device))) } else { None };
         Linear { w, b, in_dim, out_dim }
     }
 
     /// Zero initialization, for layers that should start as the identity's contribution (adaLN-Zero).
-    pub fn zeros(g: &mut Graph, in_dim: usize, out_dim: usize, bias: bool) -> Linear {
-        let w = g.param(Tensor::zeros(Shape::d2(in_dim, out_dim), g.device));
-        let b = if bias { Some(g.param(Tensor::zeros(Shape::d1(out_dim), g.device))) } else { None };
+    pub fn zeros(g: &mut Graph, name: &str, in_dim: usize, out_dim: usize, bias: bool) -> Linear {
+        let w = g.param(&sub(name, "weight"), Tensor::zeros(Shape::d2(in_dim, out_dim), g.device));
+        let b = if bias { Some(g.param(&sub(name, "bias"), Tensor::zeros(Shape::d1(out_dim), g.device))) } else { None };
         Linear { w, b, in_dim, out_dim }
     }
 
@@ -56,10 +67,11 @@ pub struct LayerNorm {
 }
 
 impl LayerNorm {
-    pub fn new(g: &mut Graph, dim: usize, affine: bool) -> LayerNorm {
+    /// `gamma` is named `weight` and `beta` `bias`, as in PyTorch.
+    pub fn new(g: &mut Graph, name: &str, dim: usize, affine: bool) -> LayerNorm {
         if affine {
-            let gamma = g.param(Tensor::full(Shape::d1(dim), 1.0, g.device));
-            let beta = g.param(Tensor::zeros(Shape::d1(dim), g.device));
+            let gamma = g.param(&sub(name, "weight"), Tensor::full(Shape::d1(dim), 1.0, g.device));
+            let beta = g.param(&sub(name, "bias"), Tensor::zeros(Shape::d1(dim), g.device));
             LayerNorm { gamma: Some(gamma), beta: Some(beta), eps: 1e-5 }
         } else {
             LayerNorm { gamma: None, beta: None, eps: 1e-5 }
@@ -85,8 +97,9 @@ pub struct Embedding {
 }
 
 impl Embedding {
-    pub fn new(g: &mut Graph, count: usize, dim: usize, std: f32, rng: &mut Rng) -> Embedding {
-        let table = g.param(Tensor::randn(Shape::d2(count, dim), std, rng, g.device));
+    /// The table is named `weight`, as in PyTorch.
+    pub fn new(g: &mut Graph, name: &str, count: usize, dim: usize, std: f32, rng: &mut Rng) -> Embedding {
+        let table = g.param(&sub(name, "weight"), Tensor::randn(Shape::d2(count, dim), std, rng, g.device));
         Embedding { table, dim }
     }
 
@@ -109,14 +122,15 @@ pub struct Attention {
 }
 
 impl Attention {
-    pub fn new(g: &mut Graph, dim: usize, heads: usize, rng: &mut Rng) -> Attention {
+    /// Two linear layers named `qkv` and `o`.
+    pub fn new(g: &mut Graph, name: &str, dim: usize, heads: usize, rng: &mut Rng) -> Attention {
         assert!(dim % heads == 0, "the model dimension must be a multiple of the head count");
-        Attention { qkv: Linear::new(g, dim, 3 * dim, true, rng), o: Linear::new(g, dim, dim, true, rng), heads, dim, causal: false }
+        Attention { qkv: Linear::new(g, &sub(name, "qkv"), dim, 3 * dim, true, rng), o: Linear::new(g, &sub(name, "o"), dim, dim, true, rng), heads, dim, causal: false }
     }
 
     /// Attention with a causal mask, for language models.
-    pub fn new_causal(g: &mut Graph, dim: usize, heads: usize, rng: &mut Rng) -> Attention {
-        let mut attention = Attention::new(g, dim, heads, rng);
+    pub fn new_causal(g: &mut Graph, name: &str, dim: usize, heads: usize, rng: &mut Rng) -> Attention {
+        let mut attention = Attention::new(g, name, dim, heads, rng);
         attention.causal = true;
         attention
     }
@@ -138,8 +152,8 @@ pub struct GluMlp {
 
 impl GluMlp {
     /// `hidden` is the width after the gate; `up` produces twice that.
-    pub fn new(g: &mut Graph, dim: usize, hidden: usize, rng: &mut Rng) -> GluMlp {
-        GluMlp { up: Linear::new(g, dim, 2 * hidden, true, rng), down: Linear::new(g, hidden, dim, true, rng) }
+    pub fn new(g: &mut Graph, name: &str, dim: usize, hidden: usize, rng: &mut Rng) -> GluMlp {
+        GluMlp { up: Linear::new(g, &sub(name, "up"), dim, 2 * hidden, true, rng), down: Linear::new(g, &sub(name, "down"), hidden, dim, true, rng) }
     }
 
     pub fn forward(&self, g: &mut Graph, x: Var) -> Var {
@@ -156,8 +170,8 @@ pub struct Mlp {
 }
 
 impl Mlp {
-    pub fn new(g: &mut Graph, in_dim: usize, hidden: usize, out_dim: usize, rng: &mut Rng) -> Mlp {
-        Mlp { first: Linear::new(g, in_dim, hidden, true, rng), second: Linear::new(g, hidden, out_dim, true, rng) }
+    pub fn new(g: &mut Graph, name: &str, in_dim: usize, hidden: usize, out_dim: usize, rng: &mut Rng) -> Mlp {
+        Mlp { first: Linear::new(g, &sub(name, "first"), in_dim, hidden, true, rng), second: Linear::new(g, &sub(name, "second"), hidden, out_dim, true, rng) }
     }
 
     pub fn forward(&self, g: &mut Graph, x: Var) -> Var {

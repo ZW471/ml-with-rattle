@@ -1,7 +1,7 @@
 //! A ViT that predicts the flow-matching velocity field for MNIST, conditioned on the digit class and
 //! the time through adaLN-Zero modulation (as in DiT).
 
-use rt_nn::{Attention, Embedding, Graph, GluMlp, LayerNorm, Linear, Mlp, Var};
+use rt_nn::{sub, Attention, Embedding, Graph, GluMlp, LayerNorm, Linear, Mlp, Var};
 use rt_tensor::{BinOp, Rng, Shape, Tensor};
 
 pub struct Config {
@@ -40,8 +40,8 @@ struct AdaLn {
 }
 
 impl AdaLn {
-    fn new(g: &mut Graph, dim: usize, count: usize) -> AdaLn {
-        AdaLn { proj: Linear::zeros(g, dim, count * dim, true) }
+    fn new(g: &mut Graph, name: &str, dim: usize, count: usize) -> AdaLn {
+        AdaLn { proj: Linear::zeros(g, &sub(name, "proj"), dim, count * dim, true) }
     }
 
     fn forward(&self, g: &mut Graph, cond: Var) -> Var {
@@ -60,13 +60,13 @@ struct Block {
 }
 
 impl Block {
-    fn new(g: &mut Graph, cfg: &Config, rng: &mut Rng) -> Block {
+    fn new(g: &mut Graph, name: &str, cfg: &Config, rng: &mut Rng) -> Block {
         Block {
-            norm1: LayerNorm::new(g, cfg.dim, false),
-            attention: Attention::new(g, cfg.dim, cfg.heads, rng),
-            norm2: LayerNorm::new(g, cfg.dim, false),
-            mlp: GluMlp::new(g, cfg.dim, cfg.mlp_hidden, rng),
-            adaln: AdaLn::new(g, cfg.dim, 6),
+            norm1: LayerNorm::new(g, &sub(name, "norm1"), cfg.dim, false),
+            attention: Attention::new(g, &sub(name, "attention"), cfg.dim, cfg.heads, rng),
+            norm2: LayerNorm::new(g, &sub(name, "norm2"), cfg.dim, false),
+            mlp: GluMlp::new(g, &sub(name, "mlp"), cfg.dim, cfg.mlp_hidden, rng),
+            adaln: AdaLn::new(g, &sub(name, "adaln"), cfg.dim, 6),
             dim: cfg.dim,
         }
     }
@@ -104,17 +104,17 @@ pub struct FlowVit {
 impl FlowVit {
     pub fn new(g: &mut Graph, cfg: Config, rng: &mut Rng) -> FlowVit {
         let tokens = cfg.tokens();
-        let patch_embed = Linear::new(g, cfg.patch_dim(), cfg.dim, true, rng);
-        let position = g.param(Tensor::randn(Shape::d1(tokens * cfg.dim), 0.02, rng, g.device));
-        let time_mlp = Mlp::new(g, cfg.time_features, cfg.dim, cfg.dim, rng);
-        let class_embed = Embedding::new(g, cfg.classes + 1, cfg.dim, 0.02, rng);
+        let patch_embed = Linear::new(g, "patch_embed", cfg.patch_dim(), cfg.dim, true, rng);
+        let position = g.param("position", Tensor::randn(Shape::d1(tokens * cfg.dim), 0.02, rng, g.device));
+        let time_mlp = Mlp::new(g, "time_mlp", cfg.time_features, cfg.dim, cfg.dim, rng);
+        let class_embed = Embedding::new(g, "class_embed", cfg.classes + 1, cfg.dim, 0.02, rng);
         let mut blocks = Vec::with_capacity(cfg.depth);
-        for _ in 0..cfg.depth {
-            blocks.push(Block::new(g, &cfg, rng));
+        for i in 0..cfg.depth {
+            blocks.push(Block::new(g, &format!("blocks.{}", i), &cfg, rng));
         }
-        let norm_out = LayerNorm::new(g, cfg.dim, false);
-        let mod_out = AdaLn::new(g, cfg.dim, 2);
-        let out = Linear::zeros(g, cfg.dim, cfg.patch_dim(), true);
+        let norm_out = LayerNorm::new(g, "norm_out", cfg.dim, false);
+        let mod_out = AdaLn::new(g, "mod_out", cfg.dim, 2);
+        let out = Linear::zeros(g, "out", cfg.dim, cfg.patch_dim(), true);
         FlowVit { cfg, patch_embed, position, time_mlp, class_embed, blocks, norm_out, mod_out, out }
     }
 

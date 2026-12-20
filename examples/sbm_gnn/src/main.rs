@@ -20,7 +20,7 @@
 use std::time::Instant;
 
 use rt_data::{Args, Rtd};
-use rt_nn::{argmax_rows, cosine_schedule, Adam, Graph, Linear, Var};
+use rt_nn::{argmax_rows, cosine_schedule, sub, Adam, Graph, Linear, Var};
 use rt_plot::{Canvas, LinePlot, Rgb};
 use rt_tensor::{BinOp, Device, Indices, Rng, Shape, Tensor};
 
@@ -148,8 +148,8 @@ struct SageLayer {
 }
 
 impl SageLayer {
-    fn new(g: &mut Graph, in_dim: usize, out_dim: usize, rng: &mut Rng) -> SageLayer {
-        SageLayer { self_w: Linear::new(g, in_dim, out_dim, true, rng), neigh_w: Linear::new(g, in_dim, out_dim, false, rng) }
+    fn new(g: &mut Graph, name: &str, in_dim: usize, out_dim: usize, rng: &mut Rng) -> SageLayer {
+        SageLayer { self_w: Linear::new(g, &sub(name, "self_w"), in_dim, out_dim, true, rng), neigh_w: Linear::new(g, &sub(name, "neigh_w"), in_dim, out_dim, false, rng) }
     }
 
     /// `h` is [nodes, in_dim]; `inv_degree` is the [nodes] input of 1 / in-degree.
@@ -171,7 +171,7 @@ struct Gnn {
 
 impl Gnn {
     fn new(g: &mut Graph, features: usize, hidden: usize, communities: usize, rng: &mut Rng) -> Gnn {
-        Gnn { layer1: SageLayer::new(g, features, hidden, rng), layer2: SageLayer::new(g, hidden, communities, rng) }
+        Gnn { layer1: SageLayer::new(g, "layer1", features, hidden, rng), layer2: SageLayer::new(g, "layer2", hidden, communities, rng) }
     }
 
     fn forward(&self, g: &mut Graph, x: Var, graph: &Sbm, inv_degree: Var) -> Var {
@@ -189,7 +189,7 @@ struct Baseline {
 
 impl Baseline {
     fn new(g: &mut Graph, features: usize, hidden: usize, communities: usize, rng: &mut Rng) -> Baseline {
-        Baseline { first: Linear::new(g, features, hidden, true, rng), out: Linear::new(g, hidden, communities, true, rng) }
+        Baseline { first: Linear::new(g, "first", features, hidden, true, rng), out: Linear::new(g, "out", hidden, communities, true, rng) }
     }
 
     fn forward(&self, g: &mut Graph, x: Var) -> Var {

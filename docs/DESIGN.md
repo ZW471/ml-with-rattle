@@ -80,7 +80,7 @@ struct Node { value: Tensor, grad: Option<Tensor>, op: Op, needs_grad: bool, fre
 enum Op { Leaf, Binary { op, a, b }, MatMul { a, b, ta, tb }, Attention { qkv, heads, scale, weights }, .. }
 ```
 
-- `g.param(tensor)` creates a persistent leaf; parameters come before any op. Everything a forward
+- `g.param(name, tensor)` creates a persistent leaf with a unique name; parameters come before any op. Everything a forward
   pass creates is non-persistent, and `g.reset()` truncates back to the parameters.
 - Each forward op appends a node that records its inputs and whatever the backward pass needs (the
   softmax output, LayerNorm's statistics, attention's weights, cross-entropy's probabilities).

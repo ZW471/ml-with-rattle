@@ -50,7 +50,7 @@ fn time_gemm(n: usize, device: Device, repeats: usize, rng: &mut Rng) -> f64 {
 /// Seconds per forward + backward pass of one attention layer over [batch, tokens, dim].
 fn time_attention(batch: usize, tokens: usize, dim: usize, heads: usize, device: Device, repeats: usize, rng: &mut Rng) -> f64 {
     let mut g = Graph::new(device);
-    let attention = Attention::new(&mut g, dim, heads, rng);
+    let attention = Attention::new(&mut g, "attention", dim, heads, rng);
     let x_data = Tensor::rand_uniform(Shape::d3(batch, tokens, dim), -1.0, 1.0, rng, device);
     let mut best = f64::INFINITY;
     for i in 0..repeats + 1 {
@@ -72,9 +72,9 @@ fn time_attention(batch: usize, tokens: usize, dim: usize, heads: usize, device:
 /// Seconds per training step (forward, backward, Adam) of a 784-512-256-10 MLP on a batch.
 fn time_mlp_step(batch: usize, device: Device, repeats: usize, rng: &mut Rng) -> f64 {
     let mut g = Graph::new(device);
-    let first = Linear::new(&mut g, 784, 512, true, rng);
-    let second = Linear::new(&mut g, 512, 256, true, rng);
-    let out = Linear::new(&mut g, 256, 10, true, rng);
+    let first = Linear::new(&mut g, "first", 784, 512, true, rng);
+    let second = Linear::new(&mut g, "second", 512, 256, true, rng);
+    let out = Linear::new(&mut g, "out", 256, 10, true, rng);
     let mut adam = Adam::new(&g, 1e-3, 0.9, 0.999, 1e-8, 0.0);
     let x_data = Tensor::rand_uniform(Shape::d2(batch, 784), -1.0, 1.0, rng, device);
     let mut labels: Vec<i32> = Vec::with_capacity(batch);

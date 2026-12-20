@@ -28,12 +28,12 @@ struct Autoencoder {
 impl Autoencoder {
     fn new(g: &mut Graph, pixels: usize, rng: &mut Rng) -> Autoencoder {
         Autoencoder {
-            enc1: Linear::new(g, pixels, 256, true, rng),
-            enc2: Linear::new(g, 256, 64, true, rng),
-            enc3: Linear::new(g, 64, 2, true, rng),
-            dec1: Linear::new(g, 2, 64, true, rng),
-            dec2: Linear::new(g, 64, 256, true, rng),
-            dec3: Linear::new(g, 256, pixels, true, rng),
+            enc1: Linear::new(g, "enc1", pixels, 256, true, rng),
+            enc2: Linear::new(g, "enc2", 256, 64, true, rng),
+            enc3: Linear::new(g, "enc3", 64, 2, true, rng),
+            dec1: Linear::new(g, "dec1", 2, 64, true, rng),
+            dec2: Linear::new(g, "dec2", 64, 256, true, rng),
+            dec3: Linear::new(g, "dec3", 256, pixels, true, rng),
         }
     }
 

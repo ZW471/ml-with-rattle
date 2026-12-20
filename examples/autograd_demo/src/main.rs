@@ -25,10 +25,10 @@ struct Toy {
 impl Toy {
     fn new(g: &mut Graph, rng: &mut Rng) -> Toy {
         Toy {
-            w1: g.param(Tensor::rand_uniform(Shape::d2(3, 5), -0.8, 0.8, rng, g.device)),
-            b1: g.param(Tensor::rand_uniform(Shape::d1(5), -0.3, 0.3, rng, g.device)),
-            gamma: g.param(Tensor::rand_uniform(Shape::d1(5), 0.5, 1.5, rng, g.device)),
-            w2: g.param(Tensor::rand_uniform(Shape::d2(5, 4), -0.8, 0.8, rng, g.device)),
+            w1: g.param("w1", Tensor::rand_uniform(Shape::d2(3, 5), -0.8, 0.8, rng, g.device)),
+            b1: g.param("b1", Tensor::rand_uniform(Shape::d1(5), -0.3, 0.3, rng, g.device)),
+            gamma: g.param("gamma", Tensor::rand_uniform(Shape::d1(5), 0.5, 1.5, rng, g.device)),
+            w2: g.param("w2", Tensor::rand_uniform(Shape::d2(5, 4), -0.8, 0.8, rng, g.device)),
         }
     }
 
@@ -174,10 +174,10 @@ fn main() -> u8 {
         rt_tensor::cuda_init(0);
         let mut gc = Graph::new(Device::Cuda);
         let toy_c = Toy {
-            w1: gc.param(g.value(toy.w1).clone()),
-            b1: gc.param(g.value(toy.b1).clone()),
-            gamma: gc.param(g.value(toy.gamma).clone()),
-            w2: gc.param(g.value(toy.w2).clone()),
+            w1: gc.param("w1", g.value(toy.w1).clone()),
+            b1: gc.param("b1", g.value(toy.b1).clone()),
+            gamma: gc.param("gamma", g.value(toy.gamma).clone()),
+            w2: gc.param("w2", g.value(toy.w2).clone()),
         };
         let (x, target) = (gc.input(x_data.clone()), gc.input(target_data.clone()));
         let loss = toy_c.loss(&mut gc, x, target);

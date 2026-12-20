@@ -12,7 +12,7 @@
 use std::time::Instant;
 
 use rt_data::{Args, Rtd};
-use rt_nn::{cosine_schedule, Adam, Attention, Embedding, GluMlp, Graph, LayerNorm, Linear, Var};
+use rt_nn::{cosine_schedule, sub, Adam, Attention, Embedding, GluMlp, Graph, LayerNorm, Linear, Var};
 use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{BinOp, Device, Rng, Shape, Tensor};
 
@@ -37,19 +37,20 @@ struct Gpt {
 
 impl Gpt {
     fn new(g: &mut Graph, vocab: usize, block: usize, dim: usize, depth: usize, heads: usize, rng: &mut Rng) -> Gpt {
-        let tokens = Embedding::new(g, vocab, dim, 0.02, rng);
-        let position = g.param(Tensor::randn(Shape::d1(block * dim), 0.02, rng, g.device));
+        let tokens = Embedding::new(g, "tokens", vocab, dim, 0.02, rng);
+        let position = g.param("position", Tensor::randn(Shape::d1(block * dim), 0.02, rng, g.device));
         let mut blocks = Vec::with_capacity(depth);
-        for _ in 0..depth {
+        for i in 0..depth {
+            let name = format!("blocks.{}", i);
             blocks.push(Block {
-                norm1: LayerNorm::new(g, dim, true),
-                attention: Attention::new_causal(g, dim, heads, rng),
-                norm2: LayerNorm::new(g, dim, true),
-                mlp: GluMlp::new(g, dim, 2 * dim, rng),
+                norm1: LayerNorm::new(g, &sub(&name, "norm1"), dim, true),
+                attention: Attention::new_causal(g, &sub(&name, "attention"), dim, heads, rng),
+                norm2: LayerNorm::new(g, &sub(&name, "norm2"), dim, true),
+                mlp: GluMlp::new(g, &sub(&name, "mlp"), dim, 2 * dim, rng),
             });
         }
-        let norm = LayerNorm::new(g, dim, true);
-        let head = Linear::new(g, dim, vocab, false, rng);
+        let norm = LayerNorm::new(g, "norm", dim, true);
+        let head = Linear::new(g, "head", dim, vocab, false, rng);
         Gpt { vocab, block, dim, tokens, position, blocks, norm, head }
     }
 

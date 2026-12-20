@@ -28,7 +28,7 @@ same code runs on the CPU with `Device::Cpu`. [Quick start](#quick-start) says h
 
 ```rust
 let mut g = Graph::new(Device::Cuda);
-let layer = Linear::new(&mut g, 784, 10, true, &mut rng);      // parameters live in the graph
+let layer = Linear::new(&mut g, "out", 784, 10, true, &mut rng); // parameters live in the graph, by name
 let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
 for step in 0..steps {
     let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
@@ -311,8 +311,9 @@ bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out outputs/mnist_
 bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --data data/mnist --out /tmp/mlp --load mlp.rtdb --epochs 0
 ```
 
-A checkpoint is an RTD bundle: one file with one named f32 record per parameter, `param.0`, `param.1`,
-... in creation order, each with its shape, which `load` checks (`rt_nn::checkpoint`, `rt_data::Bundle`).
+A checkpoint is an RTD bundle: one file with one f32 record per parameter under its name (`first.weight`,
+`blocks.0.attention.qkv.bias`, the names PyTorch would give), each with its shape; `load` matches by name
+and checks every shape before writing anything (`rt_nn::checkpoint`, `rt_data::Bundle`).
 One tensor saves and loads the same way, with `t.save("w.rtd")` and `Tensor::load("w.rtd", device)`.
 
 `scripts/torch/export_weights.py` converts a PyTorch twin's `state_dict` to such a bundle and back,

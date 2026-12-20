@@ -5,8 +5,8 @@ use rt_tensor::{BinOp, Device, Rng, Shape, Tensor, UnOp};
 fn check_gradients(inputs: Vec<Tensor>, build: &dyn Fn(&mut Graph, &[Var]) -> Var, probes: usize, tol: f32) {
     let mut g = Graph::new(Device::Cpu);
     let mut vars = Vec::new();
-    for t in inputs.iter() {
-        vars.push(g.param(t.clone()));
+    for (i, t) in inputs.iter().enumerate() {
+        vars.push(g.param(&format!("x{}", i), t.clone()));
     }
     let loss = build(&mut g, &vars);
     assert_eq!(g.value(loss).numel(), 1, "the loss must have one element");
@@ -234,10 +234,10 @@ fn scatter_add_is_the_one_hot_product() {
 fn attention_and_mlp_gradients_flow_to_every_parameter() {
     let mut rng = Rng::new(61);
     let mut g = Graph::new(Device::Cpu);
-    let attention = Attention::new(&mut g, 8, 2, &mut rng);
-    let mlp = GluMlp::new(&mut g, 8, 6, &mut rng);
-    let norm = LayerNorm::new(&mut g, 8, true);
-    let embedding = Embedding::new(&mut g, 4, 8, 0.5, &mut rng);
+    let attention = Attention::new(&mut g, "attention", 8, 2, &mut rng);
+    let mlp = GluMlp::new(&mut g, "mlp", 8, 6, &mut rng);
+    let norm = LayerNorm::new(&mut g, "norm", 8, true);
+    let embedding = Embedding::new(&mut g, "embedding", 4, 8, 0.5, &mut rng);
     let x = g.input(random(Shape::d3(2, 5, 8), 62, -1.0, 1.0));
     let normed = norm.forward(&mut g, x);
     let attended = attention.forward(&mut g, normed);
@@ -260,7 +260,7 @@ fn attention_and_mlp_gradients_flow_to_every_parameter() {
 fn adam_fits_a_linear_map() {
     let mut rng = Rng::new(71);
     let mut g = Graph::new(Device::Cpu);
-    let layer = Linear::new(&mut g, 3, 2, true, &mut rng);
+    let layer = Linear::new(&mut g, "layer", 3, 2, true, &mut rng);
     let true_w = Tensor::from_vec(Shape::d2(3, 2), vec![1.0, -2.0, 0.5, 0.25, -1.0, 3.0]);
     let mut adam = Adam::new(&g, 0.05, 0.9, 0.999, 1e-8, 0.0);
     let mut first = 0.0f32;
@@ -302,7 +302,7 @@ fn cross_entropy_and_causal_attention_gradients() {
     // A causal attention must not let token 0 depend on token 2.
     let mut rng = Rng::new(82);
     let mut g = Graph::new(Device::Cpu);
-    let attention = Attention::new_causal(&mut g, 8, 2, &mut rng);
+    let attention = Attention::new_causal(&mut g, "attention", 8, 2, &mut rng);
     let x = random(Shape::d3(1, 3, 8), 83, -1.0, 1.0);
     let xin = g.input(x.clone());
     let out = attention.forward(&mut g, xin);
@@ -325,26 +325,42 @@ fn cross_entropy_and_causal_attention_gradients() {
 fn checkpoints_round_trip() {
     let mut rng = Rng::new(91);
     let mut g = Graph::new(Device::Cpu);
-    let layer = Linear::new(&mut g, 3, 2, true, &mut rng);
+    let layer = Linear::new(&mut g, "layer", 3, 2, true, &mut rng);
     let before = g.value(layer.w).to_vec();
     let path = String::from("/tmp/rt_nn_checkpoint_test.rtdb");
     crate::checkpoint::save(&g, &path).unwrap();
     g.set_value(layer.w, Tensor::zeros(Shape::d2(3, 2), Device::Cpu));
     crate::checkpoint::load(&mut g, &path).unwrap();
     assert_eq!(g.value(layer.w).to_vec(), before);
-    // The file is a bundle that names the parameters in creation order and keeps their shapes.
+    // The file is a bundle of the parameters under their names, with their shapes.
     let bundle = rt_data::Bundle::load(&path).unwrap();
     assert_eq!(bundle.len(), 2);
-    assert_eq!(bundle.get("param.0").unwrap().dims, vec![3usize, 2]);
-    assert_eq!(bundle.get("param.1").unwrap().dims, vec![2usize]);
-    assert_eq!(bundle.get("param.0").unwrap().to_f32(), before);
+    assert_eq!(bundle.get("layer.weight").unwrap().dims, vec![3usize, 2]);
+    assert_eq!(bundle.get("layer.bias").unwrap().dims, vec![2usize]);
+    assert_eq!(bundle.get("layer.weight").unwrap().to_f32(), before);
+    assert_eq!(g.param_names(), vec![String::from("layer.weight"), String::from("layer.bias")]);
+    // Records are matched by name, whatever their order; an older positional bundle by position.
+    let mut reordered = rt_data::Bundle::new();
+    reordered.push("layer.bias", rt_data::Rtd::from_f32(&[2], &[5.0, 6.0]));
+    reordered.push("layer.weight", rt_data::Rtd::from_f32(&[3, 2], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
+    crate::checkpoint::from_bundle(&mut g, &reordered).unwrap();
+    assert_eq!(g.value(layer.b.unwrap()).to_vec(), vec![5.0f32, 6.0]);
+    let mut positional = rt_data::Bundle::new();
+    positional.push("param.0", rt_data::Rtd::from_f32(&[3, 2], &before));
+    positional.push("param.1", rt_data::Rtd::from_f32(&[2], &[0.0, 0.0]));
+    crate::checkpoint::from_bundle(&mut g, &positional).unwrap();
+    assert_eq!(g.value(layer.w).to_vec(), before);
+    let mut misnamed = rt_data::Bundle::new();
+    misnamed.push("other.weight", rt_data::Rtd::from_f32(&[3, 2], &before));
+    misnamed.push("layer.bias", rt_data::Rtd::from_f32(&[2], &[0.0, 0.0]));
+    assert!(crate::checkpoint::from_bundle(&mut g, &misnamed).is_err());
     // Another architecture is refused: a different parameter count, or the same count with other shapes.
     let mut other = Graph::new(Device::Cpu);
-    Linear::new(&mut other, 4, 2, true, &mut rng);
+    Linear::new(&mut other, "layer", 4, 2, true, &mut rng);
     assert!(crate::checkpoint::load(&mut other, &path).is_err());
     let mut third = Graph::new(Device::Cpu);
-    Linear::new(&mut third, 2, 3, false, &mut rng);
-    Linear::new(&mut third, 3, 2, false, &mut rng);
+    Linear::new(&mut third, "a", 2, 3, false, &mut rng);
+    Linear::new(&mut third, "b", 3, 2, false, &mut rng);
     assert!(crate::checkpoint::load(&mut third, &path).is_err());
     // The older flat format (every value in one 1-d tensor) still loads.
     let flat = String::from("/tmp/rt_nn_checkpoint_test_flat.rtd");
@@ -356,8 +372,8 @@ fn checkpoints_round_trip() {
     assert!(crate::checkpoint::load(&mut g, "/nonexistent/model.rtdb").is_err());
     // A refused bundle leaves every parameter as it was, even those whose records were fine.
     let mut mixed = rt_data::Bundle::new();
-    mixed.push("param.0", rt_data::Rtd::from_f32(&[3, 2], &[0.0; 6]));
-    mixed.push("param.1", rt_data::Rtd::from_f32(&[3], &[0.0; 3]));
+    mixed.push("layer.weight", rt_data::Rtd::from_f32(&[3, 2], &[0.0; 6]));
+    mixed.push("layer.bias", rt_data::Rtd::from_f32(&[3], &[0.0; 3]));
     assert!(crate::checkpoint::from_bundle(&mut g, &mixed).is_err());
     assert_eq!(g.value(layer.w).to_vec(), before);
 }
@@ -417,7 +433,7 @@ fn attention_gradients_match_finite_differences() {
 #[test]
 fn backward_frees_intermediates_but_keeps_the_loss() {
     let mut g = Graph::new(Device::Cpu);
-    let w = g.param(random(Shape::d2(3, 3), 86, -1.0, 1.0));
+    let w = g.param("w", random(Shape::d2(3, 3), 86, -1.0, 1.0));
     let x = g.input(random(Shape::d2(2, 3), 87, -1.0, 1.0));
     let h = g.matmul(x, w, false, false);
     let loss = g.mean_all(h);

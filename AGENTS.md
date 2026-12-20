@@ -98,8 +98,9 @@ differences. Run them before and after any change to an op.
 
 ## Extending
 
-- **A new layer:** a struct of `Var` handles built with `g.param(...)` in `new`, a `forward(&self, g,
-  x) -> Var` made of existing graph ops. See `GluMlp`. No autograd code is needed.
+- **A new layer:** a struct of `Var` handles built with `g.param(&sub(name, "weight"), ...)` in a
+  `new(g, name, ...)`, a `forward(&self, g, x) -> Var` made of existing graph ops. See `GluMlp`. No
+  autograd code is needed; the names are what checkpoints and the PyTorch converter go by.
 - **A new model or example:** a folder under `examples/` with `BUILD.bazel` calling `rt_example` and a
   `main.rs` using `rt_data::Args` for flags; print one `summary example=... device=... seconds=...
   throughput=... unit=... peak_mib=... metric=... value=...` line so `scripts/compare_tables.py` can

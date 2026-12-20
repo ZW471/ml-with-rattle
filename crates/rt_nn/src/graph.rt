@@ -58,6 +58,8 @@ ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_
 pub struct Graph {
     nodes: Vec<Node>,
     persistent: usize,
+    /// The name of each parameter, in creation order: what checkpoints record and load by.
+    names: Vec<String>,
     pub device: Device,
     ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes },
 }
@@ -66,7 +68,7 @@ impl Graph {
     pub fn new(device: Device) -> Graph
         ensures { (length result.nodes ≡ 0) × (result.persistent ≡ 0) }
     {
-        Graph { nodes: Vec::new(), persistent: 0, device }
+        Graph { nodes: Vec::new(), persistent: 0, names: Vec::new(), device }
     }
 
     /// Appends a node; its inputs must be nodes that exist already.
@@ -79,11 +81,16 @@ impl Graph {
         Var(self.nodes.len() - 1)
     }
 
-    /// A trainable parameter. Parameters must be created before any operation.
-    pub fn param(&mut self, value: Tensor) -> Var
+    /// A trainable parameter with a unique name, such as `first.weight` (layers name theirs the way
+    /// PyTorch does, under the name their model gives them). Parameters must be created before any
+    /// operation.
+    pub fn param(&mut self, name: &str, value: Tensor) -> Var
         ensures { (result.field-0 ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent + 1) × (length self.new.nodes ≡ self.new.persistent) }
     {
         assert!(self.nodes.len() == self.persistent, "parameters must be created before the first operation");
+        assert!(!name.is_empty(), "a parameter needs a name");
+        assert!(!self.names.iter().any(|n| n.as_str() == name), "a parameter named {} already exists", name);
+        self.names.push(String::from(name));
         let value = self.on_device(value);
         let var = self.push(value, Op::Leaf, true);
         self.persistent += 1;
@@ -129,6 +136,27 @@ impl Graph {
     /// The handles of all parameters.
     pub fn params(&self) -> Vec<Var> {
         (0..self.persistent).map(Var).collect()
+    }
+
+    /// The name of a parameter.
+    pub fn param_name(&self, v: Var) -> &str {
+        assert!(v.0 < self.names.len(), "node {} is not a parameter", v.0);
+        self.names[v.0].as_str()
+    }
+
+    /// The names of all parameters, in creation order.
+    pub fn param_names(&self) -> Vec<String> {
+        self.names.clone()
+    }
+
+    /// The parameter called `name`, if there is one.
+    pub fn param_named(&self, name: &str) -> Option<Var> {
+        for i in 0..self.names.len() {
+            if self.names[i].as_str() == name {
+                return Some(Var(i));
+            }
+        }
+        None
     }
 
     /// The number of parameter values.
