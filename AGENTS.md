@@ -5,8 +5,8 @@ and how to extend it without breaking the conventions. Read it before touching t
 
 ## What this is
 
-A machine-learning library for [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like
-verified-systems language, written in its Rust dialect and built with its proofs on: a tiny torch (`rt_tensor`,
+A proved machine-learning library built with [Rattle](https://github.com/anthropics/rattle), Anthropic's
+Rust-like verified-systems language, written in its Rust dialect with the proofs on: a tiny torch (`rt_tensor`,
 `rt_nn`), a tiny matplotlib (`rt_plot`), a binary tensor format and loaders (`rt_data`), a CUDA/cuBLAS
 shim in C (`cuda/`), and six examples that train real models on a GPU. Licensed under Apache 2.0, like Rattle. Everything is small on purpose:
 read a crate in one sitting, then change it.

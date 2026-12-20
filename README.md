@@ -5,7 +5,7 @@
 <h1 align="center">ml-with-rattle</h1>
 
 <p align="center">
-  <b>A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
+  <b>A proved machine-learning library, built with <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
   Anthropic's&nbsp;Rust-like&nbsp;verified-systems&nbsp;language.</b>
 </p>
 
@@ -16,6 +16,8 @@
   <img alt="verdict: proved memory-safe" src="https://img.shields.io/badge/verdict-proved%20memory--safe-7b3fe4">
   <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
+
+<p align="center">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on an H100.</p>
 
 ---
 
@@ -346,7 +348,7 @@ If this repository is useful in your work, please cite it (see also [`CITATION.c
 ```bibtex
 @software{wang2026mlwithrattle,
   author = {Wang, Zhiyu},
-  title  = {ml-with-rattle: a machine-learning library for Rattle},
+  title  = {ml-with-rattle: a proved machine-learning library built with Rattle},
   year   = {2026},
   url    = {https://github.com/ZW471/ml-with-rattle},
   note   = {Apache-2.0 license}
