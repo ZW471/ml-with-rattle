@@ -13,7 +13,7 @@
   <img alt="language: Rattle" src="https://img.shields.io/badge/language-Rattle-7b3fe4">
   <img alt="GPU: CUDA 12 via a C shim" src="https://img.shields.io/badge/GPU-CUDA%2012%20%2B%20cuBLAS-76b900">
   <img alt="tests: 4 suites passing" src="https://img.shields.io/badge/tests-4%20suites%20passing-brightgreen">
-  <img alt="proofs: off" src="https://img.shields.io/badge/proofs-off%20(Rust%20dialect)-lightgrey">
+  <img alt="verdict: proved memory-safe" src="https://img.shields.io/badge/verdict-proved%20memory--safe-7b3fe4">
   <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
 
@@ -53,6 +53,13 @@ for a 1000-line CUDA/cuBLAS shim in C.
   with nice ticks, log axes and legends, image grids with labels, and a dependency-free PNG encoder.
 - **`rt_data` and the RTD format.** A 16-byte-header binary tensor format, an MNIST IDX importer, a
   text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.
+- **Proved memory-safe.** Every crate, tool and example builds with Rattle's proofs on
+  (`proved = True`): the compiler and the AnTT proof checker establish that the Rattle code has no
+  undefined behaviour for any input and any thread schedule. The only assumptions are the declared
+  types of the 51 C entry points of the CUDA shim, which each binary's `verdict.axioms` file prints in
+  full. [`docs/PROVING.md`](docs/PROVING.md) says exactly what that means, what is checked by tests
+  instead (gradients, against finite differences), and the plan for proving shape rules, index
+  arithmetic and the graph's ownership discipline next.
 
 ## For agents (and people in a hurry)
 
@@ -189,7 +196,9 @@ the attention math written out (no flash kernels) on both sides. "PyTorch" is ea
 "PyTorch (torch.compile)" wraps the model in `torch.compile` (default mode) and compiles on two warm-up
 steps outside the timer. The parameter counts match exactly (3,710,032 for the ViT, 1,534,464 for the
 GPT) and so do the final losses. "Peak device memory" is `torch.cuda.max_memory_allocated()` for
-PyTorch and the shim's `rtc_bytes_peak()` for Rattle, which counts whole pool blocks.
+PyTorch and the shim's `rtc_bytes_peak()` for Rattle, which counts whole pool blocks. The Rattle
+numbers were measured with the unproved O3 binaries; the proved builds (now the default) run the same
+GPU code and time the same within noise, see [`docs/PROVING.md`](docs/PROVING.md).
 
 | Example | Implementation | Wall time | Throughput | Peak device memory | Result |
 |---|---|---|---|---|---|

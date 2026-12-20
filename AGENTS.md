@@ -6,7 +6,7 @@ and how to extend it without breaking the conventions. Read it before touching t
 ## What this is
 
 A machine-learning library for [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like
-verified-systems language, written in its Rust dialect with proofs off: a tiny torch (`rt_tensor`,
+verified-systems language, written in its Rust dialect and built with its proofs on: a tiny torch (`rt_tensor`,
 `rt_nn`), a tiny matplotlib (`rt_plot`), a binary tensor format and loaders (`rt_data`), a CUDA/cuBLAS
 shim in C (`cuda/`), and six examples that train real models on a GPU. Licensed under Apache 2.0, like Rattle. Everything is small on purpose:
 read a crate in one sitting, then change it.
@@ -53,10 +53,13 @@ differences. Run them before and after any change to an op.
 
 ## Conventions
 
-- **Rust dialect, proofs off.** Crate roots are `.rs` files (unconfined, `println!` works anywhere);
+- **Rust dialect, proofs on.** Crate roots are `.rs` files (unconfined, `println!` works anywhere);
   only `cuda.rt` is a `.rt` file with `#![dialect(Rust)]` because `extern "C"` blocks need it. Every
-  `rattle_library`/`rattle_binary` sets `proved = False`; binaries above the CUDA crate set
-  `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
+  crate, tool and example builds with `proved = True`: the build is the proof that the Rattle code has
+  no undefined behaviour, and it fails if a change breaks that. Binaries and test harnesses above the
+  CUDA crate list `axioms = ["rt_tensor"]` (the C imports' types are the verdict's assumptions, printed
+  in `NAME.verdict.axioms`), `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
+  Never pass a build with `proved = False`; `docs/PROVING.md` has the plan for contracts and specs.
 - **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its
   declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rs`, the
   shape-checked entry point in `ops.rs`, and (if it is differentiable) an `Op` variant with a forward

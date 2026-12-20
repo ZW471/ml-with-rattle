@@ -3,7 +3,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 rattle_library(
     name = "rt_tensor",
     cc_deps = ["//cuda:rtcuda"],
-    proved = False,
+    proved = True,
     deps = ["@rattle//library/std"],
 )
 
@@ -11,8 +11,9 @@ rattle_test(
     name = "rt_tensor_test",
     size = "medium",
     args = ["300"],
+    axioms = ["rt_tensor"],
     cc_deps = [],
     crate = ":rt_tensor",
     foreign_stack = 2 << 20,
-    proved = False,
+    proved = True,
 )

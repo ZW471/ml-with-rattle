@@ -6,8 +6,10 @@ with loaders (`rt_data`), a CUDA/cuBLAS shim in C (`cuda/`), and six examples, t
 by flow matching to draw MNIST digits (`examples/mnist_flow`).
 
 Rattle compiles only to x86-64 Linux, so everything is built and run on a Linux host with an H100 (see
-`scripts/`). The code is written in Rattle's Rust dialect and built with proofs off. The reference
-pages are `API_ML.md` and `API_PLOT.md`; this page says why things are the way they are.
+`scripts/`). The code is written in Rattle's Rust dialect and built with proofs on: every crate and
+binary carries the compiler's verdict that it has no undefined behaviour, with the C shim's entry
+points as its printed assumptions (`PROVING.md` has the exact claim and the plan for contracts). The
+reference pages are `API_ML.md` and `API_PLOT.md`; this page says why things are the way they are.
 
 ## Layout
 

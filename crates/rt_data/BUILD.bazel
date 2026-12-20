@@ -2,7 +2,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
     name = "rt_data",
-    proved = False,
+    proved = True,
     deps = ["@rattle//library/std"],
 )
 
@@ -10,5 +10,5 @@ rattle_test(
     name = "rt_data_test",
     size = "small",
     crate = ":rt_data",
-    proved = False,
+    proved = True,
 )

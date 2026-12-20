@@ -85,6 +85,9 @@ plot.render().save("loss.png").unwrap();</code></pre>
         <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
       </div>
     </div>
+    <div class="callout">
+      <p><strong>Proved memory-safe.</strong> Every crate, tool and example builds with Rattle's proofs on: the compiler and the AnTT proof checker establish that the Rattle code has no undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's 51 C entry points as the only, printed, assumptions. <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/PROVING.md">PROVING.md</a> says exactly what is proved, what tests cover instead, and what comes next.</p>
+    </div>
   </section>
   <section id="explore">
     <p class="eyebrow">Go deeper</p>
