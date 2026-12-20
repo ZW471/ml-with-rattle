@@ -97,6 +97,7 @@
   <section id="versus-pytorch">
     <p class="eyebrow">Measured</p>
     <h1 class="page-title">Rattle versus PyTorch on one H100</h1>
+    <p class="highlights">In short: the small models train 2 to 3 times faster than PyTorch (an MLP training step takes 0.18 ms against 0.70 ms), because no interpreter, autograd engine or dispatcher sits between the program and the kernels; the transformers match eager PyTorch (the GPT in 18.9 s against 19.8 s, the ViT in 64 s against 73 s) and trail <code>torch.compile</code>, which fuses the remaining elementwise chains, by 15 to 25%; the GPU matmuls are identical because both sides call cuBLAS; the CPU kernels are plain reference loops, far behind MKL; and Rattle uses 1.3 to 1.4 times PyTorch's device memory on the transformers and much less on the small models.</p>
     <p>Each example ran back to back with its PyTorch twin on the same machine: same model, initialization, batch, steps, optimizer and schedule in plain fp32. &ldquo;PyTorch&rdquo; is eager mode; &ldquo;torch.compile&rdquo; compiles before the timer starts. Parameter counts match exactly. Wall time is the training loop only. The GPU was shared with other jobs, so treat timings as roughly reproducible, not exact.</p>
 <div class="table-wrap"><table class="groups">
 <thead><tr><th>Example</th><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Result</th></tr></thead>
@@ -126,9 +127,9 @@
 <tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
 </tbody>
 </table></div>
-    <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
+    <p>The benchmark program, Rattle on the left and PyTorch on the right; the PyTorch columns are eager mode. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
 <div class="table-wrap"><table>
-<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
+<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU (eager)</th><th>PyTorch CUDA (eager)</th></tr></thead>
 <tbody>
 <tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
 <tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
@@ -138,15 +139,6 @@
 <tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
 <tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
 </tbody></table></div>
-    <h3>What the numbers say</h3>
-    <ul class="takeaways">
-      <li><strong>The GPU matmuls are identical:</strong> both sides call cuBLAS.</li>
-      <li><strong>Small models run 2 to 3 times faster in Rattle:</strong> no interpreter, autograd engine or dispatcher sits between the program and the kernels.</li>
-      <li><strong>The transformers match eager PyTorch:</strong> the GPT trains in 18.9 s against 19.8 s, the ViT in 64 s against 73 s.</li>
-      <li><strong><code>torch.compile</code> stays ahead on the transformers</strong> (ViT 50 s, GPT 16 s) by fusing the remaining elementwise chains.</li>
-      <li><strong>The CPU kernels are far behind MKL</strong> (349 against 2,183 GFLOP/s at 2048); they exist to define what the CUDA kernels must compute.</li>
-      <li><strong>Rattle uses 1.4 times the device memory of PyTorch on the transformers,</strong> and less on the small models.</li>
-    </ul>
   </section>
 </main>
 

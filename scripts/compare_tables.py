@@ -7,6 +7,8 @@ LOG_DIR holds rt_<example>.log and torch_<example>.log files (see scripts/host_r
 scripts/torch/*.py), and optionally torchc_<example>.log files from the twins run with --compile
 (summary lines with variant=compiled), shown as an extra "PyTorch (torch.compile)" row; each contains one or more lines like
 `summary example=mnist_mlp device=cuda seconds=12.3 throughput=48000 unit=images/s peak_mib=21 metric=test_accuracy value=0.98`.
+rt_bench.log, torch_bench.log and (optional) torchc_bench.log hold the `bench ...` lines of the benchmark
+programs; they become the second table, with the compiled PyTorch runs as its last column.
 """
 import glob
 import os
@@ -83,21 +85,70 @@ def main():
             metric = METRIC_NAMES.get(r["metric"], r["metric"])
             print(f"| {title} | {impl} | {fmt_seconds(float(r['seconds']))} | {float(r['throughput']):,.0f} {r['unit']} | "
                   f"{fmt_peak(float(r['peak_mib']))} | {metric} {fmt_metric(r['metric'], r['value'])} |")
-    # The benchmark tables, side by side.
+    # The benchmark table: Rattle and PyTorch side by side, the compiled PyTorch runs as a last column.
     print()
-    for impl, prefix in (("Rattle", "rt"), ("PyTorch", "torch")):
-        path = f"{log_dir}/{prefix}_bench.log"
-        if not os.path.exists(path):
-            continue
-        print(f"**{impl}**\n")
-        in_table = False
-        for line in open(path):
-            if line.startswith("| Benchmark") or line.startswith("|---"):
-                in_table = True
-            if in_table and line.startswith("|"):
-                print(line.rstrip())
-        print()
+    print(bench_table(log_dir))
 
+
+BENCHES = [
+    ("gemm", "256"), ("gemm", "512"), ("gemm", "1024"), ("gemm", "2048"), ("gemm", "4096"),
+    ("attention", None), ("mlp_step", None),
+]
+BENCH_TITLES = {
+    "gemm": "matmul {n} x {n} x {n}",
+    "attention": "attention forward + backward, [64, 128, 256], 4 heads",
+    "mlp_step": "MLP 784-512-256-10 training step, batch 256",
+}
+
+
+def fmt_ms(seconds):
+    ms = seconds * 1e3
+    if ms < 1.0:
+        return f"{ms:.3f} ms"
+    if ms < 10.0:
+        return f"{ms:.2f} ms"
+    return f"{ms:.1f} ms"
+
+
+def bench_cell(rows, kind, n, device):
+    """The cell for one benchmark on one device: time, and for a matmul its rate; 'skipped' if the log has none."""
+    for r in rows:
+        if r.get("kind") == kind and r.get("device", "").lower() == device and (n is None or r.get("n") == n):
+            text = fmt_ms(float(r["seconds"]))
+            if "gflops" in r:
+                text += f", {float(r['gflops']):,.0f} GFLOP/s"
+            return text
+    return "skipped"
+
+
+def parse_bench(path):
+    rows = []
+    for line in open(path):
+        if not line.startswith("bench "):
+            continue
+        fields = dict(re.findall(r"(\w+)=(\S+)", line))
+        fields["kind"] = line.split()[1]
+        rows.append(fields)
+    return rows
+
+
+def bench_table(log_dir):
+    """The side-by-side table of examples/bench and scripts/torch/bench.py (torchc_bench.log, from --compile, is optional)."""
+    logs = {}
+    for prefix in ("rt", "torch", "torchc"):
+        path = f"{log_dir}/{prefix}_bench.log"
+        if os.path.exists(path):
+            logs[prefix] = parse_bench(path)
+    columns = [("Rattle CPU", "rt", "cpu"), ("Rattle CUDA", "rt", "cuda"),
+               ("PyTorch CPU (eager)", "torch", "cpu"), ("PyTorch CUDA (eager)", "torch", "cuda")]
+    if "torchc" in logs:
+        columns.append(("PyTorch CUDA (torch.compile)", "torchc", "cuda"))
+    lines = ["| Benchmark | " + " | ".join(c[0] for c in columns) + " |", "|---|" + "---|" * len(columns)]
+    for kind, n in BENCHES:
+        title = BENCH_TITLES[kind].format(n=n)
+        cells = [bench_cell(logs.get(prefix, []), kind, n, device) for _, prefix, device in columns]
+        lines.append(f"| {title} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
 
 if __name__ == "__main__":
     main()

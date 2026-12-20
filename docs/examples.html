@@ -102,7 +102,7 @@
       <article class="card wide">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_flow"><code>mnist_flow</code></a>: a ViT that draws digits</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/main.rs">src/main.rs</a>, <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs">src/model.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch_reference.py">PyTorch twin</a></p>
-        <p>A 3.7M-parameter vision transformer with adaLN-Zero conditioning on class and time (as in DiT), trained by flow matching and sampled with 50 Euler steps and classifier-free guidance; 30 epochs take about a minute on an H100. Below: after one epoch, after five, and the final model without guidance.</p>
+        <p>A 3.7M-parameter vision transformer with adaLN-Zero conditioning on class and time (as in DiT), trained by flow matching: for a noise image z and a data image x the input is the mixture (1 &minus; t) z + t x at a random time t, and the network learns to predict the velocity x &minus; z. Sampling integrates that velocity field from noise to an image in 50 Euler steps, with classifier-free guidance. Thirty epochs take about a minute on an H100. Below: ten samples per class after one epoch, after five, and from the final model without guidance (more varied, a few ambiguous: guidance trades variety for fidelity to the class); then five samples on their way from noise to digit, one column per time, and the training loss.</p>
         <div class="figs three">
           <img class="shot" src="images/samples_epoch_01.png" width="604" height="724" alt="samples after epoch 1" loading="lazy">
           <img class="shot" src="images/samples_epoch_05.png" width="604" height="724" alt="samples after epoch 5" loading="lazy">
@@ -116,7 +116,7 @@
       <article class="card">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_ae"><code>mnist_ae</code></a>: a 2-d autoencoder</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/mnist_ae.py">PyTorch twin</a></p>
-        <p>A 784-256-64-2-64-256-784 autoencoder: the test set's 2-d latent space colored by digit, and the decoder's output over a grid of latent points.</p>
+        <p>A 784-256-64-2-64-256-784 autoencoder: every image has to pass through two numbers. Left: every test image encoded to its two numbers, colored by its digit; the encoder never saw a label, yet the ones and the sevens get regions of their own while the rounder digits overlap. Right: the decoder run on a grid of points of that plane, so walking across it morphs one digit into the next. Below: test images above their reconstructions, a plausible digit with the right slant rather than this particular stroke.</p>
         <div class="figs">
           <img class="shot" src="images/ae_latent.png" width="900" height="900" alt="2-d latent space of the autoencoder" loading="lazy">
           <img class="shot" src="images/ae_manifold.png" width="724" height="724" alt="the decoder over a grid of latent points" loading="lazy">
@@ -126,13 +126,13 @@
       <article class="card">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_mlp"><code>mnist_mlp</code></a>: a classifier</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_mlp/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/mnist_mlp.py">PyTorch twin</a></p>
-        <p>A 784-512-256-10 ReLU network trained with cross-entropy, with the test accuracy after every epoch. Ten epochs take 0.9 s on the GPU.</p>
+        <p>A 784-512-256-10 ReLU network trained with cross-entropy on integer labels. Ten epochs take 0.9 s on the GPU and reach 98.1% test accuracy (the PyTorch twin, 98.07%). The plot: accuracy on the training and the test set after each epoch; the training curve passes the test curve after epoch 4, the beginning of memorization.</p>
         <img class="shot" src="images/mlp_accuracy.png" width="900" height="500" alt="classifier accuracy per epoch" loading="lazy">
       </article>
       <article class="card wide">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/tiny_shakespeare"><code>tiny_shakespeare</code></a>: a character-level GPT</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/tiny_shakespeare.py">PyTorch twin</a></p>
-        <p>Four blocks, width 192, causal attention and a GLU feed-forward on tiny Shakespeare. After 3,000 steps it writes things like this (temperature 0.8):</p>
+        <p>Four blocks, width 192, 4 heads, causal attention and a GLU feed-forward (1.5M parameters), trained to predict the next character of tiny Shakespeare for 3,000 steps of 64 windows of 128 characters. The plot shows the training loss of every step and, every 250 steps, the validation loss (cross-entropy per character, in nats, on held-out text), which ends at 1.56. After 3,000 steps it writes things like this (temperature 0.8):</p>
         <div class="figs">
 <pre><code>CORIOLANUS:
 You know thou might me, and wilt thou art,
@@ -149,15 +149,15 @@ And there yet them, to holds you shall and pay.</code></pre>
         </div>
       </article>
       <article class="card">
-        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench"><code>bench</code></a>: CPU versus CUDA</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench"><code>bench</code></a>: how fast the kernels are</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/bench.py">PyTorch twin</a></p>
-        <p>Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step on both devices.</p>
+        <p>Square f32 matmuls of size 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, each on the CPU (32 threads) and on CUDA. Multiplying two n by n matrices takes 2&thinsp;n<sup>3</sup> floating-point operations, so dividing by the time gives a throughput in GFLOP/s that can be compared across sizes; the plot shows it on a log scale. The CUDA line is cuBLAS through the shim, about 51 TFLOP/s at 4096, the same as PyTorch's call; the CPU line is this repository's own SIMD loop, which levels off around 350 GFLOP/s because it does no cache blocking. The times are in the <a href="benchmarks.html">benchmark tables</a>.</p>
         <img class="shot" src="images/bench_gemm.png" width="900" height="500" alt="matmul throughput on the CPU and on CUDA" loading="lazy">
       </article>
       <article class="card">
-        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/autograd_demo"><code>autograd_demo</code></a>: gradients by hand</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/autograd_demo"><code>autograd_demo</code></a>: gradients checked against finite differences</h3>
         <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/autograd_demo/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/autograd_demo.py">PyTorch twin</a></p>
-        <p>A graph built from matmul, SiLU, LayerNorm, softmax and MSE; every gradient is checked against finite differences and CPU against CUDA, then timed. It prints to stdout, so it has no figure; in the comparison below its largest gradient error is 4.5e-03 at 10,371 iterations/s on CUDA.</p>
+        <p>A small graph built by hand (matmul, bias, SiLU, LayerNorm, matmul, softmax, mean squared error) with 45 parameter elements. <code>backward</code> gives the analytic gradient of each; the check measures each slope directly, by moving one element up and down by 1e-3, running the forward pass twice and dividing the difference of the losses by 2e-3 (a central finite difference). The plot has one point per element, the analytic gradient along x and its finite difference along y: a correct backward pass puts every point on the line y = x, and the largest relative difference is 4.5e-3, what float32 and a step of 1e-3 allow. The program then compares CPU and CUDA gradients and times 1,000 forward and backward passes on each device.</p>
         <img class="shot" src="images/autograd_gradients.png" width="900" height="600" alt="analytic gradients against central finite differences for every parameter element" loading="lazy">
       </article>
     </div>
