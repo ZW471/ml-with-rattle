@@ -28,6 +28,29 @@ This figure, like every other figure in this README, was drawn by the library's 
 
 ---
 
+## A taste of the API
+
+A complete training step on the GPU, with the loss curve plotted and saved by the library itself; the
+same code runs on the CPU with `Device::Cpu`. [Quick start](#quick-start) says how to build it.
+
+```rust
+let mut g = Graph::new(Device::Cuda);
+let layer = Linear::new(&mut g, 784, 10, true, &mut rng);      // parameters live in the graph
+let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
+for step in 0..steps {
+    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
+    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &targets, Device::Cuda));
+    let pred = layer.forward(&mut g, x);
+    let loss = g.mse(pred, y);
+    g.backward(loss);
+    adam.step(&mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
+    g.reset();                                                // drops every activation, keeps the parameters
+}
+let mut plot = LinePlot::new(900, 500);
+plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
+plot.render().save("loss.png").unwrap();
+```
+
 ## Machine learning in Rattle
 
 Rattle is a new language with Rust's syntax, a dependent type theory for contracts, and a verified
@@ -60,6 +83,31 @@ for a 1000-line CUDA/cuBLAS shim in C.
   full. [`docs/PROVING.md`](docs/PROVING.md) says exactly what that means, what is checked by tests
   instead (gradients, against finite differences), and the plan for proving shape rules, index
   arithmetic and the graph's ownership discipline next.
+
+## Proved, not only tested
+
+<p align="center">
+  <img src="docs/images/proofs.svg" width="96%" alt="PyTorch trusts hand-written C++ kernels and tests; ml-with-rattle's build proves memory safety with the C shim as the only printed assumption">
+</p>
+
+Every framework is tested. This one is also proved: each crate, tool and example builds with Rattle's
+proofs on, and the build fails unless the compiler and the AnTT proof checker can show that the Rattle
+code has no undefined behaviour for any input and any thread schedule. The only assumptions are the
+declared types of the CUDA shim's 51 C entry points, which every binary's `verdict.axioms` file prints.
+That is a statement about every run, not about the runs a test suite happened to try.
+
+| Failure | PyTorch | ml-with-rattle today | After the planned tiers |
+|---|---|---|---|
+| An out-of-bounds index | In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it | Proved impossible in the Rattle code: a bad index aborts at that line with a message and never touches memory | Rejected at compile time in the CPU reference kernels |
+| Integer overflow in index arithmetic | Wraps silently | Aborts with a message | Rejected at compile time |
+| Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code, the arena's aliases and early freeing included | The arena's discipline as a type invariant |
+| Mismatched shapes | A run-time error from the kernel | A run-time assert with a message | A compile-time obligation on every call the compiler can see |
+| A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU | The same: not provable with Rattle's tools today |
+| What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base | The same list |
+
+[`docs/PROVING.md`](docs/PROVING.md) has the exact claim, the plan (shape rules as `requires` clauses,
+the CPU reference kernels proved in bounds and overflow-free, the graph's ownership rules as a type
+invariant, narrow float lemmas) and what is not provable today.
 
 ## For agents (and people in a hurry)
 
@@ -108,42 +156,23 @@ flowchart LR
     ex --> plot
 ```
 
-## A taste of the API
-
-```rust
-let mut g = Graph::new(Device::Cuda);
-let layer = Linear::new(&mut g, 784, 10, true, &mut rng);      // parameters live in the graph
-let mut adam = Adam::new(&g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
-for step in 0..steps {
-    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &images, Device::Cuda));
-    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &targets, Device::Cuda));
-    let pred = layer.forward(&mut g, x);
-    let loss = g.mse(pred, y);
-    g.backward(loss);
-    adam.step(&mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
-    g.reset();                                                // drops every activation, keeps the parameters
-}
-let mut plot = LinePlot::new(900, 500);
-plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
-plot.render().save("loss.png").unwrap();
-```
-
 ## Examples
 
 Each example is a self-contained program over the four crates, built with the same command and run as
 `bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (`--device cpu` for the CPU kernels). Each has a
 PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
-for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below. All of the figures below are
+for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below (`scripts/torch/NAME.py`, and
+[`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT). All of the figures below are
 `rt_plot` output: the plots, the image grids and their labels.
 
 | Example | What it does | Outputs |
 |---|---|---|
-| `mnist_flow` | A ViT (6 blocks, width 192, adaLN-Zero conditioning on class and time, as in DiT) trained by flow matching to generate MNIST digits, sampled with 50 Euler steps and classifier-free guidance; 3.7M parameters, 30 epochs in about a minute on an H100. The figure at the top is its output. Details in [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching) | `hero.png`, `trajectory.png`, one sample grid per epoch, `loss.png`, `model.rtd` |
-| `mnist_mlp` | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
-| `mnist_ae` | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
-| `tiny_shakespeare` | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
-| `autograd_demo` | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | stdout |
-| `bench` | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
+| [`mnist_flow`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_flow) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/main.rs), [src/model.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs)) | A ViT (6 blocks, width 192, adaLN-Zero conditioning on class and time, as in DiT) trained by flow matching to generate MNIST digits, sampled with 50 Euler steps and classifier-free guidance; 3.7M parameters, 30 epochs in about a minute on an H100. The figure at the top is its output. Details in [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching) | `hero.png`, `trajectory.png`, one sample grid per epoch, `loss.png`, `model.rtd` |
+| [`mnist_mlp`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_mlp) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_mlp/src/main.rs)) | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
+| [`mnist_ae`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_ae) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs)) | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
+| [`tiny_shakespeare`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/tiny_shakespeare) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs)) | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
+| [`autograd_demo`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/autograd_demo) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/autograd_demo/src/main.rs)) | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | `gradients.png` (analytic against finite-difference gradients), stdout |
+| [`bench`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/src/main.rs)) | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
 
 <p align="center">
   <img src="docs/images/samples_epoch_01.png" width="31%" alt="samples after epoch 1">
@@ -185,6 +214,10 @@ And there yet them, to holds you shall and pay.
   &nbsp;
   <img src="docs/images/bench_gemm.png" width="48%" alt="matmul throughput">
 </p>
+<p align="center">
+  <img src="docs/images/autograd_gradients.png" width="60%" alt="analytic gradients against central finite differences, one point per parameter element">
+</p>
+<p align="center"><i>The GPT's loss, the matmul throughput of the benchmark, and the autograd demo's check: every parameter element's analytic gradient against its central finite difference.</i></p>
 
 ## Rattle versus PyTorch on one H100
 

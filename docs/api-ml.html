@@ -54,7 +54,7 @@
 <ol><li><strong>Parameters come first.</strong> <code>Graph::param</code> panics once any op or input has been added. Build every layer (and the <code>Adam</code> that snapshots them) before the first forward pass.</li><li><strong>Read values before <code>backward</code>.</strong> <code>backward</code> frees every intermediate node's value once its gradient has been propagated. Parameters, inputs and the loss keep theirs; anything else read after <code>backward</code> panics with "node N was freed by backward".</li><li><strong><code>Graph::reshape</code> is an alias on CUDA, <code>Tensor::reshape</code> is a copy.</strong> The graph's reshape shares device memory with its input; <code>Tensor::alias</code> does the same outside a graph and requires the original to outlive the alias. On the CPU both copy.</li><li><strong>Integer labels are <code>&amp;[i32]</code>.</strong> <code>Graph::cross_entropy</code> and <code>Embedding::forward</code> take <code>&amp;[i32]</code>; the lower-level <code>ops::cross_entropy</code> and <code>ops::gather_rows</code> take <code>&amp;Indices</code>.</li><li><strong><code>Attention</code> expects <code>[batch, tokens, dim]</code>.</strong> A 2-d input panics. <code>Linear</code> accepts any leading dimensions.</li><li><strong>Call <code>rt_tensor::cuda_init(0)</code> before creating a CUDA tensor</strong>, after checking <code>cuda_available()</code>.</li><li><strong>One graph, one device.</strong> Every tensor pushed into a <code>Graph</code> is moved to <code>g.device</code>; ops on tensors of different devices panic.</li></ol>
 <h2 id="rt_tensor"><a class="anchor" href="#rt_tensor">rt_tensor</a></h2>
 <h3 id="devices-and-cuda-control"><a class="anchor" href="#devices-and-cuda-control">Devices and CUDA control</a></h3>
-<pre><code class="language-rust">pub enum Device { Cpu, Cuda }</code></pre>
+<pre><code class="language-rust"><span class="h-kw">pub</span> <span class="h-kw">enum</span> <span class="h-ty">Device</span> { <span class="h-ty">Cpu</span>, <span class="h-ty">Cuda</span> }</code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
 <tbody>
@@ -267,54 +267,54 @@
 </tbody></table></div>
 <h3 id="common-flows"><a class="anchor" href="#common-flows">Common flows</a></h3>
 <p>A training step (from <code>examples/mnist_mlp</code>):</p>
-<pre><code class="language-rust">use rt_data::mnist::Shuffler;
-use rt_data::Mnist;
-use rt_nn::{argmax_rows, cosine_schedule, Adam, Graph, Linear};
-use rt_tensor::{Device, Rng, Shape, Tensor};
+<pre><code class="language-rust"><span class="h-kw">use</span> rt_data::mnist::<span class="h-ty">Shuffler</span>;
+<span class="h-kw">use</span> rt_data::<span class="h-ty">Mnist</span>;
+<span class="h-kw">use</span> rt_nn::{argmax_rows, cosine_schedule, <span class="h-ty">Adam</span>, <span class="h-ty">Graph</span>, <span class="h-ty">Linear</span>};
+<span class="h-kw">use</span> rt_tensor::{<span class="h-ty">Device</span>, <span class="h-ty">Rng</span>, <span class="h-ty">Shape</span>, <span class="h-ty">Tensor</span>};
 
-rt_tensor::cuda_init(0);
-let device = Device::Cuda;
-let train = Mnist::load("data/mnist", "train")?;
-let mut rng = Rng::new(1);
-let mut g = Graph::new(device);
-let fc1 = Linear::new(&amp;mut g, 784, 256, true, &amp;mut rng);   // every parameter first
-let fc2 = Linear::new(&amp;mut g, 256, 10, true, &amp;mut rng);
-let mut adam = Adam::new(&amp;g, 1e-3, 0.9, 0.999, 1e-8, 0.0); // after the parameters
-let mut shuffler = Shuffler::new(train.count, 256, 1);
-let total = 10 * shuffler.batches_per_epoch();
-for step in 0..total {
-    let indices: Vec&lt;usize&gt; = shuffler.next_batch().to_vec();
-    let batch = train.batch(&amp;indices);
-    let x = g.input(Tensor::from_slice(Shape::d2(batch.size, 784), &amp;batch.images, device));
-    let h = fc1.forward(&amp;mut g, x);
-    let h = g.relu(h);
-    let logits = fc2.forward(&amp;mut g, h);
-    let loss = g.cross_entropy(logits, &amp;batch.labels);         // labels: Vec&lt;i32&gt;
-    let loss_value = g.value(loss).to_vec()[0];                // read before backward if you
-    let predicted = argmax_rows(&amp;g.value(logits).to_vec(), 10); // need intermediate values
-    g.backward(loss);
-    adam.step(&amp;mut g, cosine_schedule(step, total, total / 20, 1e-3, 0.05));
-    g.reset();
+rt_tensor::<span class="h-fn">cuda_init</span>(<span class="h-num">0</span>);
+<span class="h-kw">let</span> device = <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>;
+<span class="h-kw">let</span> train = <span class="h-ty">Mnist</span>::<span class="h-fn">load</span>(<span class="h-str">"data/mnist"</span>, <span class="h-str">"train"</span>)?;
+<span class="h-kw">let</span> <span class="h-kw">mut</span> rng = <span class="h-ty">Rng</span>::<span class="h-fn">new</span>(<span class="h-num">1</span>);
+<span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(device);
+<span class="h-kw">let</span> fc1 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">784</span>, <span class="h-num">256</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);   <span class="h-cm">// every parameter first</span>
+<span class="h-kw">let</span> fc2 = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">256</span>, <span class="h-num">10</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);
+<span class="h-kw">let</span> <span class="h-kw">mut</span> adam = <span class="h-ty">Adam</span>::<span class="h-fn">new</span>(&amp;g, <span class="h-num">1e-3</span>, <span class="h-num">0.9</span>, <span class="h-num">0.999</span>, <span class="h-num">1e-8</span>, <span class="h-num">0.0</span>); <span class="h-cm">// after the parameters</span>
+<span class="h-kw">let</span> <span class="h-kw">mut</span> shuffler = <span class="h-ty">Shuffler</span>::<span class="h-fn">new</span>(train.count, <span class="h-num">256</span>, <span class="h-num">1</span>);
+<span class="h-kw">let</span> total = <span class="h-num">10</span> * shuffler.<span class="h-fn">batches_per_epoch</span>();
+<span class="h-kw">for</span> step <span class="h-kw">in</span> <span class="h-num">0</span>..total {
+    <span class="h-kw">let</span> indices: <span class="h-ty">Vec</span>&lt;usize&gt; = shuffler.<span class="h-fn">next_batch</span>().<span class="h-fn">to_vec</span>();
+    <span class="h-kw">let</span> batch = train.<span class="h-fn">batch</span>(&amp;indices);
+    <span class="h-kw">let</span> x = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(batch.size, <span class="h-num">784</span>), &amp;batch.images, device));
+    <span class="h-kw">let</span> h = fc1.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, x);
+    <span class="h-kw">let</span> h = g.<span class="h-fn">relu</span>(h);
+    <span class="h-kw">let</span> logits = fc2.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, h);
+    <span class="h-kw">let</span> loss = g.<span class="h-fn">cross_entropy</span>(logits, &amp;batch.labels);         <span class="h-cm">// labels: Vec&lt;i32&gt;</span>
+    <span class="h-kw">let</span> loss_value = g.<span class="h-fn">value</span>(loss).<span class="h-fn">to_vec</span>()[<span class="h-num">0</span>];                <span class="h-cm">// read before backward if you</span>
+    <span class="h-kw">let</span> predicted = <span class="h-fn">argmax_rows</span>(&amp;g.<span class="h-fn">value</span>(logits).<span class="h-fn">to_vec</span>(), <span class="h-num">10</span>); <span class="h-cm">// need intermediate values</span>
+    g.<span class="h-fn">backward</span>(loss);
+    adam.<span class="h-fn">step</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-fn">cosine_schedule</span>(step, total, total / <span class="h-num">20</span>, <span class="h-num">1e-3</span>, <span class="h-num">0.05</span>));
+    g.<span class="h-fn">reset</span>();
 }</code></pre>
 <p>Evaluation. There is no no-grad mode: build the forward pass, read the output, then <code>reset</code> (no <code>backward</code>, so nothing is freed and nothing is kept):</p>
-<pre><code class="language-rust">let x = g.input(Tensor::from_slice(Shape::d2(n, 784), &amp;images, device));
-let logits = model.forward(&amp;mut g, x);
-let predicted = argmax_rows(&amp;g.value(logits).to_vec(), 10);
-g.reset();</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> x = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(n, <span class="h-num">784</span>), &amp;images, device));
+<span class="h-kw">let</span> logits = model.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, x);
+<span class="h-kw">let</span> predicted = <span class="h-fn">argmax_rows</span>(&amp;g.<span class="h-fn">value</span>(logits).<span class="h-fn">to_vec</span>(), <span class="h-num">10</span>);
+g.<span class="h-fn">reset</span>();</code></pre>
 <p>Sequence models flatten tokens to rows (from <code>examples/tiny_shakespeare</code>):</p>
-<pre><code class="language-rust">let embedded = embed.forward(&amp;mut g, &amp;tokens);                          // [batch * block, dim]
-let flat = g.reshape(embedded, Shape::d2(batch, block * dim));
-let positioned = g.bcast_row(BinOp::Add, flat, position);               // position: [block * dim]
-let h = g.reshape(positioned, Shape::d3(batch, block, dim));            // Attention needs 3-d
-let h2 = attention.forward(&amp;mut g, h);                                  // Attention::new_causal
-let logits = g.reshape(head.forward(&amp;mut g, h2), Shape::d2(batch * block, vocab));
-let loss = g.cross_entropy(logits, &amp;targets);                           // targets: [batch * block] i32</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> embedded = embed.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, &amp;tokens);                          <span class="h-cm">// [batch * block, dim]</span>
+<span class="h-kw">let</span> flat = g.<span class="h-fn">reshape</span>(embedded, <span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(batch, block * dim));
+<span class="h-kw">let</span> positioned = g.<span class="h-fn">bcast_row</span>(<span class="h-ty">BinOp</span>::<span class="h-ty">Add</span>, flat, position);               <span class="h-cm">// position: [block * dim]</span>
+<span class="h-kw">let</span> h = g.<span class="h-fn">reshape</span>(positioned, <span class="h-ty">Shape</span>::<span class="h-fn">d3</span>(batch, block, dim));            <span class="h-cm">// Attention needs 3-d</span>
+<span class="h-kw">let</span> h2 = attention.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, h);                                  <span class="h-cm">// Attention::new_causal</span>
+<span class="h-kw">let</span> logits = g.<span class="h-fn">reshape</span>(head.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, h2), <span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(batch * block, vocab));
+<span class="h-kw">let</span> loss = g.<span class="h-fn">cross_entropy</span>(logits, &amp;targets);                           <span class="h-cm">// targets: [batch * block] i32</span></code></pre>
 <p>Saving and loading:</p>
-<pre><code class="language-rust">rt_nn::checkpoint::save(&amp;g, "outputs/model.rtd")?;
-// Later: build the same model in the same order, then
-let mut g = Graph::new(device);
-let model = Classifier::new(&amp;mut g, 784, 512, 10, &amp;mut rng);
-rt_nn::checkpoint::load(&amp;mut g, "outputs/model.rtd")?;</code></pre>
+<pre><code class="language-rust">rt_nn::checkpoint::<span class="h-fn">save</span>(&amp;g, <span class="h-str">"outputs/model.rtd"</span>)?;
+<span class="h-cm">// Later: build the same model in the same order, then</span>
+<span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(device);
+<span class="h-kw">let</span> model = <span class="h-ty">Classifier</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">784</span>, <span class="h-num">512</span>, <span class="h-num">10</span>, &amp;<span class="h-kw">mut</span> rng);
+rt_nn::checkpoint::<span class="h-fn">load</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-str">"outputs/model.rtd"</span>)?;</code></pre>
 <h2 id="rt_data"><a class="anchor" href="#rt_data">rt_data</a></h2>
 <h3 id="the-rtd-format"><a class="anchor" href="#the-rtd-format">The RTD format</a></h3>
 <p>One row-major tensor per file, little-endian:</p>
@@ -334,10 +334,10 @@ then       data   numel x size_of(dtype) bytes</code></pre>
 <tr><td><code>encode() -&gt; Vec&lt;u8&gt;</code>, <code>Rtd::decode(bytes: &amp;[u8]) -&gt; Result&lt;Rtd, String&gt;</code></td><td>Bytes in memory; <code>decode</code> checks the magic and the length.</td></tr>
 <tr><td><code>save(&amp;self, path) -&gt; std::io::Result&lt;()&gt;</code>, <code>Rtd::load(path) -&gt; Result&lt;Rtd, String&gt;</code></td><td>Files.</td></tr>
 </tbody></table></div>
-<pre><code class="language-rust">let t = Tensor::randn(Shape::d2(3, 4), 1.0, &amp;mut rng, Device::Cpu);
-Rtd::from_f32(&amp;t.shape.to_vec(), &amp;t.to_vec()).save("w.rtd").unwrap();
-let back = Rtd::load("w.rtd")?;
-let t2 = Tensor::from_vec(Shape::new(&amp;back.dims), back.to_f32());</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> t = <span class="h-ty">Tensor</span>::<span class="h-fn">randn</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">3</span>, <span class="h-num">4</span>), <span class="h-num">1.0</span>, &amp;<span class="h-kw">mut</span> rng, <span class="h-ty">Device</span>::<span class="h-ty">Cpu</span>);
+<span class="h-ty">Rtd</span>::<span class="h-fn">from_f32</span>(&amp;t.shape.<span class="h-fn">to_vec</span>(), &amp;t.<span class="h-fn">to_vec</span>()).<span class="h-fn">save</span>(<span class="h-str">"w.rtd"</span>).<span class="h-fn">unwrap</span>();
+<span class="h-kw">let</span> back = <span class="h-ty">Rtd</span>::<span class="h-fn">load</span>(<span class="h-str">"w.rtd"</span>)?;
+<span class="h-kw">let</span> t2 = <span class="h-ty">Tensor</span>::<span class="h-fn">from_vec</span>(<span class="h-ty">Shape</span>::<span class="h-fn">new</span>(&amp;back.dims), back.<span class="h-fn">to_f32</span>());</code></pre>
 <p><code>rt_data::idx</code> imports IDX files: <code>parse_idx(bytes) -&gt; Result&lt;Rtd, String&gt;</code> (u8, i32 and f32), <code>load_idx(path)</code>, and <code>convert_mnist(idx_dir, out_dir) -&gt; Result&lt;Vec&lt;String&gt;, String&gt;</code>, which <code>tools/mnist_to_rtd</code> calls.</p>
 <h3 id="mnist-and-batches"><a class="anchor" href="#mnist-and-batches">MNIST and batches</a></h3>
 <div class="table-wrap"><table>
@@ -354,9 +354,9 @@ let t2 = Tensor::from_vec(Shape::new(&amp;back.dims), back.to_f32());</code></pr
 </tbody></table></div>
 <h3 id="args"><a class="anchor" href="#args">Args</a></h3>
 <p><code>rt_data::Args</code> parses <code>--name value</code> pairs: <code>Args::from_env()</code>, <code>text(name, default) -&gt; String</code>, <code>usize(name, default)</code>, <code>f32(name, default)</code> (both exit with code 2 on a bad number), and <code>flag(name) -&gt; bool</code> (present at all).</p>
-<pre><code class="language-rust">let args = Args::from_env();
-let device = Device::parse(&amp;args.text("device", "cuda")).unwrap();
-let epochs = args.usize("epochs", 10);</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> args = <span class="h-ty">Args</span>::<span class="h-fn">from_env</span>();
+<span class="h-kw">let</span> device = <span class="h-ty">Device</span>::<span class="h-fn">parse</span>(&amp;args.<span class="h-fn">text</span>(<span class="h-str">"device"</span>, <span class="h-str">"cuda"</span>)).<span class="h-fn">unwrap</span>();
+<span class="h-kw">let</span> epochs = args.<span class="h-fn">usize</span>(<span class="h-str">"epochs"</span>, <span class="h-num">10</span>);</code></pre>
     <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/API_ML.md">API_ML.md</a> in the repository.</p>
   </main>
 </div>

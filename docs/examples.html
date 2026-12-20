@@ -17,6 +17,7 @@
       <a href="get-started.html">Get started</a>
       <a href="examples.html" aria-current="page">Examples</a>
       <a href="benchmarks.html">Benchmarks</a>
+      <a href="proofs.html">Proofs</a>
       <a href="api-ml.html">ML API</a>
       <a href="api-plot.html">Plot API</a>
       <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
@@ -31,7 +32,8 @@
     <p class="lead">Six self-contained programs over the four crates, each with a PyTorch twin that uses the same model, initialization, batch, steps and optimizer. Every figure below was drawn by <code>rt_plot</code>.</p>
     <div class="gallery">
       <article class="card wide">
-        <h3><code>mnist_flow</code>: a ViT that draws digits</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_flow"><code>mnist_flow</code></a>: a ViT that draws digits</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/main.rs">src/main.rs</a>, <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs">src/model.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch_reference.py">PyTorch twin</a></p>
         <p>A 3.7M-parameter vision transformer with adaLN-Zero conditioning on class and time (as in DiT), trained by flow matching and sampled with 50 Euler steps and classifier-free guidance; 30 epochs take about a minute on an H100. Below: after one epoch, after five, and the final model without guidance.</p>
         <div class="figs three">
           <img class="shot" src="images/samples_epoch_01.png" width="604" height="724" alt="samples after epoch 1" loading="lazy">
@@ -44,7 +46,8 @@
         </div>
       </article>
       <article class="card">
-        <h3><code>mnist_ae</code>: a 2-d autoencoder</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_ae"><code>mnist_ae</code></a>: a 2-d autoencoder</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/mnist_ae.py">PyTorch twin</a></p>
         <p>A 784-256-64-2-64-256-784 autoencoder: the test set's 2-d latent space colored by digit, and the decoder's output over a grid of latent points.</p>
         <div class="figs">
           <img class="shot" src="images/ae_latent.png" width="900" height="900" alt="2-d latent space of the autoencoder" loading="lazy">
@@ -53,12 +56,14 @@
         <img class="shot" src="images/ae_reconstructions.png" width="604" height="144" alt="originals above reconstructions" loading="lazy">
       </article>
       <article class="card">
-        <h3><code>mnist_mlp</code>: a classifier</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_mlp"><code>mnist_mlp</code></a>: a classifier</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_mlp/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/mnist_mlp.py">PyTorch twin</a></p>
         <p>A 784-512-256-10 ReLU network trained with cross-entropy, with the test accuracy after every epoch. Ten epochs take 0.9 s on the GPU.</p>
         <img class="shot" src="images/mlp_accuracy.png" width="900" height="500" alt="classifier accuracy per epoch" loading="lazy">
       </article>
       <article class="card wide">
-        <h3><code>tiny_shakespeare</code>: a character-level GPT</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/tiny_shakespeare"><code>tiny_shakespeare</code></a>: a character-level GPT</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/tiny_shakespeare.py">PyTorch twin</a></p>
         <p>Four blocks, width 192, causal attention and a GLU feed-forward on tiny Shakespeare. After 3,000 steps it writes things like this (temperature 0.8):</p>
         <div class="figs">
 <pre><code>CORIOLANUS:
@@ -76,13 +81,16 @@ And there yet them, to holds you shall and pay.</code></pre>
         </div>
       </article>
       <article class="card">
-        <h3><code>bench</code>: CPU versus CUDA</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench"><code>bench</code></a>: CPU versus CUDA</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/bench.py">PyTorch twin</a></p>
         <p>Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step on both devices.</p>
         <img class="shot" src="images/bench_gemm.png" width="900" height="500" alt="matmul throughput on the CPU and on CUDA" loading="lazy">
       </article>
       <article class="card">
-        <h3><code>autograd_demo</code>: gradients by hand</h3>
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/autograd_demo"><code>autograd_demo</code></a>: gradients by hand</h3>
+        <p class="source">Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/autograd_demo/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/autograd_demo.py">PyTorch twin</a></p>
         <p>A graph built from matmul, SiLU, LayerNorm, softmax and MSE; every gradient is checked against finite differences and CPU against CUDA, then timed. It prints to stdout, so it has no figure; in the comparison below its largest gradient error is 4.5e-03 at 10,371 iterations/s on CUDA.</p>
+        <img class="shot" src="images/autograd_gradients.png" width="900" height="600" alt="analytic gradients against central finite differences for every parameter element" loading="lazy">
       </article>
     </div>
   </section>

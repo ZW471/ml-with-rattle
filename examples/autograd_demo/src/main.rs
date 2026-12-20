@@ -1,12 +1,17 @@
 //! Builds a small computation graph by hand, runs the backward pass, and checks every gradient against
-//! central finite differences. Then times forward plus backward on the CPU and, if present, on CUDA.
+//! central finite differences, plots the two against each other, and times forward plus backward on
+//! the CPU and, if present, on CUDA.
 //!
-//!     autograd_demo [--iterations 1000]
+//!     autograd_demo [--iterations 1000] [--out DIR]
+//!
+//! DIR (default outputs/autograd_demo) receives gradients.png: one point per parameter element, the
+//! analytic gradient against its central finite difference, which should all lie on the diagonal.
 
 use std::time::Instant;
 
 use rt_data::Args;
 use rt_nn::{Graph, Var};
+use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{BinOp, Device, Rng, Shape, Tensor};
 
 /// The parameters of the toy network: a linear layer, a LayerNorm scale and a second linear layer.
@@ -54,6 +59,7 @@ fn show(name: &str, values: &[f32]) {
 fn main() -> u8 {
     let args = Args::from_env();
     let iterations = args.usize("iterations", 1000);
+    let out_dir = args.text("out", "outputs/autograd_demo");
     let mut rng = Rng::new(7);
     let x_data = Tensor::rand_uniform(Shape::d2(4, 3), -1.0, 1.0, &mut rng, Device::Cpu);
     let target_data = {
@@ -98,11 +104,13 @@ fn main() -> u8 {
     println!("finite differences (eps = 1e-3):");
     let eps = 1e-3f32;
     let mut worst_rel = 0.0f32;
+    let mut numeric_all: Vec<Vec<f32>> = Vec::new();
     for (i, &p) in params.iter().enumerate() {
         let base = g.value(p).to_vec();
         let shape = g.shape(p);
         let mut max_abs = 0.0f32;
         let mut max_rel = 0.0f32;
+        let mut numeric_here: Vec<f32> = Vec::with_capacity(base.len());
         for k in 0..base.len() {
             let mut plus = base.clone();
             let mut minus = base.clone();
@@ -121,16 +129,44 @@ fn main() -> u8 {
             g.reset();
             g.set_value(p, Tensor::from_vec(shape, base.clone()));
             let numeric = (lp - lm) / (2.0 * eps);
+            numeric_here.push(numeric);
             let abs = (analytic[i][k] - numeric).abs();
             let rel = abs / (1e-6 + numeric.abs().max(analytic[i][k].abs()));
             max_abs = max_abs.max(abs);
             max_rel = max_rel.max(rel);
         }
         worst_rel = worst_rel.max(max_rel);
+        numeric_all.push(numeric_here);
         println!("  {:<5} {:>3} values: max |analytic - numeric| = {:.2e}, max relative = {:.2e}", names[i], base.len(), max_abs, max_rel);
     }
     let ok = worst_rel < 2e-2;
     println!("gradient check {}", if ok { "passed" } else { "FAILED" });
+
+    // The check as a picture: analytic against numeric, one point per element, on the diagonal if right.
+    if std::fs::create_dir_all(&out_dir).is_err() {
+        eprintln!("cannot create {}", out_dir);
+    }
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for values in analytic.iter() {
+        for &v in values.iter() {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    let margin = 0.05 * (hi - lo).max(1e-6);
+    let mut plot = LinePlot::new(900, 600);
+    plot.set_title("autograd_demo: gradient check (eps = 1e-3)").set_labels("analytic d loss / d theta", "finite difference");
+    plot.add_series(&[lo - margin, hi + margin], &[lo - margin, hi + margin], Rgb::cycle(7), "y = x");
+    for i in 0..params.len() {
+        plot.add_scatter(&analytic[i], &numeric_all[i], Rgb::cycle(i), names[i]);
+    }
+    let path = format!("{}/gradients.png", out_dir);
+    if plot.render().save(&path).is_err() {
+        eprintln!("cannot write {}", path);
+    } else {
+        println!("wrote {}", path);
+    }
 
     // 3. The same graph on CUDA, compared with the CPU gradients.
     let cuda = rt_tensor::cuda_available();

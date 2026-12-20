@@ -17,6 +17,7 @@
       <a href="get-started.html">Get started</a>
       <a href="examples.html">Examples</a>
       <a href="benchmarks.html">Benchmarks</a>
+      <a href="proofs.html">Proofs</a>
       <a href="api-ml.html">ML API</a>
       <a href="api-plot.html">Plot API</a>
       <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
@@ -46,21 +47,21 @@
     <p class="eyebrow">In a dozen lines</p>
     <h2>A taste of the API</h2>
     <p>A complete training step on the GPU, with the loss curve plotted and saved by the library itself. The same code runs on the CPU with <code>Device::Cpu</code>.</p>
-<pre><code class="language-rust">let mut g = Graph::new(Device::Cuda);
-let layer = Linear::new(&amp;mut g, 784, 10, true, &amp;mut rng);      // parameters live in the graph
-let mut adam = Adam::new(&amp;g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
-for step in 0..steps {
-    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &amp;images, Device::Cuda));
-    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &amp;targets, Device::Cuda));
-    let pred = layer.forward(&amp;mut g, x);
-    let loss = g.mse(pred, y);
-    g.backward(loss);
-    adam.step(&amp;mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
-    g.reset();                                                // drops every activation, keeps the parameters
+<pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> g = <span class="h-ty">Graph</span>::<span class="h-fn">new</span>(<span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>);
+<span class="h-kw">let</span> layer = <span class="h-ty">Linear</span>::<span class="h-fn">new</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-num">784</span>, <span class="h-num">10</span>, <span class="h-kw">true</span>, &amp;<span class="h-kw">mut</span> rng);      <span class="h-cm">// parameters live in the graph</span>
+<span class="h-kw">let</span> <span class="h-kw">mut</span> adam = <span class="h-ty">Adam</span>::<span class="h-fn">new</span>(&amp;g, <span class="h-num">1e-3</span>, <span class="h-num">0.9</span>, <span class="h-num">0.95</span>, <span class="h-num">1e-8</span>, <span class="h-num">0.01</span>);
+<span class="h-kw">for</span> step <span class="h-kw">in</span> <span class="h-num">0</span>..steps {
+    <span class="h-kw">let</span> x = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">256</span>, <span class="h-num">784</span>), &amp;images, <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>));
+    <span class="h-kw">let</span> y = g.<span class="h-fn">input</span>(<span class="h-ty">Tensor</span>::<span class="h-fn">from_slice</span>(<span class="h-ty">Shape</span>::<span class="h-fn">d2</span>(<span class="h-num">256</span>, <span class="h-num">10</span>), &amp;targets, <span class="h-ty">Device</span>::<span class="h-ty">Cuda</span>));
+    <span class="h-kw">let</span> pred = layer.<span class="h-fn">forward</span>(&amp;<span class="h-kw">mut</span> g, x);
+    <span class="h-kw">let</span> loss = g.<span class="h-fn">mse</span>(pred, y);
+    g.<span class="h-fn">backward</span>(loss);
+    adam.<span class="h-fn">step</span>(&amp;<span class="h-kw">mut</span> g, <span class="h-fn">cosine_schedule</span>(step, steps, <span class="h-num">100</span>, <span class="h-num">1e-3</span>, <span class="h-num">0.05</span>));
+    g.<span class="h-fn">reset</span>();                                                <span class="h-cm">// drops every activation, keeps the parameters</span>
 }
-let mut plot = LinePlot::new(900, 500);
-plot.set_title("loss").set_log_y(true).add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "train");
-plot.render().save("loss.png").unwrap();</code></pre>
+<span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(<span class="h-num">900</span>, <span class="h-num">500</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"loss"</span>).<span class="h-fn">set_log_y</span>(<span class="h-kw">true</span>).<span class="h-fn">add_series</span>(&amp;steps, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">"train"</span>);
+plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"loss.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
     <p><a href="get-started.html">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
   </section>
   <section id="ml-in-rattle">
@@ -69,24 +70,24 @@ plot.render().save("loss.png").unwrap();</code></pre>
     <p class="lead">Rattle has Rust's syntax, a dependent type theory for contracts and a verified backend, but no machine-learning ecosystem. This repository builds one from scratch, small enough to read in an afternoon, and trains real models with it on a GPU. Everything is Rattle code except a 1000-line CUDA/cuBLAS shim in C.</p>
     <div class="crates">
       <div class="crate">
-        <h3><code>rt_tensor</code>: a simplified torch core</h3>
+        <h3><a href="api-ml.html#rt_tensor"><code>rt_tensor</code></a>: a simplified torch core</h3>
         <p>f32 tensors of up to four dimensions on the CPU or CUDA with one op set: elementwise ops, broadcasts, (batched) GEMM, reductions, layout ops, and fused softmax, LayerNorm, cross-entropy, attention, adaLN and Adam kernels. 8-lane SIMD on the CPU, cuBLAS and a caching allocator on the GPU.</p>
       </div>
       <div class="crate">
-        <h3><code>rt_nn</code>: autograd without reference counting</h3>
+        <h3><a href="api-ml.html#rt_nn"><code>rt_nn</code></a>: autograd without reference counting</h3>
         <p>The graph is an arena: parameters first, one node per op, a reverse loop for <code>backward</code> that frees each activation once used. <code>Linear</code>, <code>LayerNorm</code>, <code>Embedding</code>, <code>Attention</code>, GLU and SiLU MLPs, AdamW with a cosine schedule, checkpoints; every gradient checked against finite differences.</p>
       </div>
       <div class="crate">
-        <h3><code>rt_plot</code>: a simplified matplotlib</h3>
+        <h3><a href="api-plot.html"><code>rt_plot</code></a>: a simplified matplotlib</h3>
         <p>A raster canvas, a 5x8 bitmap font, line and scatter plots with nice ticks, log axes and legends, labelled image grids, and a dependency-free PNG encoder.</p>
       </div>
       <div class="crate">
-        <h3><code>rt_data</code> and the RTD format</h3>
+        <h3><a href="api-ml.html#rt_data"><code>rt_data</code></a> and the RTD format</h3>
         <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
       </div>
     </div>
     <div class="callout">
-      <p><strong>Proved memory-safe.</strong> Every crate, tool and example builds with Rattle's proofs on: the compiler and the AnTT proof checker establish that the Rattle code has no undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's 51 C entry points as the only, printed, assumptions. <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/PROVING.md">PROVING.md</a> says exactly what is proved, what tests cover instead, and what comes next.</p>
+      <p><strong>Proved memory-safe.</strong> Every crate, tool and example builds with Rattle's proofs on: the compiler and the AnTT proof checker establish that the Rattle code has no undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's 51 C entry points as the only, printed, assumptions. <a href="proofs.html">Why that matters, against PyTorch</a>, and what is proved next.</p>
     </div>
   </section>
   <section id="explore">
@@ -96,6 +97,7 @@ plot.render().save("loss.png").unwrap();</code></pre>
       <a class="crate" href="get-started.html"><h3>Get started</h3><p>Set up a Linux machine with the Rattle compiler and CUDA, read the training loop line by line, and build your first program.</p></a>
       <a class="crate" href="examples.html"><h3>Examples</h3><p>Six complete programs: the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark, with their figures.</p></a>
       <a class="crate" href="benchmarks.html"><h3>Benchmarks</h3><p>Every example measured against its PyTorch twin, eager and compiled, on one H100: wall time, throughput, peak memory and the final metric.</p></a>
+      <a class="crate" href="proofs.html"><h3>Proofs</h3><p>Why a proved build is a stronger claim than a tested one, what a bug does here and in PyTorch, how to read a verdict, and what is proved next.</p></a>
     </div>
   </section>
 
@@ -112,12 +114,12 @@ plot.render().save("loss.png").unwrap();</code></pre>
     <p class="eyebrow">Cite</p>
     <h2>Citation</h2>
     <p>If this repository is useful in your work, please cite it (see also <a href="https://github.com/ZW471/ml-with-rattle/blob/main/CITATION.cff">CITATION.cff</a>):</p>
-<pre><code class="language-bibtex">@software{wang2026mlwithrattle,
-  author = {Wang, Zhiyu},
-  title  = {ml-with-rattle: a machine-learning library for Rattle},
-  year   = {2026},
-  url    = {https://github.com/ZW471/ml-with-rattle},
-  note   = {Apache-2.0 license}
+<pre><code class="language-bibtex"><span class="h-kw">@software</span>{wang2026mlwithrattle,
+  <span class="h-fn">author</span> = <span class="h-str">{Wang, Zhiyu}</span>,
+  <span class="h-fn">title</span>  = <span class="h-str">{ml-with-rattle: a machine-learning library for Rattle}</span>,
+  <span class="h-fn">year</span>   = <span class="h-str">{2026}</span>,
+  <span class="h-fn">url</span>    = <span class="h-str">{https://github.com/ZW471/ml-with-rattle}</span>,
+  <span class="h-fn">note</span>   = <span class="h-str">{Apache-2.0 license}</span>
 }</code></pre>
   </section>
 </main>

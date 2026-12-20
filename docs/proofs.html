@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proofs | ml-with-rattle</title>
+<meta name="description" content="Why ml-with-rattle is proved and not only tested: what a bug does here and in PyTorch, how to read a verdict, and the plan for proving shapes, kernels and the autograd arena.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+    <nav class="topnav">
+      <a href="get-started.html">Get started</a>
+      <a href="examples.html">Examples</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="proofs.html" aria-current="page">Proofs</a>
+      <a href="api-ml.html">ML API</a>
+      <a href="api-plot.html">Plot API</a>
+      <a href="https://github.com/ZW471/ml-with-rattle">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap page">
+  <section id="proofs">
+    <p class="eyebrow">Proved, not only tested</p>
+    <h1 class="page-title">Why the proofs matter</h1>
+    <p>Every machine-learning framework is tested. This one is also <em>proved</em>: each crate, tool and example builds with Rattle's proofs on, and the build fails unless the compiler and the AnTT proof checker can show that the Rattle code has no undefined behaviour for any input and any thread schedule. That is a statement about every run, not about the runs a test suite happened to try.</p>
+    <figure>
+      <img class="shot" src="images/proofs.svg" width="960" height="400" alt="PyTorch trusts hand-written C++ kernels and tests; ml-with-rattle's build proves memory safety with the C shim as the only printed assumption">
+      <figcaption>What stands between the source and the claim. PyTorch's kernels are C++ and CUDA that nothing checks but tests; here the Rattle code carries a proof, and the C shim behind the GPU is an explicit, printed list of assumptions.</figcaption>
+    </figure>
+
+    <h2>What a bug does, here and there</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Failure</th><th>PyTorch</th><th>ml-with-rattle today</th><th>After the planned tiers</th></tr></thead>
+      <tbody>
+        <tr><td>An out-of-bounds index in Rattle code</td><td>In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it</td><td>Proved impossible: a bad index aborts at that line with a message, never touches memory</td><td>Rejected at compile time in the CPU reference kernels (tier 2)</td></tr>
+        <tr><td>Integer overflow in index arithmetic</td><td>Wraps silently</td><td>Aborts with a message</td><td>Rejected at compile time (tier 2)</td></tr>
+        <tr><td>Use after free, double free, data race</td><td>Possible in C++; prevented by review and sanitizers</td><td>Proved impossible in the Rattle code; the arena's aliases and early freeing are covered</td><td>The same, plus the arena's discipline as a type invariant (tier 3)</td></tr>
+        <tr><td>Mismatched shapes</td><td>A run-time error from the kernel</td><td>A run-time assert with a message</td><td>A compile-time obligation on every call the compiler can see (tier 1)</td></tr>
+        <tr><td>A wrong gradient</td><td>Tests (gradcheck)</td><td>Tests: central finite differences on every op, and CUDA against CPU</td><td>The same: not provable with Rattle's tools today</td></tr>
+        <tr><td>What you must trust</td><td>The whole C++/CUDA code base and its tests</td><td>The 51 C entry points of the shim, printed with each verdict, and Rattle's trusted base</td><td>The same list</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>How to read a verdict</h2>
+    <p>A proved binary comes with <code>NAME.verdict.axioms</code>. Its first line says that the verdict is conditional, and every line after it is one assumption, spelled out as the compiler resolved it. For this repository the list is the C shim and nothing else:</p>
+<pre><code class="language-text">this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom rt_tensor::cuda::rtc_gemm, of the symbol `rtc_gemm`
+    // Its type is `fn(i32, i32, i32, i32, i32, f32, u64, u64, f32, u64) -> i32`.
+    safe fn rtc_gemm(trans_a: i32, trans_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: u64, b: u64, beta: f32, c: u64) -> i32;
+...</code></pre>
+    <p>A <code>safe fn</code> with no clause is assumed to be safe at any arguments, to return valid values of its types and not to exit. Nothing about what the kernels compute is assumed; that is what the CUDA-versus-CPU parity test checks.</p>
+
+    <h2>What is proved, what comes next, what is not provable</h2>
+    <div class="crates">
+      <div class="crate"><h3>Proved now</h3><p>No undefined behaviour in any crate, tool, example or test harness, with the shim's entry points as the only assumptions. The proved binaries run the same GPU code as the measured ones.</p></div>
+      <div class="crate"><h3>Tier 1: shapes</h3><p><code>Shape</code> in plain Rattle with <code>ensures</code> clauses, and <code>requires</code> on every kernel's lengths and shape rules, discharged by the asserts in <code>ops.rs</code>. Clauses only, no kernel changes.</p></div>
+      <div class="crate"><h3>Tier 2: kernels</h3><p>The CPU reference kernels, which define what every CUDA kernel must compute, proved in bounds and overflow-free with loop invariants; float values stay in <code>Simd</code> lanes, which carry no NaN goals.</p></div>
+      <div class="crate"><h3>Tier 3: the arena</h3><p>The autograd graph's rules, aliases that never outlive their owner and values freed only once their consumers are done, as a type invariant with a model.</p></div>
+      <div class="crate"><h3>Tier 4: numerics</h3><p>Narrow lemmas where Rattle's float library reaches: finite cross-entropy and Adam updates from finite inputs.</p></div>
+      <div class="crate"><h3>Not provable today</h3><p>That a backward kernel is the derivative of its forward: Rattle's tactics do not reason about floats and AnTT has no real analysis yet. Gradients stay checked by finite differences.</p></div>
+    </div>
+    <p>The full plan, with the order of work and the rules for the proofs, is <a href="https://github.com/ZW471/ml-with-rattle/blob/main/docs/PROVING.md">docs/PROVING.md</a>.</p>
+  </section>
+</main>
+
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+(function () {
+  var el = document.getElementById("stars");
+  if (!el || !window.fetch) return;
+  fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || typeof d.stargazers_count !== "number") return;
+    var n = d.stargazers_count;
+    el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>

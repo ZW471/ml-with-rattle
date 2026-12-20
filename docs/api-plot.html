@@ -43,12 +43,12 @@
   <main class="doc">
 <h1>The plotting API</h1>
 <p>Reference for <code>rt_plot</code>, a small raster plotting library: a <code>Canvas</code> of RGB bytes with drawing primitives and a bitmap font, two figure builders (<code>LinePlot</code>, <code>ImageGrid</code>) that render onto a canvas, and a PNG encoder. It has no dependencies and no global state. Signatures are copied from <code>crates/rt_plot/src</code>; when this page and the source disagree, the source is right. The machine-learning crates are in <a href="api-ml.html"><code>API_ML.md</code></a>.</p>
-<pre><code class="language-rust">use rt_plot::{image_grid, Canvas, ImageGrid, LinePlot, Rgb};</code></pre>
+<pre><code class="language-rust"><span class="h-kw">use</span> rt_plot::{image_grid, <span class="h-ty">Canvas</span>, <span class="h-ty">ImageGrid</span>, <span class="h-ty">LinePlot</span>, <span class="h-ty">Rgb</span>};</code></pre>
 <p>The crate root re-exports <code>Canvas</code>, <code>Rgb</code>, <code>LinePlot</code>, <code>ImageGrid</code>, <code>image_grid</code>, <code>fmt_num</code> and <code>encode_png</code>; the modules <code>canvas</code>, <code>figure</code>, <code>font</code> and <code>png</code> are public too.</p>
 <h2 id="coordinates"><a class="anchor" href="#coordinates">Coordinates</a></h2>
 <p>Pixels are addressed as <code>(x, y)</code> with the origin at the top-left corner, <code>x</code> to the right and <code>y</code> down. Drawing functions take <code>i64</code> coordinates and clip silently: anything outside the canvas is ignored, so negative positions are allowed.</p>
 <h2 id="rgb"><a class="anchor" href="#rgb">Rgb</a></h2>
-<pre><code class="language-rust">pub struct Rgb(pub u8, pub u8, pub u8);</code></pre>
+<pre><code class="language-rust"><span class="h-kw">pub</span> <span class="h-kw">struct</span> <span class="h-ty">Rgb</span>(<span class="h-kw">pub</span> u8, <span class="h-kw">pub</span> u8, <span class="h-kw">pub</span> u8);</code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Item</th><th>Meaning</th></tr></thead>
 <tbody>
@@ -57,7 +57,7 @@
 <tr><td><code>Rgb::gray(level: u8) -&gt; Rgb</code></td><td>A gray level.</td></tr>
 </tbody></table></div>
 <h2 id="canvas"><a class="anchor" href="#canvas">Canvas</a></h2>
-<pre><code class="language-rust">pub struct Canvas { pub width: usize, pub height: usize, pub pixels: Vec&lt;u8&gt; }</code></pre>
+<pre><code class="language-rust"><span class="h-kw">pub</span> <span class="h-kw">struct</span> <span class="h-ty">Canvas</span> { <span class="h-kw">pub</span> width: usize, <span class="h-kw">pub</span> height: usize, <span class="h-kw">pub</span> pixels: <span class="h-ty">Vec</span>&lt;u8&gt; }</code></pre>
 <p><code>pixels</code> is row-major, three bytes (R, G, B) per pixel, so pixel <code>(x, y)</code> starts at <code>(y * width + x) * 3</code>.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
@@ -80,12 +80,12 @@
 <tr><td><code>to_png(&amp;self) -&gt; Vec&lt;u8&gt;</code></td><td>The PNG file's bytes.</td></tr>
 <tr><td><code>save(&amp;self, path: &amp;str) -&gt; std::io::Result&lt;()&gt;</code></td><td>Writes the PNG file.</td></tr>
 </tbody></table></div>
-<pre><code class="language-rust">let mut c = Canvas::new(320, 120, Rgb::WHITE);
-c.rect(0, 0, 320, 120, Rgb::GRAY);
-c.thick_line(20, 100, 300, 20, 3, Rgb::cycle(0));
-c.disc(300, 20, 5, Rgb::cycle(3));
-c.text_centered(160, 10, "hello, rattle", Rgb::BLACK, 2);
-c.save("hello.png").unwrap();</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> c = <span class="h-ty">Canvas</span>::<span class="h-fn">new</span>(<span class="h-num">320</span>, <span class="h-num">120</span>, <span class="h-ty">Rgb</span>::<span class="h-ty">WHITE</span>);
+c.<span class="h-fn">rect</span>(<span class="h-num">0</span>, <span class="h-num">0</span>, <span class="h-num">320</span>, <span class="h-num">120</span>, <span class="h-ty">Rgb</span>::<span class="h-ty">GRAY</span>);
+c.<span class="h-fn">thick_line</span>(<span class="h-num">20</span>, <span class="h-num">100</span>, <span class="h-num">300</span>, <span class="h-num">20</span>, <span class="h-num">3</span>, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>));
+c.<span class="h-fn">disc</span>(<span class="h-num">300</span>, <span class="h-num">20</span>, <span class="h-num">5</span>, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">3</span>));
+c.<span class="h-fn">text_centered</span>(<span class="h-num">160</span>, <span class="h-num">10</span>, <span class="h-str">"hello, rattle"</span>, <span class="h-ty">Rgb</span>::<span class="h-ty">BLACK</span>, <span class="h-num">2</span>);
+c.<span class="h-fn">save</span>(<span class="h-str">"hello.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
 <h2 id="the-font"><a class="anchor" href="#the-font">The font</a></h2>
 <p><code>rt_plot::font</code> is a 5x8 bitmap font for printable ASCII (32..=126):</p>
 <div class="table-wrap"><table>
@@ -113,41 +113,41 @@ c.save("hello.png").unwrap();</code></pre>
 <p>Details that matter:</p>
 <ul><li><strong>Legend.</strong> Drawn automatically in the top-right corner for every series with a non-empty label, in the order they were added. Pass <code>""</code> as the label to leave a series out; if no series has a label there is no legend.</li><li><strong>Axes.</strong> Only the y axis can be logarithmic and only the y range can be fixed; the x range always fits the data. The x and y ranges are shared by all series.</li><li><strong>Number formatting.</strong> Tick labels use <code>fmt_num(value: f32, decimals: usize) -&gt; String</code> (fixed notation, scientific below 1e-4 or from 1e6 up), and log-axis labels use <code>figure::fmt_axis_value(value: f32) -&gt; String</code> (three significant figures). <code>figure::nice_step(span: f32, target: usize) -&gt; f32</code>, <code>figure::fmt_fixed</code> and <code>figure::fmt_sci</code> are public as well.</li><li><code>xs</code> and <code>ys</code> must have equal lengths (it panics otherwise) and are copied, so the plot owns its data.</li></ul>
 <p>A loss curve with a log y axis (from <code>examples/mnist_mlp</code>):</p>
-<pre><code class="language-rust">let mut plot = LinePlot::new(900, 500);
-plot.set_title("mnist_mlp: cross-entropy loss").set_labels("step", "loss").set_log_y(true);
-plot.add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "train");
-plot.render().save("outputs/loss.png").unwrap();</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(<span class="h-num">900</span>, <span class="h-num">500</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"mnist_mlp: cross-entropy loss"</span>).<span class="h-fn">set_labels</span>(<span class="h-str">"step"</span>, <span class="h-str">"loss"</span>).<span class="h-fn">set_log_y</span>(<span class="h-kw">true</span>);
+plot.<span class="h-fn">add_series</span>(&amp;steps, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">"train"</span>);
+plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"outputs/loss.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
 <p>Two series on one axis, train and validation (from <code>examples/tiny_shakespeare</code>):</p>
-<pre><code class="language-rust">let mut plot = LinePlot::new(900, 500);
-plot.set_title("next-character cross-entropy").set_labels("step", "loss");
-plot.add_series(&amp;loss_steps, &amp;losses, Rgb::cycle(0), "train");
-plot.add_series(&amp;val_steps, &amp;val_losses, Rgb::cycle(1), "validation");
-plot.render().save("outputs/loss.png").unwrap();</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(<span class="h-num">900</span>, <span class="h-num">500</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"next-character cross-entropy"</span>).<span class="h-fn">set_labels</span>(<span class="h-str">"step"</span>, <span class="h-str">"loss"</span>);
+plot.<span class="h-fn">add_series</span>(&amp;loss_steps, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">"train"</span>);
+plot.<span class="h-fn">add_series</span>(&amp;val_steps, &amp;val_losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">1</span>), <span class="h-str">"validation"</span>);
+plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"outputs/loss.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
 <p>A scatter plot colored by class, one series per class so the legend lists the classes (from <code>examples/mnist_ae</code>, where <code>latents</code> holds <code>[n, 2]</code> points and <code>labels</code> the digits):</p>
-<pre><code class="language-rust">let mut plot = LinePlot::new(900, 900);
-plot.set_title("2-d latent space of the test set").set_labels("z1", "z2");
-for digit in 0..10usize {
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
-    for i in 0..n {
-        if labels[i] as usize == digit {
-            xs.push(latents[2 * i]);
-            ys.push(latents[2 * i + 1]);
+<pre><code class="language-rust"><span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(<span class="h-num">900</span>, <span class="h-num">900</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"2-d latent space of the test set"</span>).<span class="h-fn">set_labels</span>(<span class="h-str">"z1"</span>, <span class="h-str">"z2"</span>);
+<span class="h-kw">for</span> digit <span class="h-kw">in</span> <span class="h-num">0</span>..<span class="h-num">10usize</span> {
+    <span class="h-kw">let</span> <span class="h-kw">mut</span> xs = <span class="h-ty">Vec</span>::<span class="h-fn">new</span>();
+    <span class="h-kw">let</span> <span class="h-kw">mut</span> ys = <span class="h-ty">Vec</span>::<span class="h-fn">new</span>();
+    <span class="h-kw">for</span> i <span class="h-kw">in</span> <span class="h-num">0</span>..n {
+        <span class="h-kw">if</span> labels[i] <span class="h-kw">as</span> usize == digit {
+            xs.<span class="h-fn">push</span>(latents[<span class="h-num">2</span> * i]);
+            ys.<span class="h-fn">push</span>(latents[<span class="h-num">2</span> * i + <span class="h-num">1</span>]);
         }
     }
-    plot.add_scatter(&amp;xs, &amp;ys, Rgb::cycle(digit), &amp;format!("{}", digit));
+    plot.<span class="h-fn">add_scatter</span>(&amp;xs, &amp;ys, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(digit), &amp;<span class="h-mac">format!</span>(<span class="h-str">"{}"</span>, digit));
 }
-plot.render().save("outputs/latent.png").unwrap();</code></pre>
+plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"outputs/latent.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
 <h2 id="imagegrid"><a class="anchor" href="#imagegrid">ImageGrid</a></h2>
 <p>A grid of grayscale images of one size, with an optional label under each image and an optional title. All fields are public and are set directly; there are no setter methods.</p>
-<pre><code class="language-rust">pub struct ImageGrid {
-    pub rows: usize, pub cols: usize,
-    pub image_h: usize, pub image_w: usize,
-    pub scale: usize,   // screen pixels per image pixel, default 2
-    pub gap: usize,     // pixels between images, default 4
-    pub low: f32,       // the value shown as black, default 0.0
-    pub high: f32,      // the value shown as white, default 1.0
-    pub title: String,  // drawn at scale 2 above the grid, default empty
+<pre><code class="language-rust"><span class="h-kw">pub</span> <span class="h-kw">struct</span> <span class="h-ty">ImageGrid</span> {
+    <span class="h-kw">pub</span> rows: usize, <span class="h-kw">pub</span> cols: usize,
+    <span class="h-kw">pub</span> image_h: usize, <span class="h-kw">pub</span> image_w: usize,
+    <span class="h-kw">pub</span> scale: usize,   <span class="h-cm">// screen pixels per image pixel, default 2</span>
+    <span class="h-kw">pub</span> gap: usize,     <span class="h-cm">// pixels between images, default 4</span>
+    <span class="h-kw">pub</span> low: f32,       <span class="h-cm">// the value shown as black, default 0.0</span>
+    <span class="h-kw">pub</span> high: f32,      <span class="h-cm">// the value shown as white, default 1.0</span>
+    <span class="h-kw">pub</span> title: <span class="h-ty">String</span>,  <span class="h-cm">// drawn at scale 2 above the grid, default empty</span>
 }</code></pre>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Meaning</th></tr></thead>
@@ -157,30 +157,30 @@ plot.render().save("outputs/latent.png").unwrap();</code></pre>
 <tr><td><code>image_grid(images: &amp;[f32], rows, cols, image_h, image_w, low: f32, high: f32, labels: Option&lt;&amp;[String]&gt;) -&gt; Canvas</code></td><td>One-call form with the default scale, gap and no title.</td></tr>
 </tbody></table></div>
 <p>Values are clamped to <code>[low, high]</code>, so MNIST batches from <code>rt_data</code> (scaled to [-1, 1]) use <code>low = -1.0, high = 1.0</code>.</p>
-<pre><code class="language-rust">// Originals above reconstructions, labelled (from examples/mnist_ae).
-let canvas = image_grid(&amp;images, 2, 10, 28, 28, -1.0, 1.0, Some(labels.as_slice()));
-canvas.save("outputs/reconstructions.png").unwrap();
+<pre><code class="language-rust"><span class="h-cm">// Originals above reconstructions, labelled (from examples/mnist_ae).</span>
+<span class="h-kw">let</span> canvas = <span class="h-fn">image_grid</span>(&amp;images, <span class="h-num">2</span>, <span class="h-num">10</span>, <span class="h-num">28</span>, <span class="h-num">28</span>, -<span class="h-num">1.0</span>, <span class="h-num">1.0</span>, <span class="h-ty">Some</span>(labels.<span class="h-fn">as_slice</span>()));
+canvas.<span class="h-fn">save</span>(<span class="h-str">"outputs/reconstructions.png"</span>).<span class="h-fn">unwrap</span>();
 
-// A titled grid of generated samples, one row per class (from examples/mnist_flow).
-let mut grid = ImageGrid::new(10, 10, 28, 28);
-grid.low = -1.0;
-grid.high = 1.0;
-grid.title = format!("{} Euler steps, guidance {}", steps, cfg_scale);
-let samples = grid.render(&amp;images, Some(names.as_slice()));</code></pre>
+<span class="h-cm">// A titled grid of generated samples, one row per class (from examples/mnist_flow).</span>
+<span class="h-kw">let</span> <span class="h-kw">mut</span> grid = <span class="h-ty">ImageGrid</span>::<span class="h-fn">new</span>(<span class="h-num">10</span>, <span class="h-num">10</span>, <span class="h-num">28</span>, <span class="h-num">28</span>);
+grid.low = -<span class="h-num">1.0</span>;
+grid.high = <span class="h-num">1.0</span>;
+grid.title = <span class="h-mac">format!</span>(<span class="h-str">"{} Euler steps, guidance {}"</span>, steps, cfg_scale);
+<span class="h-kw">let</span> samples = grid.<span class="h-fn">render</span>(&amp;images, <span class="h-ty">Some</span>(names.<span class="h-fn">as_slice</span>()));</code></pre>
 <h2 id="composing-figures-with-blit"><a class="anchor" href="#composing-figures-with-blit">Composing figures with blit</a></h2>
 <p><code>render</code> returns an ordinary <code>Canvas</code>, so several figures are composed by creating a larger canvas and blitting each panel into place. This is how <code>examples/mnist_flow</code> builds <code>hero.png</code> in <code>save_hero</code>:</p>
-<pre><code class="language-rust">let gap = 16usize;
-let right_width = trajectory.width.max(500);
-let mut plot = LinePlot::new(right_width, 300);
-plot.set_title("training: flow-matching loss").set_labels("step", "mse").set_log_y(true);
-plot.add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "");          // no label, no legend
-let curve = plot.render();
-let height = samples.height.max(trajectory.height + gap + curve.height);
-let mut hero = Canvas::new(samples.width + gap + right_width, height, Rgb::WHITE);
-hero.blit(0, 0, &amp;samples);
-hero.blit((samples.width + gap) as i64, 0, &amp;trajectory);
-hero.blit((samples.width + gap) as i64, (trajectory.height + gap) as i64, &amp;curve);
-hero.save("outputs/hero.png").unwrap();</code></pre>
+<pre><code class="language-rust"><span class="h-kw">let</span> gap = <span class="h-num">16usize</span>;
+<span class="h-kw">let</span> right_width = trajectory.width.<span class="h-fn">max</span>(<span class="h-num">500</span>);
+<span class="h-kw">let</span> <span class="h-kw">mut</span> plot = <span class="h-ty">LinePlot</span>::<span class="h-fn">new</span>(right_width, <span class="h-num">300</span>);
+plot.<span class="h-fn">set_title</span>(<span class="h-str">"training: flow-matching loss"</span>).<span class="h-fn">set_labels</span>(<span class="h-str">"step"</span>, <span class="h-str">"mse"</span>).<span class="h-fn">set_log_y</span>(<span class="h-kw">true</span>);
+plot.<span class="h-fn">add_series</span>(&amp;steps, &amp;losses, <span class="h-ty">Rgb</span>::<span class="h-fn">cycle</span>(<span class="h-num">0</span>), <span class="h-str">""</span>);          <span class="h-cm">// no label, no legend</span>
+<span class="h-kw">let</span> curve = plot.<span class="h-fn">render</span>();
+<span class="h-kw">let</span> height = samples.height.<span class="h-fn">max</span>(trajectory.height + gap + curve.height);
+<span class="h-kw">let</span> <span class="h-kw">mut</span> hero = <span class="h-ty">Canvas</span>::<span class="h-fn">new</span>(samples.width + gap + right_width, height, <span class="h-ty">Rgb</span>::<span class="h-ty">WHITE</span>);
+hero.<span class="h-fn">blit</span>(<span class="h-num">0</span>, <span class="h-num">0</span>, &amp;samples);
+hero.<span class="h-fn">blit</span>((samples.width + gap) <span class="h-kw">as</span> i64, <span class="h-num">0</span>, &amp;trajectory);
+hero.<span class="h-fn">blit</span>((samples.width + gap) <span class="h-kw">as</span> i64, (trajectory.height + gap) <span class="h-kw">as</span> i64, &amp;curve);
+hero.<span class="h-fn">save</span>(<span class="h-str">"outputs/hero.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
 <p>Text and lines can be drawn on top of a rendered figure in the same way, for example a caption with <code>text_centered</code> after the blits.</p>
 <h2 id="png-output"><a class="anchor" href="#png-output">PNG output</a></h2>
 <p><code>Canvas::save</code> and <code>Canvas::to_png</code> call <code>encode_png</code>, in <code>rt_plot::png</code>:</p>
