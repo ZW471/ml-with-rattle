@@ -29,6 +29,7 @@ SITE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(SITE))
 P = build_index(ROOT)
 
+SITE_URL = "https://zw471.github.io/ml-with-rattle/"  # the published address, for the social-card tags
 HEAD = P[:P.index("</head>")]
 TOPBAR = P[P.index('<header class="topbar">'):P.index("</header>") + len("</header>")]
 HERO_ALL = P[P.index('  <div class="hero">'):P.index('  <section id="taste">')]
@@ -44,9 +45,14 @@ assert set(SECTIONS) >= {"taste", "ml-in-rattle", "get-started", "examples", "ve
 def topbar(current):
     return re.sub(r'<nav class="topnav".*?</nav>', lambda m: nav_html(current), TOPBAR, flags=re.S)
 
-def head(title, description):
+def head(title, description, name="index.html"):
+    """The template's head with this page's title, description and social-card tags."""
     h = re.sub(r"<title>.*?</title>", f"<title>{title}</title>", HEAD, flags=re.S)
-    return re.sub(r'<meta name="description" content="[^"]*">', f'<meta name="description" content="{description}">', h)
+    h = re.sub(r'<meta name="description" content="[^"]*">', f'<meta name="description" content="{description}">', h)
+    h = re.sub(r'<meta property="og:title" content="[^"]*">', f'<meta property="og:title" content="{title}">', h)
+    h = re.sub(r'<meta property="og:description" content="[^"]*">', f'<meta property="og:description" content="{description}">', h)
+    url = SITE_URL if name == "index.html" else SITE_URL + name
+    return re.sub(r'<meta property="og:url" content="[^"]*">', f'<meta property="og:url" content="{url}">', h)
 
 def relink(body, page):
     """Anchors that pointed into the single page now point at the pages."""
@@ -88,7 +94,7 @@ def write(name, title, description, main_class, parts):
     body = "".join(parts)
     body = relink(body, name)
     body = highlight_all(body)
-    doc = head(title, description) + "</head>\n<body>\n" + topbar(name) + f'\n\n<main class="{main_class}">\n' + body + "</main>\n\n" + FOOT
+    doc = head(title, description, name) + "</head>\n<body>\n" + topbar(name) + f'\n\n<main class="{main_class}">\n' + body + "</main>\n\n" + FOOT
     doc = inline_site_js(doc)
     with open(os.path.join(ROOT, "docs", name), "w", encoding="utf-8") as f:
         f.write(doc)

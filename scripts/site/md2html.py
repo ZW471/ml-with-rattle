@@ -144,6 +144,16 @@ TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} | ml-with-rattle</title>
 <meta name="description" content="{title}: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="ml-with-rattle">
+<meta property="og:title" content="{title} | ml-with-rattle">
+<meta property="og:description" content="{title}: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<meta property="og:url" content="{url}">
+<meta property="og:image" content="https://zw471.github.io/ml-with-rattle/images/social.png">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1200">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://zw471.github.io/ml-with-rattle/images/social.png">
 <link rel="stylesheet" href="site.css">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="alternate icon" type="image/png" href="favicon.png">
@@ -209,7 +219,7 @@ def convert_file(src, dst, rel, current):
     title, toc, body = convert(open(src, encoding="utf-8").read(), posixpath.dirname(rel))
     toc_html = "\n".join(f'        <li class="toc-h{n}"><a href="#{s}">{re.sub(r"<(?!/?code)[^>]+>", "", t)}</a></li>' for n, s, t in toc if n <= 3)
     page = TEMPLATE.format(title=html.escape(title), toc=toc_html, body=body, src=rel,
-        src_url=REPO + rel,
+        src_url=REPO + rel, url=SITE + os.path.basename(dst),
         nav=nav_html(current))
     with open(dst, "w", encoding="utf-8") as f:
         f.write(inline_site_js(page))
