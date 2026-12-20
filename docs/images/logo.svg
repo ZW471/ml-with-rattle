@@ -7,15 +7,14 @@
   </defs>
   <!-- tile -->
   <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#bg)"/>
-  <!-- sound marks on both sides of the head -->
-  <g fill="none" stroke="#ede9fe" stroke-width="7" stroke-linecap="round" opacity="0.9">
-    <path d="M 40 70 a 40 40 0 0 0 -6 36"/>
-    <path d="M 216 70 a 40 40 0 0 1 6 36"/>
-    <path d="M 54 52 a 60 60 0 0 0 -10 56"/>
-    <path d="M 202 52 a 60 60 0 0 1 10 56"/>
-  </g>
-  <!-- the rattle, slightly tilted -->
+  <!-- the rattle, slightly tilted; the shake marks are concentric with the head and turn with it -->
   <g transform="rotate(10 128 140)">
+    <g fill="none" stroke="#ede9fe" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity="0.9">
+    <path d="M 57.9 130.2 L 54.5 122.0 L 52.0 113.5 L 50.5 104.8 L 50.0 96.0 L 50.5 87.2 L 52.0 78.5 L 54.5 70.0 L 57.9 61.8"/>
+    <path d="M 198.1 61.8 L 201.5 70.0 L 204.0 78.5 L 205.5 87.2 L 206.0 96.0 L 205.5 104.8 L 204.0 113.5 L 201.5 122.0 L 198.1 130.2"/>
+    <path d="M 43.5 137.2 L 39.4 127.4 L 36.4 117.1 L 34.6 106.6 L 34.0 96.0 L 34.6 85.4 L 36.4 74.9 L 39.4 64.6 L 43.5 54.8"/>
+    <path d="M 212.5 54.8 L 216.6 64.6 L 219.6 74.9 L 221.4 85.4 L 222.0 96.0 L 221.4 106.6 L 219.6 117.1 L 216.6 127.4 L 212.5 137.2"/>
+    </g>
     <!-- handle: short, with a round pommel -->
     <rect x="116" y="152" width="24" height="46" rx="12" fill="#f5f3ff"/>
     <circle cx="128" cy="212" r="21" fill="#f5f3ff"/>

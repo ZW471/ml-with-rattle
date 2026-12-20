@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
-  Anthropic's Rust-like verified-systems language.</b>
+  Anthropic's&nbsp;Rust-like&nbsp;verified-systems&nbsp;language.</b>
 </p>
 
 <p align="center">

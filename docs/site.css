@@ -105,6 +105,8 @@ tr.rattle td:nth-child(2) { font-weight: 600; color: var(--accent-dark); }
 }
 .hero h1 span { color: var(--accent); }
 .tagline { font-size: 1.2rem; color: var(--muted); max-width: 680px; margin: 0 auto 1.6rem; }
+.tagline .line { white-space: nowrap; }
+.stars { display: inline-block; margin-left: 0.45em; padding: 0.05em 0.5em; border-radius: 999px; background: rgba(255, 255, 255, 0.22); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem; margin-bottom: 2.2rem; }
 .btn {
   display: inline-block; padding: 0.55rem 1.1rem; border-radius: 999px;
@@ -198,6 +200,7 @@ section + section { border-top: 1px solid var(--border); }
   body { font-size: 16px; }
   .hero { padding-top: 2.2rem; }
   .tagline { font-size: 1.05rem; }
+  .tagline .line { white-space: normal; }
   .crates, .gallery { grid-template-columns: minmax(0, 1fr); }
   .figs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
   section { padding-top: 2.2rem; }

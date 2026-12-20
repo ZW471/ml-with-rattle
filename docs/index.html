@@ -6,11 +6,13 @@
 <title>ml-with-rattle: a machine-learning library for Rattle</title>
 <meta name="description" content="A machine-learning library for Rattle, Anthropic's Rust-like verified-systems language: tensors, autograd, layers, plotting and CUDA, with six examples that train real models on a GPU and are measured against PyTorch on one H100.">
 <link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-inner">
-    <a class="brand" href="index.html">ml-with-rattle</a>
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
     <nav class="topnav">
       <a href="#examples">Examples</a>
       <a href="#versus-pytorch">Benchmarks</a>
@@ -23,10 +25,11 @@
 
 <main class="wrap">
   <div class="hero">
+    <img class="hero-logo" src="images/logo.svg" width="112" height="112" alt="A rattle whose head is a 3x3 tensor">
     <h1>ml-with-<span>rattle</span></h1>
-    <p class="tagline">A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's Rust-like verified-systems language</p>
+    <p class="tagline"><span class="line">A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,</span><br><span class="line">Anthropic's Rust-like verified-systems language</span></p>
     <div class="buttons">
-      <a class="btn primary" href="https://github.com/ZW471/ml-with-rattle">View on GitHub</a>
+      <a class="btn primary" href="https://github.com/ZW471/ml-with-rattle">View on GitHub <span class="stars" id="stars" title="GitHub stars">&#9733;</span></a>
       <a class="btn" href="api-ml.html">Machine-learning API</a>
       <a class="btn" href="api-plot.html">Plotting API</a>
       <a class="btn" href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a>
@@ -40,7 +43,7 @@
   <section id="ml-in-rattle">
     <p class="eyebrow">The stack</p>
     <h2>Machine learning in Rattle</h2>
-    <p class="lead">Rattle has Rust's syntax, a dependent type theory for contracts and a verified backend, but no machine-learning ecosystem. This repository builds one from scratch, small enough to read in an afternoon, and trains real models with it on a GPU. Everything is Rattle code except a 700-line CUDA/cuBLAS shim in C.</p>
+    <p class="lead">Rattle has Rust's syntax, a dependent type theory for contracts and a verified backend, but no machine-learning ecosystem. This repository builds one from scratch, small enough to read in an afternoon, and trains real models with it on a GPU. Everything is Rattle code except a 1000-line CUDA/cuBLAS shim in C.</p>
     <div class="crates">
       <div class="crate">
         <h3><code>rt_tensor</code>: a simplified torch core</h3>
@@ -239,5 +242,16 @@ scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow 
 <footer class="footer">
   <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
 </footer>
+<script>
+(function () {
+  var el = document.getElementById("stars");
+  if (!el || !window.fetch) return;
+  fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || typeof d.stargazers_count !== "number") return;
+    var n = d.stargazers_count;
+    el.textContent = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+  }).catch(function () {});
+})();
+</script>
 </body>
 </html>
