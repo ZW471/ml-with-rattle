@@ -32,12 +32,14 @@ the size of the noise.*
 - **The baseline** (`Baseline`) is the same depth and width without the graph: a perceptron on each
   node's own features, trained the same way, for the comparison in the figure.
 
-![node features before and after one average over the neighbours](../../docs/images/gnn_features.png)
+![node features in the plane of the block means: raw, after one round of neighbour averaging, after two](../../docs/images/gnn_features.png)
 
-*Two of the 16 feature dimensions, one color per block. Left: the raw node features, five overlapping
-clouds. Right: the same features averaged over each node's neighbours, which is what one message-passing
-layer sees; the spread shrinks about threefold and the clouds pull apart, and over all 16 dimensions
-that is enough to tell the blocks apart.*
+*Every node's features projected onto the plane in which the five blocks' means differ most (the two
+leading directions of the block means; the plane comes from the data, not from any model), one color per
+block. Left: the raw features, which the perceptron sees, one mixed cloud. Middle: after one round of
+averaging over the neighbours, which is what the first message-passing layer sees. Right: after two
+rounds, five separate clusters. Each round divides the noise by about three, the square root of the
+degree, and mixes in the 15% of neighbours from other blocks; the network learns the rest.*
 
 ## How to run
 
@@ -62,7 +64,8 @@ PyTorch twin.
 
 ## What it writes
 
-- `accuracy.png` and `features.png`: the two figures above; `loss.png`: the training loss of both models.
+- `accuracy.png` and `features.png`: the two figures above (the feature plane is computed from the block
+  means of the raw features, before any training); `loss.png`: the training loss of both models.
 - `src.rtd` and `dst.rtd` (i32, one entry per directed edge), `features.rtd` (f32 `[nodes, 16]`),
   `labels.rtd` and `train.rtd` (i32): the graph, for the PyTorch twin or anything else that reads RTD.
 - `model.rtdb`: the parameters, an RTD bundle written by `rt_nn::checkpoint`.

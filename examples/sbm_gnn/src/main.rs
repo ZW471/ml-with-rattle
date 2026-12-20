@@ -15,7 +15,8 @@
 //!
 //! The program writes the graph as RTD files (`src.rtd`, `dst.rtd`, `features.rtd`, `labels.rtd`,
 //! `train.rtd`), which the PyTorch twin reads, the parameters as an RTD bundle (default OUT/model.rtdb;
-//! `--load PATH --epochs 0` only evaluates), `features.png` and `accuracy.png`.
+//! `--load PATH --epochs 0` only evaluates), `features.png` (the features projected onto the plane of the
+//! block means, before and after one and two rounds of neighbour averaging) and `accuracy.png`.
 
 use std::time::Instant;
 
@@ -93,15 +94,15 @@ impl Sbm {
         Sbm { nodes, communities, feature_dim, labels, src, dst, inv_degree, features, train }
     }
 
-    /// The features averaged over each node's neighbours, computed on the host: what one round of
-    /// message passing sees.
-    fn neighbour_means(&self) -> Vec<f32> {
+    /// `values` ([nodes, feature_dim]) averaged over each node's neighbours, computed on the host: what one
+    /// round of message passing sees. Applied to its own result, it gives the view of the next round.
+    fn neighbour_means(&self, values: &[f32]) -> Vec<f32> {
         let f = self.feature_dim;
         let mut out = vec![0.0f32; self.nodes * f];
         for e in 0..self.src.len() {
             let (s, d) = (self.src[e] as usize, self.dst[e] as usize);
             for k in 0..f {
-                out[d * f + k] += self.features[s * f + k];
+                out[d * f + k] += values[s * f + k];
             }
         }
         for i in 0..self.nodes {
@@ -277,20 +278,111 @@ fn evaluate(g: &mut Graph, forward: &dyn Fn(&mut Graph, Var) -> Var, graph: &Sbm
     accuracies(&predicted, graph, &test)
 }
 
-/// A scatter plot of the first two feature dimensions, one color per block.
-fn feature_panel(title: &str, points: &[f32], graph: &Sbm) -> Canvas {
-    let mut plot = LinePlot::new(460, 460);
-    plot.set_title(title).set_labels("feature 1", "feature 2");
+/// The unit vector that a symmetric f x f `matrix` stretches most, kept orthogonal to `except` if given:
+/// power iteration from a fixed start.
+fn leading_direction(matrix: &[f32], f: usize, except: Option<&[f32]>) -> Vec<f32> {
+    let mut x: Vec<f32> = Vec::with_capacity(f);
+    for i in 0..f {
+        x.push(1.0 + 0.1 * i as f32);
+    }
+    for _ in 0..200 {
+        let mut y = vec![0.0f32; f];
+        for a in 0..f {
+            for b in 0..f {
+                y[a] += matrix[a * f + b] * x[b];
+            }
+        }
+        if let Some(e) = except {
+            let mut dot = 0.0f32;
+            for i in 0..f {
+                dot += y[i] * e[i];
+            }
+            for i in 0..f {
+                y[i] -= dot * e[i];
+            }
+        }
+        let mut norm = 0.0f32;
+        for i in 0..f {
+            norm += y[i] * y[i];
+        }
+        let norm = norm.sqrt();
+        if norm < 1e-12 {
+            return y;
+        }
+        for i in 0..f {
+            x[i] = y[i] / norm;
+        }
+    }
+    x
+}
+
+/// The two directions along which the blocks' mean features differ most: the leading eigenvectors of the
+/// scatter matrix of the per-block means. Projected onto them, the blocks are as far apart as any plane
+/// can show them; the plane is fixed by the data, not by any model.
+fn block_plane(graph: &Sbm) -> (Vec<f32>, Vec<f32>) {
+    let f = graph.feature_dim;
+    let k = graph.communities;
+    let mut means = vec![0.0f32; k * f];
+    let mut counts = vec![0usize; k];
+    for i in 0..graph.nodes {
+        let c = graph.labels[i] as usize;
+        counts[c] += 1;
+        for d in 0..f {
+            means[c * f + d] += graph.features[i * f + d];
+        }
+    }
+    let mut grand = vec![0.0f32; f];
+    for c in 0..k {
+        for d in 0..f {
+            means[c * f + d] /= counts[c].max(1) as f32;
+            grand[d] += means[c * f + d] / k as f32;
+        }
+    }
+    let mut scatter = vec![0.0f32; f * f];
+    for c in 0..k {
+        for a in 0..f {
+            let da = means[c * f + a] - grand[a];
+            for b in 0..f {
+                scatter[a * f + b] += da * (means[c * f + b] - grand[b]);
+            }
+        }
+    }
+    let u = leading_direction(&scatter, f, None);
+    let v = leading_direction(&scatter, f, Some(&u));
+    (u, v)
+}
+
+/// Each row of `points` ([nodes, f]) as its coordinates along `u` and `v`: [nodes, 2].
+fn project(points: &[f32], f: usize, u: &[f32], v: &[f32]) -> Vec<f32> {
+    let n = points.len() / f;
+    let mut out = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let mut x = 0.0f32;
+        let mut y = 0.0f32;
+        for d in 0..f {
+            x += points[i * f + d] * u[d];
+            y += points[i * f + d] * v[d];
+        }
+        out.push(x);
+        out.push(y);
+    }
+    out
+}
+
+/// A scatter plot of projected points ([nodes, 2]), one color per block.
+fn feature_panel(title: &str, xy: &[f32], graph: &Sbm) -> Canvas {
+    let mut plot = LinePlot::new(420, 420);
+    plot.set_title(title).set_labels("block direction 1", "block direction 2");
     for c in 0..graph.communities {
         let mut xs: Vec<f32> = Vec::new();
         let mut ys: Vec<f32> = Vec::new();
         for i in 0..graph.nodes {
             if graph.labels[i] as usize == c {
-                xs.push(points[i * graph.feature_dim]);
-                ys.push(points[i * graph.feature_dim + 1]);
+                xs.push(xy[2 * i]);
+                ys.push(xy[2 * i + 1]);
             }
         }
-        plot.add_scatter(&xs, &ys, Rgb::cycle(c), &format!("block {}", c));
+        plot.add_scatter(&xs, &ys, Rgb::cycle(c), ""); // one color per block; no legend, the colors say it
     }
     plot.render()
 }
@@ -352,15 +444,24 @@ fn main() -> u8 {
         return 1;
     }
 
-    // The features before and after one average over the neighbours.
+    // What message passing does to the features: every node projected onto the plane in which the
+    // blocks' means differ most, before any averaging, after one round over the neighbours (what the
+    // first layer sees) and after two (the second layer's neighbour term).
     {
-        let left = feature_panel(&format!("node features, two of {} dimensions", feature_dim), &graph.features, &graph);
-        let right = feature_panel("the same, averaged over each node's neighbours", &graph.neighbour_means(), &graph);
-        let gap = 16usize;
-        let mut both = Canvas::new(left.width + gap + right.width, left.height.max(right.height), Rgb::WHITE);
-        both.blit(0, 0, &left);
-        both.blit((left.width + gap) as i64, 0, &right);
-        if both.save(&format!("{}/features.png", out_dir)).is_err() {
+        let (u, v) = block_plane(&graph);
+        let once = graph.neighbour_means(&graph.features);
+        let twice = graph.neighbour_means(&once);
+        let panels = [
+            feature_panel("node features: what the perceptron sees", &project(&graph.features, feature_dim, &u, &v), &graph),
+            feature_panel("after one round of averaging over the neighbours", &project(&once, feature_dim, &u, &v), &graph),
+            feature_panel("after two rounds", &project(&twice, feature_dim, &u, &v), &graph),
+        ];
+        let gap = 12usize;
+        let mut figure = Canvas::new(3 * panels[0].width + 2 * gap, panels[0].height, Rgb::WHITE);
+        for (i, panel) in panels.iter().enumerate() {
+            figure.blit((i * (panel.width + gap)) as i64, 0, panel);
+        }
+        if figure.save(&format!("{}/features.png", out_dir)).is_err() {
             eprintln!("can't write the feature plot");
         }
     }

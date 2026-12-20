@@ -271,9 +271,9 @@ graph, a perceptron on each node's own features, reaches 47.6%. The PyTorch twin
 example wrote as RTD files and reaches the same 98.0%, with the same weights after conversion.
 
 <p align="center">
-  <img src="docs/images/gnn_features.png" width="80%" alt="node features before and after one average over the neighbours">
+  <img src="docs/images/gnn_features.png" width="96%" alt="node features in the plane of the block means: raw, after one round of neighbour averaging, after two">
 </p>
-<p align="center"><i>Two of the 16 feature dimensions, one color per block: the raw node features on the left, the same features averaged over each node's neighbours on the right. That average is what one message-passing layer computes.</i></p>
+<p align="center"><i>Every node's features projected onto the plane in which the five blocks' means differ most, one color per block. Left: the raw features, which the perceptron sees, one mixed cloud. Middle: the same after one round of averaging over the neighbours, which is what the first message-passing layer sees. Right: after two rounds, five separate clusters. Each round divides the noise by about three; the network learns the rest.</i></p>
 
 ### `autograd_demo`: the gradients checked against finite differences
 
