@@ -127,17 +127,17 @@
 <tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
 </tbody>
 </table></div>
-    <p>The benchmark program, Rattle on the left and PyTorch on the right. The PyTorch CPU and CUDA columns are eager mode; the last column wraps each benchmark in <code>torch.compile</code>. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL. The <code>torch.compile</code> column was measured on a second H100 of the same model and driver (PyTorch 2.8.0 there, 2.10.0 for the other columns), back to back with an eager run whose CUDA times matched this table's within 3%. At these sizes compiling adds guard and launch overhead and makes every kernel slower than eager, as it does for the small models in the first table.</p>
+    <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
 <div class="table-wrap"><table>
-<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU (eager)</th><th>PyTorch CUDA (eager)</th><th>PyTorch CUDA (torch.compile)</th></tr></thead>
+<thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
 <tbody>
-<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td><td class="num">0.045 ms, 741 GFLOP/s</td></tr>
-<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td><td class="num">0.057 ms, 4,672 GFLOP/s</td></tr>
-<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td><td class="num">0.100 ms, 21,497 GFLOP/s</td></tr>
-<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td><td class="num">0.384 ms, 44,784 GFLOP/s</td></tr>
-<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td><td class="num">2.71 ms, 50,754 GFLOP/s</td></tr>
-<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td><td class="num">0.84 ms</td></tr>
-<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td><td class="num">1.05 ms</td></tr>
+<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
+<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
+<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
+<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
+<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td></tr>
+<tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
+<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
 </tbody></table></div>
   </section>
 </main>

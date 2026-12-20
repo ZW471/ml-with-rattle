@@ -378,22 +378,18 @@ for the CUDA loop, its CPU loop takes about 3 us per pass in Rattle and about 30
 toy graph's tensors are a few hundred bytes each, hence Rattle's peak in KiB; PyTorch's 64 MiB for the
 same graph is mostly the cuBLAS workspace, which its allocator counts and Rattle's pool does not.
 
-The benchmark program, Rattle on the left and PyTorch on the right. The PyTorch CPU and CUDA columns are
-eager mode; the last column wraps each benchmark in `torch.compile`. The CPU runs use 32 threads on both
-sides; PyTorch's CPU matmul is MKL. The `torch.compile` column was measured on a second H100 of the same
-model and driver (PyTorch 2.8.0 there, 2.10.0 for the other columns), back to back with an eager run whose
-CUDA times matched this table's within 3%. At these sizes compiling adds guard and launch overhead and
-makes every kernel slower than eager, as it does for the small models in the first table.
+The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both
+sides; PyTorch's CPU matmul is MKL.
 
-| Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU (eager) | PyTorch CUDA (eager) | PyTorch CUDA (torch.compile) |
-|---|---|---|---|---|---|
-| matmul 256 x 256 x 256 | 2.32 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.040 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s | 0.045 ms, 741 GFLOP/s |
-| matmul 512 x 512 x 512 | 2.72 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.180 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s | 0.057 ms, 4,672 GFLOP/s |
-| matmul 1024 x 1024 x 1024 | 8.33 ms, 258 GFLOP/s | 0.067 ms, 31,964 GFLOP/s | 1.15 ms, 1,874 GFLOP/s | 0.071 ms, 30,124 GFLOP/s | 0.100 ms, 21,497 GFLOP/s |
-| matmul 2048 x 2048 x 2048 | 49.2 ms, 349 GFLOP/s | 0.350 ms, 49,119 GFLOP/s | 7.87 ms, 2,183 GFLOP/s | 0.353 ms, 48,622 GFLOP/s | 0.384 ms, 44,784 GFLOP/s |
-| matmul 4096 x 4096 x 4096 | skipped | 2.67 ms, 51,485 GFLOP/s | skipped | 2.67 ms, 51,460 GFLOP/s | 2.71 ms, 50,754 GFLOP/s |
-| attention forward + backward, [64, 128, 256], 4 heads | 559.5 ms | 0.75 ms | 10.8 ms | 0.77 ms | 0.84 ms |
-| MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.29 ms | 0.70 ms | 1.05 ms |
+| Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU | PyTorch CUDA |
+|---|---|---|---|---|
+| matmul 256 x 256 x 256 | 2.32 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.040 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
+| matmul 512 x 512 x 512 | 2.72 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.180 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s |
+| matmul 1024 x 1024 x 1024 | 8.33 ms, 258 GFLOP/s | 0.067 ms, 31,964 GFLOP/s | 1.15 ms, 1,874 GFLOP/s | 0.071 ms, 30,124 GFLOP/s |
+| matmul 2048 x 2048 x 2048 | 49.2 ms, 349 GFLOP/s | 0.350 ms, 49,119 GFLOP/s | 7.87 ms, 2,183 GFLOP/s | 0.353 ms, 48,622 GFLOP/s |
+| matmul 4096 x 4096 x 4096 | skipped | 2.67 ms, 51,485 GFLOP/s | skipped | 2.67 ms, 51,460 GFLOP/s |
+| attention forward + backward, [64, 128, 256], 4 heads | 559.5 ms | 0.75 ms | 10.8 ms | 0.77 ms |
+| MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.29 ms | 0.70 ms |
 
 How it got there: the first version was 3 to 4 times slower than PyTorch on the transformers. The shim
 has a profiler (`RTC_PROFILE=1` records an event per launch and `cuda_profile_report()` prints the GPU

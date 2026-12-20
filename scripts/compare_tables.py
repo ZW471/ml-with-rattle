@@ -140,7 +140,7 @@ def bench_table(log_dir):
         if os.path.exists(path):
             logs[prefix] = parse_bench(path)
     columns = [("Rattle CPU", "rt", "cpu"), ("Rattle CUDA", "rt", "cuda"),
-               ("PyTorch CPU (eager)", "torch", "cpu"), ("PyTorch CUDA (eager)", "torch", "cuda")]
+               ("PyTorch CPU", "torch", "cpu"), ("PyTorch CUDA", "torch", "cuda")]
     if "torchc" in logs:
         columns.append(("PyTorch CUDA (torch.compile)", "torchc", "cuda"))
     lines = ["| Benchmark | " + " | ".join(c[0] for c in columns) + " |", "|---|" + "---|" * len(columns)]
