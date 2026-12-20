@@ -152,36 +152,83 @@ Each example is a self-contained program over the four crates, built with the sa
 `bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (`--device cpu` for the CPU kernels). Each has a
 PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
 for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below (`scripts/torch/NAME.py`, and
-[`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT). All of the figures below are
-`rt_plot` output: the plots, the image grids and their labels.
+[`scripts/torch_reference.py`](scripts/torch_reference.py) for the ViT). All of the figures are
+`rt_plot` output: the plots, the image grids and their labels. Each example folder has a README of its own
+with the model, the flags, the outputs and the figures explained; this section is the short version.
 
-| Example | What it does | Outputs |
+| Example | In one line | Outputs in `outputs/NAME/` |
 |---|---|---|
-| [`mnist_flow`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_flow) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/main.rs), [src/model.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_flow/src/model.rs)) | A ViT (6 blocks, width 192, adaLN-Zero conditioning on class and time, as in DiT) trained by flow matching to generate MNIST digits, sampled with 50 Euler steps and classifier-free guidance; 3.7M parameters, 30 epochs in about a minute on an H100. The figure at the top is its output. Details in [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching) | `hero.png`, `trajectory.png`, one sample grid per epoch, `loss.png`, `model.rtd` |
-| [`mnist_mlp`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_mlp) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_mlp/src/main.rs)) | A 784-512-256-10 ReLU classifier trained with cross-entropy; test accuracy after every epoch | `loss.png`, `accuracy.png` |
-| [`mnist_ae`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/mnist_ae) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs)) | A 784-256-64-**2**-64-256-784 autoencoder; the 2-d latent space of the test set colored by digit, reconstructions, and the decoder's manifold over a grid of latent points | `latent.png`, `reconstructions.png`, `manifold.png`, `loss.png` |
-| [`tiny_shakespeare`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/tiny_shakespeare) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/tiny_shakespeare/src/main.rs)) | A character-level GPT (4 blocks, width 192, causal attention, GLU feed-forward) on tiny Shakespeare, with a validation loss and a temperature sample; the text is stored as RTD tokens | `loss.png`, `sample.txt` |
-| [`autograd_demo`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/autograd_demo) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/autograd_demo/src/main.rs)) | A graph built by hand from matmul, SiLU, LayerNorm, softmax and MSE; every gradient checked against finite differences, CPU against CUDA, then timed | `gradients.png` (analytic against finite-difference gradients), stdout |
-| [`bench`](https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench) ([src/main.rs](https://github.com/ZW471/ml-with-rattle/blob/main/examples/bench/src/main.rs)) | Square matmuls from 256 to 4096, an attention layer's forward and backward pass, and an MLP training step, CPU versus CUDA | `bench.md`, `gemm.png` |
+| [`mnist_flow`](#mnist_flow-a-vision-transformer-that-draws-digits) | A vision transformer trained by flow matching to generate MNIST digits | `hero.png`, `trajectory.png`, a sample grid per epoch, `loss.png`, `model.rtd` |
+| [`mnist_mlp`](#mnist_mlp-a-classifier) | A 784-512-256-10 classifier | `loss.png`, `accuracy.png` |
+| [`mnist_ae`](#mnist_ae-an-autoencoder-with-a-two-dimensional-bottleneck) | An autoencoder squeezed through two numbers | `latent.png`, `manifold.png`, `reconstructions.png`, `loss.png` |
+| [`tiny_shakespeare`](#tiny_shakespeare-a-character-level-gpt) | A character-level GPT on tiny Shakespeare | `loss.png`, `sample.txt` |
+| [`autograd_demo`](#autograd_demo-the-gradients-checked-against-finite-differences) | Every gradient of a small graph checked against finite differences, then timed | `gradients.png`, stdout |
+| [`bench`](#bench-how-fast-the-kernels-are) | Matmul throughput, an attention layer and an MLP step, CPU against CUDA | `bench.md`, `gemm.png` |
+
+### `mnist_flow`: a vision transformer that draws digits
+
+Full write-up: [`examples/mnist_flow/README.md`](examples/mnist_flow/README.md). Source: [`src/main.rs`](examples/mnist_flow/src/main.rs), [`src/model.rs`](examples/mnist_flow/src/model.rs).
+The model is a ViT (6 blocks, width 192, 3.7M parameters) with adaLN-Zero conditioning on the class and
+the time, as in DiT; [`docs/DESIGN.md`](docs/DESIGN.md#the-model-a-vit-with-adaln-zero-conditioning-trained-by-flow-matching)
+has the details. It is trained by flow matching: for a noise image z and a data image x, the input is the
+mixture (1 - t) z + t x at a random time t, and the network learns to predict the velocity x - z. Sampling
+then integrates that velocity field from noise (t = 0) to an image (t = 1) in 50 Euler steps, with
+classifier-free guidance (strength 2.5 by default). Thirty epochs take about a minute on an H100. The
+figure at the top of this page is the result; `trajectory.png` shows the integration itself:
+
+<p align="center">
+  <img src="docs/images/trajectory.png" width="70%" alt="five samples integrated from noise to a digit, one column per time step">
+</p>
+<p align="center"><i>Five samples on their way from noise to a digit: each row is one sample, each column the state at the time printed under it. The digit is recognizable by t = 0.5 and only sharpens after that.</i></p>
 
 <p align="center">
   <img src="docs/images/samples_epoch_01.png" width="31%" alt="samples after epoch 1">
   <img src="docs/images/samples_epoch_05.png" width="31%" alt="samples after epoch 5">
   <img src="docs/images/samples_no_guidance.png" width="31%" alt="final samples without guidance">
 </p>
-<p align="center"><i>The flow-matching model after one epoch, after five, and the final model sampled without guidance.</i></p>
+<p align="center"><i>Ten samples per class (the requested digit is printed under each image) after one epoch, after five, and from the final model sampled without guidance. Guidance trades variety for fidelity to the class: without it the digits are more varied and a few are ambiguous.</i></p>
+
+### `mnist_mlp`: a classifier
+
+Full write-up: [`examples/mnist_mlp/README.md`](examples/mnist_mlp/README.md). Source: [`src/main.rs`](examples/mnist_mlp/src/main.rs). A 784-512-256-10 network with ReLU between the
+layers, trained with cross-entropy on integer labels (Adam with a cosine schedule, batch 256, 10 epochs).
+It reaches 98.1% test accuracy; the PyTorch twin, 98.07%.
+
+<p align="center">
+  <img src="docs/images/mlp_accuracy.png" width="60%" alt="classifier accuracy per epoch">
+</p>
+<p align="center"><i>Accuracy on the training set and on the test set after each epoch. The training curve passes the test curve after epoch 4: the network begins to memorize, harmlessly at this size.</i></p>
+
+### `mnist_ae`: an autoencoder with a two-dimensional bottleneck
+
+Full write-up: [`examples/mnist_ae/README.md`](examples/mnist_ae/README.md). Source: [`src/main.rs`](examples/mnist_ae/src/main.rs). A 784-256-64-**2**-64-256-784 autoencoder trained
+to reconstruct its input (mean squared error, 20 epochs): every image has to pass through two numbers,
+which makes the middle layer a map of the digits that can be drawn.
 
 <p align="center">
   <img src="docs/images/ae_latent.png" width="42%" alt="2-d latent space of the autoencoder">
   &nbsp;
   <img src="docs/images/ae_manifold.png" width="34%" alt="the decoder over a grid of latent points">
 </p>
+<p align="center"><i>Left: every test image encoded to its two numbers, colored by its digit. The encoder never saw a label, yet the ones and the sevens get regions of their own while the rounder digits (0, 3, 5, 8) overlap, which is what two numbers can hold. Right: the decoder run on a 12 by 12 grid of points of that plane, so walking across it morphs one digit into the next.</i></p>
+
 <p align="center">
-  <img src="docs/images/ae_reconstructions.png" width="48%" alt="originals above reconstructions">
-  &nbsp;
-  <img src="docs/images/mlp_accuracy.png" width="48%" alt="classifier accuracy per epoch">
+  <img src="docs/images/ae_reconstructions.png" width="60%" alt="originals above reconstructions">
 </p>
-<p align="center"><i>The autoencoder's latent space and decoder manifold, its reconstructions (originals above), and the classifier's accuracy.</i></p>
+<p align="center"><i>Test images above, their reconstructions below. What survives the bottleneck is a plausible digit with the right slant, not this particular stroke: the 2 and the 8 come back as the digits nearest to them on the map.</i></p>
+
+### `tiny_shakespeare`: a character-level GPT
+
+Full write-up: [`examples/tiny_shakespeare/README.md`](examples/tiny_shakespeare/README.md). Source: [`src/main.rs`](examples/tiny_shakespeare/src/main.rs). A GPT with 4 blocks, width 192, 4 heads,
+causal attention and a GLU feed-forward (1.5M parameters) trained to predict the next character of the
+tiny Shakespeare text, which `tools/text_to_rtd` converts once into RTD tokens: 3,000 steps, each on 64
+windows of 128 characters. Every 250 steps it measures the validation loss (the cross-entropy per
+character, in nats, over 8 batches of held-out text) and at the end it writes a 600-character sample.
+
+<p align="center">
+  <img src="docs/images/gpt_loss.png" width="60%" alt="GPT training and validation loss">
+</p>
+<p align="center"><i>The training loss of every step (one batch each, hence the noise) and the validation loss every 250 steps. The gap that opens after step 1,500 is the model starting to memorize a 1 MB corpus; the final validation loss is 1.56 nats per character, the PyTorch twin's 1.55.</i></p>
 
 After 3,000 steps the GPT writes things like this (temperature 0.8):
 
@@ -199,17 +246,46 @@ I have born been willingly to hear it be;
 And there yet them, to holds you shall and pay.
 ```
 
-<p align="center">
-  <img src="docs/images/gpt_loss.png" width="48%" alt="GPT loss">
-  &nbsp;
-  <img src="docs/images/bench_gemm.png" width="48%" alt="matmul throughput">
-</p>
+### `autograd_demo`: the gradients checked against finite differences
+
+Full write-up: [`examples/autograd_demo/README.md`](examples/autograd_demo/README.md). Source: [`src/main.rs`](examples/autograd_demo/src/main.rs). A small graph built by hand, with no layer
+types: x times `w1`, plus `b1`, SiLU, LayerNorm scaled by `gamma`, times `w2`, softmax, and the mean
+squared error against a target. `backward` produces the analytic gradient of the loss for each of the 45
+parameter elements. The check measures each of those slopes directly, without autograd: it moves one
+element up by eps = 1e-3, runs the forward pass, moves it down by eps, runs it again, and divides the
+difference of the two losses by 2 eps (a central finite difference). Then it compares the CPU and the
+CUDA gradients with each other and times 1,000 forward and backward passes on each device, which is the
+"toy graph" row of the [comparison table](#rattle-versus-pytorch-on-one-h100).
+
 <p align="center">
   <img src="docs/images/autograd_gradients.png" width="60%" alt="analytic gradients against central finite differences, one point per parameter element">
 </p>
-<p align="center"><i>The GPT's loss, the matmul throughput of the benchmark, and the autograd demo's check: every parameter element's analytic gradient against its central finite difference.</i></p>
+<p align="center"><i>One point per parameter element: the analytic gradient from backward along the x axis, its finite difference along the y axis, colored by parameter. A correct backward pass puts every point on the line y = x. The largest relative difference is 4.5e-3, which is what float32 arithmetic and a step of 1e-3 allow.</i></p>
+
+### `bench`: how fast the kernels are
+
+Full write-up: [`examples/bench/README.md`](examples/bench/README.md). Source: [`src/main.rs`](examples/bench/src/main.rs). Three measurements, each on the CPU (32 threads)
+and on CUDA: square f32 matrix products of size 256, 512, 1024, 2048 and 4096; the forward and backward
+pass of one attention layer over 64 sequences of 128 tokens with 256 channels and 4 heads; and one
+training step of the MLP classifier at batch 256. Multiplying two n by n matrices takes n^3 multiply-adds,
+that is 2 n^3 floating-point operations, so dividing by the time gives a throughput in GFLOP/s that can be
+compared across sizes. The times are in the [comparison table](#rattle-versus-pytorch-on-one-h100) below,
+beside the same measurements in PyTorch.
+
+<p align="center">
+  <img src="docs/images/bench_gemm.png" width="60%" alt="matmul throughput against matrix size">
+</p>
+<p align="center"><i>Matmul throughput against matrix size, on a log scale. The CUDA line is cuBLAS through the shim and reaches about 51 TFLOP/s at 4096, the same as PyTorch's call. The CPU line is this repository's own SIMD loop, which levels off around 350 GFLOP/s because it does no cache blocking; its job is to define what the CUDA kernels must compute.</i></p>
 
 ## Rattle versus PyTorch on one H100
+
+In short: the small models train 2 to 3 times faster than PyTorch (an MLP training step takes 0.18 ms
+against 0.70 ms), because no interpreter, autograd engine or dispatcher sits between the program and
+the kernels; the transformers match eager PyTorch (the GPT in 18.9 s against 19.8 s, the ViT in 64 s
+against 73 s) and trail `torch.compile`, which fuses the remaining elementwise chains, by 15 to 25%; the
+GPU matmuls are identical because both sides call cuBLAS; the CPU kernels are plain reference loops,
+far behind MKL; and Rattle uses 1.3 to 1.4 times PyTorch's device memory on the transformers and much
+less on the small models. The details:
 
 Every example was run back to back with its PyTorch twin on the same machine (an H100 80GB node shared
 with other people's jobs; each run had an idle GPU to itself, so treat the timings as roughly
@@ -246,10 +322,10 @@ for the CUDA loop, its CPU loop takes about 3 us per pass in Rattle and about 30
 toy graph's tensors are a few hundred bytes each, hence Rattle's peak in KiB; PyTorch's 64 MiB for the
 same graph is mostly the cuBLAS workspace, which its allocator counts and Rattle's pool does not.
 
-The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both
-sides; PyTorch's CPU matmul is MKL.
+The benchmark program, Rattle on the left and PyTorch on the right; the PyTorch columns are eager mode.
+The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.
 
-| Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU | PyTorch CUDA |
+| Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU (eager) | PyTorch CUDA (eager) |
 |---|---|---|---|---|
 | matmul 256 x 256 x 256 | 2.32 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.040 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
 | matmul 512 x 512 x 512 | 2.72 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.180 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s |
@@ -258,31 +334,6 @@ sides; PyTorch's CPU matmul is MKL.
 | matmul 4096 x 4096 x 4096 | skipped | 2.67 ms, 51,485 GFLOP/s | skipped | 2.67 ms, 51,460 GFLOP/s |
 | attention forward + backward, [64, 128, 256], 4 heads | 559.5 ms | 0.75 ms | 10.8 ms | 0.77 ms |
 | MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.29 ms | 0.70 ms |
-
-What the numbers say:
-
-- **The GPU matmuls are identical**, because both call cuBLAS; the CUDA side of Rattle costs nothing on
-  the big kernels.
-- **Small models run 2 to 3 times faster in Rattle.** A 0.18 ms MLP step against 0.70 ms, and more than
-  twice the images per second on the classifier and the autoencoder: there is no interpreter, no
-  autograd engine and no dispatcher between the program and the kernels, so each step is a tight
-  sequence of launches. `torch.compile` does not help PyTorch there.
-- **The transformers match eager PyTorch.** The GPT trains in 18.9 s against 19.8 s, the ViT in 64 s
-  against 73 s, and an attention layer's forward and backward take 0.75 ms against 0.77 ms. Every hot
-  path is one graph op with one short kernel sequence: attention is a handful of strided batched GEMMs
-  straight on the fused `[batch, tokens, 3 dim]` projection plus a softmax with the causal mask built in,
-  and cross-entropy, adaLN modulation and the losses are single kernels, so nothing in a step copies,
-  permutes or waits on the host.
-- **`torch.compile` stays ahead on the transformers** (ViT 50 s, GPT 16 s): it fuses the remaining
-  elementwise chains (bias, residual, LayerNorm) into generated kernels. The equivalent here would be a
-  few more fused kernels and a recorded training step replayed as a CUDA graph; see
-  [Limitations and ideas](#limitations-and-ideas).
-- **The CPU kernels are far behind MKL** (349 against 2,183 GFLOP/s at 2048): `cpu.rt` is a 60-line SIMD
-  loop without cache blocking, and the CPU attention is a plain reference loop. They exist to define
-  what the CUDA kernels must compute.
-- **Rattle uses 1.3 to 1.4 times the device memory of PyTorch on the transformers** (every activation the
-  backward pass needs is kept until it has been used, and pool blocks are rounded up by up to 12.5%) and
-  less on the small models, where PyTorch's allocator reserves in 2 MiB blocks.
 
 How it got there: the first version was 3 to 4 times slower than PyTorch on the transformers. The shim
 has a profiler (`RTC_PROFILE=1` records an event per launch and `cuda_profile_report()` prints the GPU

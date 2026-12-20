@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mnist_ae: an autoencoder with a two-dimensional bottleneck | ml-with-rattle</title>
+<meta name="description" content="mnist_ae: an autoencoder with a two-dimensional bottleneck: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var els = document.querySelectorAll(".stars");
+    if (!els.length || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      var text = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+      els.forEach(function (el) { el.textContent = text; });
+    }).catch(function () {});
+  }
+  // The menus open on hover and focus through CSS; a tap or click toggles them for touch screens.
+  function menus() {
+    var all = document.querySelectorAll(".menu");
+    all.forEach(function (menu) {
+      var button = menu.querySelector(".menu-button");
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var open = menu.classList.toggle("open");
+        all.forEach(function (other) { if (other !== menu) { other.classList.remove("open"); other.querySelector(".menu-button").setAttribute("aria-expanded", "false"); } });
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    document.addEventListener("click", function () { all.forEach(function (menu) { menu.classList.remove("open"); menu.querySelector(".menu-button").setAttribute("aria-expanded", "false"); }); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") all.forEach(function (menu) { menu.classList.remove("open"); }); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); menus(); });
+  else { addCopyButtons(); fillStars(); menus(); }
+})();
+</script>
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+<nav class="topnav" aria-label="Site">
+      <a href="get-started.html">Get started</a>
+      <div class="menu"><button type="button" class="menu-button current" aria-haspopup="true" aria-expanded="false">Explore<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="examples.html" aria-current="page">Examples</a>
+          <a href="benchmarks.html">Benchmarks</a>
+        </div></div>
+      <a href="proofs.html">Proofs</a>
+      <div class="menu right"><button type="button" class="menu-button" aria-haspopup="true" aria-expanded="false">API<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="api-ml.html">Machine-learning API</a>
+          <a href="api-plot.html">Plotting API</a>
+        </div></div>
+      <a class="gh" href="https://github.com/ZW471/ml-with-rattle" aria-label="The repository on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="stars" title="GitHub stars">&#9733;</span></a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#what-it-trains">What it trains</a></li>
+        <li class="toc-h2"><a href="#how-to-run">How to run</a></li>
+        <li class="toc-h2"><a href="#what-it-writes">What it writes</a></li>
+        <li class="toc-h2"><a href="#the-figures">The figures</a></li>
+        <li class="toc-h2"><a href="#against-pytorch">Against PyTorch</a></li>
+        <li class="toc-h2"><a href="#where-to-look">Where to look</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>mnist_ae: an autoencoder with a two-dimensional bottleneck</h1>
+<p>A 784-256-64-<strong>2</strong>-64-256-784 autoencoder trained to reconstruct MNIST digits: every image has to pass through two numbers, which makes the middle layer a map of the digits that can be drawn and looked at. Twenty epochs take 2.1 s on an H100.</p>
+<p class="figure"><img class="shot" src="images/ae_latent.png" alt="2-d latent space of the autoencoder" loading="lazy"></p>
+<p class="caption"><em>Every test image encoded to its two numbers, colored by its digit. The encoder never saw a label, yet the ones and the sevens get regions of their own, while the rounder digits (0, 3, 5, 8) overlap, which is what two numbers can hold.</em></p>
+<h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
+<ul><li><strong>The model</strong> (<code>Autoencoder</code> in <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs"><code>src/main.rs</code></a>): an encoder of three <code>Linear</code> layers (784 to 256 to 64 to 2) and a decoder that mirrors it (2 to 64 to 256 to 784), SiLU between the layers and tanh at the output, so a reconstruction lives in [-1, 1] like the input pixels; 435,858 parameters.</li><li><strong>The loss</strong> is the mean squared error between the reconstruction and the input (<code>Graph::mse</code>).</li><li><strong>The optimizer</strong> is Adam (betas 0.9 and 0.999) with a linear warmup and a cosine decay from the peak rate of 1e-3, at batch 256. The reported metric is the reconstruction error on the test set.</li></ul>
+<h2 id="how-to-run"><a class="anchor" href="#how-to-run">How to run</a></h2>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span> o3
+<span class="h-ty">RT_MNIST_RAW=/path/to/gunzipped/idx</span> <span class="h-fn">scripts/host_run.sh</span> convert     <span class="h-cm">  # -&gt; data/mnist/*.rtd</span>
+<span class="h-fn">bazel-bin/examples/mnist_ae/mnist_ae_o3</span> <span class="h-kw">--data</span> data/mnist <span class="h-kw">--out</span> outputs/mnist_ae</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--device cuda|cpu</code></td><td><code>cuda</code></td><td>where the tensors live</td></tr>
+<tr><td><code>--epochs N</code>, <code>--batch N</code>, <code>--lr F</code></td><td>20, 256, 1e-3</td><td>the training run</td></tr>
+<tr><td><code>--seed N</code></td><td>1</td><td>the random seed</td></tr>
+</tbody></table></div>
+<h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
+<ul><li><code>latent.png</code>: the figure above, the test set encoded to the plane.</li><li><code>manifold.png</code>: the decoder run on a 12 by 12 grid of points of that plane.</li><li><code>reconstructions.png</code>: ten test images above their reconstructions.</li><li><code>loss.png</code>: the training loss per step, on a log scale.</li></ul>
+<h2 id="the-figures"><a class="anchor" href="#the-figures">The figures</a></h2>
+<p class="figure"><img class="shot" src="images/ae_manifold.png" alt="the decoder over a grid of latent points" loading="lazy"></p>
+<p class="caption"><em>The decoder evaluated on a 12 by 12 grid of latent points: walking across the plane morphs one digit into the next, the ones into sevens along the top, twos and eights into ones down the left.</em></p>
+<p class="figure"><img class="shot" src="images/ae_reconstructions.png" alt="originals above reconstructions" loading="lazy"></p>
+<p class="caption"><em>Test images above, their reconstructions below. What survives the bottleneck is a plausible digit with the right slant, not this particular stroke: the 2 and the 8 come back as the digits nearest to them on the map.</em></p>
+<h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
+<p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/mnist_ae.py"><code>scripts/torch/mnist_ae.py</code></a> is the same network, loss and schedule:</p>
+<pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch/mnist_ae.py /path/to/idx [--epochs <span class="h-num">20]</span> [--batch <span class="h-num">256]</span> [--lr <span class="h-num">1e-3]</span> [--device cuda] [--compile]</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Implementation</th><th>Wall time</th><th>Throughput</th><th>Peak device memory</th><th>Test MSE</th></tr></thead>
+<tbody>
+<tr><td>Rattle</td><td>2.1 s</td><td>569,503 images/s</td><td>25 MiB</td><td>0.155</td></tr>
+<tr><td>PyTorch</td><td>5.4 s</td><td>220,223 images/s</td><td>329 MiB</td><td>0.153</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td>7.3 s</td><td>163,221 images/s</td><td>364 MiB</td><td>0.153</td></tr>
+</tbody></table></div>
+<p>As with the classifier, the model is too small for the GPU to be the bottleneck, so the time is the per-step overhead, which Rattle does not have. See the <a href="benchmarks.html">main README</a>.</p>
+<h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
+<ul><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/src/main.rs"><code>src/main.rs</code></a>: <code>Autoencoder</code> with <code>encode</code>, <code>decode</code> and <code>forward</code>; <code>encode_set</code>, which runs the test set through the encoder for the latent plot; the manifold grid at the end of <code>main</code>, which feeds a grid of latent points to the decoder and tiles the images with <code>rt_plot</code>'s <code>Canvas</code>.</li></ul>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/mnist_ae/README.md">examples/mnist_ae/README.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>
