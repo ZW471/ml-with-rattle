@@ -14,6 +14,8 @@
   <div class="topbar-inner">
     <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
     <nav class="topnav">
+      <a href="#taste">API</a>
+      <a href="#get-started">Get started</a>
       <a href="#examples">Examples</a>
       <a href="#versus-pytorch">Benchmarks</a>
       <a href="api-ml.html">ML API</a>
@@ -30,6 +32,7 @@
     <p class="tagline"><span class="line">A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,</span><br><span class="line">Anthropic's Rust-like verified-systems language</span></p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/ZW471/ml-with-rattle">View on GitHub <span class="stars" id="stars" title="GitHub stars">&#9733;</span></a>
+      <a class="btn" href="#get-started">Get started</a>
       <a class="btn" href="api-ml.html">Machine-learning API</a>
       <a class="btn" href="api-plot.html">Plotting API</a>
       <a class="btn" href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a>
@@ -39,6 +42,28 @@
       <figcaption>A vision transformer trained by flow matching to draw MNIST digits: ten samples per class, the Euler integration from noise to digit, and the training curve. This figure, like every figure on this page, was drawn by the library's own plotting crate, <code>rt_plot</code>, and written by its own PNG encoder.</figcaption>
     </figure>
   </div>
+
+  <section id="taste">
+    <p class="eyebrow">In a dozen lines</p>
+    <h2>A taste of the API</h2>
+    <p>A complete training step on the GPU, with the loss curve plotted and saved by the library itself. The same code runs on the CPU with <code>Device::Cpu</code>.</p>
+<pre><code class="language-rust">let mut g = Graph::new(Device::Cuda);
+let layer = Linear::new(&amp;mut g, 784, 10, true, &amp;mut rng);      // parameters live in the graph
+let mut adam = Adam::new(&amp;g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
+for step in 0..steps {
+    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &amp;images, Device::Cuda));
+    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &amp;targets, Device::Cuda));
+    let pred = layer.forward(&amp;mut g, x);
+    let loss = g.mse(pred, y);
+    g.backward(loss);
+    adam.step(&amp;mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
+    g.reset();                                                // drops every activation, keeps the parameters
+}
+let mut plot = LinePlot::new(900, 500);
+plot.set_title("loss").set_log_y(true).add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "train");
+plot.render().save("loss.png").unwrap();</code></pre>
+    <p><a href="#get-started">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
+  </section>
 
   <section id="ml-in-rattle">
     <p class="eyebrow">The stack</p>
@@ -62,23 +87,52 @@
         <p>A 16-byte-header binary tensor format, an MNIST IDX importer, a text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.</p>
       </div>
     </div>
-    <h3>A taste of the API</h3>
-<pre><code class="language-rust">let mut g = Graph::new(Device::Cuda);
-let layer = Linear::new(&amp;mut g, 784, 10, true, &amp;mut rng);      // parameters live in the graph
-let mut adam = Adam::new(&amp;g, 1e-3, 0.9, 0.95, 1e-8, 0.01);
-for step in 0..steps {
-    let x = g.input(Tensor::from_slice(Shape::d2(256, 784), &amp;images, Device::Cuda));
-    let y = g.input(Tensor::from_slice(Shape::d2(256, 10), &amp;targets, Device::Cuda));
-    let pred = layer.forward(&amp;mut g, x);
-    let loss = g.mse(pred, y);
-    g.backward(loss);
-    adam.step(&amp;mut g, cosine_schedule(step, steps, 100, 1e-3, 0.05));
-    g.reset();                                                // drops every activation, keeps the parameters
-}
-let mut plot = LinePlot::new(900, 500);
-plot.set_title("loss").set_log_y(true).add_series(&amp;steps, &amp;losses, Rgb::cycle(0), "train");
-plot.render().save("loss.png").unwrap();</code></pre>
-    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG).</p>
+  </section>
+
+  <section id="get-started">
+    <p class="eyebrow">Start here</p>
+    <h2>Get started</h2>
+    <p>Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is built for <code>sm_90</code>; change <code>-arch</code> in <code>cuda/BUILD.bazel</code> for other GPUs). Three steps set a machine up:</p>
+    <ol class="steps">
+      <li>Clone <a href="https://github.com/anthropics/rattle">anthropics/rattle</a> next to this folder as <code>../rattle</code> and bootstrap its compiler (<code>cd rattle/rattle &amp;&amp; ./bootstrap.sh</code>; a few hours).</li>
+      <li>Install <a href="https://bazel.build/install/bazelisk">Bazelisk</a> as <code>bazel</code>, rustup with the nightly that <code>rattle/antt/rust-toolchain.toml</code> pins, gcc, and CUDA 12.</li>
+      <li>Build, test, convert and train:</li>
+    </ol>
+<pre><code class="language-bash">scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
+scripts/host_build.sh test       # the four test suites, each test in its own process
+scripts/host_build.sh o3         # the optimized binaries
+RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -&gt; data/mnist/*.rtd
+scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU</code></pre>
+    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
+
+    <h3>Your first program</h3>
+    <p>The <a href="#taste">training loop at the top of this page</a> is a complete program: the graph owns every tensor, layers are plain structs of parameter handles, and one step is a forward pass, <code>backward</code>, an optimizer step and <code>reset</code>. Line by line:</p>
+    <ol class="steps">
+      <li><strong>Make a graph on a device.</strong> <code>Graph::new(Device::Cuda)</code> after <code>rt_tensor::cuda_init(0)</code>; <code>Device::Cpu</code> needs no setup.</li>
+      <li><strong>Create the parameters first.</strong> <code>Linear::new</code> calls <code>g.param</code>; parameters must exist before the first op, and <code>Adam::new</code> takes a snapshot of them.</li>
+      <li><strong>Feed a batch.</strong> <code>g.input</code> turns a tensor into a constant node of this step; <code>Tensor::from_slice</code> uploads host data.</li>
+      <li><strong>Forward and loss.</strong> Every op appends a node: <code>layer.forward</code>, <code>g.mse</code>, or <code>g.cross_entropy(logits, &amp;labels)</code> with integer labels.</li>
+      <li><strong>Backward, step, reset.</strong> <code>g.backward(loss)</code> fills the parameter gradients and frees the activations (read the loss value before calling it), <code>adam.step</code> updates every parameter, <code>g.reset()</code> drops the step's nodes.</li>
+      <li><strong>Plot.</strong> <code>LinePlot</code> renders to a <code>Canvas</code>, and <code>save</code> writes a PNG with no dependencies.</li>
+    </ol>
+
+    <h3>Make it a program</h3>
+    <p>Put the code in <code>examples/hello/src/main.rs</code> inside <code>fn main() -&gt; u8</code> and declare it in <code>examples/hello/BUILD.bazel</code>; the macro gives every example a dev binary and an optimized <code>_o3</code> twin.</p>
+<pre><code class="language-python">load("//examples:examples.bzl", "rt_example")
+
+rt_example(
+    name = "hello",
+    deps = [
+        "//crates/rt_data",
+        "//crates/rt_nn",
+        "//crates/rt_plot",
+        "//crates/rt_tensor",
+        "@rattle//library/std",
+    ],
+)</code></pre>
+<pre><code class="language-bash">bazel build //examples/hello:hello_o3
+bazel-bin/examples/hello/hello_o3</code></pre>
+    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the six <a href="#examples">examples</a> are complete programs to copy from.</p>
   </section>
 
   <section id="examples">
@@ -198,22 +252,6 @@ And there yet them, to holds you shall and pay.</code></pre>
     </ul>
   </section>
 
-  <section id="quick-start">
-    <p class="eyebrow">Run it</p>
-    <h2>Quick start</h2>
-    <p>Rattle compiles only to x86-64 Linux, so you need a Linux machine with an NVIDIA GPU (the shim is built for <code>sm_90</code>; change <code>-arch</code> in <code>cuda/BUILD.bazel</code> for other GPUs).</p>
-    <ol class="steps">
-      <li>Clone <a href="https://github.com/anthropics/rattle">anthropics/rattle</a> next to this folder as <code>../rattle</code> and bootstrap its compiler (<code>cd rattle/rattle &amp;&amp; ./bootstrap.sh</code>; a few hours).</li>
-      <li>Install <a href="https://bazel.build/install/bazelisk">Bazelisk</a> as <code>bazel</code>, rustup with the nightly that <code>rattle/antt/rust-toolchain.toml</code> pins, gcc, and CUDA 12.</li>
-      <li>Build, test, convert and train:</li>
-    </ol>
-<pre><code class="language-bash">scripts/host_build.sh            # libraries, tools, the dev binaries (about a minute)
-scripts/host_build.sh test       # the four test suites, each test in its own process
-scripts/host_build.sh o3         # the optimized binaries
-RT_MNIST_RAW=/path/to/gunzipped/idx scripts/host_run.sh convert   # -&gt; data/mnist/*.rtd
-scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow on the least-loaded GPU</code></pre>
-    <p><code>outputs/</code> then holds <code>hero.png</code>, <code>trajectory.png</code>, <code>loss.png</code>, one sample grid per epoch and the trained parameters as <code>model.rtd</code>. The other examples run as <code>bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME</code>.</p>
-  </section>
 
   <section id="contributing">
     <p class="eyebrow">Join in</p>
