@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_nn.crate.given use graph-impl-Graph-reset-given, graph-impl-Graph-zero_grad-given, graph-impl-Graph-backward-given
+from Rattle.rt_nn.specs use ordered, unfreed_below
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+from std.Path use ◌≡◌
+
+-- A loop that changes nodes one at a time keeps the arena's length, its parameter count and its order.
+abbrev pub graph-impl-Graph-reset {𝓁} : graph-impl-Graph-reset-given {𝓁, _}
+graph-impl-Graph-reset = record {
+  loop-i = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
+      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
+      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
+      × unfreed_below now.self.old.persistent now.self.old.nodes;
+}
+
+abbrev pub graph-impl-Graph-zero_grad {𝓁} : graph-impl-Graph-zero_grad-given {𝓁, _}
+graph-impl-Graph-zero_grad = record {
+  loop-i = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
+      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
+      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
+      × unfreed_below now.self.old.persistent now.self.old.nodes;
+}
+
+-- backward walks the nodes downwards and frees them as it goes; the arena's shape and order stay.
+abbrev pub graph-impl-Graph-backward {𝓁} : graph-impl-Graph-backward-given {𝓁, _}
+graph-impl-Graph-backward = record {
+  loop-id = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
+      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
+      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
+      × unfreed_below now.self.old.persistent now.self.old.nodes;
+  loop-var = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
+      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
+      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
+      × unfreed_below now.self.old.persistent now.self.old.nodes;
+}

@@ -1,0 +1,72 @@
+-- Specifications of rt_tensor: what the shapes and kernels compute, as mathematics.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.Nat use mul_assoc, one-mul, mul-one, mul-le-mul_right, mul-le-mul, mul_comm, add-mul, mul-sub, suc-mul, le-mul_of_pos_right, not-suc-le-zero, le_of_suc-le-suc
+from std.Path use sym, ap, subst, ◌∙◌
+from native.List use get_or
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+
+-- The product of a list of numbers: the element count of a shape.
+abbrev pub product : List ℕ → ℕ
+product [] = 1
+product (x ∷ rest) = x * product rest
+
+-- The product of two lists joined is the product of their products.
+pub product-append : (xs ys : List ℕ) → product (xs ++ ys) ≡ product xs * product ys
+product-append [] ys = sym (one-mul (product ys))
+product-append (x ∷ xs) ys = ap (λ r. x * r) (product-append xs ys) ∙ sym (mul_assoc x (product xs) (product ys))
+
+-- The product of the first one to four items of a list, multiplied out: a shape's element count in
+-- terms of its dimensions.
+pub product-take-1 : (l : List ℕ) → 1 ≤ length l → product (take 1 l) ≡ get_or l 0 0
+product-take-1 [] h = absurd (not-suc-le-zero h)
+product-take-1 (a ∷ rest) h = mul-one a
+
+pub product-take-2 : (l : List ℕ) → 2 ≤ length l → product (take 2 l) ≡ get_or l 0 0 * get_or l 1 0
+product-take-2 [] h = absurd (not-suc-le-zero h)
+product-take-2 (a ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc h))
+product-take-2 (a ∷ b ∷ rest) h = ap (λ r. a * r) (mul-one b)
+
+pub product-take-3 : (l : List ℕ) → 3 ≤ length l → product (take 3 l) ≡ get_or l 0 0 * get_or l 1 0 * get_or l 2 0
+product-take-3 [] h = absurd (not-suc-le-zero h)
+product-take-3 (a ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc h))
+product-take-3 (a ∷ b ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc (le_of_suc-le-suc h)))
+product-take-3 (a ∷ b ∷ c ∷ rest) h = ap (λ r. a * (b * r)) (mul-one c) ∙ sym (mul_assoc a b c)
+
+pub product-take-4 : (l : List ℕ) → 4 ≤ length l → product (take 4 l) ≡ get_or l 0 0 * get_or l 1 0 * get_or l 2 0 * get_or l 3 0
+product-take-4 [] h = absurd (not-suc-le-zero h)
+product-take-4 (a ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc h))
+product-take-4 (a ∷ b ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc (le_of_suc-le-suc h)))
+product-take-4 (a ∷ b ∷ c ∷ []) h = absurd (not-suc-le-zero (le_of_suc-le-suc (le_of_suc-le-suc (le_of_suc-le-suc h))))
+product-take-4 (a ∷ b ∷ c ∷ d ∷ rest) h =
+    ap (λ r. a * (b * (c * r))) (mul-one d) ∙ ap (λ r. a * r) (sym (mul_assoc b c d)) ∙ sym (mul_assoc a (b * c) d) ∙ ap (λ r. r * d) (sym (mul_assoc a b c))
+
+-- Multiplication distributes over truncated subtraction, on the right: the rows left to a thread.
+pub sub-mul : (m n k : ℕ) → (m - n) * k ≡ m * k - n * k
+sub-mul m n k = mul_comm (m - n) k ∙ mul-sub k m n ∙ ap (λ a. a - k * n) (mul_comm k m) ∙ ap (λ a. m * k - a) (mul_comm k n)
+
+-- One more row of n fits below b rows: the slice of row a ends within b * n.
+pub mul-suc-le : (a b n : ℕ) → a < b → a * n + n ≤ b * n
+mul-suc-le a b n lt = subst (λ x. x ≤ b * n) (suc-mul a n) (mul-le-mul_right n lt)
+
+-- A factor is at most a product with a positive other factor, on the left.
+pub le-mul_of_pos_left : {m : ℕ} (n : ℕ) → 0 < m → n ≤ m * n
+le-mul_of_pos_left {m} n positive = subst (λ x. n ≤ x) (mul_comm n m) (le-mul_of_pos_right n positive)
+
+-- Bounds of row-major indices: a row's slice fits, and an index into it is below the whole length.
+pub prefix-le : (r rows k : ℕ) → r < rows → (r + 1) * k ≤ rows * k
+prefix-le r rows k lt = mul-le-mul_right k (grind lt)
+
+pub index2-lt : (r c rows cols : ℕ) → r < rows → c < cols → r * cols + c < rows * cols
+index2-lt r c rows cols lr lc = grind (prefix-le r rows cols lr, add-mul r 1 cols)
+
+pub index3-lt : (o m i outer mid inner : ℕ) → o < outer → m < mid → i < inner → (o * mid + m) * inner + i < outer * mid * inner
+index3-lt o m i outer mid inner lo lm li = grind (index2-lt o m outer mid lo lm, index2-lt (o * mid + m) i (outer * mid) inner (index2-lt o m outer mid lo lm) li)
+
+-- The number of values a tensor's storage holds, when the values are on the CPU.
+abbrev pub cpu_length : Storage → Option ℕ
+cpu_length (Cpu values) = Some (length values)
+cpu_length (Cuda _) = None

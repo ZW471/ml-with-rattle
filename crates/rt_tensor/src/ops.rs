@@ -3,7 +3,7 @@
 
 use crate::cpu;
 use crate::cuda;
-use crate::{Device, Indices, Shape, Storage, Tensor};
+use crate::{output, shift_window, window_fits, Device, Indices, Shape, Storage, Tensor};
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -96,24 +96,6 @@ impl ReduceOp {
 
 fn same_device(a: &Tensor, b: &Tensor, what: &str) {
     assert!(a.device() == b.device(), "{}: the tensors are on different devices", what);
-}
-
-/// An output tensor whose values are about to be overwritten.
-fn output(shape: Shape, device: Device) -> Tensor {
-    match device {
-        Device::Cpu => Tensor { shape, storage: Storage::Cpu(vec![0.0f32; shape.numel()]) },
-        Device::Cuda => Tensor { shape, storage: Storage::Cuda(cuda::DevBuf::alloc(shape.numel() * 4)) },
-    }
-}
-
-/// The shape of every dimension but the last.
-fn leading(shape: &Shape) -> Shape {
-    if shape.ndim() == 1 {
-        Shape::d1(1)
-    } else {
-        let dims = shape.dims();
-        Shape::new(&dims[..dims.len() - 1])
-    }
 }
 
 // ---------------------------------------------------------------- elementwise
@@ -249,12 +231,9 @@ pub fn add_scalar(x: &Tensor, term: f32) -> Tensor {
 pub fn glu(x: &Tensor) -> Tensor {
     let rows = x.shape.rows();
     let cols2 = x.shape.cols();
-    assert!(cols2 % 2 == 0, "glu: the last dimension must be even");
     let cols = cols2 / 2;
-    let mut dims = x.shape.to_vec();
-    let last = dims.len() - 1;
-    dims[last] = cols;
-    let mut out = output(Shape::new(&dims), x.device());
+    assert!(cols * 2 == cols2, "glu: the last dimension must be even");
+    let mut out = output(x.shape.with_cols(cols), x.device());
     match (&mut out.storage, &x.storage) {
         (Storage::Cpu(o), Storage::Cpu(v)) => cpu::glu(o, v, rows, cols),
         (Storage::Cuda(o), Storage::Cuda(v)) => cuda::glu(o.ptr, v.ptr, rows, cols),
@@ -268,6 +247,7 @@ pub fn glu_bwd(dout: &Tensor, x: &Tensor) -> Tensor {
     same_device(dout, x, "glu_bwd");
     let rows = x.shape.rows();
     let cols = x.shape.cols() / 2;
+    assert!(cols * 2 == x.shape.cols(), "glu_bwd: the last dimension must be even");
     assert!(dout.numel() == rows * cols, "glu_bwd: sizes differ");
     let mut out = output(x.shape, x.device());
     match (&mut out.storage, &dout.storage, &x.storage) {
@@ -343,7 +323,7 @@ pub fn matmul_batched(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> T
 pub fn reduce_rows(op: ReduceOp, x: &Tensor) -> Tensor {
     let rows = x.shape.rows();
     let cols = x.shape.cols();
-    let mut out = output(leading(&x.shape), x.device());
+    let mut out = output(x.shape.leading(), x.device());
     match (&mut out.storage, &x.storage) {
         (Storage::Cpu(o), Storage::Cpu(v)) => cpu::reduce_rows(op, o, v, rows, cols),
         (Storage::Cuda(o), Storage::Cuda(v)) => cuda::reduce_rows(op.code(), o.ptr, v.ptr, rows, cols),
@@ -412,6 +392,7 @@ pub fn softmax_rows(x: &Tensor, scale: f32) -> Tensor {
 /// The gradient of `softmax_rows` given its output `y`.
 pub fn softmax_rows_bwd(dout: &Tensor, y: &Tensor, scale: f32) -> Tensor {
     same_device(dout, y, "softmax_rows_bwd");
+    assert!(dout.numel() == y.numel(), "softmax_rows_bwd: sizes differ");
     let rows = y.shape.rows();
     let cols = y.shape.cols();
     let mut out = output(y.shape, y.device());
@@ -445,6 +426,7 @@ pub fn layernorm_rows_bwd(dout: &Tensor, x: &Tensor, mean: &Tensor, rstd: &Tenso
     same_device(dout, x, "layernorm_rows_bwd");
     let rows = x.shape.rows();
     let cols = x.shape.cols();
+    assert!(dout.numel() == x.numel() && mean.numel() == rows && rstd.numel() == rows, "layernorm_rows_bwd: sizes differ");
     let mut out = output(x.shape, x.device());
     match (&mut out.storage, &dout.storage, &x.storage, &mean.storage, &rstd.storage) {
         (Storage::Cpu(o), Storage::Cpu(d), Storage::Cpu(v), Storage::Cpu(mu), Storage::Cpu(rs)) => {
@@ -509,14 +491,12 @@ pub fn inverse_perm(perm: [usize; 4]) -> [usize; 4] {
 pub fn gather_rows(table: &Tensor, idx: &Indices) -> Tensor {
     assert!(table.shape.ndim() == 2, "gather_rows: the table must be 2-d");
     assert!(table.device() == idx.device(), "gather_rows: the indices are on another device");
-    let cols = table.shape.dim(1);
-    let vocab = table.shape.dim(0);
-    for &i in idx.values() {
-        assert!(i >= 0 && (i as usize) < vocab, "gather_rows: index {} out of range", i);
-    }
+    let vocab = table.shape.rows();
+    let cols = table.shape.cols();
+    assert!(cpu::rows_in_range(idx.values(), vocab), "gather_rows: an index is out of range");
     let mut out = output(Shape::d2(idx.len(), cols), table.device());
     match (&mut out.storage, &table.storage) {
-        (Storage::Cpu(o), Storage::Cpu(t)) => cpu::gather_rows(o, t, idx.values(), cols),
+        (Storage::Cpu(o), Storage::Cpu(t)) => cpu::gather_rows(o, t, idx.values(), vocab, cols),
         (Storage::Cuda(o), Storage::Cuda(t)) => cuda::gather_rows(o.ptr, t.ptr, idx.dev_ptr(), idx.len(), cols),
         _ => panic!("gather_rows: mixed devices"),
     }
@@ -528,14 +508,12 @@ pub fn scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices) {
     same_device(dtable, dout, "scatter_add_rows_");
     assert!(dtable.shape.ndim() == 2, "scatter_add_rows_: the table must be 2-d");
     assert!(dtable.device() == idx.device(), "scatter_add_rows_: the indices are on another device");
-    let vocab = dtable.shape.dim(0);
-    for &i in idx.values() {
-        assert!(i >= 0 && (i as usize) < vocab, "scatter_add_rows_: index {} out of range", i);
-    }
-    let cols = dtable.shape.dim(1);
+    let vocab = dtable.shape.rows();
+    let cols = dtable.shape.cols();
+    assert!(cpu::rows_in_range(idx.values(), vocab), "scatter_add_rows_: an index is out of range");
     assert!(dout.numel() == idx.len() * cols, "scatter_add_rows_: sizes differ");
     match (&mut dtable.storage, &dout.storage) {
-        (Storage::Cpu(t), Storage::Cpu(d)) => cpu::scatter_add_rows(t, d, idx.values(), cols),
+        (Storage::Cpu(t), Storage::Cpu(d)) => cpu::scatter_add_rows(t, d, idx.values(), vocab, cols),
         (Storage::Cuda(t), Storage::Cuda(d)) => cuda::scatter_add_rows(t.ptr, d.ptr, idx.dev_ptr(), idx.len(), cols),
         _ => panic!("scatter_add_rows_: mixed devices"),
     }
@@ -561,10 +539,12 @@ pub fn patchify(img: &Tensor, p: usize) -> Tensor {
     let channels = img.shape.dim(1);
     let h = img.shape.dim(2);
     let w = img.shape.dim(3);
-    assert!(h % p == 0 && w % p == 0, "patchify: the image isn't a multiple of the patch size");
-    let mut out = output(Shape::d3(batch, (h / p) * (w / p), channels * p * p), img.device());
+    let hp = h / p;
+    let wp = w / p;
+    assert!(p > 0 && h == hp * p && w == wp * p, "patchify: the image isn't a multiple of the patch size");
+    let mut out = output(Shape::d3(batch, hp * wp, channels * p * p), img.device());
     match (&mut out.storage, &img.storage) {
-        (Storage::Cpu(o), Storage::Cpu(v)) => cpu::patchify(o, v, batch, channels, h, w, p),
+        (Storage::Cpu(o), Storage::Cpu(v)) => cpu::patchify(o, v, batch, channels, h, w, hp, wp, p),
         (Storage::Cuda(o), Storage::Cuda(v)) => cuda::patchify(o.ptr, v.ptr, batch, channels, h, w, p),
         _ => panic!("patchify: mixed devices"),
     }
@@ -575,10 +555,13 @@ pub fn patchify(img: &Tensor, p: usize) -> Tensor {
 pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usize) -> Tensor {
     assert!(patches.shape.ndim() == 3, "unpatchify: patches must be 3-d");
     let batch = patches.shape.dim(0);
-    assert!(patches.shape.dim(1) == (h / p) * (w / p) && patches.shape.dim(2) == channels * p * p, "unpatchify: shape mismatch");
+    let hp = h / p;
+    let wp = w / p;
+    assert!(p > 0 && h == hp * p && w == wp * p, "unpatchify: the image isn't a multiple of the patch size");
+    assert!(patches.shape.dim(1) == hp * wp && patches.shape.dim(2) == channels * p * p, "unpatchify: shape mismatch");
     let mut out = output(Shape::d4(batch, channels, h, w), patches.device());
     match (&mut out.storage, &patches.storage) {
-        (Storage::Cpu(o), Storage::Cpu(v)) => cpu::unpatchify(o, v, batch, channels, h, w, p),
+        (Storage::Cpu(o), Storage::Cpu(v)) => cpu::unpatchify(o, v, batch, channels, h, w, hp, wp, p),
         (Storage::Cuda(o), Storage::Cuda(v)) => cuda::unpatchify(o.ptr, v.ptr, batch, channels, h, w, p),
         _ => panic!("unpatchify: mixed devices"),
     }
@@ -630,8 +613,8 @@ pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor {
 pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor) {
     assert!(logits.shape.ndim() == 2, "cross_entropy: logits must be [rows, classes]");
     assert!(labels.device() == logits.device(), "cross_entropy: the labels are on another device");
-    let rows = logits.shape.dim(0);
-    let cols = logits.shape.dim(1);
+    let rows = logits.shape.rows();
+    let cols = logits.shape.cols();
     assert!(labels.len() == rows, "cross_entropy: {} labels for {} rows", labels.len(), rows);
     for &l in labels.values() {
         assert!(l >= 0 && (l as usize) < cols, "cross_entropy: label {} out of range", l);
@@ -650,8 +633,10 @@ pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor) {
 pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Tensor {
     same_device(dout, probs, "cross_entropy_bwd");
     assert!(dout.numel() == 1, "cross_entropy_bwd: dout must have one element");
-    let rows = probs.shape.dim(0);
-    let cols = probs.shape.dim(1);
+    assert!(probs.shape.ndim() == 2, "cross_entropy_bwd: probs must be [rows, classes]");
+    let rows = probs.shape.rows();
+    let cols = probs.shape.cols();
+    assert!(labels.len() == rows, "cross_entropy_bwd: {} labels for {} rows", labels.len(), rows);
     let mut dx = output(probs.shape, probs.device());
     match (&mut dx.storage, &dout.storage, &probs.storage) {
         (Storage::Cpu(d), Storage::Cpu(o), Storage::Cpu(p)) => cpu::cross_entropy_bwd(d, p, labels.values(), o[0], rows, cols),
@@ -665,11 +650,13 @@ pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Ten
 /// value of each token side by side): the output [batch, tokens, dim] and the softmax weights
 /// [batch * heads, tokens, tokens] that the backward pass needs. Nothing is copied or permuted.
 pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (Tensor, Tensor) {
-    assert!(qkv.shape.ndim() == 3 && qkv.shape.dim(2) % 3 == 0, "attention: qkv must be [batch, tokens, 3 * dim]");
+    assert!(qkv.shape.ndim() == 3, "attention: qkv must be [batch, tokens, 3 * dim]");
     let b = qkv.shape.dim(0);
     let t = qkv.shape.dim(1);
-    let d = qkv.shape.dim(2) / 3;
-    assert!(heads > 0 && d % heads == 0, "attention: dim {} is not a multiple of {} heads", d, heads);
+    let cols = qkv.shape.cols();
+    let d = cols / 3;
+    assert!(d * 3 == cols, "attention: qkv must be [batch, tokens, 3 * dim]");
+    assert!(heads > 0 && heads * (d / heads) == d, "attention: dim {} is not a multiple of {} heads", d, heads);
     let mut out = output(Shape::d3(b, t, d), qkv.device());
     let mut weights = output(Shape::d3(b * heads, t, t), qkv.device());
     match (&mut out.storage, &mut weights.storage, &qkv.storage) {
@@ -683,10 +670,15 @@ pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (T
 /// The gradient of `attention_fwd` for `qkv`, given the gradient of its output and the saved weights.
 pub fn attention_bwd(dout: &Tensor, weights: &Tensor, qkv: &Tensor, heads: usize, scale: f32) -> Tensor {
     same_device(dout, qkv, "attention_bwd");
+    assert!(qkv.shape.ndim() == 3, "attention_bwd: qkv must be [batch, tokens, 3 * dim]");
     let b = qkv.shape.dim(0);
     let t = qkv.shape.dim(1);
-    let d = qkv.shape.dim(2) / 3;
+    let cols = qkv.shape.cols();
+    let d = cols / 3;
+    assert!(d * 3 == cols, "attention_bwd: qkv must be [batch, tokens, 3 * dim]");
+    assert!(heads > 0 && heads * (d / heads) == d, "attention_bwd: dim {} is not a multiple of {} heads", d, heads);
     assert!(dout.shape.same(&Shape::d3(b, t, d)), "attention_bwd: dout has the wrong shape");
+    assert!(weights.numel() == b * heads * (t * t), "attention_bwd: the weights have the wrong size");
     let mut dqkv = output(qkv.shape, qkv.device());
     match (&mut dqkv.storage, &dout.storage, &weights.storage, &qkv.storage) {
         (Storage::Cpu(dx), Storage::Cpu(dy), Storage::Cpu(w), Storage::Cpu(x)) => cpu::attention_bwd(dx, dy, w, x, b, t, d, heads, scale),
@@ -708,10 +700,11 @@ pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base:
     let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));
     let c = cond.shape.dim(1);
     assert!(cond.shape.dim(0) == b, "modulate: batch sizes differ");
-    assert!(scale_at + d <= c && (shift_at < 0 || shift_at as usize + d <= c), "modulate: a window is out of range");
+    let shift = shift_window(shift_at);
+    assert!(scale_at + d <= c && window_fits(shift, d, c), "modulate: a window is out of range");
     let mut out = output(x.shape, x.device());
     match (&mut out.storage, &x.storage, &cond.storage) {
-        (Storage::Cpu(o), Storage::Cpu(xv), Storage::Cpu(cv)) => cpu::modulate(o, xv, cv, b, t, d, c, scale_at, shift_at, base),
+        (Storage::Cpu(o), Storage::Cpu(xv), Storage::Cpu(cv)) => cpu::modulate(o, xv, cv, b, t, d, c, scale_at, shift, base),
         (Storage::Cuda(o), Storage::Cuda(xv), Storage::Cuda(cv)) => cuda::modulate(o.ptr, xv.ptr, cv.ptr, b, t, d, c, scale_at, shift_at, base),
         _ => panic!("modulate: mixed devices"),
     }
@@ -721,11 +714,15 @@ pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base:
 /// The gradient of `modulate` for `cond`, as a full [batch, c] tensor (zero outside the two windows).
 pub fn modulate_bwd_cond(dout: &Tensor, x: &Tensor, cond_shape: Shape, scale_at: usize, shift_at: i64) -> Tensor {
     same_device(dout, x, "modulate_bwd_cond");
+    assert!(x.shape.ndim() == 3 && cond_shape.ndim() == 2, "modulate_bwd_cond: x must be [batch, tokens, dim] and cond [batch, c]");
     let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));
     let c = cond_shape.dim(1);
+    assert!(cond_shape.dim(0) == b && dout.shape.same(&x.shape), "modulate_bwd_cond: shapes differ");
+    let shift = shift_window(shift_at);
+    assert!(scale_at + d <= c && window_fits(shift, d, c), "modulate_bwd_cond: a window is out of range");
     let mut dcond = output(cond_shape, x.device());
     match (&mut dcond.storage, &dout.storage, &x.storage) {
-        (Storage::Cpu(o), Storage::Cpu(dv), Storage::Cpu(xv)) => cpu::modulate_bwd_cond(o, dv, xv, b, t, d, c, scale_at, shift_at),
+        (Storage::Cpu(o), Storage::Cpu(dv), Storage::Cpu(xv)) => cpu::modulate_bwd_cond(o, dv, xv, b, t, d, c, scale_at, shift),
         (Storage::Cuda(o), Storage::Cuda(dv), Storage::Cuda(xv)) => cuda::modulate_bwd_cond(o.ptr, dv.ptr, xv.ptr, b, t, d, c, scale_at, shift_at),
         _ => panic!("modulate_bwd_cond: mixed devices"),
     }

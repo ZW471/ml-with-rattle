@@ -1,0 +1,174 @@
+#![dialect(Rust)]
+//! Tensor shapes of up to four dimensions, with their element and row counts proved.
+
+ghost { from Rattle.rt_tensor.specs use product };
+ghost { from native.List use get_elem? as item_at };
+ghost { from native.List use get_or as item_or };
+
+/// A row-major shape with one to four dimensions. The element count and the row count (the product
+/// of all but the last dimension) are computed once, with checked multiplication, and kept with the
+/// dimensions; the invariant says what they are, so every accessor is proved never to panic.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shape {
+    dims: [usize; 4],
+    ndim: usize,
+    numel: usize,
+    rows: usize,
+    ghost valid: { (1 ≤ ndim) × (ndim ≤ 4) × (numel ≡ product (take ndim dims)) × (rows ≡ product (take (ndim - 1) dims)) × (numel ≡ rows * item_or dims (ndim - 1) 0) },
+}
+
+/// a * b, or a panic if the product does not fit a usize.
+fn checked(a: usize, b: usize) -> usize
+    ensures { result ≡ a * b }
+{
+    match a.checked_mul(b) {
+        Some(p) => p,
+        None => panic!("the shape has more elements than a usize can count"),
+    }
+}
+
+impl Shape {
+    /// A shape from one to four dimensions; panics otherwise, or if the element count overflows.
+    pub fn new(dims: &[usize]) -> Shape
+        ensures { (result.ndim ≡ length dims.now) × (take (length dims.now) result.dims ≡ dims.now) × (result.numel ≡ product dims.now) }
+    {
+        assert!(dims.len() >= 1 && dims.len() <= 4, "a shape has one to four dimensions");
+        let mut all = [1usize; 4];
+        let mut numel = 1usize;
+        let mut rows = 1usize;
+        for i in 0..dims.len() {
+            all[i] = dims[i];
+            if i + 1 < dims.len() {
+                rows = checked(rows, dims[i]);
+            }
+            numel = checked(numel, dims[i]);
+        }
+        Shape { dims: all, ndim: dims.len(), numel, rows }
+    }
+
+    pub fn d1(a: usize) -> Shape
+        ensures { (result.ndim ≡ 1) × (result.numel ≡ a) × (result.rows ≡ 1) }
+    {
+        Shape::new(&[a])
+    }
+
+    pub fn d2(a: usize, b: usize) -> Shape
+        ensures { (result.ndim ≡ 2) × (result.numel ≡ a * b) × (result.rows ≡ a) }
+    {
+        Shape::new(&[a, b])
+    }
+
+    pub fn d3(a: usize, b: usize, c: usize) -> Shape
+        ensures { (result.ndim ≡ 3) × (result.numel ≡ a * b * c) × (result.rows ≡ a * b) }
+    {
+        Shape::new(&[a, b, c])
+    }
+
+    pub fn d4(a: usize, b: usize, c: usize, d: usize) -> Shape
+        ensures { (result.ndim ≡ 4) × (result.numel ≡ a * b * c * d) × (result.rows ≡ a * b * c) }
+    {
+        Shape::new(&[a, b, c, d])
+    }
+
+    /// The shape of every dimension but the last, or `[1]` for a vector: it has `rows()` elements.
+    pub fn leading(&self) -> Shape
+        ensures { result.numel ≡ self.now.rows }
+    {
+        if self.ndim == 1 {
+            Shape::new(&[1])
+        } else {
+            Shape::new(&self.dims[..self.ndim - 1])
+        }
+    }
+
+    /// The same shape with another last dimension: it has `rows() * cols` elements.
+    pub fn with_cols(&self, cols: usize) -> Shape
+        ensures { (result.ndim ≡ self.now.ndim) × (result.rows ≡ self.now.rows) × (result.numel ≡ self.now.rows * cols) }
+    {
+        let mut all = self.dims;
+        all[self.ndim - 1] = cols;
+        Shape::new(&all[..self.ndim])
+    }
+
+    #[never_panics]
+    pub fn ndim(&self) -> usize
+        ensures { result ≡ self.now.ndim }
+    {
+        self.ndim
+    }
+
+    /// The size of dimension `i`.
+    pub fn dim(&self, i: usize) -> usize
+        panics_only_if { self.now.ndim ≤ i }
+        ensures { (item_at self.now.dims i ≡ Some result) × (result ≡ item_or self.now.dims i 0) }
+    {
+        assert!(i < self.ndim, "no such dimension");
+        self.dims[i]
+    }
+
+    /// The dimensions.
+    #[never_panics]
+    pub fn dims(&self) -> &[usize]
+        ensures { result.now ≡ take self.now.ndim self.now.dims }
+    {
+        let n = self.ndim;
+        &self.dims[..n]
+    }
+
+    pub fn to_vec(&self) -> Vec<usize> {
+        self.dims().to_vec()
+    }
+
+    /// The number of elements.
+    #[never_panics]
+    pub fn numel(&self) -> usize
+        ensures { (result ≡ self.now.numel) × (result ≡ product (take self.now.ndim self.now.dims)) }
+    {
+        self.numel
+    }
+
+    /// The last dimension.
+    #[never_panics]
+    pub fn cols(&self) -> usize
+        ensures { (result ≡ item_or self.now.dims (self.now.ndim - 1) 0) × (self.now.numel ≡ self.now.rows * result) }
+    {
+        self.dims[self.ndim - 1]
+    }
+
+    /// The product of all but the last dimension.
+    #[never_panics]
+    pub fn rows(&self) -> usize
+        ensures { (result ≡ self.now.rows) × (result ≡ product (take (self.now.ndim - 1) self.now.dims)) }
+    {
+        self.rows
+    }
+
+    /// Whether two shapes have the same dimensions (and so the same number of elements).
+    #[never_panics]
+    pub fn same(&self, other: &Shape) -> bool
+        ensures { result ≡ true → (self.now.ndim ≡ other.now.ndim) × (take self.now.ndim self.now.dims ≡ take other.now.ndim other.now.dims) × (self.now.numel ≡ other.now.numel) }
+    {
+        if self.ndim != other.ndim {
+            return false;
+        }
+        for i in 0..self.ndim {
+            if self.dims[i] != other.dims[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A text like `[2, 3]`.
+    pub fn text(&self) -> String {
+        let mut out = String::from("[");
+        for i in 0..self.ndim {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{}", self.dims[i]));
+        }
+        out.push(']');
+        out
+    }
+}

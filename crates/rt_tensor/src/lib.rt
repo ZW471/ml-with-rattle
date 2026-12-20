@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 //! rt_tensor: a compact f32 tensor library with a CPU backend (SIMD + threads) and a CUDA backend
 //! (cuBLAS and fused kernels behind the C shim in cuda/rtcuda.cu).
 //!
@@ -82,15 +83,21 @@ pub enum Storage {
     Cuda(cuda::DevBuf),
 }
 
-/// A row-major f32 tensor on one device.
+ghost { from Rattle.rt_tensor.specs use cpu_length };
+
+/// A row-major f32 tensor on one device. On the CPU the storage holds exactly `shape.numel()` values;
+/// the invariant says so, and every constructor and reshape is proved to keep it.
 pub struct Tensor {
     pub shape: Shape,
     pub storage: Storage,
+    ghost sized: { (cpu_length storage ≡ Some shape.numel) ⊎ (cpu_length storage ≡ None) },
 }
 
 impl Tensor {
     /// A tensor of zeros.
-    pub fn zeros(shape: Shape, device: Device) -> Tensor {
+    pub fn zeros(shape: Shape, device: Device) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         let n = shape.numel();
         match device {
             Device::Cpu => Tensor { shape, storage: Storage::Cpu(vec![0.0f32; n]) },
@@ -103,20 +110,26 @@ impl Tensor {
     }
 
     /// A tensor filled with `value`.
-    pub fn full(shape: Shape, value: f32, device: Device) -> Tensor {
+    pub fn full(shape: Shape, value: f32, device: Device) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         let mut t = Tensor::zeros(shape, device);
         t.fill_(value);
         t
     }
 
     /// A CPU tensor that owns `data`.
-    pub fn from_vec(shape: Shape, data: Vec<f32>) -> Tensor {
+    pub fn from_vec(shape: Shape, data: Vec<f32>) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         assert!(data.len() == shape.numel(), "the data doesn't match the shape");
         Tensor { shape, storage: Storage::Cpu(data) }
     }
 
     /// A tensor with the values of `data`, on `device`.
-    pub fn from_slice(shape: Shape, data: &[f32], device: Device) -> Tensor {
+    pub fn from_slice(shape: Shape, data: &[f32], device: Device) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         assert!(data.len() == shape.numel(), "the data doesn't match the shape");
         match device {
             Device::Cpu => Tensor { shape, storage: Storage::Cpu(data.to_vec()) },
@@ -129,14 +142,18 @@ impl Tensor {
     }
 
     /// A tensor of standard normal values scaled by `std`, drawn on the CPU and moved to `device`.
-    pub fn randn(shape: Shape, std: f32, rng: &mut Rng, device: Device) -> Tensor {
+    pub fn randn(shape: Shape, std: f32, rng: &mut Rng, device: Device) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         let mut data = vec![0.0f32; shape.numel()];
         rng.fill_normal(&mut data, 0.0, std);
         Tensor::from_slice(shape, &data, device)
     }
 
     /// A tensor of uniform values in [low, high), drawn on the CPU and moved to `device`.
-    pub fn rand_uniform(shape: Shape, low: f32, high: f32, rng: &mut Rng, device: Device) -> Tensor {
+    pub fn rand_uniform(shape: Shape, low: f32, high: f32, rng: &mut Rng, device: Device) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         let mut data = vec![0.0f32; shape.numel()];
         rng.fill_uniform(&mut data, low, high);
         Tensor::from_slice(shape, &data, device)
@@ -149,7 +166,11 @@ impl Tensor {
         }
     }
 
-    pub fn numel(&self) -> usize {
+    /// The number of values.
+    #[never_panics]
+    pub fn numel(&self) -> usize
+        ensures { result ≡ self.now.shape.numel }
+    {
         self.shape.numel()
     }
 
@@ -190,7 +211,9 @@ impl Tensor {
     }
 
     /// A copy on `device`.
-    pub fn to_device(&self, device: Device) -> Tensor {
+    pub fn to_device(&self, device: Device) -> Tensor
+        ensures { result.shape ≡ self.now.shape }
+    {
         match (&self.storage, device) {
             (Storage::Cpu(data), Device::Cpu) => Tensor { shape: self.shape, storage: Storage::Cpu(data.clone()) },
             (Storage::Cpu(data), Device::Cuda) => Tensor::from_slice(self.shape, data, Device::Cuda),
@@ -204,7 +227,9 @@ impl Tensor {
     }
 
     /// A copy with another shape of the same size.
-    pub fn reshape(&self, shape: Shape) -> Tensor {
+    pub fn reshape(&self, shape: Shape) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         assert!(shape.numel() == self.numel(), "a reshape has to keep the number of elements");
         let mut copy = self.to_device(self.device());
         copy.shape = shape;
@@ -214,7 +239,9 @@ impl Tensor {
     /// The same values under another shape. On the GPU this is a second handle to the same memory,
     /// not a copy, so the original must outlive it (the autograd graph guarantees that for its
     /// reshapes); on the CPU it is a copy. Use `reshape` unless the copy matters.
-    pub fn alias(&self, shape: Shape) -> Tensor {
+    pub fn alias(&self, shape: Shape) -> Tensor
+        ensures { result.shape ≡ shape }
+    {
         assert!(shape.numel() == self.numel(), "an alias has to keep the number of elements");
         match &self.storage {
             Storage::Cpu(data) => Tensor { shape, storage: Storage::Cpu(data.clone()) },
@@ -223,13 +250,17 @@ impl Tensor {
     }
 
     /// Changes the shape in place, keeping the values.
-    pub fn reshape_(&mut self, shape: Shape) {
+    pub fn reshape_(&mut self, shape: Shape)
+        ensures { self.new.shape ≡ shape }
+    {
         assert!(shape.numel() == self.numel(), "a reshape has to keep the number of elements");
         self.shape = shape;
     }
 
     /// Sets every value.
-    pub fn fill_(&mut self, value: f32) {
+    pub fn fill_(&mut self, value: f32)
+        ensures { self.new.shape ≡ self.old.shape }
+    {
         match &mut self.storage {
             Storage::Cpu(data) => cpu::fill(data, value),
             Storage::Cuda(buf) => cuda::fill(buf.ptr, self.shape.numel(), value),
@@ -237,7 +268,9 @@ impl Tensor {
     }
 
     /// Copies the values of `other`, which has the same size and device.
-    pub fn copy_from(&mut self, other: &Tensor) {
+    pub fn copy_from(&mut self, other: &Tensor)
+        ensures { self.new.shape ≡ self.old.shape }
+    {
         assert!(self.numel() == other.numel(), "copy_from needs equal sizes");
         match (&mut self.storage, &other.storage) {
             (Storage::Cpu(to), Storage::Cpu(from)) => to.copy_from_slice(from),
@@ -254,6 +287,33 @@ impl Tensor {
     /// The mean of all values, on the host.
     pub fn mean(&self) -> f32 {
         ops::sum_all(self) / self.numel() as f32
+    }
+}
+
+/// The shift window of a modulation: `None` for a negative `shift_at`.
+#[never_panics]
+pub(crate) fn shift_window(shift_at: i64) -> Option<usize> {
+    if shift_at < 0 { None } else { Some(shift_at as usize) }
+}
+
+/// Whether a window of `d` values starting at `at` fits in a row of `c` values.
+#[never_panics]
+pub(crate) fn window_fits(at: Option<usize>, d: usize, c: usize) -> bool
+    ensures { result ≡ true → (s : ℕ) → at ≡ Some s → s + d ≤ c }
+{
+    match at {
+        Some(a) => a <= c && d <= c - a,
+        None => true,
+    }
+}
+
+/// An output tensor whose values are about to be overwritten (zeros on the CPU, uninitialized on the GPU).
+pub(crate) fn output(shape: Shape, device: Device) -> Tensor
+    ensures { result.shape ≡ shape }
+{
+    match device {
+        Device::Cpu => Tensor { shape, storage: Storage::Cpu(vec![0.0f32; shape.numel()]) },
+        Device::Cuda => Tensor { shape, storage: Storage::Cuda(cuda::DevBuf::alloc(shape.numel() * 4)) },
     }
 }
 
@@ -282,11 +342,17 @@ impl Indices {
         Indices { values, gpu }
     }
 
-    pub fn len(&self) -> usize {
+    #[never_panics]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.values }
+    {
         self.values.len()
     }
 
-    pub fn values(&self) -> &[i32] {
+    #[never_panics]
+    pub fn values(&self) -> &[i32]
+        ensures { result.now ≡ self.now.values }
+    {
         &self.values
     }
 

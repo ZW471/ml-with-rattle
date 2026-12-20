@@ -1,0 +1,74 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given
+from Rattle.rt_tensor.specs use product
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from native.List use length, take, get_or, get_elem?
+from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
+from std.Path use ◌≡◌
+
+-- Shape::new copies the dimensions into `all` and multiplies them up; at turn i the first i entries are
+-- in place, numel is their product, and rows is the product of all but the last dimension seen so far.
+abbrev pub shape-impl-Shape-new {𝓁} : shape-impl-Shape-new-given {𝓁, _}
+shape-impl-Shape-new = record {
+  loop-i = λ now. (take now.i now.all ≡ take now.i now.dims.now)
+      × (now.numel ≡ product (take now.i now.all))
+      × ((now.i + 1 ≤ length now.dims.now) → now.rows ≡ product (take now.i now.all))
+      × ((length now.dims.now ≤ now.i) → now.rows ≡ product (take (now.i - 1) now.all));
+}
+
+-- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n.
+abbrev pub cpu-binary {𝓁} : cpu-binary-given {𝓁, _}
+cpu-binary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+abbrev pub cpu-binary_scalar {𝓁} : cpu-binary_scalar-given {𝓁, _}
+cpu-binary_scalar = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+abbrev pub cpu-unary {𝓁} : cpu-unary-given {𝓁, _}
+cpu-unary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
+cpu-axpy = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
+cpu-add_in_place = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+abbrev pub cpu-sum_all {𝓁} : cpu-sum_all-given {𝓁, _}
+cpu-sum_all = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+
+-- same() compares the first ndim dimensions one by one; up to i they agree.
+abbrev pub shape-impl-Shape-same {𝓁} : shape-impl-Shape-same-given {𝓁, _}
+shape-impl-Shape-same = record {
+  loop-i = λ now. take now.i now.self.now.dims ≡ take now.i now.other.now.dims;
+}
+
+-- The modulation kernel walks the tokens with a running base index, (bi * t + ti) * d.
+abbrev pub cpu-modulate {𝓁} : cpu-modulate-given {𝓁, _}
+cpu-modulate = record {
+  loop-bi = λ now. now.base_index ≡ now.bi * now.t * now.d;
+  loop-ti = λ now. now.base_index ≡ (now.bi * now.t + now.ti) * now.d;
+  loop-di = λ now. now.base_index ≡ (now.bi * now.t + now.ti) * now.d;
+}
+
+-- rows_in_range checks the indices one by one; the ones before i are known to be in range.
+abbrev pub cpu-rows_in_range {𝓁} : cpu-rows_in_range-given {𝓁, _}
+cpu-rows_in_range = record {
+  loop-i = λ now. (j : ℕ) (v : ℤ) → j < now.i → get_elem? now.idx.now j ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos now.rows);
+}
+
+-- transpose2d fills a vector of rows * cols values; its length never changes.
+abbrev pub cpu-transpose2d {𝓁} : cpu-transpose2d-given {𝓁, _}
+cpu-transpose2d = record {
+  loop-r = λ now. length now.out ≡ now.rows * now.cols;
+  loop-c = λ now. length now.out ≡ now.rows * now.cols;
+}
+
+-- The serial GEMM scales a row of C eight lanes at a time, then one at a time: j never passes n.
+abbrev pub cpu-gemm_nn_serial {𝓁} : cpu-gemm_nn_serial-given {𝓁, _}
+cpu-gemm_nn_serial = record {
+  loop-i = λ now. ⊤;
+  loop-j = λ now. now.j ≤ now.n;
+  loop-j-then-beta-ne = λ now. now.j ≤ now.n;
+  loop-p = λ now. ⊤;
+}

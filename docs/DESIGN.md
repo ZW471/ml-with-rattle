@@ -27,13 +27,13 @@ reference pages are `API_ML.md` and `API_PLOT.md`; this page says why things are
 
 ```
 pub enum Device { Cpu, Cuda }
-pub struct Shape { dims: [usize; 4], ndim: usize }        // row-major, numel = product
+pub struct Shape { dims: [usize; 4], ndim: usize, numel: usize, rows: usize }   // row-major; the counts are an invariant
 pub enum Storage { Cpu(Vec<f32>), Cuda(DevBuf) }          // DevBuf: a pool block, or an alias of one
 pub struct Tensor { shape: Shape, storage: Storage }
 ```
 
 Every operation is a function `fn op(args..) -> Tensor` in `ops.rs` that checks shapes, allocates the
-output and dispatches to `cpu.rs` or to the shim. The two implementations have one meaning, so the CPU
+output and dispatches to `cpu.rt` or to the shim. The two implementations have one meaning, so the CPU
 path (which may be a plain loop) is the reference for the CUDA path and `cuda_matches_cpu` compares
 them on random inputs. The op set is what the examples need:
 
@@ -190,5 +190,5 @@ per matmul instead of keeping a pool. On the GPU the transformers are within 10%
 to 30% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
 one step's launches into a CUDA graph and replays it (the shim already runs everything on one stream),
 the bias folded into the GEMM epilogue, one batched GEMM over all heads instead of one per head, and a
-multi-tensor Adam. None of the code is proved; Rattle's contracts and `proved = True` are the obvious
-next step for the kernels.
+multi-tensor Adam. Everything is proved memory-safe, the CPU kernels carry contracts and are proved in
+bounds, and the arena's discipline is a type invariant (`PROVING.md`); the float numerics are not proved.

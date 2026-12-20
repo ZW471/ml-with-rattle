@@ -1,0 +1,1268 @@
+#![dialect(Rust)]
+//! CPU kernels over row-major f32 slices. Elementwise work uses 8 lanes of SIMD; matrix products also
+//! split their rows across threads with fork-join. These are the reference for the CUDA kernels, and
+//! every function here has the same meaning as the shim function of the same name.
+//!
+//! The contracts say what each kernel needs of its slices; with them, the kernels marked
+//! `#[never_panics]` are proved never to index out of bounds or overflow (in this dialect every such
+//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims.
+
+use std::simd::prelude::*;
+use std::simd::StdFloat;
+use std::thread;
+
+use crate::ops::{BinOp, ReduceOp, UnOp};
+
+ghost { from native.List use get_or as item_or };
+ghost { from native.List use get_elem? as item_at };
+
+const LANES: usize = 8;
+type F8 = f32x8;
+
+/// Matrix products smaller than this many multiply-adds stay on one thread.
+const PARALLEL_WORK: usize = 1 << 18;
+
+/// The threads that kernels may use: the machine's parallelism, at most 32.
+#[never_panics]
+pub fn threads() -> usize {
+    let count = match thread::available_parallelism() {
+        Ok(n) => n.get(),
+        Err(_) => 1,
+    };
+    if count > 32 { 32 } else if count == 0 { 1 } else { count }
+}
+
+#[never_panics]
+pub fn fill(x: &mut [f32], value: f32)
+    ensures { length x.new ≡ length x.old }
+{
+    x.fill(value);
+}
+
+// ---------------------------------------------------------------- elementwise
+
+#[inline(always)]
+#[never_panics]
+fn bin_scalar(op: BinOp, a: f32, b: f32) -> f32 {
+    match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => a / b,
+    }
+}
+
+#[inline(always)]
+#[never_panics]
+fn bin_simd(op: BinOp, a: F8, b: F8) -> F8 {
+    match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => a / b,
+    }
+}
+
+/// out[i] = a[i] op b[i]
+#[never_panics]
+pub fn binary(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32])
+    requires { (length a.now ≡ length out.old) × (length b.now ≡ length out.old) }
+{
+    let n = out.len();
+    let mut i = 0;
+    while i + LANES <= n {
+        let r = bin_simd(op, F8::from_slice(&a[i..]), F8::from_slice(&b[i..]));
+        r.copy_to_slice(&mut out[i..]);
+        i += LANES;
+    }
+    while i < n {
+        out[i] = bin_scalar(op, a[i], b[i]);
+        i += 1;
+    }
+}
+
+/// out[i] = a[i] op scalar
+#[never_panics]
+pub fn binary_scalar(op: BinOp, out: &mut [f32], a: &[f32], scalar: f32)
+    requires { length a.now ≡ length out.old }
+{
+    let n = out.len();
+    let s = F8::splat(scalar);
+    let mut i = 0;
+    while i + LANES <= n {
+        let r = bin_simd(op, F8::from_slice(&a[i..]), s);
+        r.copy_to_slice(&mut out[i..]);
+        i += LANES;
+    }
+    while i < n {
+        out[i] = bin_scalar(op, a[i], scalar);
+        i += 1;
+    }
+}
+
+/// a is [rows, cols], b is [cols]
+#[never_panics]
+pub fn binary_bcast_row(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: usize, cols: usize)
+    requires { (length b.now ≡ cols) × (length a.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+{
+    for r in 0..rows {
+        let start = r * cols;
+        binary(op, &mut out[start..start + cols], &a[start..start + cols], b);
+    }
+}
+
+/// a is [rows, cols], b is [rows]
+#[never_panics]
+pub fn binary_bcast_col(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: usize, cols: usize)
+    requires { (length b.now ≡ rows) × (length a.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+{
+    for r in 0..rows {
+        let start = r * cols;
+        binary_scalar(op, &mut out[start..start + cols], &a[start..start + cols], b[r]);
+    }
+}
+
+/// a is [outer, mid, inner], b is [outer, inner]
+#[never_panics]
+pub fn binary_bcast_mid(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], outer: usize, mid: usize, inner: usize)
+    requires { (length b.now ≡ outer * inner) × (length a.now ≡ outer * mid * inner) × (length out.old ≡ outer * mid * inner) }
+{
+    if inner == 0 {
+        return;
+    }
+    for o in 0..outer {
+        let brow = &b[o * inner..(o + 1) * inner];
+        for m in 0..mid {
+            let start = (o * mid + m) * inner;
+            binary(op, &mut out[start..start + inner], &a[start..start + inner], brow);
+        }
+    }
+}
+
+#[inline(always)]
+#[never_panics]
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+#[inline(always)]
+#[never_panics]
+fn un_scalar(op: UnOp, x: f32, p0: f32, p1: f32) -> f32 {
+    match op {
+        UnOp::Neg => -x,
+        UnOp::Exp => x.exp(),
+        UnOp::Log => x.ln(),
+        UnOp::Sqrt => x.sqrt(),
+        UnOp::Rsqrt => 1.0 / x.sqrt(),
+        UnOp::Square => x * x,
+        UnOp::Relu => if x > 0.0 { x } else { 0.0 },
+        UnOp::Silu => x * sigmoid(x),
+        UnOp::Tanh => x.tanh(),
+        UnOp::Sin => x.sin(),
+        UnOp::Cos => x.cos(),
+        UnOp::Scale => x * p0,
+        UnOp::AddScalar => x + p0,
+        UnOp::Pow => x.powf(p0),
+        UnOp::Clamp => x.max(p0).min(p1),
+        UnOp::Abs => x.abs(),
+        UnOp::Sigmoid => sigmoid(x),
+        UnOp::Recip => 1.0 / x,
+    }
+}
+
+/// The derivative of `op` at `x`.
+#[inline(always)]
+#[never_panics]
+fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32 {
+    match op {
+        UnOp::Neg => -1.0,
+        UnOp::Exp => x.exp(),
+        UnOp::Log => 1.0 / x,
+        UnOp::Sqrt => 0.5 / x.sqrt(),
+        UnOp::Rsqrt => {
+            let r = 1.0 / x.sqrt();
+            -0.5 * r * r * r
+        }
+        UnOp::Square => 2.0 * x,
+        UnOp::Relu => if x > 0.0 { 1.0 } else { 0.0 },
+        UnOp::Silu => {
+            let s = sigmoid(x);
+            s * (1.0 + x * (1.0 - s))
+        }
+        UnOp::Tanh => {
+            let t = x.tanh();
+            1.0 - t * t
+        }
+        UnOp::Sin => x.cos(),
+        UnOp::Cos => -x.sin(),
+        UnOp::Scale => p0,
+        UnOp::AddScalar => 1.0,
+        UnOp::Pow => p0 * x.powf(p0 - 1.0),
+        UnOp::Clamp => if x >= p0 && x <= p1 { 1.0 } else { 0.0 },
+        UnOp::Abs => if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 },
+        UnOp::Sigmoid => {
+            let s = sigmoid(x);
+            s * (1.0 - s)
+        }
+        UnOp::Recip => -1.0 / (x * x),
+    }
+}
+
+/// Whether `op` has a SIMD path below.
+#[never_panics]
+fn simd_unary(op: UnOp) -> bool {
+    match op {
+        UnOp::Neg | UnOp::Square | UnOp::Relu | UnOp::Scale | UnOp::AddScalar | UnOp::Abs => true,
+        _ => false,
+    }
+}
+
+#[inline(always)]
+#[never_panics]
+fn un_simd(op: UnOp, x: F8, p0: F8) -> F8 {
+    match op {
+        UnOp::Neg => -x,
+        UnOp::Square => x * x,
+        UnOp::Relu => x.simd_max(F8::splat(0.0)),
+        UnOp::Scale => x * p0,
+        UnOp::AddScalar => x + p0,
+        UnOp::Abs => x.abs(),
+        _ => x,
+    }
+}
+
+/// out[i] = f(x[i])
+#[never_panics]
+pub fn unary(op: UnOp, out: &mut [f32], x: &[f32], p0: f32, p1: f32)
+    requires { length x.now ≡ length out.old }
+{
+    let n = out.len();
+    let mut i = 0;
+    if simd_unary(op) {
+        let p0v = F8::splat(p0);
+        while i + LANES <= n {
+            un_simd(op, F8::from_slice(&x[i..]), p0v).copy_to_slice(&mut out[i..]);
+            i += LANES;
+        }
+    }
+    while i < n {
+        out[i] = un_scalar(op, x[i], p0, p1);
+        i += 1;
+    }
+}
+
+/// dx[i] = dout[i] * f'(x[i])
+#[never_panics]
+pub fn unary_bwd(op: UnOp, dx: &mut [f32], dout: &[f32], x: &[f32], p0: f32, p1: f32)
+    requires { (length x.now ≡ length dx.old) × (length dout.now ≡ length dx.old) }
+{
+    let n = dx.len();
+    for i in 0..n {
+        dx[i] = dout[i] * un_deriv(op, x[i], p0, p1);
+    }
+}
+
+/// x is [rows, 2 * cols]: out[r, c] = x[r, c] * sigmoid(x[r, cols + c])
+#[never_panics]
+pub fn glu(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * 2 * cols) × (length out.old ≡ rows * cols) }
+{
+    if rows == 0 {
+        return;
+    }
+    let width = 2 * cols;
+    for r in 0..rows {
+        let row = &x[r * width..(r + 1) * width];
+        let orow = &mut out[r * cols..(r + 1) * cols];
+        for c in 0..cols {
+            orow[c] = row[c] * sigmoid(row[cols + c]);
+        }
+    }
+}
+
+#[never_panics]
+pub fn glu_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * 2 * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * 2 * cols) }
+{
+    if rows == 0 {
+        return;
+    }
+    let width = 2 * cols;
+    for r in 0..rows {
+        let row = &x[r * width..(r + 1) * width];
+        let drow = &dout[r * cols..(r + 1) * cols];
+        let dxrow = &mut dx[r * width..(r + 1) * width];
+        for c in 0..cols {
+            let a = row[c];
+            let s = sigmoid(row[cols + c]);
+            let d = drow[c];
+            dxrow[c] = d * s;
+            dxrow[cols + c] = d * a * s * (1.0 - s);
+        }
+    }
+}
+
+/// y[i] = a * x[i] + y[i]
+#[never_panics]
+pub fn axpy(a: f32, x: &[f32], y: &mut [f32])
+    requires { length x.now ≡ length y.old }
+{
+    let n = y.len();
+    let av = F8::splat(a);
+    let mut i = 0;
+    while i + LANES <= n {
+        let r = F8::from_slice(&x[i..]).mul_add(av, F8::from_slice(&y[i..]));
+        r.copy_to_slice(&mut y[i..]);
+        i += LANES;
+    }
+    while i < n {
+        y[i] = a.mul_add(x[i], y[i]);
+        i += 1;
+    }
+}
+
+/// y[i] += x[i]
+#[never_panics]
+fn add_in_place(y: &mut [f32], x: &[f32])
+    requires { length x.now ≡ length y.old }
+{
+    let n = y.len();
+    let mut i = 0;
+    while i + LANES <= n {
+        let r = F8::from_slice(&x[i..]) + F8::from_slice(&y[i..]);
+        r.copy_to_slice(&mut y[i..]);
+        i += LANES;
+    }
+    while i < n {
+        y[i] += x[i];
+        i += 1;
+    }
+}
+
+// ---------------------------------------------------------------- matrix products
+
+/// The transpose of a row-major `rows` x `cols` matrix.
+#[never_panics]
+pub fn transpose2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32>
+    requires { length x.now ≡ rows * cols }
+    ensures { length result ≡ rows * cols }
+{
+    let mut out = vec![0.0f32; rows * cols];
+    for r in 0..rows {
+        let row = &x[r * cols..(r + 1) * cols];
+        for c in 0..cols {
+            out[c * rows + r] = row[c];
+        }
+    }
+    out
+}
+
+/// Row-major C[m, n] = alpha * op(A)[m, k] * op(B)[k, n] + beta * C. A is [m, k] (or [k, m] when
+/// `trans_a`), B is [k, n] (or [n, k] when `trans_b`); all packed.
+#[never_panics]
+pub fn gemm(trans_a: bool, trans_b: bool, m: usize, n: usize, k: usize, alpha: f32, a: &[f32], b: &[f32], beta: f32, c: &mut [f32])
+    requires { (length a.now ≡ m * k) × (length b.now ≡ k * n) × (length c.old ≡ m * n) }
+{
+    if m == 0 || n == 0 {
+        return;
+    }
+    // Only a transposed operand is copied; the other is borrowed as it is.
+    let a_t: Vec<f32> = if trans_a { transpose2d(a, k, m) } else { Vec::new() };
+    let b_t: Vec<f32> = if trans_b { transpose2d(b, n, k) } else { Vec::new() };
+    let a_nn: &[f32] = if trans_a { a_t.as_slice() } else { a };
+    let b_nn: &[f32] = if trans_b { b_t.as_slice() } else { b };
+    let work = m.saturating_mul(n).saturating_mul(k);
+    let threads = if work < PARALLEL_WORK { 1 } else { threads() };
+    gemm_nn_rows(c, a_nn, b_nn, m, n, k, alpha, beta, threads);
+}
+
+/// Splits the rows of C in halves across threads, then multiplies serially.
+#[never_panics]
+fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32, threads: usize)
+    requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
+{
+    if threads <= 1 || rows < 2 || rows.saturating_mul(n).saturating_mul(k) < PARALLEL_WORK {
+        gemm_nn_serial(c, a, b, rows, n, k, alpha, beta);
+        return;
+    }
+    let half = rows / 2;
+    let (c_top, c_bottom) = c.split_at_mut(half * n);
+    let (a_top, a_bottom) = a.split_at(half * k);
+    let left = threads / 2;
+    let right = threads - left;
+    thread::join(
+        move || gemm_nn_rows(c_top, a_top, b, half, n, k, alpha, beta, left),
+        move || gemm_nn_rows(c_bottom, a_bottom, b, rows - half, n, k, alpha, beta, right),
+    );
+}
+
+/// C[rows, n] = alpha * A[rows, k] * B[k, n] + beta * C, one thread, SIMD over the columns of C.
+#[inline(never)]
+#[never_panics]
+fn gemm_nn_serial(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32)
+    requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
+{
+    for i in 0..rows {
+        let crow = &mut c[i * n..(i + 1) * n];
+        if beta == 0.0 {
+            crow.fill(0.0);
+        } else if beta != 1.0 {
+            let bv = F8::splat(beta);
+            let mut j = 0;
+            while j + LANES <= n {
+                (F8::from_slice(&crow[j..]) * bv).copy_to_slice(&mut crow[j..]);
+                j += LANES;
+            }
+            while j < n {
+                crow[j] *= beta;
+                j += 1;
+            }
+        }
+        let arow = &a[i * k..(i + 1) * k];
+        for p in 0..k {
+            let aip = alpha * arow[p];
+            if aip == 0.0 {
+                continue;
+            }
+            axpy(aip, &b[p * n..(p + 1) * n], crow);
+        }
+    }
+}
+
+/// `batch` products laid out one after another; a stride of 0 reuses one operand for every batch.
+/// The contract says what the strides and lengths must satisfy; `ops::matmul_batched` establishes it.
+#[never_panics]
+pub fn gemm_batched(
+    trans_a: bool,
+    trans_b: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: f32,
+    a: &[f32],
+    stride_a: usize,
+    b: &[f32],
+    stride_b: usize,
+    beta: f32,
+    c: &mut [f32],
+    stride_c: usize,
+    batch: usize,
+) requires {
+    (m * n ≤ stride_c) × (batch * stride_c ≤ length c.old)
+    × (batch * stride_a ≤ length a.now) × ((0 < batch) → (m * k ≤ length a.now)) × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
+    × (batch * stride_b ≤ length b.now) × ((0 < batch) → (k * n ≤ length b.now)) × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+} {
+    if m == 0 || n == 0 || batch == 0 {
+        return;
+    }
+    let work = batch.saturating_mul(m).saturating_mul(n).saturating_mul(k);
+    let threads = if work < PARALLEL_WORK { 1 } else { threads() };
+    gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a, stride_a, b, stride_b, beta, c, stride_c, batch, threads);
+}
+
+#[never_panics]
+fn gemm_batched_range(
+    trans_a: bool,
+    trans_b: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: f32,
+    a: &[f32],
+    stride_a: usize,
+    b: &[f32],
+    stride_b: usize,
+    beta: f32,
+    c: &mut [f32],
+    stride_c: usize,
+    count: usize,
+    threads: usize,
+) requires {
+    (m * n ≤ stride_c) × (count * stride_c ≤ length c.old)
+    × (count * stride_a ≤ length a.now) × ((0 < count) → (m * k ≤ length a.now)) × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
+    × (count * stride_b ≤ length b.now) × ((0 < count) → (k * n ≤ length b.now)) × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+} {
+    if threads > 1 && count >= 2 {
+        let half = count / 2;
+        let (c_front, c_back) = c.split_at_mut(half * stride_c);
+        let a_back = &a[half * stride_a..];
+        let b_back = &b[half * stride_b..];
+        let left = threads / 2;
+        let right = threads - left;
+        thread::join(
+            move || gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a, stride_a, b, stride_b, beta, c_front, stride_c, half, left),
+            move || gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a_back, stride_a, b_back, stride_b, beta, c_back, stride_c, count - half, right),
+        );
+        return;
+    }
+    for i in 0..count {
+        let a_off = i * stride_a;
+        let b_off = i * stride_b;
+        let c_off = i * stride_c;
+        let a_t: Vec<f32> = if trans_a { transpose2d(&a[a_off..a_off + m * k], k, m) } else { Vec::new() };
+        let b_t: Vec<f32> = if trans_b { transpose2d(&b[b_off..b_off + k * n], n, k) } else { Vec::new() };
+        let a_nn: &[f32] = if trans_a { a_t.as_slice() } else { &a[a_off..a_off + m * k] };
+        let b_nn: &[f32] = if trans_b { b_t.as_slice() } else { &b[b_off..b_off + k * n] };
+        gemm_nn_serial(&mut c[c_off..c_off + m * n], a_nn, b_nn, m, n, k, alpha, beta);
+    }
+}
+
+// ---------------------------------------------------------------- reductions
+
+/// out[r] = reduce over x[r, :]
+#[never_panics]
+pub fn reduce_rows(op: ReduceOp, out: &mut [f32], x: &[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows) }
+{
+    for r in 0..rows {
+        let row = &x[r * cols..(r + 1) * cols];
+        out[r] = match op {
+            ReduceOp::Sum => sum_all(row),
+            ReduceOp::Mean => sum_all(row) / cols as f32,
+            ReduceOp::Max => {
+                let mut m = f32::NEG_INFINITY;
+                for &v in row {
+                    if v > m {
+                        m = v;
+                    }
+                }
+                m
+            }
+            ReduceOp::SumSq => {
+                let mut s = 0.0f32;
+                for &v in row {
+                    s += v * v;
+                }
+                s
+            }
+        };
+    }
+}
+
+/// out[c] = sum over r of x[r, c]
+#[never_panics]
+pub fn reduce_cols_sum(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * cols) × (length out.old ≡ cols) }
+{
+    out.fill(0.0);
+    for r in 0..rows {
+        add_in_place(out, &x[r * cols..(r + 1) * cols]);
+    }
+}
+
+/// x is [outer, mid, inner]: out[o, i] = sum over mid
+#[never_panics]
+pub fn reduce_mid_sum(out: &mut [f32], x: &[f32], outer: usize, mid: usize, inner: usize)
+    requires { (length x.now ≡ outer * mid * inner) × (length out.old ≡ outer * inner) }
+{
+    out.fill(0.0);
+    if inner == 0 {
+        return;
+    }
+    for o in 0..outer {
+        let orow = &mut out[o * inner..(o + 1) * inner];
+        for m in 0..mid {
+            let start = (o * mid + m) * inner;
+            add_in_place(orow, &x[start..start + inner]);
+        }
+    }
+}
+
+/// The sum of every value.
+#[never_panics]
+pub fn sum_all(x: &[f32]) -> f32 {
+    let n = x.len();
+    let mut acc = F8::splat(0.0);
+    let mut i = 0;
+    while i + LANES <= n {
+        acc += F8::from_slice(&x[i..]);
+        i += LANES;
+    }
+    let mut total = acc.reduce_sum();
+    while i < n {
+        total += x[i];
+        i += 1;
+    }
+    total
+}
+
+/// out = softmax(x * scale) over each row
+#[never_panics]
+pub fn softmax_rows(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale: f32)
+    requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+{
+    for r in 0..rows {
+        let row = &x[r * cols..(r + 1) * cols];
+        let orow = &mut out[r * cols..(r + 1) * cols];
+        let mut m = f32::NEG_INFINITY;
+        for &v in row {
+            let s = v * scale;
+            if s > m {
+                m = s;
+            }
+        }
+        let mut sum = 0.0f32;
+        for c in 0..cols {
+            let e = (row[c] * scale - m).exp();
+            orow[c] = e;
+            sum += e;
+        }
+        let inv = 1.0 / sum;
+        for c in 0..cols {
+            orow[c] *= inv;
+        }
+    }
+}
+
+/// dx = scale * y * (dout - sum(dout * y)), per row
+#[never_panics]
+pub fn softmax_rows_bwd(dx: &mut [f32], dout: &[f32], y: &[f32], rows: usize, cols: usize, scale: f32)
+    requires { (length y.now ≡ rows * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * cols) }
+{
+    for r in 0..rows {
+        let start = r * cols;
+        let yrow = &y[start..start + cols];
+        let drow = &dout[start..start + cols];
+        let mut dot = 0.0f32;
+        for c in 0..cols {
+            dot += drow[c] * yrow[c];
+        }
+        let dxrow = &mut dx[start..start + cols];
+        for c in 0..cols {
+            dxrow[c] = scale * yrow[c] * (drow[c] - dot);
+        }
+    }
+}
+
+/// out = (x - mean) * rstd per row, with the statistics saved for the backward pass.
+#[never_panics]
+pub fn layernorm_rows(out: &mut [f32], mean: &mut [f32], rstd: &mut [f32], x: &[f32], rows: usize, cols: usize, eps: f32)
+    requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) × (length mean.old ≡ rows) × (length rstd.old ≡ rows) }
+{
+    for r in 0..rows {
+        let start = r * cols;
+        let row = &x[start..start + cols];
+        let mu = sum_all(row) / cols as f32;
+        let mut var = 0.0f32;
+        for &v in row {
+            let d = v - mu;
+            var += d * d;
+        }
+        var /= cols as f32;
+        let rs = 1.0 / (var + eps).sqrt();
+        let orow = &mut out[start..start + cols];
+        for c in 0..cols {
+            orow[c] = (row[c] - mu) * rs;
+        }
+        mean[r] = mu;
+        rstd[r] = rs;
+    }
+}
+
+/// dx = rstd * (dout - mean(dout) - xhat * mean(dout * xhat)), per row
+#[never_panics]
+pub fn layernorm_rows_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], mean: &[f32], rstd: &[f32], rows: usize, cols: usize)
+    requires { (length x.now ≡ rows * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * cols) × (length mean.now ≡ rows) × (length rstd.now ≡ rows) }
+{
+    for r in 0..rows {
+        let start = r * cols;
+        let row = &x[start..start + cols];
+        let drow = &dout[start..start + cols];
+        let mu = mean[r];
+        let rs = rstd[r];
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        for c in 0..cols {
+            let xhat = (row[c] - mu) * rs;
+            s1 += drow[c];
+            s2 += drow[c] * xhat;
+        }
+        let m1 = s1 / cols as f32;
+        let m2 = s2 / cols as f32;
+        let dxrow = &mut dx[start..start + cols];
+        for c in 0..cols {
+            let xhat = (row[c] - mu) * rs;
+            dxrow[c] = rs * (drow[c] - m1 - xhat * m2);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- layout
+
+/// x is [batch, r, c] -> out is [batch, c, r]
+#[never_panics]
+pub fn transpose_batched(out: &mut [f32], x: &[f32], batch: usize, r: usize, c: usize)
+    requires { (length x.now ≡ batch * (r * c)) × (length out.old ≡ batch * (r * c)) }
+{
+    if batch == 0 {
+        return;
+    }
+    let size = r * c;
+    for b in 0..batch {
+        let xb = &x[b * size..(b + 1) * size];
+        let ob = &mut out[b * size..(b + 1) * size];
+        for i in 0..r {
+            for j in 0..c {
+                ob[j * r + i] = xb[i * c + j];
+            }
+        }
+    }
+}
+
+/// Output dimension j is input dimension perm[j]. `perm` must be a permutation of 0..4 (`ops::permute4`
+/// checks it); the lengths are a contract, the index bound inside rests on the permutation and stays a
+/// run-time check.
+pub fn permute4(out: &mut [f32], x: &[f32], dims: [usize; 4], perm: [usize; 4])
+    requires {
+        (length x.now ≡ item_or dims 0 0 * item_or dims 1 0 * item_or dims 2 0 * item_or dims 3 0)
+        × (length out.old ≡ item_or dims (item_or perm 0 0) 0 * item_or dims (item_or perm 1 0) 0 * item_or dims (item_or perm 2 0) 0 * item_or dims (item_or perm 3 0) 0)
+    }
+{
+    let in_stride = [dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1];
+    let odims = [dims[perm[0]], dims[perm[1]], dims[perm[2]], dims[perm[3]]];
+    let mut index = 0;
+    for o0 in 0..odims[0] {
+        for o1 in 0..odims[1] {
+            for o2 in 0..odims[2] {
+                let base = o0 * in_stride[perm[0]] + o1 * in_stride[perm[1]] + o2 * in_stride[perm[2]];
+                let step = in_stride[perm[3]];
+                for o3 in 0..odims[3] {
+                    out[index] = x[base + o3 * step];
+                    index += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Whether every index is a row number below `rows`: what `gather_rows` and `scatter_add_rows` need.
+#[never_panics]
+pub fn rows_in_range(idx: &[i32], rows: usize) -> bool
+    ensures { result ≡ true → (i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows) }
+{
+    for i in 0..idx.len() {
+        let row = idx[i];
+        if row < 0 || row as usize >= rows {
+            return false;
+        }
+    }
+    true
+}
+
+/// out[i, :] = table[idx[i], :] for a table of `rows` rows
+#[never_panics]
+pub fn gather_rows(out: &mut [f32], table: &[f32], idx: &[i32], rows: usize, cols: usize)
+    requires { (length out.old ≡ length idx.now * cols) × (length table.now ≡ rows * cols) × ((i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows)) }
+{
+    for i in 0..idx.len() {
+        let row = idx[i] as usize;
+        out[i * cols..(i + 1) * cols].copy_from_slice(&table[row * cols..(row + 1) * cols]);
+    }
+}
+
+/// dtable[idx[i], :] += dout[i, :] for a table of `rows` rows
+#[never_panics]
+pub fn scatter_add_rows(dtable: &mut [f32], dout: &[f32], idx: &[i32], rows: usize, cols: usize)
+    requires { (length dout.now ≡ length idx.now * cols) × (length dtable.old ≡ rows * cols) × ((i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows)) }
+{
+    for i in 0..idx.len() {
+        let row = idx[i] as usize;
+        add_in_place(&mut dtable[row * cols..(row + 1) * cols], &dout[i * cols..(i + 1) * cols]);
+    }
+}
+
+/// Adam with decoupled weight decay; c1 and c2 are the bias corrections 1/(1-b1^t) and 1/(1-b2^t).
+#[never_panics]
+pub fn adam(p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32)
+    requires { (length g.now ≡ length p.old) × (length m.old ≡ length p.old) × (length v.old ≡ length p.old) }
+{
+    let n = p.len();
+    for i in 0..n {
+        let gi = g[i];
+        let mi = b1 * m[i] + (1.0 - b1) * gi;
+        let vi = b2 * v[i] + (1.0 - b2) * gi * gi;
+        m[i] = mi;
+        v[i] = vi;
+        let update = (mi * c1) / ((vi * c2).sqrt() + eps);
+        p[i] -= lr * (update + wd * p[i]);
+    }
+}
+
+/// img is [batch, channels, h, w] with h = hp * p and w = wp * p -> out is [batch, hp * wp, channels * p * p]:
+/// patches of p by p pixels, each holding its channels' cells one after another. One slice per level (image, plane, band
+/// of p rows, row, patch, channel, line), so every index is a slice bound.
+#[never_panics]
+pub fn patchify(out: &mut [f32], img: &[f32], batch: usize, channels: usize, h: usize, w: usize, hp: usize, wp: usize, p: usize)
+    requires {
+        (h ≡ hp * p) × (w ≡ wp * p)
+        × (length img.now ≡ batch * channels * h * w)
+        × (length out.old ≡ batch * (hp * (wp * (channels * (p * p)))))
+    }
+{
+    rows_as_bands(batch, channels, h, w, hp, p, img.len());
+    cols_as_cells(batch, channels, w, hp, wp, p, img.len());
+    if batch == 0 || channels == 0 || hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let per_batch = hp * (wp * (channels * (p * p)));
+    let image_len = channels * (hp * (p * (wp * p)));
+    for b in 0..batch {
+        patchify_image(&mut out[b * per_batch..(b + 1) * per_batch], &img[b * image_len..(b + 1) * image_len], channels, hp, wp, p);
+    }
+}
+
+/// batch images of channels planes of h = hp * p rows of w values, counted as bands of p rows: a lemma
+/// about the counts, for the two patch kernels.
+#[never_panics]
+fn rows_as_bands(batch: usize, channels: usize, h: usize, w: usize, hp: usize, p: usize, len: usize)
+    requires { (h ≡ hp * p) × (len ≡ batch * channels * h * w) }
+    ensures { len ≡ batch * (channels * (hp * (p * w))) }
+{
+}
+
+/// The same count with the rows of w = wp * p values seen as wp cells of p.
+#[never_panics]
+fn cols_as_cells(batch: usize, channels: usize, w: usize, hp: usize, wp: usize, p: usize, len: usize)
+    requires { (w ≡ wp * p) × (len ≡ batch * (channels * (hp * (p * w)))) }
+    ensures { len ≡ batch * (channels * (hp * (p * (wp * p)))) }
+{
+}
+
+/// The planes of one image into the patches of one batch item.
+#[never_panics]
+fn patchify_image(outb: &mut [f32], imgb: &[f32], channels: usize, hp: usize, wp: usize, p: usize)
+    requires { (length imgb.now ≡ channels * (hp * (p * (wp * p)))) × (length outb.old ≡ hp * (wp * (channels * (p * p)))) }
+{
+    if channels == 0 || hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let plane_len = hp * (p * (wp * p));
+    for c in 0..channels {
+        patchify_plane(outb, &imgb[c * plane_len..(c + 1) * plane_len], c, channels, hp, wp, p);
+    }
+}
+
+/// One plane (channel c of an image) into the cells of the patches of its batch item.
+#[never_panics]
+fn patchify_plane(outb: &mut [f32], plane: &[f32], c: usize, channels: usize, hp: usize, wp: usize, p: usize)
+    requires { (c < channels) × (length plane.now ≡ hp * (p * (wp * p))) × (length outb.old ≡ hp * (wp * (channels * (p * p)))) }
+{
+    if hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let w = wp * p;
+    let band_len = p * w;
+    let cell = p * p;
+    let patch_len = channels * cell;
+    let patch_row = wp * patch_len;
+    for py in 0..hp {
+        let band = &plane[py * band_len..(py + 1) * band_len];
+        let prow = &mut outb[py * patch_row..(py + 1) * patch_row];
+        for oy in 0..p {
+            let row = &band[oy * w..(oy + 1) * w];
+            for px in 0..wp {
+                let patch = &mut prow[px * patch_len..(px + 1) * patch_len];
+                let channel = &mut patch[c * cell..(c + 1) * cell];
+                let line = &mut channel[oy * p..(oy + 1) * p];
+                let src = &row[px * p..(px + 1) * p];
+                for ox in 0..p {
+                    line[ox] = src[ox];
+                }
+            }
+        }
+    }
+}
+
+/// Patches [batch, hp * wp, channels * p * p] back to images [batch, channels, h, w] with h = hp * p and w = wp * p.
+#[never_panics]
+pub fn unpatchify(out: &mut [f32], patches: &[f32], batch: usize, channels: usize, h: usize, w: usize, hp: usize, wp: usize, p: usize)
+    requires {
+        (h ≡ hp * p) × (w ≡ wp * p)
+        × (length out.old ≡ batch * channels * h * w)
+        × (length patches.now ≡ batch * (hp * (wp * (channels * (p * p)))))
+    }
+{
+    rows_as_bands(batch, channels, h, w, hp, p, out.len());
+    cols_as_cells(batch, channels, w, hp, wp, p, out.len());
+    if batch == 0 || channels == 0 || hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let per_batch = hp * (wp * (channels * (p * p)));
+    let image_len = channels * (hp * (p * (wp * p)));
+    for b in 0..batch {
+        unpatchify_image(&mut out[b * image_len..(b + 1) * image_len], &patches[b * per_batch..(b + 1) * per_batch], channels, hp, wp, p);
+    }
+}
+
+/// The patches of one batch item into the planes of its image.
+#[never_panics]
+fn unpatchify_image(outb: &mut [f32], inb: &[f32], channels: usize, hp: usize, wp: usize, p: usize)
+    requires { (length outb.old ≡ channels * (hp * (p * (wp * p)))) × (length inb.now ≡ hp * (wp * (channels * (p * p)))) }
+{
+    if channels == 0 || hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let plane_len = hp * (p * (wp * p));
+    for c in 0..channels {
+        unpatchify_plane(&mut outb[c * plane_len..(c + 1) * plane_len], inb, c, channels, hp, wp, p);
+    }
+}
+
+/// The cells of channel c of every patch of a batch item into one plane of its image.
+#[never_panics]
+fn unpatchify_plane(plane: &mut [f32], inb: &[f32], c: usize, channels: usize, hp: usize, wp: usize, p: usize)
+    requires { (c < channels) × (length plane.old ≡ hp * (p * (wp * p))) × (length inb.now ≡ hp * (wp * (channels * (p * p)))) }
+{
+    if hp == 0 || wp == 0 || p == 0 {
+        return;
+    }
+    let w = wp * p;
+    let band_len = p * w;
+    let cell = p * p;
+    let patch_len = channels * cell;
+    let patch_row = wp * patch_len;
+    for py in 0..hp {
+        let band = &mut plane[py * band_len..(py + 1) * band_len];
+        let prow = &inb[py * patch_row..(py + 1) * patch_row];
+        for oy in 0..p {
+            let row = &mut band[oy * w..(oy + 1) * w];
+            for px in 0..wp {
+                let patch = &prow[px * patch_len..(px + 1) * patch_len];
+                let channel = &patch[c * cell..(c + 1) * cell];
+                let line = &channel[oy * p..(oy + 1) * p];
+                let dst = &mut row[px * p..(px + 1) * p];
+                for ox in 0..p {
+                    dst[ox] = line[ox];
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fused losses and attention
+// Plain reference loops. The CUDA shim does the same work with strided GEMMs and fused kernels; the
+// parity test compares the two.
+
+/// softmax(x * scale) per row with the causal mask built in: x is [batch * cols, cols] and row i of
+/// each square block sees only columns 0..=i, the rest become 0.
+#[never_panics]
+pub fn softmax_causal(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale: f32)
+    requires { (0 < cols) × (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+{
+    for r in 0..rows {
+        let limit = r % cols + 1;
+        let row = &x[r * cols..(r + 1) * cols];
+        let orow = &mut out[r * cols..(r + 1) * cols];
+        let mut m = f32::NEG_INFINITY;
+        for c in 0..limit {
+            let s = row[c] * scale;
+            if s > m {
+                m = s;
+            }
+        }
+        let mut sum = 0.0f32;
+        for c in 0..cols {
+            if c < limit {
+                let e = (row[c] * scale - m).exp();
+                orow[c] = e;
+                sum += e;
+            } else {
+                orow[c] = 0.0;
+            }
+        }
+        let inv = 1.0 / sum;
+        for c in 0..limit {
+            orow[c] *= inv;
+        }
+    }
+}
+
+/// The mean cross-entropy of logits [rows, cols] against integer labels; `probs` receives the softmax
+/// of every row for the backward pass.
+#[never_panics]
+pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: usize, cols: usize) -> f32
+    requires { (length logits.now ≡ rows * cols) × (length probs.old ≡ rows * cols) × (length labels.now ≡ rows) }
+{
+    softmax_rows(probs, logits, rows, cols, 1.0);
+    let mut total = 0.0f32;
+    for r in 0..rows {
+        let row = &logits[r * cols..(r + 1) * cols];
+        let label = labels[r];
+        let mut m = f32::NEG_INFINITY;
+        for &v in row {
+            if v > m {
+                m = v;
+            }
+        }
+        let mut s = 0.0f32;
+        let mut picked = 0.0f32;
+        for (c, &v) in row.iter().enumerate() {
+            s += (v - m).exp();
+            if c as i32 == label {
+                picked = v;
+            }
+        }
+        total += s.ln() + m - picked;
+    }
+    if rows == 0 { 0.0 } else { total / rows as f32 }
+}
+
+/// dx = dout / rows * (probs - onehot(labels))
+#[never_panics]
+pub fn cross_entropy_bwd(dx: &mut [f32], probs: &[f32], labels: &[i32], dout: f32, rows: usize, cols: usize)
+    requires { (length probs.now ≡ rows * cols) × (length dx.old ≡ rows * cols) × (length labels.now ≡ rows) }
+{
+    let f = dout / rows as f32;
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = r * cols + c;
+            let target = if c == labels[r] as usize { 1.0 } else { 0.0 };
+            dx[i] = f * (probs[i] - target);
+        }
+    }
+}
+
+/// Multi-head attention over a fused projection qkv [b, t, 3 * d] (query, key and value of each token
+/// side by side) into out [b, t, d]; weights [b * h, t, t] receives the softmax for the backward pass.
+#[never_panics]
+pub fn attention_fwd(out: &mut [f32], weights: &mut [f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32, causal: bool)
+    requires {
+        (0 < h) × (h * (d / h) ≡ d)
+        × (length qkv.now ≡ b * (t * (3 * d))) × (length out.old ≡ b * (t * d)) × (length weights.old ≡ b * h * (t * t))
+    }
+{
+    if b == 0 || t == 0 {
+        return;
+    }
+    let dh = d / h;
+    let width = 3 * d;
+    let stride = t * width;
+    let ostride = t * d;
+    let square = t * t;
+    for bi in 0..b {
+        let tokens = &qkv[bi * stride..(bi + 1) * stride];
+        let outb = &mut out[bi * ostride..(bi + 1) * ostride];
+        for hi in 0..h {
+            let w = &mut weights[(bi * h + hi) * square..(bi * h + hi + 1) * square];
+            let (head, head_end) = head_range(hi, h, dh, d);
+            for i in 0..t {
+                let wrow = &mut w[i * t..(i + 1) * t];
+                let out_token = &mut outb[i * d..(i + 1) * d];
+                let o = &mut out_token[head..head_end];
+                let limit = if causal { i + 1 } else { t };
+                attention_row(o, wrow, tokens, i, limit, t, d, head, head_end, scale);
+            }
+        }
+    }
+}
+
+/// The columns of head `hi` within a token's d values: hi * dh up to (hi + 1) * dh, which is at most d.
+#[never_panics]
+fn head_range(hi: usize, h: usize, dh: usize, d: usize) -> (usize, usize)
+    requires { (hi < h) × (h * dh ≡ d) }
+    ensures { (result.0 ≡ hi * dh) × (result.1 ≡ result.0 + dh) × (result.1 ≤ d) }
+{
+    let head = hi * dh;
+    (head, head + dh)
+}
+
+/// One query row of one head: the scores of token `i` against tokens 0..limit, their softmax into
+/// `wrow` (zero beyond `limit`), and the weighted sum of the values into `o`. `tokens` holds the t
+/// fused projections of one batch item; the head's values are the columns head..head_end.
+#[never_panics]
+fn attention_row(o: &mut [f32], wrow: &mut [f32], tokens: &[f32], i: usize, limit: usize, t: usize, d: usize, head: usize, head_end: usize, scale: f32)
+    requires {
+        (length tokens.now ≡ t * (3 * d)) × (length wrow.old ≡ t) × (length o.old ≡ head_end - head)
+        × (i < t) × (limit ≤ t) × (head ≤ head_end) × (head_end ≤ d)
+    }
+{
+    let width = 3 * d;
+    let token_i = &tokens[i * width..(i + 1) * width];
+    let q = &token_i[head..head_end];
+    let mut m = f32::NEG_INFINITY;
+    for j in 0..limit {
+        let token_j = &tokens[j * width..(j + 1) * width];
+        let key = &token_j[d + head..d + head_end];
+        let mut s = 0.0f32;
+        for e in 0..q.len() {
+            s += q[e] * key[e];
+        }
+        s *= scale;
+        wrow[j] = s;
+        if s > m {
+            m = s;
+        }
+    }
+    let mut sum = 0.0f32;
+    for j in 0..t {
+        if j < limit {
+            let e = (wrow[j] - m).exp();
+            wrow[j] = e;
+            sum += e;
+        } else {
+            wrow[j] = 0.0;
+        }
+    }
+    let inv = 1.0 / sum;
+    for j in 0..limit {
+        wrow[j] *= inv;
+    }
+    for e in 0..o.len() {
+        o[e] = 0.0;
+    }
+    for j in 0..limit {
+        let wij = wrow[j];
+        let token_j = &tokens[j * width..(j + 1) * width];
+        let value = &token_j[2 * d + head..2 * d + head_end];
+        for e in 0..o.len() {
+            o[e] += wij * value[e];
+        }
+    }
+}
+
+/// The gradient of `attention_fwd` with respect to qkv, given the gradient of its output.
+#[never_panics]
+pub fn attention_bwd(dqkv: &mut [f32], dout: &[f32], weights: &[f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32)
+    requires {
+        (0 < h) × (h * (d / h) ≡ d)
+        × (length qkv.now ≡ b * (t * (3 * d))) × (length dqkv.old ≡ b * (t * (3 * d)))
+        × (length dout.now ≡ b * (t * d)) × (length weights.now ≡ b * h * (t * t))
+    }
+{
+    fill(dqkv, 0.0);
+    if b == 0 || t == 0 {
+        return;
+    }
+    let dh = d / h;
+    let width = 3 * d;
+    let stride = t * width;
+    let ostride = t * d;
+    let square = t * t;
+    let mut dw_values = vec![0.0f32; t];
+    let dw = dw_values.as_mut_slice();
+    for bi in 0..b {
+        let tokens = &qkv[bi * stride..(bi + 1) * stride];
+        let dtokens = &mut dqkv[bi * stride..(bi + 1) * stride];
+        let douts = &dout[bi * ostride..(bi + 1) * ostride];
+        for hi in 0..h {
+            let w = &weights[(bi * h + hi) * square..(bi * h + hi + 1) * square];
+            let (head, head_end) = head_range(hi, h, dh, d);
+            for i in 0..t {
+                let wrow = &w[i * t..(i + 1) * t];
+                let out_token = &douts[i * d..(i + 1) * d];
+                let y = &out_token[head..head_end];
+                attention_row_bwd(dtokens, dw, tokens, wrow, y, i, t, d, head, head_end, scale);
+            }
+        }
+    }
+}
+
+/// The backward pass of one query row of one head, given the row's softmax weights `wrow` and the
+/// gradient `y` of its output: adds to the gradients of the values, the query and the keys in `dtokens`.
+/// `dw` is scratch space of t values.
+#[never_panics]
+fn attention_row_bwd(dtokens: &mut [f32], dw: &mut [f32], tokens: &[f32], wrow: &[f32], y: &[f32], i: usize, t: usize, d: usize, head: usize, head_end: usize, scale: f32)
+    requires {
+        (length tokens.now ≡ t * (3 * d)) × (length dtokens.old ≡ t * (3 * d)) × (length wrow.now ≡ t) × (length dw.old ≡ t)
+        × (length y.now ≡ head_end - head) × (i < t) × (head ≤ head_end) × (head_end ≤ d)
+    }
+{
+    let width = 3 * d;
+    let token_i = &tokens[i * width..(i + 1) * width];
+    let q_i = &token_i[head..head_end];
+    // d weights[i, j] = y . v_j, and v_j collects weights[i, j] * y.
+    let mut dot = 0.0f32;
+    for j in 0..t {
+        let wij = wrow[j];
+        let token_j = &tokens[j * width..(j + 1) * width];
+        let v_j = &token_j[2 * d + head..2 * d + head_end];
+        let dtoken_j = &mut dtokens[j * width..(j + 1) * width];
+        let dv_j = &mut dtoken_j[2 * d + head..2 * d + head_end];
+        let mut s = 0.0f32;
+        for e in 0..y.len() {
+            s += y[e] * v_j[e];
+            dv_j[e] += wij * y[e];
+        }
+        dw[j] = s;
+        dot += s * wij;
+    }
+    // d scores[i, j] = scale * weights[i, j] * (d weights[i, j] - dot), kept in dw; then dq_i collects
+    // d scores[i, j] * k_j, and every dk_j receives d scores[i, j] * q_i.
+    let dtoken_i = &mut dtokens[i * width..(i + 1) * width];
+    let dq_i = &mut dtoken_i[head..head_end];
+    for j in 0..t {
+        let ds = scale * wrow[j] * (dw[j] - dot);
+        dw[j] = ds;
+        if ds == 0.0 {
+            continue;
+        }
+        let token_j = &tokens[j * width..(j + 1) * width];
+        let k_j = &token_j[d + head..d + head_end];
+        for e in 0..dq_i.len() {
+            dq_i[e] += ds * k_j[e];
+        }
+    }
+    for j in 0..t {
+        let ds = dw[j];
+        if ds == 0.0 {
+            continue;
+        }
+        let dtoken_j = &mut dtokens[j * width..(j + 1) * width];
+        let dk_j = &mut dtoken_j[d + head..d + head_end];
+        for e in 0..dk_j.len() {
+            dk_j[e] += ds * q_i[e];
+        }
+    }
+}
+
+/// adaLN modulation: out[b, t, d] = x[b, t, d] * (base + cond[b, scale_at + d]) + cond[b, shift_at + d] for
+/// x [b, t, d] and a condition matrix cond [b, c]; `None` for `shift_at` means no shift.
+#[never_panics]
+pub fn modulate(out: &mut [f32], x: &[f32], cond: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: Option<usize>, base: f32)
+    requires { (length x.now ≡ b * t * d) × (length out.old ≡ b * t * d) × (length cond.now ≡ b * c) × (scale_at + d ≤ c) × ((s : ℕ) → shift_at ≡ Some s → s + d ≤ c) }
+{
+    let mut base_index = 0;
+    for bi in 0..b {
+        let row = &cond[bi * c..(bi + 1) * c];
+        for ti in 0..t {
+            for di in 0..d {
+                let s = base + row[scale_at + di];
+                let shift = match shift_at {
+                    Some(at) => row[at + di],
+                    None => 0.0,
+                };
+                out[base_index + di] = x[base_index + di] * s + shift;
+            }
+            base_index += d;
+        }
+    }
+}
+
+/// The gradient of `modulate` for the condition matrix, as a full [b, c] matrix: token sums of
+/// dout * x in the scale window, of dout in the shift window, zero elsewhere.
+#[never_panics]
+pub fn modulate_bwd_cond(dcond: &mut [f32], dout: &[f32], x: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: Option<usize>)
+    requires { (length x.now ≡ b * (t * d)) × (length dout.now ≡ b * (t * d)) × (length dcond.old ≡ b * c) × (scale_at + d ≤ c) × ((s : ℕ) → shift_at ≡ Some s → s + d ≤ c) }
+{
+    fill(dcond, 0.0);
+    if b == 0 {
+        return;
+    }
+    let stride = t * d;
+    for bi in 0..b {
+        let drow = &mut dcond[bi * c..(bi + 1) * c];
+        let douts = &dout[bi * stride..(bi + 1) * stride];
+        let xs = &x[bi * stride..(bi + 1) * stride];
+        for ti in 0..t {
+            let dy = &douts[ti * d..(ti + 1) * d];
+            let xv = &xs[ti * d..(ti + 1) * d];
+            for di in 0..d {
+                let g = dy[di];
+                drow[scale_at + di] += g * xv[di];
+                if let Some(at) = shift_at {
+                    drow[at + di] += g;
+                }
+            }
+        }
+    }
+}

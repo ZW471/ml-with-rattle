@@ -1,7 +1,7 @@
 # Notes on writing Rattle for this project
 
 Reference notes distilled from the Rattle compiler, library and test sources by a reading pass over the
-repository (commit 3237c1496). They cover what an unproved, Rust-dialect program can use. When a note and the
+repository (commit 3237c1496). They cover what a Rust-dialect program can use, and (note 11) how its contracts are proved. When a note and the
 library source disagree, the source wins.
 
 | File | Topic |
@@ -16,3 +16,4 @@ library source disagree, the source wins.
 | 08_errors_pitfalls.md | Compile errors and their fixes, aborts, limits, do and don't |
 | 09_traits_generics_closures.md | Traits, generics, operator overloading, closures, `dyn`, iterators, Rc |
 | 10_unproved_workflow.md | The `rattle` CLI, Bazel targets, tests, the interpreter |
+| 11_contracts_and_proofs.md | Contracts in the Rust dialect: `requires`, `ensures`, `#[never_panics]`, invariants, the dev loop, what the tactic proves and what it needs |

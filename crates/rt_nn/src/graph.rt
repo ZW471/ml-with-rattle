@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 //! Reverse-mode autograd over an arena of nodes.
 //!
 //! A `Graph` owns every tensor of one computation. Parameters are the first nodes and persist across
@@ -11,7 +12,7 @@ use rt_tensor::{ops, BinOp, Device, Indices, ReduceOp, Shape, Tensor, UnOp};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Var(pub usize);
 
-enum Op {
+pub(crate) enum Op {
     Leaf,
     Binary { op: BinOp, a: Var, b: Var },
     BcastRow { op: BinOp, a: Var, b: Var },
@@ -39,7 +40,7 @@ enum Op {
     Unpatchify { x: Var, p: usize },
 }
 
-struct Node {
+pub(crate) struct Node {
     value: Tensor,
     grad: Option<Tensor>,
     op: Op,
@@ -48,25 +49,39 @@ struct Node {
     freed: bool,
 }
 
+ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at };
+
+/// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
+/// never frees, and every node's inputs are earlier nodes (so `backward`, walking down, has a node's
+/// whole gradient before it propagates it). The invariant says so, and every method is proved to keep it.
 pub struct Graph {
     nodes: Vec<Node>,
     persistent: usize,
     pub device: Device,
+    ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes },
 }
 
 impl Graph {
-    pub fn new(device: Device) -> Graph {
+    pub fn new(device: Device) -> Graph
+        ensures { (length result.nodes ≡ 0) × (result.persistent ≡ 0) }
+    {
         Graph { nodes: Vec::new(), persistent: 0, device }
     }
 
-    fn push(&mut self, value: Tensor, op: Op, needs_grad: bool) -> Var {
+    /// Appends a node; its inputs must be nodes that exist already.
+    fn push(&mut self, value: Tensor, op: Op, needs_grad: bool) -> Var
+        requires { inputs_below op (length self.old.nodes) }
+        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) }
+    {
         assert!(value.device() == self.device, "the graph's tensors must all be on {:?}", self.device);
         self.nodes.push(Node { value, grad: None, op, needs_grad, freed: false });
         Var(self.nodes.len() - 1)
     }
 
     /// A trainable parameter. Parameters must be created before any operation.
-    pub fn param(&mut self, value: Tensor) -> Var {
+    pub fn param(&mut self, value: Tensor) -> Var
+        ensures { (result.field-0 ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent + 1) × (length self.new.nodes ≡ self.new.persistent) }
+    {
         assert!(self.nodes.len() == self.persistent, "parameters must be created before the first operation");
         let value = self.on_device(value);
         let var = self.push(value, Op::Leaf, true);
@@ -75,7 +90,9 @@ impl Graph {
     }
 
     /// A constant input of this step, such as a batch of data.
-    pub fn input(&mut self, value: Tensor) -> Var {
+    pub fn input(&mut self, value: Tensor) -> Var
+        ensures { (result.field-0 ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         let value = self.on_device(value);
         self.push(value, Op::Leaf, false)
     }
@@ -101,7 +118,10 @@ impl Graph {
         self.nodes[v.0].needs_grad
     }
 
-    pub fn param_count(&self) -> usize {
+    #[never_panics]
+    pub fn param_count(&self) -> usize
+        ensures { result ≡ self.now.persistent }
+    {
         self.persistent
     }
 
@@ -120,7 +140,9 @@ impl Graph {
     }
 
     /// Replaces a parameter's values.
-    pub fn set_value(&mut self, v: Var, value: Tensor) {
+    pub fn set_value(&mut self, v: Var, value: Tensor)
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         assert!(value.shape.same(&self.nodes[v.0].value.shape), "set_value: the shape changed");
         self.nodes[v.0].value = self.on_device(value);
     }
@@ -131,21 +153,27 @@ impl Graph {
     }
 
     /// Drops every node but the parameters, and their gradients.
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self)
+        ensures { (length self.new.nodes ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent) }
+    {
         self.nodes.truncate(self.persistent);
-        for node in self.nodes.iter_mut() {
-            node.grad = None;
+        for i in 0..self.nodes.len() {
+            self.nodes[i].grad = None;
         }
     }
 
-    pub fn zero_grad(&mut self) {
-        for node in self.nodes.iter_mut() {
-            node.grad = None;
+    pub fn zero_grad(&mut self)
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
+        for i in 0..self.nodes.len() {
+            self.nodes[i].grad = None;
         }
     }
 
     /// Applies one Adam update to a parameter from its gradient, if it has one.
-    pub fn adam_update(&mut self, v: Var, m: &mut Tensor, vel: &mut Tensor, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32) {
+    pub fn adam_update(&mut self, v: Var, m: &mut Tensor, vel: &mut Tensor, lr: f32, b1: f32, b2: f32, eps: f32, wd: f32, c1: f32, c2: f32)
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         let node = &mut self.nodes[v.0];
         let grad = node.grad.take();
         if let Some(g) = grad {
@@ -154,7 +182,9 @@ impl Graph {
         }
     }
 
-    fn accumulate(&mut self, v: Var, mut grad: Tensor) {
+    fn accumulate(&mut self, v: Var, mut grad: Tensor)
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         let node = &mut self.nodes[v.0];
         assert!(grad.numel() == node.value.numel(), "a gradient has the wrong size");
         let existing = node.grad.take();
@@ -429,7 +459,9 @@ impl Graph {
     /// values of intermediate nodes are freed along the way, once nothing needs them any more, so the
     /// peak memory stays near the forward pass's; parameters, inputs and the loss keep their values.
     /// Read any other value you need before calling this.
-    pub fn backward(&mut self, loss: Var) {
+    pub fn backward(&mut self, loss: Var)
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         assert!(self.nodes[loss.0].value.numel() == 1, "backward needs a loss of one element");
         let seed = Tensor::full(Shape::d1(1), 1.0, self.device);
         self.accumulate(loss, seed);
@@ -463,7 +495,9 @@ impl Graph {
 
     /// The gradients that node `id` passes to its inputs, given its own gradient `dout`, which is
     /// handed on as it is (not copied) where the op only reshapes or adds.
-    fn local_gradients(&mut self, id: usize, dout: Tensor) -> Vec<(Var, Tensor)> {
+    fn local_gradients(&mut self, id: usize, dout: Tensor) -> Vec<(Var, Tensor)>
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+    {
         let mut out: Vec<(Var, Tensor)> = Vec::new();
         let device = self.device;
         match &self.nodes[id].op {

@@ -17,7 +17,7 @@
   <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
 
-<p align="center">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on an H100.</p>
+<p align="center">Tensors, autograd, layers and plots in one small codebase. Every line is proved free of undefined behaviour, and it keeps pace with eager PyTorch on a GPU.</p>
 
 ---
 
@@ -78,13 +78,16 @@ for a 1000-line CUDA/cuBLAS shim in C.
   with nice ticks, log axes and legends, image grids with labels, and a dependency-free PNG encoder.
 - **`rt_data` and the RTD format.** A 16-byte-header binary tensor format, an MNIST IDX importer, a
   text-to-tokens converter and a shuffling batcher. MNIST converts in 0.14 s.
-- **Proved memory-safe.** Every crate, tool and example builds with Rattle's proofs on
+- **Proved, not only tested.** Every crate, tool and example builds with Rattle's proofs on
   (`proved = True`): the compiler and the AnTT proof checker establish that the Rattle code has no
-  undefined behaviour for any input and any thread schedule. The only assumptions are the declared
-  types of the 51 C entry points of the CUDA shim, which each binary's `verdict.axioms` file prints in
-  full. [`docs/PROVING.md`](docs/PROVING.md) says exactly what that means, what is checked by tests
-  instead (gradients, against finite differences), and the plan for proving shape rules, index
-  arithmetic and the graph's ownership discipline next.
+  undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's
+  51 C entry points as the only assumptions, printed in each binary's `verdict.axioms`. On top of that,
+  every shape rule is a compile-time obligation: each CPU kernel states the lengths it needs, and every
+  call is proved to meet it. The CPU reference kernels, which define what the GPU must compute, are
+  proved never to index out of bounds or overflow. The autograd arena's rules (parameters first, inputs
+  before their users, parameters never freed) are a proved type invariant.
+  [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is not proved; gradients are checked by
+  tests, against finite differences.
 
 ## Proved, not only tested
 
@@ -96,20 +99,22 @@ Every framework is tested. This one is also proved: each crate, tool and example
 proofs on, and the build fails unless the compiler and the AnTT proof checker can show that the Rattle
 code has no undefined behaviour for any input and any thread schedule. The only assumptions are the
 declared types of the CUDA shim's 51 C entry points, which every binary's `verdict.axioms` file prints.
-That is a statement about every run, not about the runs a test suite happened to try.
+That is a statement about every run, not about the runs a test suite happened to try. On top of memory
+safety, the shape rules, the index arithmetic of the CPU reference kernels and the autograd arena's
+discipline are proved as contracts and type invariants.
 
-| Failure | PyTorch | ml-with-rattle today | After the planned tiers |
-|---|---|---|---|
-| An out-of-bounds index | In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it | Proved impossible in the Rattle code: a bad index aborts at that line with a message and never touches memory | Rejected at compile time in the CPU reference kernels |
-| Integer overflow in index arithmetic | Wraps silently | Aborts with a message | Rejected at compile time |
-| Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code, the arena's aliases and early freeing included | The arena's discipline as a type invariant |
-| Mismatched shapes | A run-time error from the kernel | A run-time assert with a message | A compile-time obligation on every call the compiler can see |
-| A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU | The same: not provable with Rattle's tools today |
-| What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base | The same list |
+| Failure | PyTorch | ml-with-rattle |
+|---|---|---|
+| An out-of-bounds index | In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it | Proved impossible at compile time in every CPU reference kernel but one (`permute4`, whose bound rests on the permutation and stays a run-time check); everywhere else in the Rattle code a bad index aborts at that line with a message and never touches memory |
+| Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in the CPU reference kernels; aborts with a message elsewhere |
+| Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant |
+| Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
+| A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU; not provable with Rattle's tools today |
+| A NaN from finite inputs | Tests | Tests; statable in Rattle's IEEE library, not proved here |
+| What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base |
 
-[`docs/PROVING.md`](docs/PROVING.md) has the exact claim, the plan (shape rules as `requires` clauses,
-the CPU reference kernels proved in bounds and overflow-free, the graph's ownership rules as a type
-invariant, narrow float lemmas) and what is not provable today.
+[`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception, and
+what is not provable today.
 
 ## For agents (and people in a hurry)
 
@@ -126,7 +131,7 @@ equally welcome; see [Contributing](#contributing).
 
 | Path | Crate | Contents |
 |---|---|---|
-| `crates/rt_tensor` | `rt_tensor` | `Tensor`, `Shape`, `Device`, the op set, CPU kernels (`cpu.rs`), CUDA bindings (`cuda.rt`), a PRNG |
+| `crates/rt_tensor` | `rt_tensor` | `Tensor`, `Shape`, `Device`, the op set, CPU kernels (`cpu.rt`, with contracts), CUDA bindings (`cuda.rt`), a PRNG, and the AnTT specs and proofs |
 | `crates/rt_nn` | `rt_nn` | `Graph`/`Var` autograd, layers, `Adam`, `cosine_schedule`, `checkpoint` |
 | `crates/rt_plot` | `rt_plot` | `Canvas`, `LinePlot`, `ImageGrid`, PNG encoding |
 | `crates/rt_data` | `rt_data` | `Rtd` read/write, IDX import, `Mnist`, `Shuffler`, an argument parser |
@@ -272,7 +277,7 @@ What the numbers say:
   elementwise chains (bias, residual, LayerNorm) into generated kernels. The equivalent here would be a
   few more fused kernels and a recorded training step replayed as a CUDA graph; see
   [Limitations and ideas](#limitations-and-ideas).
-- **The CPU kernels are far behind MKL** (349 against 2,183 GFLOP/s at 2048): `cpu.rs` is a 60-line SIMD
+- **The CPU kernels are far behind MKL** (349 against 2,183 GFLOP/s at 2048): `cpu.rt` is a 60-line SIMD
   loop without cache blocking, and the CPU attention is a plain reference loop. They exist to define
   what the CUDA kernels must compute.
 - **Rattle uses 1.3 to 1.4 times the device memory of PyTorch on the transformers** (every activation the

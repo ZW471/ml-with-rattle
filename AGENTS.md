@@ -15,12 +15,14 @@ read a crate in one sitting, then change it.
 
 | Path | What it is | Start reading at |
 |---|---|---|
-| `crates/rt_tensor/src/lib.rs` | `Tensor` (f32, row-major, up to 4 dims), `Storage::{Cpu, Cuda}`, `Shape`, `Device`, `Indices` | `impl Tensor` |
+| `crates/rt_tensor/src/lib.rt` | `Tensor` (f32, row-major, up to 4 dims, with a proved invariant on its storage), `Storage::{Cpu, Cuda}`, `Device`, `Indices` | `impl Tensor` |
+| `crates/rt_tensor/src/shape.rt` | `Shape`: up to four dimensions with their element and row counts, proved by an invariant and `ensures` clauses | `Shape::new` |
 | `crates/rt_tensor/src/ops.rs` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA | the function list (`grep "pub fn"`) |
-| `crates/rt_tensor/src/cpu.rs` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops | `gemm`, `softmax_rows`, `attention_fwd` |
+| `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow | `gemm`, `softmax_rows`, `attention_fwd` |
+| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`) | `specs/Lib.antt` |
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
-| `crates/rt_nn/src/graph.rs` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset` | `enum Op`, `backward`, `local_gradients` |
+| `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed) is proved | `enum Op`, `backward`, `local_gradients` |
 | `crates/rt_nn/src/layers.rs` | `Linear`, `LayerNorm`, `Embedding`, `Attention`, `GluMlp`, `Mlp`, `argmax_rows` | `Attention::forward` |
 | `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from one RTD file | |
 | `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
@@ -53,18 +55,28 @@ differences. Run them before and after any change to an op.
 
 ## Conventions
 
-- **Rust dialect, proofs on.** Crate roots are `.rs` files (unconfined, `println!` works anywhere);
-  only `cuda.rt` is a `.rt` file with `#![dialect(Rust)]` because `extern "C"` blocks need it. Every
-  crate, tool and example builds with `proved = True`: the build is the proof that the Rattle code has
-  no undefined behaviour, and it fails if a change breaks that. Binaries and test harnesses above the
-  CUDA crate list `axioms = ["rt_tensor"]` (the C imports' types are the verdict's assumptions, printed
-  in `NAME.verdict.axioms`), `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
-  Never pass a build with `proved = False`; `docs/PROVING.md` has the plan for contracts and specs.
+- **Rust dialect, proofs on.** Every file is in Rattle's Rust dialect: plain `.rs` files where no
+  contract is needed, and `.rt` files with `#![dialect(Rust)]` where one is (`lib.rt`, `shape.rt`,
+  `cpu.rt`, `cuda.rt`, `graph.rt`). The dialect keeps every index and integer operation checked at run
+  time; a `requires`/`ensures` clause, a `ghost` invariant or `#[never_panics]` is a proof obligation
+  on top. Every crate, tool and example builds with `proved = True`: the build is the proof, and it
+  fails if a change breaks a contract or the memory safety. Binaries and test harnesses above the CUDA
+  crate list `axioms = ["rt_tensor"]` (the C imports' types are the verdict's assumptions, printed in
+  `NAME.verdict.axioms`), `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
+  Never pass a build by setting `proved = False`, weakening an `ensures` or strengthening a `requires`.
+  `docs/PROVING.md` says exactly what is proved and how to work on the proofs.
+- **Contracts, where they go.** A CPU kernel states the lengths of its slices (and any shape rule it
+  needs) in a `requires` clause and is `#[never_panics]`; `ops.rs` keeps the public API's run-time
+  asserts, and the compiler proves that after them the kernel's contract holds. A loop that walks an
+  accumulator or a SIMD stride needs an invariant in `proofs/Invariants.antt`; a loop that slices
+  `&x[k * S..(k + 1) * S]` out of a slice of length `K * S` needs nothing. `bazel run
+  //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the facts they may use.
 - **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its
-  declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rs`, the
-  shape-checked entry point in `ops.rs`, and (if it is differentiable) an `Op` variant with a forward
-  method and a `local_gradients` arm in `graph.rs`. Then a line in `cuda_matches_cpu` and a gradient
-  check in `rt_nn/src/tests.rs`. The CPU version is the reference and may be a plain loop.
+  declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rt` (with
+  its `requires` clause and `#[never_panics]`), the shape-checked entry point in `ops.rs`, and (if it is
+  differentiable) an `Op` variant with a forward method, a `local_gradients` arm and a case of
+  `inputs_below` in `rt_nn/specs/Lib.antt`. Then a line in `cuda_matches_cpu` and a gradient check in
+  `rt_nn/src/tests.rs`. The CPU version is the reference and may be a plain loop.
 - **The graph is an arena.** Parameters first (`g.param`), inputs and ops append nodes, `g.backward`
   walks them in reverse and frees intermediate values as it goes (read what you need before calling
   it; the loss, inputs and parameters stay), `g.reset()` truncates to the parameters. `g.reshape` on

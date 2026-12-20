@@ -1,0 +1,113 @@
+-- Specifications of rt_nn: the order of the autograd arena.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Option, Some, [], length, take, true, false, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌
+from native.Nat use add-zero, add-suc, suc-add, not-suc-le-zero, le_of_suc-le-suc
+from native.List use get_elem?, set
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
+
+-- Whether every input of an operation is a node below `i`: what node `i` may refer to.
+abbrev pub inputs_below : Op → ℕ → Type 0
+inputs_below Op.Leaf i = ⊤
+inputs_below (Op.Binary op a b) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.BcastRow op a b) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.BcastCol op a b) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.BcastMid op a b) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.Unary op x p0 p1) i = x.field-0 < i
+inputs_below (Op.Glu x) i = x.field-0 < i
+inputs_below (Op.MatMul a b ta tb) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.MatMulBatched a b ta tb) i = (a.field-0 < i) × (b.field-0 < i)
+inputs_below (Op.SumAll x) i = x.field-0 < i
+inputs_below (Op.MeanAll x) i = x.field-0 < i
+inputs_below (Op.SumRows x) i = x.field-0 < i
+inputs_below (Op.SumCols x) i = x.field-0 < i
+inputs_below (Op.SumMid x) i = x.field-0 < i
+inputs_below (Op.Softmax x scale causal) i = x.field-0 < i
+inputs_below (Op.CrossEntropy logits labels probs) i = logits.field-0 < i
+inputs_below (Op.Attention qkv heads scale weights) i = qkv.field-0 < i
+inputs_below (Op.Modulate x cond scale_at shift_at base) i = (x.field-0 < i) × (cond.field-0 < i)
+inputs_below (Op.LayerNorm x mean rstd) i = x.field-0 < i
+inputs_below (Op.Transpose x) i = x.field-0 < i
+inputs_below (Op.Permute4 x perm) i = x.field-0 < i
+inputs_below (Op.Reshape x) i = x.field-0 < i
+inputs_below (Op.Gather table idx) i = table.field-0 < i
+inputs_below (Op.Patchify x p) i = x.field-0 < i
+inputs_below (Op.Unpatchify x p) i = x.field-0 < i
+
+-- The nodes from index i on refer only to nodes below their own index.
+abbrev pub ordered_from : ℕ → List Node → Type 0
+ordered_from i [] = ⊤
+ordered_from i (n ∷ rest) = inputs_below n.op i × ordered_from (suc i) rest
+
+-- The arena's order: every node refers only to earlier nodes, so a gradient is complete before it is used.
+abbrev pub ordered : List Node → Type 0
+ordered nodes = ordered_from 0 nodes
+
+-- Appending a node whose inputs lie below the length keeps the order.
+pub ordered_from-snoc : (i : ℕ) (l : List Node) (n : Node) → ordered_from i l → inputs_below n.op (i + length l) → ordered_from i (l ++ [ n ])
+ordered_from-snoc i [] n _ below = (subst (λ k. inputs_below n.op k) (add-zero i) below, tt)
+ordered_from-snoc i (m ∷ rest) n (here, more) below =
+    (here, ordered_from-snoc (suc i) rest n more (subst (λ k. inputs_below n.op k) (add-suc i (length rest) ∙ sym (suc-add i (length rest))) below))
+
+-- Replacing a node by one with the same operation keeps the order.
+pub ordered_from-set : (i j : ℕ) (l : List Node) (m n : Node) → ordered_from i l → get_elem? l j ≡ Some m → n.op ≡ m.op → ordered_from i (set l j n)
+ordered_from-set i j [] m n _ eq _ = absurd (grind_qf only eq)
+ordered_from-set i zero (x ∷ rest) m n (here, more) eq same =
+    let is_m : x ≡ m = grind_qf only eq in
+    (subst (λ o. inputs_below o i) (ap (λ y. y.op) is_m ∙ sym same) here, more)
+ordered_from-set i (suc j) (x ∷ rest) m n (here, more) eq same = (here, ordered_from-set (suc i) j rest m n more eq same)
+
+-- Keeping a prefix keeps the order.
+pub ordered_from-take : (i k : ℕ) (l : List Node) → ordered_from i l → ordered_from i (take k l)
+ordered_from-take i zero l _ = tt
+ordered_from-take i (suc k) [] _ = tt
+ordered_from-take i (suc k) (x ∷ rest) (here, more) = (here, ordered_from-take (suc i) k rest more)
+
+-- Whether node i has been freed by `backward` (false past the end).
+abbrev pub freed_at : List Node → ℕ → Bool
+freed_at [] i = false
+freed_at (n ∷ rest) zero = n.freed
+freed_at (n ∷ rest) (suc i) = freed_at rest i
+
+-- The first k nodes still hold their values: the parameters, which `backward` never frees.
+abbrev pub unfreed_below : ℕ → List Node → Type 0
+unfreed_below zero l = ⊤
+unfreed_below (suc k) [] = ⊤
+unfreed_below (suc k) (n ∷ rest) = (n.freed ≡ false) × unfreed_below k rest
+
+pub freed_at-snoc : (l : List Node) (n : Node) → freed_at (l ++ [ n ]) (length l) ≡ n.freed
+freed_at-snoc [] n = refl
+freed_at-snoc (m ∷ rest) n = freed_at-snoc rest n
+
+-- One more unfreed node extends the prefix.
+pub unfreed_below-grow : (k : ℕ) (l : List Node) → unfreed_below k l → freed_at l k ≡ false → unfreed_below (suc k) l
+unfreed_below-grow zero [] _ _ = tt
+unfreed_below-grow zero (n ∷ rest) _ at = (at, tt)
+unfreed_below-grow (suc k) [] _ _ = tt
+unfreed_below-grow (suc k) (n ∷ rest) (here, more) at = (here, unfreed_below-grow k rest more at)
+
+-- Appending past the prefix, replacing a node by one freed alike, replacing a node past the prefix, and
+-- keeping the prefix all keep it unfreed.
+pub unfreed_below-snoc : (k : ℕ) (l : List Node) (n : Node) → k ≤ length l → unfreed_below k l → unfreed_below k (l ++ [ n ])
+unfreed_below-snoc zero l n _ _ = tt
+unfreed_below-snoc (suc k) [] n le _ = absurd (not-suc-le-zero le)
+unfreed_below-snoc (suc k) (m ∷ rest) n le (here, more) = (here, unfreed_below-snoc k rest n (le_of_suc-le-suc le) more)
+
+pub unfreed_below-set_same : (k j : ℕ) (l : List Node) (m n : Node) → unfreed_below k l → get_elem? l j ≡ Some m → n.freed ≡ m.freed → unfreed_below k (set l j n)
+unfreed_below-set_same zero j l m n _ _ _ = tt
+unfreed_below-set_same (suc k) j [] m n _ eq _ = absurd (grind_qf only eq)
+unfreed_below-set_same (suc k) zero (x ∷ rest) m n (here, more) eq same =
+    let is_m : x ≡ m = grind_qf only eq in
+    (same ∙ ap (λ y. y.freed) (sym is_m) ∙ here, more)
+unfreed_below-set_same (suc k) (suc j) (x ∷ rest) m n (here, more) eq same = (here, unfreed_below-set_same k j rest m n more eq same)
+
+pub unfreed_below-set_above : (k j : ℕ) (l : List Node) (n : Node) → k ≤ j → unfreed_below k l → unfreed_below k (set l j n)
+unfreed_below-set_above zero j l n _ _ = tt
+unfreed_below-set_above (suc k) zero l n le _ = absurd (not-suc-le-zero le)
+unfreed_below-set_above (suc k) (suc j) [] n _ _ = tt
+unfreed_below-set_above (suc k) (suc j) (x ∷ rest) n le (here, more) = (here, unfreed_below-set_above k j rest n (le_of_suc-le-suc le) more)
+
+pub unfreed_below-take : (k : ℕ) (l : List Node) → unfreed_below k l → unfreed_below k (take k l)
+unfreed_below-take zero l _ = tt
+unfreed_below-take (suc k) [] _ = tt
+unfreed_below-take (suc k) (x ∷ rest) (here, more) = (here, unfreed_below-take k rest more)
