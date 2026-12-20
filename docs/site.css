@@ -313,3 +313,8 @@ a.crate:hover h3 code { background: var(--accent); color: #fff; }
   .menu-list { left: 0; }
   .menu.right .menu-list { left: auto; right: 0; }
 }
+
+/* the showcase figure below the API taste */
+#showcase figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 0.8rem; text-align: center; }
+#showcase figure { margin-top: 0.4rem; }
+.hero { padding-bottom: 0.4rem; }

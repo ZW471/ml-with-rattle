@@ -17,15 +17,6 @@
   <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
 
-<p align="center">
-  <img src="docs/images/hero.png" width="96%" alt="Generated digits, the Euler integration from noise to digit, and the training loss">
-</p>
-
-<p align="center"><i>One of the examples, a vision transformer trained by flow matching to draw MNIST digits:
-ten samples per class, the Euler integration from noise to digit, and the training curve.
-This figure, like every other figure in this README, was drawn by the library's own plotting crate,
-<code>rt_plot</code>, and written by its own PNG encoder.</i></p>
-
 ---
 
 ## A taste of the API
@@ -50,6 +41,15 @@ let mut plot = LinePlot::new(900, 500);
 plot.set_title("loss").set_log_y(true).add_series(&steps, &losses, Rgb::cycle(0), "train");
 plot.render().save("loss.png").unwrap();
 ```
+
+<p align="center">
+  <img src="docs/images/hero.png" width="96%" alt="Generated digits, the Euler integration from noise to digit, and the training loss">
+</p>
+
+<p align="center"><i>The headline example, a vision transformer trained by flow matching to draw MNIST digits:
+ten samples per class, the Euler integration from noise to digit, and the training curve.
+This figure, like every other figure in this README, was drawn by the library's own plotting crate,
+<code>rt_plot</code>, and written by its own PNG encoder.</i></p>
 
 ## Machine learning in Rattle
 

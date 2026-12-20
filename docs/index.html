@@ -105,10 +105,6 @@
       <a class="btn" href="api-plot.html">Plotting API</a>
       <a class="btn" href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a>
     </div>
-    <figure>
-      <img class="shot" src="images/hero.png" width="1284" height="724" alt="Generated digits, the Euler integration from noise to digit, and the training loss">
-      <figcaption>A vision transformer trained by flow matching to draw MNIST digits: ten samples per class, the Euler integration from noise to digit, and the training curve. This figure, like every figure on this page, was drawn by the library's own plotting crate, <code>rt_plot</code>, and written by its own PNG encoder.</figcaption>
-    </figure>
   </div>
 
   <section id="taste">
@@ -132,6 +128,15 @@ plot.<span class="h-fn">set_title</span>(<span class="h-str">"loss"</span>).<spa
 plot.<span class="h-fn">render</span>().<span class="h-fn">save</span>(<span class="h-str">"loss.png"</span>).<span class="h-fn">unwrap</span>();</code></pre>
     <p><a href="get-started.html">Get started</a> explains each line and how to build it; the <a href="api-ml.html">machine-learning API</a> and the <a href="api-plot.html">plotting API</a> are the full reference.</p>
   </section>
+  <section id="showcase">
+    <p class="eyebrow">The headline example</p>
+    <h2>A vision transformer that draws digits</h2>
+    <figure>
+      <img class="shot" src="images/hero.png" width="1284" height="724" alt="Generated digits, the Euler integration from noise to digit, and the training loss">
+      <figcaption>Trained by flow matching on MNIST and sampled with 50 Euler steps and classifier-free guidance: ten samples per class, the integration from noise to digit, and the training curve. This figure, like every figure on this page, was drawn by the library's own plotting crate, <code>rt_plot</code>, and written by its own PNG encoder.</figcaption>
+    </figure>
+  </section>
+
   <section id="ml-in-rattle">
     <p class="eyebrow">The stack</p>
     <h2>Machine learning in Rattle</h2>
