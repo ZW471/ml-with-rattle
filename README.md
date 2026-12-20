@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.svg" width="112" alt="ml-with-rattle: a rattle whose head is a 3x3 tensor">
+</p>
+
 <h1 align="center">ml-with-rattle</h1>
 
 <p align="center">

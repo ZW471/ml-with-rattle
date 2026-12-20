@@ -88,7 +88,8 @@ tr.rattle td:nth-child(2) { font-weight: 600; color: var(--accent-dark); }
   display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
 }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; font-family: var(--mono); }
-.brand::before { content: ""; display: inline-block; width: 0.7em; height: 0.7em; margin-right: 0.5em; border-radius: 3px; background: var(--accent); vertical-align: 0.02em; }
+.brand-icon { width: 1.35em; height: 1.35em; margin-right: 0.5em; border-radius: 0.3em; vertical-align: -0.32em; }
+.hero-logo { display: block; margin: 0 auto 1.1rem; width: 112px; height: 112px; border-radius: 26px; box-shadow: 0 10px 30px rgba(76, 29, 149, 0.28); }
 .topnav { display: flex; gap: 1.1rem; flex-wrap: wrap; font-size: 0.95rem; }
 .topnav a { color: var(--muted); text-decoration: none; }
 .topnav a:hover, .topnav a[aria-current="page"] { color: var(--accent-dark); }
