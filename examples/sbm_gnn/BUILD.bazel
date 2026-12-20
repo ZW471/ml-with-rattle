@@ -1,0 +1,12 @@
+load("//examples:examples.bzl", "rt_example")
+
+rt_example(
+    name = "sbm_gnn",
+    deps = [
+        "//crates/rt_data",
+        "//crates/rt_nn",
+        "//crates/rt_plot",
+        "//crates/rt_tensor",
+        "@rattle//library/std",
+    ],
+)

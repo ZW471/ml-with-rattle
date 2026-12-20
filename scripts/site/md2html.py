@@ -17,7 +17,7 @@ from nav import nav_html
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REPO = "https://github.com/ZW471/ml-with-rattle/blob/main/"
-EXAMPLES = ["mnist_flow", "mnist_mlp", "mnist_ae", "tiny_shakespeare", "autograd_demo", "bench"]
+EXAMPLES = ["mnist_flow", "mnist_mlp", "mnist_ae", "tiny_shakespeare", "sbm_gnn", "autograd_demo", "bench"]
 # Repository paths that have a page of their own on the site.
 PAGES = {"docs/API_ML.md": "api-ml.html", "docs/API_PLOT.md": "api-plot.html"}
 PAGES.update({f"examples/{e}/README.md": f"example-{e}.html" for e in EXAMPLES})

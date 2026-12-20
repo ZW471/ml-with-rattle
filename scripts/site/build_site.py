@@ -96,7 +96,7 @@ def write(name, title, description, main_class, parts):
 
 DESC = "A proved machine-learning library built with Rattle, Anthropic's Rust-like verified-systems language"
 write("index.html", "ml-with-rattle: a proved machine-learning library built with Rattle",
-      DESC + ": tensors, autograd, layers, plotting and CUDA, with six examples that train real models on a GPU and are measured against PyTorch on one H100.",
+      DESC + ": tensors, autograd, layers, plotting and CUDA, with seven examples that train real models on a GPU and are measured against PyTorch on one H100.",
       "wrap", [HERO, SECTIONS["taste"], SHOWCASE, SECTIONS["ml-in-rattle"], EXPLORE, SECTIONS["contributing"], SECTIONS["citation"]])
 write("get-started.html", "Get started | ml-with-rattle", "How to set up, run and extend ml-with-rattle, " + DESC[0].lower() + DESC[1:] + ".",
       "wrap page", [page_section(SECTIONS["get-started"])])

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ml-with-rattle: a machine-learning library for Rattle</title>
-<meta name="description" content="A machine-learning library for Rattle, Anthropic's Rust-like verified-systems language: tensors, autograd, layers, plotting and CUDA, with six examples that train real models on a GPU and are measured against PyTorch on one H100.">
+<meta name="description" content="A machine-learning library for Rattle, Anthropic's Rust-like verified-systems language: tensors, autograd, layers, plotting and CUDA, with seven examples that train real models on a GPU and are measured against PyTorch on one H100.">
 <link rel="stylesheet" href="site.css">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="alternate icon" type="image/png" href="favicon.png">
@@ -80,7 +80,7 @@
       </a>
     </div>
     <figure class="diagram">
-      <img class="shot" src="images/architecture.svg" width="1080" height="560" alt="The four crates, the C shim under rt_tensor, and the six examples that use them" loading="lazy">
+      <img class="shot" src="images/architecture.svg" width="1080" height="560" alt="The four crates, the C shim under rt_tensor, and the seven examples that use them" loading="lazy">
       <figcaption>The crates and what depends on what. Every box but the C shim is Rattle, built with proofs on.</figcaption>
     </figure>
     <div class="callout">
@@ -127,7 +127,7 @@ rt_example(
 )</code></pre>
 <pre><code class="language-bash">bazel build //examples/hello:hello_o3
 bazel-bin/examples/hello/hello_o3</code></pre>
-    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the six <a href="#examples">examples</a> are complete programs to copy from.</p>
+    <p>The full reference is split in two: the <a href="api-ml.html">machine-learning API</a> (tensors, autograd, layers, optimizer, data) and the <a href="api-plot.html">plotting API</a> (canvas, line plots, image grids, PNG). <a href="https://github.com/ZW471/ml-with-rattle/blob/main/AGENTS.md">AGENTS.md</a> has the conventions for extending the library, and the seven <a href="#examples">examples</a> are complete programs to copy from.</p>
   </section>
 
   <section id="examples">
@@ -173,6 +173,12 @@ bazel-bin/examples/hello/hello_o3</code></pre>
 <pre><code>{{GPT}}</code></pre>
           <img class="shot" src="images/gpt_loss.png" width="900" height="500" alt="GPT training and validation loss" loading="lazy">
         </div>
+      </article>
+      <article class="card">
+        <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/sbm_gnn"><code>sbm_gnn</code></a>: a graph network that finds planted communities</h3>
+        <p class="source"><a class="more" href="example-sbm_gnn.html">Full write-up &rarr;</a> &middot; Source: <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/sbm_gnn/src/main.rs">src/main.rs</a> &middot; <a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/sbm_gnn.py">PyTorch twin</a></p>
+        <p>A random graph of 2,000 nodes in five planted blocks, ten edges per node with 15% of them between blocks, and a noisy 16-dimensional feature per node. Two GraphSAGE-mean layers, each a gather along the edges, a <code>scatter_add</code> at their destinations and a division by the degree, reach 98.0% test accuracy in 200 full-batch epochs (1.4 s on the CPU); the same network without the graph, a perceptron on each node's own features, reaches 47.6%. The PyTorch twin reads the graph the example wrote as RTD files and reaches the same 98.0%, with the same weights after conversion.</p>
+        <img class="shot" src="images/gnn_accuracy.png" width="900" height="500" alt="accuracy per epoch of the graph network and of the perceptron without the graph" loading="lazy">
       </article>
       <article class="card">
         <h3><a href="https://github.com/ZW471/ml-with-rattle/tree/main/examples/bench"><code>bench</code></a>: how fast the kernels are</h3>

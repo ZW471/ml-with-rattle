@@ -4,7 +4,7 @@
     python3 scripts/torch/export_weights.py to-torch MODEL model.rtdb state_dict.pt
     python3 scripts/torch/export_weights.py show FILE          # the records of a .rtdb, or the keys of a .pt
 
-MODEL is mnist_mlp, mnist_ae or tiny_shakespeare. The twins write their state_dict with `--save PATH`
+MODEL is mnist_mlp, mnist_ae, tiny_shakespeare or sbm_gnn. The twins write their state_dict with `--save PATH`
 and read one with `--load PATH`; the Rattle examples take the same two flags, and `--epochs 0` (or
 `--steps 0` for the GPT) only evaluates what was loaded. So, for the MLP:
 
@@ -76,7 +76,13 @@ def tiny_shakespeare(depth):
     return spec
 
 
-MODELS = {"mnist_mlp": mnist_mlp, "mnist_ae": mnist_ae, "tiny_shakespeare": tiny_shakespeare}
+def sbm_gnn(_depth):
+    """examples/sbm_gnn: two GraphSAGE-mean layers, each a Linear with a bias for the node itself and a
+    Linear without one for the neighbours' mean."""
+    return linear("layer1.self_w") + [("layer1.neigh_w.weight", T)] + linear("layer2.self_w") + [("layer2.neigh_w.weight", T)]
+
+
+MODELS = {"mnist_mlp": mnist_mlp, "mnist_ae": mnist_ae, "tiny_shakespeare": tiny_shakespeare, "sbm_gnn": sbm_gnn}
 
 
 def depth_of_state_dict(state_dict):

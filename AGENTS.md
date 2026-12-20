@@ -8,7 +8,7 @@ and how to extend it without breaking the conventions. Read it before touching t
 A proved machine-learning library built with [Rattle](https://github.com/anthropics/rattle), Anthropic's
 Rust-like verified-systems language, written in its Rust dialect with the proofs on: a tiny torch (`rt_tensor`,
 `rt_nn`), a tiny matplotlib (`rt_plot`), a binary tensor format and loaders (`rt_data`), a CUDA/cuBLAS
-shim in C (`cuda/`), and six examples that train real models on a GPU. Licensed under Apache 2.0, like Rattle. Everything is small on purpose:
+shim in C (`cuda/`), and seven examples that train real models on a GPU. Licensed under Apache 2.0, like Rattle. Everything is small on purpose:
 read a crate in one sitting, then change it.
 
 ## Map
@@ -28,7 +28,7 @@ read a crate in one sitting, then change it.
 | `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from an RTD bundle (one named record per parameter, with its shape; the older flat file still loads) | |
 | `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
 | `crates/rt_data/src/` | The RTD format and `Bundle` (named tensors in one file; `idx.rs` imports MNIST), `Mnist`, `Shuffler`, `Args` | `lib.rs` |
-| `examples/*/src/main.rs` | mnist_flow (ViT + flow matching, `model.rs`), mnist_mlp, mnist_ae, tiny_shakespeare (GPT), autograd_demo, bench | `main` of each |
+| `examples/*/src/main.rs` | mnist_flow (ViT + flow matching, `model.rs`), mnist_mlp, mnist_ae, tiny_shakespeare (GPT), sbm_gnn (a graph network over a planted-partition graph, with `scatter_add`), autograd_demo, bench | `main` of each |
 | `examples/examples.bzl` | `rt_example(name, deps)`: a dev binary plus an `_o3` optimized twin | |
 | `scripts/` | `sync.sh` / `host_build.sh` / `host_run.sh` / `fetch_outputs.sh` for a remote Linux host; `torch/` PyTorch twins, `torch/export_weights.py` (a twin's weights to and from a checkpoint) and `torch/rtd.py` (RTD from NumPy); `compare_tables.py` | |
 | `scripts/site/` | The GitHub Pages site in `docs/`: `python3 scripts/site/build_site.py` regenerates every page from `README.md` (through `index.tpl.html`), `docs/API_ML.md`, `docs/API_PLOT.md` and `examples/*/README.md`; `validate.py` checks the result | `build_site.py` |

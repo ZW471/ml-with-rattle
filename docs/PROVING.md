@@ -6,9 +6,10 @@ checks. No GPU kernel, launch or allocation changed for the proofs, so the measu
 the CPU reference kernels that were reshaped for the proofs compute the same values in the same order,
 which the CUDA-versus-CPU parity test and the gradient checks confirm.
 
-For two concrete bugs, a Triton kernel that silently overwrites a neighbouring tensor and the 32-bit
-index overflow PyTorch fixed in 2019, each next to the compiler refusing the same mistake in Rattle, see
-the [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#two-bugs) of the site.
+For three concrete bugs that tests missed, a Triton kernel that silently overwrites a neighbouring
+tensor, the 32-bit index overflow PyTorch fixed in 2019, and a scatter with an edge past the last node,
+each next to the compiler refusing the same mistake in Rattle, see the
+[proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#bugs) of the site.
 
 ## What Rattle can prove
 

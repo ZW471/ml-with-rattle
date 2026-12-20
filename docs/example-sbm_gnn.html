@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sbm_gnn: a graph network that finds planted communities | ml-with-rattle</title>
+<meta name="description" content="sbm_gnn: a graph network that finds planted communities: documentation of ml-with-rattle, a proved machine-learning library built with Rattle.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/png" href="favicon.png">
+<script>
+// ml-with-rattle site: a copy button on every code block, and the star count on the GitHub button.
+(function () {
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.top = "-1000px";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy") ? resolve() : reject(); } catch (e) { reject(e); }
+      document.body.removeChild(area);
+    });
+  }
+  function addCopyButtons() {
+    document.querySelectorAll("pre").forEach(function (pre) {
+      if (pre.parentNode.classList && pre.parentNode.classList.contains("codeblock")) return;
+      var wrap = document.createElement("div");
+      wrap.className = "codeblock";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var button = document.createElement("button");
+      button.type = "button"; button.className = "copy"; button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy this code to the clipboard");
+      button.addEventListener("click", function () {
+        var code = pre.querySelector("code") || pre;
+        copyText(code.innerText.replace(/\n$/, "")).then(function () {
+          button.textContent = "Copied"; button.classList.add("done");
+          setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 1600);
+        }, function () { button.textContent = "Select and copy"; });
+      });
+      wrap.appendChild(button);
+    });
+  }
+  function fillStars() {
+    var els = document.querySelectorAll(".stars");
+    if (!els.length || !window.fetch) return;
+    fetch("https://api.github.com/repos/ZW471/ml-with-rattle").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || typeof d.stargazers_count !== "number") return;
+      var n = d.stargazers_count;
+      var text = "\u2605 " + (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : n);
+      els.forEach(function (el) { el.textContent = text; });
+    }).catch(function () {});
+  }
+  // The menus open on hover and focus through CSS; a tap or click toggles them for touch screens.
+  function menus() {
+    var all = document.querySelectorAll(".menu");
+    all.forEach(function (menu) {
+      var button = menu.querySelector(".menu-button");
+      button.addEventListener("click", function (event) {
+        event.stopPropagation();
+        var open = menu.classList.toggle("open");
+        all.forEach(function (other) { if (other !== menu) { other.classList.remove("open"); other.querySelector(".menu-button").setAttribute("aria-expanded", "false"); } });
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    document.addEventListener("click", function () { all.forEach(function (menu) { menu.classList.remove("open"); menu.querySelector(".menu-button").setAttribute("aria-expanded", "false"); }); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") all.forEach(function (menu) { menu.classList.remove("open"); }); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { addCopyButtons(); fillStars(); menus(); });
+  else { addCopyButtons(); fillStars(); menus(); }
+})();
+</script>
+</head>
+<body class="doc-page">
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+<nav class="topnav" aria-label="Site">
+      <a href="get-started.html">Get started</a>
+      <div class="menu"><button type="button" class="menu-button current" aria-haspopup="true" aria-expanded="false">Explore<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="examples.html" aria-current="page">Examples</a>
+          <a href="benchmarks.html">Benchmarks</a>
+        </div></div>
+      <a href="proofs.html">Proofs</a>
+      <div class="menu right"><button type="button" class="menu-button" aria-haspopup="true" aria-expanded="false">API<span class="caret" aria-hidden="true"></span></button>
+        <div class="menu-list">
+          <a href="api-ml.html">Machine-learning API</a>
+          <a href="api-plot.html">Plotting API</a>
+        </div></div>
+      <a class="gh" href="https://github.com/ZW471/ml-with-rattle" aria-label="The repository on GitHub"><svg class="gh-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="stars" title="GitHub stars">&#9733;</span></a>
+    </nav>
+  </div>
+</header>
+<div class="doc-layout">
+  <aside class="toc">
+    <details open>
+      <summary>On this page</summary>
+      <ul>
+        <li class="toc-h2"><a href="#what-it-trains">What it trains</a></li>
+        <li class="toc-h2"><a href="#how-to-run">How to run</a></li>
+        <li class="toc-h2"><a href="#what-it-writes">What it writes</a></li>
+        <li class="toc-h2"><a href="#against-pytorch">Against PyTorch</a></li>
+        <li class="toc-h2"><a href="#where-to-look">Where to look</a></li>
+      </ul>
+    </details>
+  </aside>
+  <main class="doc">
+<h1>sbm_gnn: a graph network that finds planted communities</h1>
+<p>A two-layer graph neural network on a random graph with planted communities, trained to label each node with its community from noisy features, next to the same network without the graph. It is the example for <code>Graph::scatter_add</code>: message passing is a gather of every edge's source row, a <code>scatter_add</code> at its destination, and a division by the degree. 200 full-batch epochs take 1.4 s on the CPU and reach 98.0% test accuracy; the perceptron on the features alone reaches 47.6%.</p>
+<p class="figure"><img class="shot" src="images/gnn_accuracy.png" alt="accuracy per epoch of the graph network and of the perceptron without the graph" loading="lazy"></p>
+<p class="caption"><em>Test accuracy per epoch on the held-out half of the nodes. The graph network passes 95% within 20 epochs; the perceptron on each node's own features peaks at 57% and then overfits the 1,000 training nodes, down to 48%, because the features alone do not separate five blocks whose means differ by about the size of the noise.</em></p>
+<h2 id="what-it-trains"><a class="anchor" href="#what-it-trains">What it trains</a></h2>
+<ul><li><strong>The graph</strong> (<code>Sbm::generate</code> in <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/sbm_gnn/src/main.rs"><code>src/main.rs</code></a>) is a stochastic block model: 2,000 nodes in five blocks of 400, an average of ten undirected edges per node, 15% of them between blocks, stored in both directions as parallel source and destination lists (20,000 directed edges). Each node's 16 features are its block's mean vector (standard normal) plus Gaussian noise of standard deviation 3. A random half of the nodes is the training set, the other half the test set.</li><li><strong>The model</strong> (<code>Gnn</code>): two GraphSAGE-mean layers, <code>h' = W_self h + W_neigh mean(h_j over the edges j -&gt; i) + b</code>, 16 to 64 to 5 with a ReLU between them, 2,757 parameters. The mean over the neighbours is <code>g.gather(h, src)</code> (one row per edge), <code>g.scatter_add(messages, dst, nodes)</code> (the rows summed at their destinations into a <code>[nodes, dim]</code> tensor of zeros) and a <code>bcast_col</code> multiply by 1 / degree. The gradient of <code>scatter_add</code> is a gather and that of a gather is a scatter-add, so the backward pass runs the same two kernels the other way round.</li><li><strong>The loss</strong> is <code>Graph::cross_entropy</code> over the training nodes, selected with a gather of their logits. <strong>The optimizer</strong> is Adam (betas 0.9 and 0.999) with a linear warmup over the first 5% of the epochs and a cosine decay to 5% of the peak rate of 1e-2.</li><li><strong>The baseline</strong> (<code>Baseline</code>) is the same depth and width without the graph: a perceptron on each node's own features, trained the same way, for the comparison in the figure.</li></ul>
+<p class="figure"><img class="shot" src="images/gnn_features.png" alt="node features before and after one average over the neighbours" loading="lazy"></p>
+<p class="caption"><em>Two of the 16 feature dimensions, one color per block. Left: the raw node features, five overlapping clouds. Right: the same features averaged over each node's neighbours, which is what one message-passing layer sees; the spread shrinks about threefold and the clouds pull apart, and over all 16 dimensions that is enough to tell the blocks apart.</em></p>
+<h2 id="how-to-run"><a class="anchor" href="#how-to-run">How to run</a></h2>
+<pre><code class="language-bash"><span class="h-fn">scripts/host_build.sh</span> o3
+<span class="h-fn">bazel-bin/examples/sbm_gnn/sbm_gnn_o3</span> <span class="h-kw">--out</span> outputs/sbm_gnn</code></pre>
+<p>No dataset is needed: the graph is generated from the seed, and written to the output folder for the PyTorch twin.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--device cuda|cpu</code></td><td><code>cuda</code></td><td>where the tensors live</td></tr>
+<tr><td><code>--nodes N</code>, <code>--communities N</code>, <code>--degree N</code>, <code>--mix F</code></td><td>2000, 5, 10, 0.15</td><td>the graph: nodes, blocks, mean undirected degree, fraction of edges between blocks</td></tr>
+<tr><td><code>--features N</code>, <code>--noise F</code></td><td>16, 3.0</td><td>the feature dimension and the noise around the block means</td></tr>
+<tr><td><code>--hidden N</code></td><td>64</td><td>the width of the first layer</td></tr>
+<tr><td><code>--epochs N</code>, <code>--lr F</code></td><td>200, 1e-2</td><td>full-batch epochs and the peak learning rate</td></tr>
+<tr><td><code>--seed N</code></td><td>1</td><td>the random seed of the graph, the features, the split and the initialization</td></tr>
+<tr><td><code>--save PATH</code></td><td><code>OUT/model.rtdb</code></td><td>where the parameters go after training</td></tr>
+<tr><td><code>--load PATH</code></td><td>none</td><td>parameters to start from; with <code>--epochs 0</code> the run only measures their accuracy</td></tr>
+</tbody></table></div>
+<h2 id="what-it-writes"><a class="anchor" href="#what-it-writes">What it writes</a></h2>
+<ul><li><code>accuracy.png</code> and <code>features.png</code>: the two figures above; <code>loss.png</code>: the training loss of both models.</li><li><code>src.rtd</code> and <code>dst.rtd</code> (i32, one entry per directed edge), <code>features.rtd</code> (f32 <code>[nodes, 16]</code>), <code>labels.rtd</code> and <code>train.rtd</code> (i32): the graph, for the PyTorch twin or anything else that reads RTD.</li><li><code>model.rtdb</code>: the parameters, an RTD bundle written by <code>rt_nn::checkpoint</code>.</li><li>The summary line on stdout (<code>summary example=sbm_gnn ...</code>); its throughput counts the edge messages of both layers per second of training.</li></ul>
+<h2 id="against-pytorch"><a class="anchor" href="#against-pytorch">Against PyTorch</a></h2>
+<p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/scripts/torch/sbm_gnn.py"><code>scripts/torch/sbm_gnn.py</code></a> is the same network, loss, optimizer and schedule, with <code>index_add_</code> as the scatter-add, and it reads the graph the Rattle example wrote:</p>
+<pre><code class="language-bash"><span class="h-fn">python3</span> scripts/torch/sbm_gnn.py outputs/sbm_gnn [--epochs <span class="h-num">200]</span> [--hidden <span class="h-num">64]</span> [--lr <span class="h-num">1e-2]</span> [--device cuda] [--compile]</code></pre>
+<p>On the same graph both reach 98.0% test accuracy, and the weights move both ways: <code>scripts/torch/export_weights.py to-rattle sbm_gnn gnn.pt gnn.rtdb</code> followed by <code>--load gnn.rtdb --epochs 0</code> gives the PyTorch model's 98.0% in Rattle, and <code>to-torch</code> gives the Rattle model's 98.0% in PyTorch. This example is not in the <a href="benchmarks.html">benchmark tables</a>; the numbers above are accuracies, measured on the CPU, not timings.</p>
+<h2 id="where-to-look"><a class="anchor" href="#where-to-look">Where to look</a></h2>
+<ul><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/sbm_gnn/src/main.rs"><code>src/main.rs</code></a>: <code>Sbm::generate</code> (the graph and the features), <code>SageLayer::forward</code> (the three ops of message passing), <code>train</code> (the full-batch loop shared by both models) and <code>main</code>.</li><li><a href="https://github.com/ZW471/ml-with-rattle/blob/main/crates/rt_tensor/src/cpu.rt"><code>crates/rt_tensor/src/cpu.rt</code></a>: <code>gather_rows</code> and <code>scatter_add_rows</code>, whose contracts require every index to be a row below the table's row count, and <a href="https://github.com/ZW471/ml-with-rattle/blob/main/crates/rt_tensor/src/ops.rs"><code>ops.rs</code></a>, where <code>rows_in_range</code> checks the indices once on the host. The <a href="https://zw471.github.io/ml-with-rattle/proofs.html#bugs">proofs page</a> shows what the compiler says without either.</li></ul>
+    <p class="doc-source">This page is generated from <a href="https://github.com/ZW471/ml-with-rattle/blob/main/examples/sbm_gnn/README.md">examples/sbm_gnn/README.md</a> in the repository.</p>
+  </main>
+</div>
+<footer class="footer">
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+</footer>
+<script>
+// Highlight the table-of-contents entry for the section in view.
+(function () {
+  var links = document.querySelectorAll('.toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  if (!('IntersectionObserver' in window)) return;
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting && map[e.target.id]) {
+        links.forEach(function (a) { a.classList.remove('active'); });
+        map[e.target.id].classList.add('active');
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
+</body>
+</html>

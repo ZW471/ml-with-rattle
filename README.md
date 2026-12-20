@@ -58,7 +58,7 @@ This figure, like every other figure in this README, was drawn by the library's 
 Rattle is a new language with Rust's syntax, a dependent type theory for contracts, and a verified
 backend. It has no machine-learning ecosystem: no tensors, no autograd, no plotting, no CUDA bindings.
 This repository is that library, built from scratch and small enough to read in an afternoon: a tiny
-torch, a tiny matplotlib, a tensor file format, a CUDA shim, and six examples that train real models on
+torch, a tiny matplotlib, a tensor file format, a CUDA shim, and seven examples that train real models on
 a GPU. Everything from the SIMD matmul to the bitmap font that labels the plots is Rattle code, except
 for a 1000-line CUDA/cuBLAS shim in C.
 
@@ -116,9 +116,10 @@ discipline are proved as contracts and type invariants.
 
 [`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception, and
 what is not provable today.
-The site's [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#two-bugs) walks through two
-real bugs end to end: a Triton kernel that silently overwrites a neighbouring tensor, and the 32-bit
-index overflow PyTorch fixed in 2019, each next to the compiler refusing the same mistake in Rattle.
+The site's [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#bugs) shows three bugs that
+tests missed: a Triton kernel that silently overwrites a neighbouring tensor, the 32-bit index overflow
+PyTorch fixed in 2019, and a scatter with an edge past the last node, each next to the compiler refusing
+the same mistake in Rattle.
 
 ## For agents (and people in a hurry)
 
@@ -141,13 +142,13 @@ equally welcome; see [Contributing](#contributing).
 | `crates/rt_data` | `rt_data` | `Rtd` and `Bundle` read/write, IDX import, `Mnist`, `Shuffler`, an argument parser |
 | `cuda/` | C | `rtcuda.cu` (the shim), `rtcuda.h`, `shim_test.c` (80 checks against a C reference), `build.sh` |
 | `tools/mnist_to_rtd`, `tools/text_to_rtd` | binaries | Convert the MNIST IDX files, or a text file's characters, to RTD |
-| `examples/` | binaries | [Six examples](#examples): the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
+| `examples/` | binaries | [Seven examples](#examples): the flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, a graph network over a planted-partition graph, a hand-built autograd check, and a CPU-versus-CUDA benchmark |
 | `scripts/torch/` | Python | PyTorch twins of every example, for the [comparison tables](#rattle-versus-pytorch-on-one-h100); `export_weights.py` moves [weights](#saving-models-and-weights-from-pytorch) between the twins and the examples |
 | `docs/DESIGN.md` | | Architecture notes, including the models used by the examples |
 | `docs/rattle_notes/` | | Ten reference notes on writing Rattle in its Rust dialect, distilled from the compiler and library sources |
 
 <p align="center">
-  <img src="docs/images/architecture.svg" width="96%" alt="The four crates, the C shim under rt_tensor, and the six examples that use them">
+  <img src="docs/images/architecture.svg" width="96%" alt="The four crates, the C shim under rt_tensor, and the seven examples that use them">
 </p>
 
 ## Examples
@@ -166,6 +167,7 @@ with the model, the flags, the outputs and the figures explained; this section i
 | [`mnist_mlp`](#mnist_mlp-a-classifier) | A 784-512-256-10 classifier | `loss.png`, `accuracy.png` |
 | [`mnist_ae`](#mnist_ae-an-autoencoder-with-a-two-dimensional-bottleneck) | An autoencoder squeezed through two numbers | `latent.png`, `manifold.png`, `reconstructions.png`, `loss.png` |
 | [`tiny_shakespeare`](#tiny_shakespeare-a-character-level-gpt) | A character-level GPT on tiny Shakespeare | `loss.png`, `sample.txt` |
+| [`sbm_gnn`](#sbm_gnn-a-graph-network-that-finds-planted-communities) | A two-layer graph network that recovers planted communities, against a perceptron without the graph | `features.png`, `accuracy.png`, `loss.png`, the graph as RTD files, `model.rtdb` |
 | [`autograd_demo`](#autograd_demo-the-gradients-checked-against-finite-differences) | Every gradient of a small graph checked against finite differences, then timed | `gradients.png`, stdout |
 | [`bench`](#bench-how-fast-the-kernels-are) | Matmul throughput, an attention layer and an MLP step, CPU against CUDA | `bench.md`, `gemm.png` |
 
@@ -249,6 +251,22 @@ POMPEY:
 I have born been willingly to hear it be;
 And there yet them, to holds you shall and pay.
 ```
+
+### `sbm_gnn`: a graph network that finds planted communities
+
+Full write-up: [`examples/sbm_gnn/README.md`](examples/sbm_gnn/README.md). Source: [`src/main.rs`](examples/sbm_gnn/src/main.rs). A random graph of 2,000 nodes in
+five planted blocks, ten edges per node with 15% of them between blocks, and a 16-dimensional feature per
+node that is its block's mean vector plus noise of three times that scale, so the features alone tell the
+block badly. Two GraphSAGE-mean layers average them over the neighbours, each layer a gather of every
+edge's source row, a `scatter_add` at its destination and a division by the degree, and reach 98.0% test
+accuracy on the held-out half of the nodes after 200 full-batch epochs. The same network without the
+graph, a perceptron on each node's own features, reaches 47.6%. The PyTorch twin reads the graph the
+example wrote as RTD files and reaches the same 98.0%, with the same weights after conversion.
+
+<p align="center">
+  <img src="docs/images/gnn_features.png" width="80%" alt="node features before and after one average over the neighbours">
+</p>
+<p align="center"><i>Two of the 16 feature dimensions, one color per block: the raw node features on the left, the same features averaged over each node's neighbours on the right. That average is what one message-passing layer computes.</i></p>
 
 ### `autograd_demo`: the gradients checked against finite differences
 

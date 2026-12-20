@@ -2,7 +2,7 @@
 
 A compact machine-learning stack written in [Rattle](https://github.com/anthropics/rattle): a
 simplified torch (`rt_tensor`, `rt_nn`), a simplified matplotlib (`rt_plot`), a binary tensor format
-with loaders (`rt_data`), a CUDA/cuBLAS shim in C (`cuda/`), and six examples, the largest a ViT trained
+with loaders (`rt_data`), a CUDA/cuBLAS shim in C (`cuda/`), and seven examples, the largest a ViT trained
 by flow matching to draw MNIST digits (`examples/mnist_flow`).
 
 Rattle compiles only to x86-64 Linux, so everything is built and run on a Linux host with an H100 (see
@@ -21,7 +21,7 @@ reference pages are `API_ML.md` and `API_PLOT.md`; this page says why things are
 | `crates/rt_data` | `rt_data` | The RTD tensor file format (read and write), MNIST IDX import, `Mnist` and `Shuffler`, an `Args` parser |
 | `cuda/` | (C) | `rtcuda.cu`: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler; `shim_test.c` checks the basic entry points against a C reference |
 | `tools/mnist_to_rtd`, `tools/text_to_rtd` | binaries | MNIST IDX files, or a text file's characters, to `.rtd` |
-| `examples/` | binaries | `mnist_flow`, `mnist_mlp`, `mnist_ae`, `tiny_shakespeare`, `autograd_demo`, `bench`; `examples.bzl` gives each a dev binary and an `_o3` twin |
+| `examples/` | binaries | `mnist_flow`, `mnist_mlp`, `mnist_ae`, `tiny_shakespeare`, `sbm_gnn`, `autograd_demo`, `bench`; `examples.bzl` gives each a dev binary and an `_o3` twin |
 
 ## rt_tensor
 
@@ -173,7 +173,8 @@ large (3 bytes per pixel); the ones in `docs/images` were recompressed afterward
 
 `examples/mnist_mlp` (a classifier with cross-entropy), `examples/mnist_ae` (an autoencoder with a 2-d
 latent, scatter and manifold plots), `examples/tiny_shakespeare` (a character-level GPT with causal
-attention), `examples/autograd_demo` (a hand-built graph checked against finite differences, CPU
+attention), `examples/sbm_gnn` (a graph network over a planted-partition graph, its message passing a
+gather and a `scatter_add`), `examples/autograd_demo` (a hand-built graph checked against finite differences, CPU
 against CUDA) and `examples/bench` (CPU versus CUDA timings) share `examples/examples.bzl`. Every
 program prints one `summary ...` line that `scripts/compare_tables.py` turns into the README's
 comparison tables; `scripts/torch/` holds the PyTorch twins, written with the same models, schedules

@@ -117,8 +117,8 @@
       </tbody>
     </table></div>
 
-    <h2 id="two-bugs">Two bugs, end to end</h2>
-    <p>The table is abstract. Here are two bugs of the kind that cost teams days, one run for this page and one from PyTorch's own history, each next to what this library's compiler says when the same mistake is written in Rattle. Each takes a minute to read.</p>
+    <h2 id="bugs">Three bugs tests missed and the compiler catches</h2>
+    <p>The table is abstract. Here are three bugs of the kind that cost teams days: two run on an H100 for this page, one from PyTorch's own history, each next to what this library's compiler says when the same mistake is written in Rattle. Each takes a minute to read, and in each the tests passed.</p>
 
     <h3>1. The kernel that writes past the end</h3>
     <div class="crates">
@@ -200,8 +200,59 @@ error raised: none</code></pre>
       </div>
     </div>
 
+    <h3>3. The scatter with an edge past the last node</h3>
+    <div class="crates">
+      <div class="crate">
+        <h3>In PyTorch, with Triton</h3>
+        <p>Message passing in a graph network: every edge adds its message to the row of its destination node. The kernel takes that row from the data and never checks it against the node count:</p>
+<pre><code class="language-python">@triton.jit
+<span class="h-kw">def</span> <span class="h-fn">scatter_add_kernel</span>(src_ptr, idx_ptr, out_ptr, <span class="h-ty">COLS</span>: tl.constexpr):
+    e = tl.<span class="h-fn">program_id</span>(<span class="h-num">0</span>)                       <span class="h-cm"># one program per edge</span>
+    row = tl.<span class="h-fn">load</span>(idx_ptr + e)                 <span class="h-cm"># the destination node, taken from the data; no check</span>
+    c = tl.<span class="h-fn">arange</span>(<span class="h-num">0</span>, <span class="h-ty">COLS</span>)
+    v = tl.<span class="h-fn">load</span>(src_ptr + e * <span class="h-ty">COLS</span> + c)
+    tl.<span class="h-fn">atomic_add</span>(out_ptr + row * <span class="h-ty">COLS</span> + c, v)</code></pre>
+        <p>The test uses a clean edge list and passes. In production one edge of an 8-node graph points at node 8 (a 1-based id, or a node a subgraph sampler dropped), and the next tensor in memory stands in for a layer's weights:</p>
+<pre><code class="language-text">test with a clean edge list: passed
+rows 0..6 of the output are right: True   row 7 is empty: True
+weights before: [0.0, 0.0, 0.0, 0.0]  nonzero: 0
+weights after:  [1.0, 1.0, 1.0, 1.0]  nonzero: 16
+error raised: none</code></pre>
+        <p>Every row of the output is right; the bad edge's message landed in the weights, and nothing says so. PyTorch's own <code>index_add_</code> does check. The same bad edge then gives a line printed by the kernel, a call that returns normally, and an exception from whichever later line first waits for the GPU:</p>
+<pre><code class="language-text">Indexing.cu:1021: indexFuncSmallIndex: block: [0,0,0], thread: [15,0,0]
+    Assertion `dstIndex &lt; dstAddDimSize` failed.
+index_add_ returned
+torch.AcceleratorError: CUDA error: device-side assert triggered
+CUDA kernel errors might be asynchronously reported at some other API call,
+    so the stacktrace below might be incorrect.</code></pre>
+        <p>In a training loop that later line is somewhere else entirely, and the CUDA context is unusable from then on. This is the index error that graph-network code is known for when shapes change from batch to batch: the check exists in some kernels and not in others, and when it fires it points away from the cause.</p>
+      </div>
+      <div class="crate">
+        <h3>In Rattle</h3>
+        <p>Indices are data, so no compiler can know them. What it can do is refuse a kernel that does not state what it needs of them, and refuse a caller that does not establish it. This library's scatter kernel states it in its contract, as a clause about every element of the index list:</p>
+<pre><code class="language-rust">#[never_panics]
+<span class="h-kw">pub</span> <span class="h-kw">fn</span> <span class="h-fn">scatter_add_rows</span>(dtable: &amp;<span class="h-kw">mut</span> [f32], dout: &amp;[f32], idx: &amp;[i32], rows: usize, cols: usize)
+    requires { (length dout.now ≡ length idx.now * cols) × (length dtable.old ≡ rows * cols)
+             × ((i : ℕ) (v : ℤ) → i &lt; length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v &lt;ℤ pos rows)) }</code></pre>
+        <p>Delete that last line and the kernel no longer builds (the goals' common conclusion, the kernel's never-panics claim, is shortened to an ellipsis here):</p>
+<pre><code class="language-text">error: `cpu-scatter_add_rows` has goals that its tactic doesn't prove
+   --&gt; crates/rt_tensor/src/cpu.rt:767:1
+    goal mul-allowed, line 772 : ((address_space target) ≤ (row.result * args.cols)) → ...
+    goal add-allowed, line 772 : ((address_space target) ≤ (row.result + 1)) → ...
+    goal mul-2-allowed, line 772 : ((address_space target) ≤ ((row.result + 1) * args.cols)) → ...
+    goal checked_subslice-allowed, line 772 : ...</code></pre>
+        <p>Line 772 is the slice <code>dtable[row * cols..(row + 1) * cols]</code>: with nothing known about <code>row</code>, neither its arithmetic nor the slice can be shown safe. Put the clause back and delete instead the one line of the public op that checks the indices on the host, and the build fails at the call site, because the caller must now establish the whole contract, index clause included:</p>
+<pre><code class="language-text">error: `ops-scatter_add_rows_` has goals that its tactic doesn't prove
+   --&gt; crates/rt_tensor/src/ops.rs:507:1
+    goal scatter_add_rows-requires, line 515 :
+        ⟦(length dout.now ≡ length idx.now * cols) × (length dtable.old ≡ rows * cols)
+          × ((i : ℕ) (v : ℤ) → i &lt; length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v &lt;ℤ pos rows))⟧</code></pre>
+        <p>For data the only way to establish that clause is the check, <code>rows_in_range</code>, whose own <code>ensures</code> clause says that a <code>true</code> result means every index is in range. So the check cannot be forgotten; it runs once on the host before any launch; and a bad edge stops the program at the op, with its name: <code>scatter_add_rows_: an index is out of range</code>. The <a href="example-sbm_gnn.html">graph-network example</a> trains with this op.</p>
+      </div>
+    </div>
+
     <h3>What this changes for agents</h3>
-    <p>The difference matters most when the one fixing the bug is a coding agent. In PyTorch the agent starts from a symptom far from the cause: an illegal memory access at hour six with a stack trace that PyTorch itself warns may be wrong, or a model that is slightly off with no error at all. It has to guess which kernel, build a reproducer, rerun under <code>compute-sanitizer</code>, and try fixes until the symptom goes away, never sure it found the cause rather than moved it. Here the compiler hands the agent the function, the line and the exact fact it could not establish, before anything runs. The agent adds the mask or widens the index, rebuilds, and the proof is the confirmation. This repository was built that way, by Claude Code; <a href="https://github.com/ZW471/ml-with-rattle/tree/main/docs/rattle_notes">docs/rattle_notes/</a> records the messages it met and how each was resolved.</p>
+    <p>The difference matters most when the one fixing the bug is a coding agent. In PyTorch the agent starts from a symptom far from the cause: an illegal memory access at hour six with a stack trace that PyTorch itself warns may be wrong, a device-side assert reported from an unrelated line, or a model that is slightly off with no error at all. It has to guess which kernel, build a reproducer, rerun under <code>compute-sanitizer</code>, and try fixes until the symptom goes away, never sure it found the cause rather than moved it. Here the compiler hands the agent the function, the line and the exact fact it could not establish, before anything runs. The agent adds the mask, widens the index or adds the check, rebuilds, and the proof is the confirmation. This repository was built that way, by Claude Code; <a href="https://github.com/ZW471/ml-with-rattle/tree/main/docs/rattle_notes">docs/rattle_notes/</a> records the messages it met and how each was resolved.</p>
 
     <h2>How to read a verdict</h2>
     <p>A proved binary comes with <code>NAME.verdict.axioms</code>. Its first line says that the verdict is conditional, and every line after it is one assumption, spelled out as the compiler resolved it. For this repository the list is the C shim and nothing else:</p>

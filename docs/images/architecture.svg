@@ -37,9 +37,9 @@
   <text x="409" y="339" text-anchor="middle" font-size="12.5" fill="#4b5563">cuBLAS GEMMs, fused kernels,</text>
   <text x="409" y="357" text-anchor="middle" font-size="12.5" fill="#4b5563">one stream, a size-class pool</text>
   <rect x="551" y="292" width="502" height="78" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
-  <text x="802" y="319" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2937">six examples</text>
+  <text x="802" y="319" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2937">seven examples</text>
   <text x="802" y="339" text-anchor="middle" font-size="12.5" fill="#4b5563">mnist_flow (ViT + flow matching), mnist_mlp, mnist_ae,</text>
-  <text x="802" y="357" text-anchor="middle" font-size="12.5" fill="#4b5563">tiny_shakespeare (GPT), autograd_demo, bench</text>
+  <text x="802" y="357" text-anchor="middle" font-size="12.5" fill="#4b5563">tiny_shakespeare (GPT), sbm_gnn, autograd_demo, bench</text>
   <g stroke="#6d28d9" stroke-width="1.5" fill="none" marker-end="url(#a)">
     <line x1="529" y1="138" x2="549" y2="138"/>
     <line x1="409" y1="236" x2="409" y2="289"/>
