@@ -196,7 +196,7 @@ fn main() -> u8 {
     );
     if cuda {
         println!(
-            "summary example=autograd_demo device=Cuda seconds={:.3} throughput={:.0} unit=iterations/s peak_mib={:.1} metric=max_relative_error value={:.2e}",
+            "summary example=autograd_demo device=Cuda seconds={:.3} throughput={:.0} unit=iterations/s peak_mib={:.3} metric=max_relative_error value={:.2e}",
             cuda_seconds,
             iterations as f64 / cuda_seconds,
             rt_tensor::cuda_bytes_peak() as f64 / 1048576.0,

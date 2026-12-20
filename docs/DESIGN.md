@@ -179,3 +179,14 @@ and measurement points (and a `--compile` flag).
   fused ops with the same computation spelled out with basic ops, fit a linear map with Adam, and
   round-trip a checkpoint.
 - `rt_plot` and `rt_data` tests check the PNG CRCs and an RTD round trip.
+
+## Limitations and next steps
+
+PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of magnitude
+slower than MKL (no cache blocking), the CPU attention is a plain loop, and the CPU path spawns threads
+per matmul instead of keeping a pool. On the GPU the transformers are within 10% of eager PyTorch and 20
+to 30% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
+one step's launches into a CUDA graph and replays it (the shim already runs everything on one stream),
+the bias folded into the GEMM epilogue, one batched GEMM over all heads instead of one per head, and a
+multi-tensor Adam. None of the code is proved; Rattle's contracts and `proved = True` are the obvious
+next step for the kernels.

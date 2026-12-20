@@ -18,6 +18,16 @@ def sync(device):
         torch.cuda.synchronize()
 
 
+def fmt_ms(seconds):
+    """Milliseconds with three significant digits for small times, like the Rattle bench."""
+    ms = seconds * 1e3
+    if ms < 1.0:
+        return f"{ms:.3f} ms"
+    if ms < 10.0:
+        return f"{ms:.2f} ms"
+    return f"{ms:.1f} ms"
+
+
 def best_of(fn, repeats, device):
     fn()
     fn()  # two warm-up calls, enough for torch.compile to build its graphs
@@ -108,24 +118,24 @@ def main():
         if n <= args.cpu_max:
             s = time_gemm(n, "cpu", 2 if n >= 2048 else args.repeats)
             print(f"bench gemm n={n} device=cpu seconds={s:.5f} gflops={flops / s / 1e9:.1f}")
-            cpu_text = f"{s * 1e3:.1f} ms, {flops / s / 1e9:.0f} GFLOP/s"
+            cpu_text = f"{fmt_ms(s)}, {flops / s / 1e9:.0f} GFLOP/s"
         else:
             cpu_text = "skipped"
         if cuda:
             s = time_gemm(n, "cuda", args.repeats * 4)
             print(f"bench gemm n={n} device=cuda seconds={s:.6f} gflops={flops / s / 1e9:.1f}")
-            cuda_text = f"{s * 1e3:.3f} ms, {flops / s / 1e9:.0f} GFLOP/s"
+            cuda_text = f"{fmt_ms(s)}, {flops / s / 1e9:.0f} GFLOP/s"
         else:
             cuda_text = "no device"
         print(f"| matmul {n} x {n} x {n} (f32) | {cpu_text} | {cuda_text} |")
     cpu_attention = time_attention(64, 128, 256, 4, "cpu", 2)
     print(f"bench attention device=cpu seconds={cpu_attention:.5f}")
-    cuda_attention = f"{time_attention(64, 128, 256, 4, 'cuda', args.repeats * 4) * 1e3:.2f} ms" if cuda else "no device"
-    print(f"| attention forward + backward, [64, 128, 256], 4 heads | {cpu_attention * 1e3:.1f} ms | {cuda_attention} |")
+    cuda_attention = fmt_ms(time_attention(64, 128, 256, 4, 'cuda', args.repeats * 4)) if cuda else "no device"
+    print(f"| attention forward + backward, [64, 128, 256], 4 heads | {fmt_ms(cpu_attention)} | {cuda_attention} |")
     cpu_step = time_mlp_step(256, "cpu", 3)
     print(f"bench mlp_step device=cpu seconds={cpu_step:.5f}")
-    cuda_step = f"{time_mlp_step(256, 'cuda', args.repeats * 4) * 1e3:.2f} ms" if cuda else "no device"
-    print(f"| MLP 784-512-256-10 training step, batch 256 | {cpu_step * 1e3:.1f} ms | {cuda_step} |")
+    cuda_step = fmt_ms(time_mlp_step(256, 'cuda', args.repeats * 4)) if cuda else "no device"
+    print(f"| MLP 784-512-256-10 training step, batch 256 | {fmt_ms(cpu_step)} | {cuda_step} |")
 
 
 if __name__ == "__main__":

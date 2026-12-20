@@ -3,16 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ml-with-rattle: a tiny torch and a tiny matplotlib in Rattle</title>
-<meta name="description" content="A tiny torch and a tiny matplotlib, written in Rattle, Anthropic's Rust-like verified-systems language. Six examples train real models on a GPU and are measured against PyTorch on one H100.">
+<title>ml-with-rattle: a machine-learning library for Rattle</title>
+<meta name="description" content="A machine-learning library for Rattle, Anthropic's Rust-like verified-systems language: tensors, autograd, layers, plotting and CUDA, with six examples that train real models on a GPU and are measured against PyTorch on one H100.">
 <link rel="stylesheet" href="site.css">
-<link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="alternate icon" type="image/png" href="favicon.png">
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-inner">
-    <a class="brand" href="index.html"><img class="brand-icon" src="images/logo.svg" alt="">ml-with-rattle</a>
+    <a class="brand" href="index.html">ml-with-rattle</a>
     <nav class="topnav">
       <a href="#examples">Examples</a>
       <a href="#versus-pytorch">Benchmarks</a>
@@ -25,9 +23,8 @@
 
 <main class="wrap">
   <div class="hero">
-    <img class="hero-logo" src="images/logo.svg" width="112" height="112" alt="A rattle whose head is a 3x3 tensor">
     <h1>ml-with-<span>rattle</span></h1>
-    <p class="tagline">A tiny torch and a tiny matplotlib, written in <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's Rust-like verified-systems language</p>
+    <p class="tagline">A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's Rust-like verified-systems language</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/ZW471/ml-with-rattle">View on GitHub</a>
       <a class="btn" href="api-ml.html">Machine-learning API</a>
@@ -155,7 +152,7 @@ And there yet them, to holds you shall and pay.</code></pre>
 <tr><td>PyTorch (torch.compile)</td><td class="num">49.8 s</td><td class="num">36,099 images/s</td><td class="num">1,283 MiB</td><td class="num">final loss 0.164</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">0.9 s</td><td class="num">639,287 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">MLP classifier on MNIST, 10 epochs</td><td>Rattle</td><td class="num">0.90 s</td><td class="num">639,287 images/s</td><td class="num">18 MiB</td><td class="num">test accuracy 98.11%</td></tr>
 <tr><td>PyTorch</td><td class="num">2.2 s</td><td class="num">277,544 images/s</td><td class="num">288 MiB</td><td class="num">test accuracy 98.07%</td></tr>
 <tr><td>PyTorch (torch.compile)</td><td class="num">2.6 s</td><td class="num">232,174 images/s</td><td class="num">287 MiB</td><td class="num">test accuracy 98.02%</td></tr>
 </tbody>
@@ -170,22 +167,22 @@ And there yet them, to holds you shall and pay.</code></pre>
 <tr><td>PyTorch (torch.compile)</td><td class="num">16.2 s</td><td class="num">1,513,649 tokens/s</td><td class="num">516 MiB</td><td class="num">validation loss 1.553</td></tr>
 </tbody>
 <tbody>
-<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.1 s</td><td class="num">10,371 iterations/s</td><td class="num">0 MiB</td><td class="num">max gradient error 4.5e-03</td></tr>
-<tr><td>PyTorch</td><td class="num">0.3 s</td><td class="num">3,012 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
-<tr><td>PyTorch (torch.compile)</td><td class="num">0.5 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+<tr class="rattle"><td rowspan="3" class="group">toy graph, 1,000 forward + backward passes</td><td>Rattle</td><td class="num">0.10 s</td><td class="num">10,371 iterations/s</td><td class="num">5 KiB</td><td class="num">max gradient error 4.5e-03</td></tr>
+<tr><td>PyTorch</td><td class="num">0.33 s</td><td class="num">3,012 iterations/s</td><td class="num">64 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
+<tr><td>PyTorch (torch.compile)</td><td class="num">0.55 s</td><td class="num">1,829 iterations/s</td><td class="num">82 MiB</td><td class="num">max gradient error 4.3e-03</td></tr>
 </tbody>
 </table></div>
     <p>The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both sides; PyTorch's CPU matmul is MKL.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Benchmark</th><th>Rattle CPU</th><th>Rattle CUDA</th><th>PyTorch CPU</th><th>PyTorch CUDA</th></tr></thead>
 <tbody>
-<tr><td>matmul 256 x 256 x 256</td><td class="num">2.3 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.0 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
-<tr><td>matmul 512 x 512 x 512</td><td class="num">2.7 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.2 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
-<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.3 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.1 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
-<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.3 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.9 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
-<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.669 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.671 ms, 51,461 GFLOP/s</td></tr>
+<tr><td>matmul 256 x 256 x 256</td><td class="num">2.32 ms, 14 GFLOP/s</td><td class="num">0.019 ms, 1,739 GFLOP/s</td><td class="num">0.040 ms, 896 GFLOP/s</td><td class="num">0.023 ms, 1,436 GFLOP/s</td></tr>
+<tr><td>matmul 512 x 512 x 512</td><td class="num">2.72 ms, 99 GFLOP/s</td><td class="num">0.025 ms, 10,552 GFLOP/s</td><td class="num">0.180 ms, 1,524 GFLOP/s</td><td class="num">0.031 ms, 8,661 GFLOP/s</td></tr>
+<tr><td>matmul 1024 x 1024 x 1024</td><td class="num">8.33 ms, 258 GFLOP/s</td><td class="num">0.067 ms, 31,964 GFLOP/s</td><td class="num">1.15 ms, 1,874 GFLOP/s</td><td class="num">0.071 ms, 30,124 GFLOP/s</td></tr>
+<tr><td>matmul 2048 x 2048 x 2048</td><td class="num">49.2 ms, 349 GFLOP/s</td><td class="num">0.350 ms, 49,119 GFLOP/s</td><td class="num">7.87 ms, 2,183 GFLOP/s</td><td class="num">0.353 ms, 48,622 GFLOP/s</td></tr>
+<tr><td>matmul 4096 x 4096 x 4096</td><td class="num">skipped</td><td class="num">2.67 ms, 51,485 GFLOP/s</td><td class="num">skipped</td><td class="num">2.67 ms, 51,460 GFLOP/s</td></tr>
 <tr><td>attention forward + backward, [64, 128, 256], 4 heads</td><td class="num">559.5 ms</td><td class="num">0.75 ms</td><td class="num">10.8 ms</td><td class="num">0.77 ms</td></tr>
-<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.3 ms</td><td class="num">0.70 ms</td></tr>
+<tr><td>MLP 784-512-256-10 training step, batch 256</td><td class="num">16.5 ms</td><td class="num">0.18 ms</td><td class="num">2.29 ms</td><td class="num">0.70 ms</td></tr>
 </tbody></table></div>
     <h3>What the numbers say</h3>
     <ul class="takeaways">
@@ -231,16 +228,16 @@ scripts/host_run.sh train --epochs 30 --batch 256                  # mnist_flow 
     <p>If this repository is useful in your work, please cite it (see also <a href="https://github.com/ZW471/ml-with-rattle/blob/main/CITATION.cff">CITATION.cff</a>):</p>
 <pre><code class="language-bibtex">@software{wang2026mlwithrattle,
   author = {Wang, Zhiyu},
-  title  = {ml-with-rattle: a tiny torch and a tiny matplotlib written in Rattle},
+  title  = {ml-with-rattle: a machine-learning library for Rattle},
   year   = {2026},
   url    = {https://github.com/ZW471/ml-with-rattle},
-  note   = {MIT license}
+  note   = {Apache-2.0 license}
 }</code></pre>
   </section>
 </main>
 
 <footer class="footer">
-  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">MIT license</a>. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
+  <p><a href="https://github.com/ZW471/ml-with-rattle/blob/main/LICENSE">Apache 2.0 license</a>, the same as Rattle. Built on <a href="https://github.com/anthropics/rattle">anthropics/rattle</a>. Written with Claude Code.</p>
 </footer>
 </body>
 </html>

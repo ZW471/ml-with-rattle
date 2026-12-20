@@ -5,7 +5,7 @@
 <h1 align="center">ml-with-rattle</h1>
 
 <p align="center">
-  <b>A tiny torch and a tiny matplotlib, written in <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
+  <b>A machine-learning library for <a href="https://github.com/anthropics/rattle">Rattle</a>,<br>
   Anthropic's Rust-like verified-systems language.</b>
 </p>
 
@@ -14,7 +14,7 @@
   <img alt="GPU: CUDA 12 via a C shim" src="https://img.shields.io/badge/GPU-CUDA%2012%20%2B%20cuBLAS-76b900">
   <img alt="tests: 4 suites passing" src="https://img.shields.io/badge/tests-4%20suites%20passing-brightgreen">
   <img alt="proofs: off" src="https://img.shields.io/badge/proofs-off%20(Rust%20dialect)-lightgrey">
-  <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue">
+  <img alt="license: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
 </p>
 
 <p align="center">
@@ -23,7 +23,8 @@
 
 <p align="center"><i>One of the examples, a vision transformer trained by flow matching to draw MNIST digits:
 ten samples per class, the Euler integration from noise to digit, and the training curve.
-Every pixel of this figure, the plot included, was produced by the code in this repository.</i></p>
+This figure, like every other figure in this README, was drawn by the library's own plotting crate,
+<code>rt_plot</code>, and written by its own PNG encoder.</i></p>
 
 ---
 
@@ -31,9 +32,10 @@ Every pixel of this figure, the plot included, was produced by the code in this 
 
 Rattle is a new language with Rust's syntax, a dependent type theory for contracts, and a verified
 backend. It has no machine-learning ecosystem: no tensors, no autograd, no plotting, no CUDA bindings.
-This repository builds that stack from scratch, small enough to read in an afternoon, and uses it to
-train real models on a GPU. Everything from the SIMD matmul to the bitmap font that labels the plots
-is Rattle code, except for a 700-line CUDA/cuBLAS shim in C.
+This repository is that library, built from scratch and small enough to read in an afternoon: a tiny
+torch, a tiny matplotlib, a tensor file format, a CUDA shim, and six examples that train real models on
+a GPU. Everything from the SIMD matmul to the bitmap font that labels the plots is Rattle code, except
+for a 1000-line CUDA/cuBLAS shim in C.
 
 - **`rt_tensor`, a simplified torch core.** f32 tensors of up to four dimensions on the CPU or a CUDA
   device, with one op set and one meaning on both: elementwise ops and broadcasts, GEMM and batched
@@ -88,7 +90,7 @@ flowchart LR
         ops --> cuda[cuda.rt FFI] --> shim[rtcuda.cu<br/>cuBLAS + fused kernels]
     end
     subgraph nn[rt_nn]
-        graph[Graph arena autograd] --> layers[Linear, LayerNorm, Attention, GLU MLP] --> adam[AdamW]
+        autograd[Graph arena autograd] --> layers[Linear, LayerNorm, Attention, GLU MLP] --> adam[AdamW]
     end
     subgraph plot[rt_plot]
         canvas[Canvas + font] --> png[PNG encoder]
@@ -124,7 +126,8 @@ plot.render().save("loss.png").unwrap();
 Each example is a self-contained program over the four crates, built with the same command and run as
 `bazel-bin/examples/NAME/NAME_o3 --out outputs/NAME` (`--device cpu` for the CPU kernels). Each has a
 PyTorch twin in `scripts/torch/` with the same model, initialization, batch, steps and optimizer, used
-for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below.
+for the [comparison tables](#rattle-versus-pytorch-on-one-h100) below. All of the figures below are
+`rt_plot` output: the plots, the image grids and their labels.
 
 | Example | What it does | Outputs |
 |---|---|---|
@@ -193,7 +196,7 @@ PyTorch and the shim's `rtc_bytes_peak()` for Rattle, which counts whole pool bl
 | ViT flow matching on MNIST, 30 epochs | Rattle | 64.1 s | 28,049 images/s | 1,909 MiB | final loss 0.159 |
 | ViT flow matching on MNIST, 30 epochs | PyTorch | 72.8 s | 24,688 images/s | 1,517 MiB | final loss 0.162 |
 | ViT flow matching on MNIST, 30 epochs | PyTorch (torch.compile) | 49.8 s | 36,099 images/s | 1,283 MiB | final loss 0.164 |
-| MLP classifier on MNIST, 10 epochs | Rattle | 0.9 s | 639,287 images/s | 18 MiB | test accuracy 98.11% |
+| MLP classifier on MNIST, 10 epochs | Rattle | 0.90 s | 639,287 images/s | 18 MiB | test accuracy 98.11% |
 | MLP classifier on MNIST, 10 epochs | PyTorch | 2.2 s | 277,544 images/s | 288 MiB | test accuracy 98.07% |
 | MLP classifier on MNIST, 10 epochs | PyTorch (torch.compile) | 2.6 s | 232,174 images/s | 287 MiB | test accuracy 98.02% |
 | 2-d autoencoder on MNIST, 20 epochs | Rattle | 2.1 s | 569,503 images/s | 25 MiB | test MSE 0.155 |
@@ -202,31 +205,33 @@ PyTorch and the shim's `rtc_bytes_peak()` for Rattle, which counts whole pool bl
 | char-level GPT, 3,000 steps of 64 x 128 tokens | Rattle | 18.9 s | 1,298,168 tokens/s | 821 MiB | validation loss 1.562 |
 | char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch | 19.8 s | 1,239,818 tokens/s | 568 MiB | validation loss 1.548 |
 | char-level GPT, 3,000 steps of 64 x 128 tokens | PyTorch (torch.compile) | 16.2 s | 1,513,649 tokens/s | 516 MiB | validation loss 1.553 |
-| toy graph, 1,000 forward + backward passes | Rattle | 0.1 s | 10,371 iterations/s | 0 MiB | max gradient error 4.5e-03 |
-| toy graph, 1,000 forward + backward passes | PyTorch | 0.3 s | 3,012 iterations/s | 64 MiB | max gradient error 4.3e-03 |
-| toy graph, 1,000 forward + backward passes | PyTorch (torch.compile) | 0.5 s | 1,829 iterations/s | 82 MiB | max gradient error 4.3e-03 |
+| toy graph, 1,000 forward + backward passes | Rattle | 0.10 s | 10,371 iterations/s | 5 KiB | max gradient error 4.5e-03 |
+| toy graph, 1,000 forward + backward passes | PyTorch | 0.33 s | 3,012 iterations/s | 64 MiB | max gradient error 4.3e-03 |
+| toy graph, 1,000 forward + backward passes | PyTorch (torch.compile) | 0.55 s | 1,829 iterations/s | 82 MiB | max gradient error 4.3e-03 |
 
 Wall time is the training loop only (evaluation, sampling and plotting excluded; the toy graph's time is
-for the CUDA loop, its CPU loop takes about 3 us per pass in Rattle and about 300 us in PyTorch).
+for the CUDA loop, its CPU loop takes about 3 us per pass in Rattle and about 300 us in PyTorch). The
+toy graph's tensors are a few hundred bytes each, hence Rattle's peak in KiB; PyTorch's 64 MiB for the
+same graph is mostly the cuBLAS workspace, which its allocator counts and Rattle's pool does not.
 
 The benchmark program, Rattle on the left and PyTorch on the right. The CPU runs use 32 threads on both
 sides; PyTorch's CPU matmul is MKL.
 
 | Benchmark | Rattle CPU | Rattle CUDA | PyTorch CPU | PyTorch CUDA |
 |---|---|---|---|---|
-| matmul 256 x 256 x 256 | 2.3 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.0 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
-| matmul 512 x 512 x 512 | 2.7 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.2 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s |
-| matmul 1024 x 1024 x 1024 | 8.3 ms, 258 GFLOP/s | 0.067 ms, 31,964 GFLOP/s | 1.1 ms, 1,874 GFLOP/s | 0.071 ms, 30,124 GFLOP/s |
-| matmul 2048 x 2048 x 2048 | 49.3 ms, 349 GFLOP/s | 0.350 ms, 49,119 GFLOP/s | 7.9 ms, 2,183 GFLOP/s | 0.353 ms, 48,622 GFLOP/s |
-| matmul 4096 x 4096 x 4096 | skipped | 2.669 ms, 51,485 GFLOP/s | skipped | 2.671 ms, 51,461 GFLOP/s |
+| matmul 256 x 256 x 256 | 2.32 ms, 14 GFLOP/s | 0.019 ms, 1,739 GFLOP/s | 0.040 ms, 896 GFLOP/s | 0.023 ms, 1,436 GFLOP/s |
+| matmul 512 x 512 x 512 | 2.72 ms, 99 GFLOP/s | 0.025 ms, 10,552 GFLOP/s | 0.180 ms, 1,524 GFLOP/s | 0.031 ms, 8,661 GFLOP/s |
+| matmul 1024 x 1024 x 1024 | 8.33 ms, 258 GFLOP/s | 0.067 ms, 31,964 GFLOP/s | 1.15 ms, 1,874 GFLOP/s | 0.071 ms, 30,124 GFLOP/s |
+| matmul 2048 x 2048 x 2048 | 49.2 ms, 349 GFLOP/s | 0.350 ms, 49,119 GFLOP/s | 7.87 ms, 2,183 GFLOP/s | 0.353 ms, 48,622 GFLOP/s |
+| matmul 4096 x 4096 x 4096 | skipped | 2.67 ms, 51,485 GFLOP/s | skipped | 2.67 ms, 51,460 GFLOP/s |
 | attention forward + backward, [64, 128, 256], 4 heads | 559.5 ms | 0.75 ms | 10.8 ms | 0.77 ms |
-| MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.3 ms | 0.70 ms |
+| MLP 784-512-256-10 training step, batch 256 | 16.5 ms | 0.18 ms | 2.29 ms | 0.70 ms |
 
 What the numbers say:
 
 - **The GPU matmuls are identical**, because both call cuBLAS; the CUDA side of Rattle costs nothing on
   the big kernels.
-- **Small models run 2 to 3 times faster in Rattle.** A 0.18 ms MLP step against 0.74 ms, and more than
+- **Small models run 2 to 3 times faster in Rattle.** A 0.18 ms MLP step against 0.70 ms, and more than
   twice the images per second on the classifier and the autoencoder: there is no interpreter, no
   autograd engine and no dispatcher between the program and the kernels, so each step is a tight
   sequence of launches. `torch.compile` does not help PyTorch there.
@@ -243,7 +248,7 @@ What the numbers say:
 - **The CPU kernels are far behind MKL** (349 against 2,183 GFLOP/s at 2048): `cpu.rs` is a 60-line SIMD
   loop without cache blocking, and the CPU attention is a plain reference loop. They exist to define
   what the CUDA kernels must compute.
-- **Rattle uses 1.4 times the device memory of PyTorch on the transformers** (every activation the
+- **Rattle uses 1.3 to 1.4 times the device memory of PyTorch on the transformers** (every activation the
   backward pass needs is kept until it has been used, and pool blocks are rounded up by up to 12.5%) and
   less on the small models, where PyTorch's allocator reserves in 2 MiB blocks.
 
@@ -287,23 +292,6 @@ Useful options of `mnist_flow`: `--device cpu|cuda`, `--epochs`, `--batch`, `--l
 `--heads`, `--patch`, `--steps` (Euler steps), `--cfg` (guidance), `--limit` (train on a subset),
 `--tf32 0|1`, `--seed`, `--save`, `--load`.
 
-## Design notes
-
-- **One op set, two devices.** Every operation in `rt_tensor::ops` checks shapes, allocates its result
-  and dispatches to `cpu.rs` or to the shim. The CPU kernels are the reference: a test compares every
-  CUDA op against them on random inputs.
-- **The CUDA shim is boring on purpose.** Device buffers cross the FFI as 64-bit addresses, slices as
-  pointer-and-length pairs, errors as return codes. A size-class pool makes per-op allocation free of
-  `cudaMalloc`. Row-major GEMM maps onto column-major cuBLAS by swapping operands.
-- **Autograd as an arena.** No `Rc<RefCell>` web: nodes are created in topological order, so the
-  backward pass is a reverse loop; gradients accumulate with `axpy`; `reset()` frees a whole step's
-  activations at once. Parameters are the persistent prefix of the arena.
-- **Proofs are off.** The code is written in Rattle's Rust dialect, where overflow and bad indices
-  panic instead of being proof obligations. Nothing here is verified; the point was to see how far an
-  unverified Rattle program gets on a GPU, and to leave notes for the next person.
-
-More in [`docs/DESIGN.md`](docs/DESIGN.md), including the models behind the examples.
-
 ## Writing Rattle
 
 `docs/rattle_notes/` has what we learned the hard way, with pointers into the compiler and library
@@ -317,17 +305,6 @@ their fixes. A few things that bit us:
   static archive) needs `-Wl,-u,atexit`.
 - `foreign_stack` is reserved out of the main thread's 8 MiB stack: asking for 8 MiB traps at startup.
 - `std` has no random numbers; `rng.rs` is a xorshift with Box-Muller.
-
-## Limitations and ideas
-
-PNG files are written with stored (uncompressed) deflate blocks. The CPU matmul is an order of magnitude
-slower than MKL (no cache blocking), the CPU attention is a plain loop, and the CPU path spawns threads
-per matmul instead of keeping a pool. On the GPU the transformers are within 10% of eager PyTorch and 20
-to 30% behind `torch.compile`; the obvious next steps are a `compile` of the training step that records
-one step's launches into a CUDA graph and replays it (the shim already runs everything on one stream),
-the bias folded into the GEMM epilogue, one batched GEMM over all heads instead of one per head, and a
-multi-tensor Adam. None of the code is proved; Rattle's contracts and `proved = True` are the obvious
-next step for the kernels.
 
 ## Contributing
 
@@ -344,18 +321,18 @@ If this repository is useful in your work, please cite it (see also [`CITATION.c
 ```bibtex
 @software{wang2026mlwithrattle,
   author = {Wang, Zhiyu},
-  title  = {ml-with-rattle: a tiny torch and a tiny matplotlib written in Rattle},
+  title  = {ml-with-rattle: a machine-learning library for Rattle},
   year   = {2026},
   url    = {https://github.com/ZW471/ml-with-rattle},
-  note   = {MIT license}
+  note   = {Apache-2.0 license}
 }
 ```
 
 ## Acknowledgments
 
-Built on [anthropics/rattle](https://github.com/anthropics/rattle) (Apache-2.0). The MNIST data is
-Yann LeCun's. Written with the help of Claude Code.
+Built on [anthropics/rattle](https://github.com/anthropics/rattle). The MNIST data is Yann LeCun's.
+Written with the help of Claude Code.
 
 ## License
 
-[MIT](LICENSE).
+[Apache 2.0](LICENSE), the same license as Rattle.

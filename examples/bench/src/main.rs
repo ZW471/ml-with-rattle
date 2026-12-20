@@ -11,6 +11,18 @@ use rt_nn::{Adam, Attention, Graph, Linear};
 use rt_plot::{LinePlot, Rgb};
 use rt_tensor::{ops, Device, Rng, Shape, Tensor};
 
+/// Milliseconds with a precision that keeps three significant digits for small times.
+fn fmt_ms(seconds: f64) -> String {
+    let ms = seconds * 1e3;
+    if ms < 1.0 {
+        format!("{:.3} ms", ms)
+    } else if ms < 10.0 {
+        format!("{:.2} ms", ms)
+    } else {
+        format!("{:.1} ms", ms)
+    }
+}
+
 fn sync(device: Device) {
     if device == Device::Cuda {
         rt_tensor::cuda_sync();
@@ -132,7 +144,7 @@ fn main() -> u8 {
             cpu_xs.push(n as f32);
             cpu_ys.push(gflops as f32);
             println!("bench gemm n={} device=Cpu seconds={:.5} gflops={:.1}", n, seconds, gflops);
-            format!("{:.1} ms, {:.0} GFLOP/s", seconds * 1e3, gflops)
+            format!("{}, {:.0} GFLOP/s", fmt_ms(seconds), gflops)
         } else {
             String::from("skipped")
         };
@@ -142,7 +154,7 @@ fn main() -> u8 {
             cuda_xs.push(n as f32);
             cuda_ys.push(gflops as f32);
             println!("bench gemm n={} device=Cuda seconds={:.6} gflops={:.1}", n, seconds, gflops);
-            format!("{:.3} ms, {:.0} GFLOP/s", seconds * 1e3, gflops)
+            format!("{}, {:.0} GFLOP/s", fmt_ms(seconds), gflops)
         } else {
             String::from("no device")
         };
@@ -155,13 +167,13 @@ fn main() -> u8 {
     let cuda_attention_text = if use_cuda {
         let s = time_attention(batch, tokens, dim, heads, Device::Cuda, repeats * 4, &mut rng);
         println!("bench attention device=Cuda seconds={:.6}", s);
-        format!("{:.2} ms", s * 1e3)
+        fmt_ms(s)
     } else {
         String::from("no device")
     };
     table.push_str(&format!(
-        "| attention forward + backward, [{}, {}, {}], {} heads | {:.1} ms | {} |\n",
-        batch, tokens, dim, heads, cpu_attention * 1e3, cuda_attention_text
+        "| attention forward + backward, [{}, {}, {}], {} heads | {} | {} |\n",
+        batch, tokens, dim, heads, fmt_ms(cpu_attention), cuda_attention_text
     ));
 
     let cpu_step = time_mlp_step(256, Device::Cpu, 3, &mut rng);
@@ -169,11 +181,11 @@ fn main() -> u8 {
     let cuda_step_text = if use_cuda {
         let s = time_mlp_step(256, Device::Cuda, repeats * 4, &mut rng);
         println!("bench mlp_step device=Cuda seconds={:.6}", s);
-        format!("{:.2} ms", s * 1e3)
+        fmt_ms(s)
     } else {
         String::from("no device")
     };
-    table.push_str(&format!("| MLP 784-512-256-10 training step, batch 256 | {:.1} ms | {} |\n", cpu_step * 1e3, cuda_step_text));
+    table.push_str(&format!("| MLP 784-512-256-10 training step, batch 256 | {} | {} |\n", fmt_ms(cpu_step), cuda_step_text));
 
     println!("\n{}", table);
     if std::fs::write(&format!("{}/bench.md", out_dir), table.as_bytes().to_vec()).is_err() {

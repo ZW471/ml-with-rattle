@@ -40,6 +40,19 @@ def parse(path):
     return rows
 
 
+def fmt_seconds(seconds):
+    return f"{seconds:.2f} s" if seconds < 1.0 else f"{seconds:.1f} s"
+
+
+def fmt_peak(mib):
+    """Peak device memory: whole MiB when large, KiB when under one MiB."""
+    if mib >= 10:
+        return f"{mib:,.0f} MiB"
+    if mib >= 1:
+        return f"{mib:.1f} MiB"
+    return f"{mib * 1024:.0f} KiB"
+
+
 def fmt_metric(name, value):
     v = float(value)
     if name == "test_accuracy":
@@ -68,8 +81,8 @@ def main():
                 continue
             r = rows[-1]
             metric = METRIC_NAMES.get(r["metric"], r["metric"])
-            print(f"| {title} | {impl} | {float(r['seconds']):.1f} s | {float(r['throughput']):,.0f} {r['unit']} | "
-                  f"{float(r['peak_mib']):,.0f} MiB | {metric} {fmt_metric(r['metric'], r['value'])} |")
+            print(f"| {title} | {impl} | {fmt_seconds(float(r['seconds']))} | {float(r['throughput']):,.0f} {r['unit']} | "
+                  f"{fmt_peak(float(r['peak_mib']))} | {metric} {fmt_metric(r['metric'], r['value'])} |")
     # The benchmark tables, side by side.
     print()
     for impl, prefix in (("Rattle", "rt"), ("PyTorch", "torch")):
