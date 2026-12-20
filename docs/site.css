@@ -281,3 +281,35 @@ a.crate:hover .more { transform: translateX(3px); color: var(--accent); }
 a.crate h3 code { transition: background 0.18s ease, color 0.18s ease; }
 a.crate:hover h3 code { background: var(--accent); color: #fff; }
 .crates .crate { padding: 1.2rem 1.3rem; }
+
+/* the top bar's menus and the GitHub mark */
+.topnav { align-items: center; }
+.menu { position: relative; }
+.menu-button {
+  font: inherit; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 0.3em;
+}
+.menu-button:hover, .menu-button.current, .menu.open .menu-button { color: var(--accent-dark); }
+.caret { width: 0.42em; height: 0.42em; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-0.15em) rotate(45deg); transition: transform 0.15s; }
+.menu.open .caret { transform: translateY(0.05em) rotate(225deg); }
+.menu-list {
+  display: none; position: absolute; top: calc(100% + 0.55rem); left: -0.6rem; min-width: 13rem; z-index: 20;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 0.4rem;
+}
+.menu-list::before { content: ""; position: absolute; top: -0.6rem; left: 0; right: 0; height: 0.6rem; }
+.menu:hover .menu-list, .menu:focus-within .menu-list, .menu.open .menu-list { display: block; }
+.menu-list a { display: block; padding: 0.45rem 0.7rem; border-radius: 7px; color: var(--text); white-space: nowrap; }
+.menu-list a:hover, .menu-list a:focus-visible { background: var(--accent-soft); color: var(--accent-dark); outline: none; }
+.menu-list a[aria-current="page"] { color: var(--accent-dark); font-weight: 600; }
+.topnav .gh {
+  display: inline-flex; align-items: center; gap: 0.35em; color: var(--text); text-decoration: none;
+  padding: 0.25rem 0.55rem 0.25rem 0.45rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface);
+  font-size: 0.85rem; font-variant-numeric: tabular-nums;
+}
+.topnav .gh:hover { border-color: var(--accent); color: var(--accent-dark); }
+.topnav .gh .stars { margin: 0; padding: 0; background: none; font-size: inherit; color: inherit; }
+.gh-mark { display: block; }
+@media (max-width: 700px) {
+  .menu-list { left: 0; }
+  .menu.right .menu-list { left: auto; right: 0; }
+}
