@@ -1,0 +1,415 @@
+-- The floats of a run of `Graph::backward` read as reals, and what `accumulate` does to them: the lists of the
+-- nodes' values and gradients (`vlist`, `glist`; [] for none), their real values (`gvals`), the gradients' health
+-- (`GradsOkAll`: every gradient a finite CPU list of its node's size, in its value's shape), and the analysis of a run
+-- of accumulations (`AccSeq` of `Walk.antt`): every node keeps its value, operation, shape, flags; a node no pair names
+-- keeps its gradient; and the gradient of a node that at most two pairs name is within 2 e(S) of the old one plus the
+-- contributions (`acc_target`, with `Calculus/Accumulate.antt`'s bound of one FMA by 1.0).
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ⊤, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌^◌
+from native.List use get_elem?, length-set, set
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from RattleIeee.Float use Float
+from RattleFloats.Rounds use bit, real
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Var as Var
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs use needs_at, needs_of, op_at, op_of?
+from Rattle.rt_nn.specs.Chain use Dims, dims_at, dims_of, dims_of?, get_elem?-some, numel_at
+from Rattle.rt_nn.specs.Values use Accumulated, AccumStep, Rel_axpy_, Rel_reshape_, get?-set-same, with_grad
+from Rattle.rt_nn.specs.Walk use AccSeq
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use room
+from Rattle.rt_tensor.specs.Calculus.Accumulate use acc_e, acc_size, acc_step, axpy1, vals-past
+from Rattle.rt_tensor.specs.Calculus.Compose use abs_add_le, abs_le_add, abs_zero_le, near_self, tri, tri'
+
+-- ---- 1. the run's lists and their real values
+
+abbrev pub list_of : Option (List Float) → List Float
+list_of (Some xs) = xs
+list_of None = []
+
+-- a tensor's CPU list ([] on CUDA)
+abbrev pub cpu_list : Tensor → List Float
+cpu_list t = list_of (cpu_values t.storage)
+
+-- on the CPU, the storage holds that list
+pub cpu_of_on : (s : Storage) → on_cpu s ≡ true → cpu_values s ≡ Some (list_of (cpu_values s))
+cpu_of_on (Cpu v) e = refl
+cpu_of_on (Cuda d) e = absurd (grind_qf only (e))
+
+-- node m's value list, and its gradient list ([] without one)
+abbrev pub vlist? : Option Node → List Float
+vlist? (Some n) = cpu_list n.value
+vlist? None = []
+
+abbrev pub vlist : List Node → ℕ → List Float
+vlist nodes m = vlist? (get_elem? nodes m)
+
+abbrev pub glist_of : Option Tensor → List Float
+glist_of (Some g) = cpu_list g
+glist_of None = []
+
+abbrev pub glist? : Option Node → List Float
+glist? (Some n) = glist_of n.grad
+glist? None = []
+
+abbrev pub glist : List Node → ℕ → List Float
+glist nodes m = glist? (get_elem? nodes m)
+
+-- the real values of node m's gradient (0 without one)
+abbrev pub gvals : List Node → ℕ → ℕ → ℝ
+gvals nodes m = vals (glist nodes m)
+
+-- whether node m has a gradient
+abbrev pub some? : Option Tensor → Bool
+some? (Some g) = true
+some? None = false
+
+abbrev pub has_grad? : Option Node → Bool
+has_grad? (Some n) = some? n.grad
+has_grad? None = false
+
+abbrev pub has_grad : List Node → ℕ → Bool
+has_grad nodes m = has_grad? (get_elem? nodes m)
+
+-- a node's value, if it exists
+abbrev pub value? : Option Node → Option Tensor
+value? (Some n) = Some n.value
+value? None = None
+
+-- ---- 2. the gradients' health
+
+-- a gradient, if any, is a finite CPU list of k elements in the value's shape
+abbrev pub GOk : Option Tensor → Tensor → ℕ → Type 0
+GOk (Some g) v k = (cpu_values g.storage ≡ Some (cpu_list g)) × AllFinite (cpu_list g) × (length (cpu_list g) ≡ k) × (g.shape ≡ v.shape)
+GOk None v k = ⊤
+
+abbrev pub GradOk? : Option Node → Type 0
+GradOk? (Some n) = GOk n.grad n.value (dims_of n.shape).numel
+GradOk? None = ⊤
+
+abbrev pub GradsOkAll : List Node → Type 0
+GradsOkAll nodes = (m : ℕ) → GradOk? (get_elem? nodes m)
+
+-- two nodes that differ at most in their gradients
+abbrev pub SameButGrad : Option Node → Option Node → Type 0
+SameButGrad (Some a) (Some b) = (b.value ≡ a.value) × (b.shape ≡ a.shape) × (b.op ≡ a.op) × (b.needs_grad ≡ a.needs_grad) × (b.freed ≡ a.freed)
+SameButGrad (Some a) None = ⊥
+SameButGrad None (Some b) = ⊥
+SameButGrad None None = ⊤
+
+pub SameButGrad-refl : (o : Option Node) → SameButGrad o o
+SameButGrad-refl (Some a) = (refl, refl, refl, refl, refl)
+SameButGrad-refl None = tt
+
+pub SameButGrad-trans : (a b c : Option Node) → SameButGrad a b → SameButGrad b c → SameButGrad a c
+SameButGrad-trans (Some a) (Some b) (Some c) h k = (k.0 ∙ h.0, k.1 ∙ h.1, k.2 ∙ h.2, k.3 ∙ h.3, k.4 ∙ h.4)
+SameButGrad-trans (Some a) (Some b) None h k = absurd k
+SameButGrad-trans (Some a) None c h k = absurd h
+SameButGrad-trans None (Some b) c h k = absurd h
+SameButGrad-trans None None (Some c) h k = absurd k
+SameButGrad-trans None None None h k = tt
+
+-- what such nodes share
+pub sbg-op : (a b : Option Node) → SameButGrad a b → op_of? b ≡ op_of? a
+sbg-op (Some a) (Some b) h = h.2
+sbg-op (Some a) None h = absurd h
+sbg-op None (Some b) h = absurd h
+sbg-op None None h = refl
+
+pub sbg-dims : (a b : Option Node) → SameButGrad a b → dims_of? b ≡ dims_of? a
+sbg-dims (Some a) (Some b) h = ap dims_of h.1
+sbg-dims (Some a) None h = absurd h
+sbg-dims None (Some b) h = absurd h
+sbg-dims None None h = refl
+
+pub sbg-needs : (a b : Option Node) → SameButGrad a b → needs_of b ≡ needs_of a
+sbg-needs (Some a) (Some b) h = h.3
+sbg-needs (Some a) None h = absurd h
+sbg-needs None (Some b) h = absurd h
+sbg-needs None None h = refl
+
+pub sbg-value : (a b : Option Node) → SameButGrad a b → value? b ≡ value? a
+sbg-value (Some a) (Some b) h = ap Some h.0
+sbg-value (Some a) None h = absurd h
+sbg-value None (Some b) h = absurd h
+sbg-value None None h = refl
+
+-- ---- 3. one node replaced
+
+some_inj : (a b : Node) → Some a ≡ Some b → a ≡ b
+some_inj a b e = grind_qf only (e)
+
+-- the other places keep what they held
+pub get?-set-ne : (l : List Node) (j k : ℕ) (x : Node) → eqb k j ≡ false → get_elem? (set l j x) k ≡ get_elem? l k
+get?-set-ne [] j k x e = refl
+get?-set-ne (y ∷ rest) zero zero x e = absurd (grind_qf only (e))
+get?-set-ne (y ∷ rest) zero (suc k) x e = refl
+get?-set-ne (y ∷ rest) (suc j) zero x e = refl
+get?-set-ne (y ∷ rest) (suc j) (suc k) x e =
+    get?-set-ne rest j k x ((eqb-eq-false_iff k j).1 (λ h. (eqb-eq-false_iff (suc k) (suc j)).0 e (ap suc h)))
+
+-- a node given another gradient: the same but for the gradient, at every place
+pub sbg-regrad : (l : List Node) (j : ℕ) (n : Node) (gr : Option Tensor) → get_elem? l j ≡ Some n
+    → (k : ℕ) → SameButGrad (get_elem? l k) (get_elem? (set l j (with_grad n gr)) k)
+sbg-regrad l j n gr e k = go (eqb k j) refl
+  where
+    go : (b : Bool) → eqb k j ≡ b → SameButGrad (get_elem? l k) (get_elem? (set l j (with_grad n gr)) k)
+    go true h =
+        let kj : k ≡ j = (eqb-eq-true_iff k j).0 h in
+        subst (λ i. SameButGrad (get_elem? l i) (get_elem? (set l j (with_grad n gr)) i)) (sym kj)
+          (subst (λ o. SameButGrad o (get_elem? (set l j (with_grad n gr)) j)) (sym e)
+            (subst (λ o. SameButGrad (Some n) o) (sym (get?-set-same l j n (with_grad n gr) e)) (refl, refl, refl, refl, refl)))
+    go false h = subst (λ o. SameButGrad (get_elem? l k) o) (sym (get?-set-ne l j k (with_grad n gr) h)) (SameButGrad-refl (get_elem? l k))
+
+-- ---- 4. a run of accumulations
+
+-- the pair's target, its contribution's list, and the sums and counts of the pairs naming m
+abbrev pub tgt : Var × Tensor → ℕ
+tgt q = q.0.field-0
+
+abbrev pub hsum : List (Var × Tensor) → ℕ → ℕ → ℝ
+hsum [] m c = 𝟘
+hsum (q ∷ qs) m c = cond (eqb (tgt q) m) (vals (cpu_list q.1) c) 𝟘 +ℝ hsum qs m c
+
+abbrev pub habs : List (Var × Tensor) → ℕ → ℕ → ℝ
+habs [] m c = 𝟘
+habs (q ∷ qs) m c = cond (eqb (tgt q) m) (abs (vals (cpu_list q.1) c)) 𝟘 +ℝ habs qs m c
+
+abbrev pub cnt : List (Var × Tensor) → ℕ → ℕ
+cnt [] m = 0
+cnt (q ∷ qs) m = cond (eqb (tgt q) m) 1 0 + cnt qs m
+
+-- every pair names a node of ref and carries a finite CPU list of that node's size
+abbrev pub ContribsOk : List Node → List (Var × Tensor) → Type 0
+ContribsOk ref [] = ⊤
+ContribsOk ref (q ∷ qs) =
+    (tgt q < length ref) × (cpu_values q.1.storage ≡ Some (cpu_list q.1)) × AllFinite (cpu_list q.1)
+    × (length (cpu_list q.1) ≡ numel_at ref (tgt q)) × ContribsOk ref qs
+
+-- a storage with a CPU list is on the CPU
+pub on_of_cpu : (s : Storage) (xs : List Float) → cpu_values s ≡ Some xs → on_cpu s ≡ true
+on_of_cpu (Cpu v) xs e = refl
+on_of_cpu (Cuda d) xs e = absurd (grind_qf only (e))
+
+-- accumulating changes nothing but the gradient of the node it names, and keeps the length
+pub acc_same : (start mid : List Node) (v : ℕ) (c : Tensor) → v < length start → Accumulated start mid v c
+    → (length mid ≡ length start) × ((k : ℕ) → SameButGrad (get_elem? start k) (get_elem? mid k))
+      × ((k : ℕ) → eqb k v ≡ false → get_elem? mid k ≡ get_elem? start k)
+acc_same start mid v c lv acc =
+    let ne = get_elem?-some start v lv in
+    let r = acc ne.0 ne.1 in
+    (ap length r.1 ∙ length-set start v (with_grad ne.0 (Some r.0)),
+     λ k. subst (λ l. SameButGrad (get_elem? start k) (get_elem? l k)) (sym r.1) (sbg-regrad start v ne.0 (Some r.0) ne.1 k),
+     λ k h. ap (λ l. get_elem? l k) r.1 ∙ get?-set-ne start v k (with_grad ne.0 (Some r.0)) h)
+
+-- a run of accumulations changes nothing but gradients, and keeps the gradients of the nodes no pair names
+pub acc_seq_same : (ref : List Node) (out : List (Var × Tensor)) (start final : List Node)
+    → AccSeq start out final → ContribsOk ref out → length start ≡ length ref
+    → (length final ≡ length start) × ((k : ℕ) → SameButGrad (get_elem? start k) (get_elem? final k))
+      × ((k : ℕ) → cnt out k ≡ 0 → get_elem? final k ≡ get_elem? start k)
+acc_seq_same ref [] start final e ok ls =
+    (ap length e, λ k. subst (λ l. SameButGrad (get_elem? start k) (get_elem? l k)) (sym e) (SameButGrad-refl (get_elem? start k)),
+     λ k z. ap (λ l. get_elem? l k) e)
+acc_seq_same ref (q ∷ qs) start final (mid, acc, rest) ok ls =
+    let lv : tgt q < length start = subst (λ z. tgt q < z) (sym ls) ok.0 in
+    let one = acc_same start mid (tgt q) q.1 lv acc in
+    let more = acc_seq_same ref qs mid final rest ok.4 (one.0 ∙ ls) in
+    (more.0 ∙ one.0,
+     λ k. SameButGrad-trans (get_elem? start k) (get_elem? mid k) (get_elem? final k) (one.1 k) (more.1 k),
+     λ k z. more.2 k (cnt-tail q qs k z) ∙ one.2 k (cnt-head q qs k z))
+  where
+    cnt-tail : (q : Var × Tensor) (qs : List (Var × Tensor)) (k : ℕ) → cnt (q ∷ qs) k ≡ 0 → cnt qs k ≡ 0
+    cnt-tail q qs k z = go (eqb (tgt q) k) refl
+      where
+        go : (b : Bool) → eqb (tgt q) k ≡ b → cnt qs k ≡ 0
+        go true h = absurd (grind_qf only (z, h))
+        go false h = grind_qf only (z, h)
+
+    cnt-head : (q : Var × Tensor) (qs : List (Var × Tensor)) (k : ℕ) → cnt (q ∷ qs) k ≡ 0 → eqb k (tgt q) ≡ false
+    cnt-head q qs k z = go (eqb (tgt q) k) refl
+      where
+        go : (b : Bool) → eqb (tgt q) k ≡ b → eqb k (tgt q) ≡ false
+        go true h = absurd (grind_qf only (z, h))
+        go false h = (eqb-eq-false_iff k (tgt q)).1 (λ e. (eqb-eq-false_iff (tgt q) k).0 h (sym e))
+
+-- the error bound of k accumulations in a row
+abbrev pub errk : ℕ → ℝ → ℝ
+errk zero S = 𝟘
+errk (suc k) S = errk k S +ℝ acc_e S
+
+pub errk-nonneg : (k : ℕ) (S : ℝ) → 𝟘 ≤ℝ S → 𝟘 ≤ℝ errk k S
+errk-nonneg zero S s0 = lin tt (reify atom) unfold follows in tt
+errk-nonneg (suc k) S s0 = let h = errk-nonneg k S s0 in lin (h & s0) (reify atom) unfold follows in tt
+
+pub errk-le : (k : ℕ) (S : ℝ) → 𝟘 ≤ℝ S → k ≤ 1 → errk k S ≤ℝ acc_e S
+errk-le zero S s0 le = lin s0 (reify atom) unfold follows in tt
+errk-le (suc zero) S s0 le = lin s0 (reify atom) unfold follows in tt
+errk-le (suc (suc k)) S s0 le = absurd (grind_qf only (le))
+
+pub habs-nonneg : (out : List (Var × Tensor)) (m j : ℕ) → 𝟘 ≤ℝ habs out m j
+habs-nonneg [] m j = lin tt (reify atom) unfold follows in tt
+habs-nonneg (q ∷ qs) m j = go (eqb (tgt q) m) refl (habs-nonneg qs m j)
+  where
+    go : (b : Bool) → eqb (tgt q) m ≡ b → 𝟘 ≤ℝ habs qs m j → 𝟘 ≤ℝ habs (q ∷ qs) m j
+    go true h r =
+        let e : habs (q ∷ qs) m j ≡ abs (vals (cpu_list q.1) j) +ℝ habs qs m j = ap (λ b. cond b (abs (vals (cpu_list q.1) j)) 𝟘 +ℝ habs qs m j) h in
+        let a0 : 𝟘 ≤ℝ abs (vals (cpu_list q.1) j) = Ord.abs_nonneg ℝ_algebra (vals (cpu_list q.1) j) in
+        subst (λ w. 𝟘 ≤ℝ w) (sym e) (lin (a0 & r) (reify atom) unfold follows in tt)
+    go false h r =
+        let e : habs (q ∷ qs) m j ≡ 𝟘 +ℝ habs qs m j = ap (λ b. cond b (abs (vals (cpu_list q.1) j)) 𝟘 +ℝ habs qs m j) h in
+        subst (λ w. 𝟘 ≤ℝ w) (sym e) (lin r (reify atom) unfold follows in tt)
+
+-- one accumulation onto the gradient o (none, or one within E ≤ e(S) of base) of a contribution c with |base| + |c| ≤ S:
+-- the new gradient g' is healthy and within E + e(S) of base + c
+pub acc_core : (N : ℕ) (S E : ℝ) (c g' v : Tensor) (base : ℕ → ℝ) (o : Option Tensor)
+    → AccumStep o c g' v.shape → GOk o v N
+    → cpu_values c.storage ≡ Some (cpu_list c) → AllFinite (cpu_list c) → length (cpu_list c) ≡ N
+    → 𝟘 ≤ℝ S → S ≤ℝ rat (Q.nat (2 ^ 125)) → 𝟘 ≤ℝ E → E ≤ℝ acc_e S
+    → ((j : ℕ) → j < N → abs (vals (glist_of o) j -ℝ base j) ≤ℝ E)
+    → ((j : ℕ) → j < N → abs (base j) +ℝ abs (vals (cpu_list c) j) ≤ℝ S)
+    → GOk (Some g') v N × ((j : ℕ) → j < N → abs (vals (cpu_list g') j -ℝ (base j +ℝ vals (cpu_list c) j)) ≤ℝ E +ℝ acc_e S)
+acc_core N S E c g' v base (Some g0) step gk cc fc lc s0 sb e0 eS hc0 hs =
+    let on' : on_cpu g'.storage ≡ true = step.1 ∙ on_of_cpu g0.storage (cpu_list g0) gk.0 in
+    let cg' : cpu_values g'.storage ≡ Some (cpu_list g') = cpu_of_on g'.storage on' in
+    let ll = step.3 (cpu_list c) (cpu_list g0) (cpu_list g') cc gk.0 cg' in
+    let y0 : 𝟘 ≤ℝ S +ℝ E = lin (s0 & e0) (reify atom) unfold follows in tt in
+    let big : S +ℝ E ≤ℝ room = lin (sb & eS & s0) (reify atom) unfold follows in tt in
+    let hy : (j : ℕ) → j < length (cpu_list g0) → abs (vals (cpu_list c) j +ℝ vals (cpu_list g0) j) ≤ℝ S +ℝ E =
+      λ j l.
+        let l' : j < N = subst (λ z. j < z) gk.2 l in
+        let a = acc_size S E (base j) (vals (cpu_list g0) j) (vals (cpu_list c) j) (hc0 j l') (hs j l') in
+        let e : vals (cpu_list g0) j +ℝ vals (cpu_list c) j ≡ vals (cpu_list c) j +ℝ vals (cpu_list g0) j = ring (reify atom) unfold alike in tt in
+        subst (λ w. abs w ≤ℝ S +ℝ E) e a in
+    let ax = axpy1 (cpu_list c) (cpu_list g0) (cpu_list g') ll.0 ll.1 ll.2 fc gk.1 (S +ℝ E) y0 big hy in
+    ((cg', ax.0, ll.0 ∙ gk.2, step.0 ∙ gk.3),
+     λ j l.
+       let e : vals (cpu_list c) j +ℝ vals (cpu_list g0) j ≡ vals (cpu_list g0) j +ℝ vals (cpu_list c) j = ring (reify atom) unfold alike in tt in
+       let hn : abs (vals (cpu_list g') j -ℝ (vals (cpu_list g0) j +ℝ vals (cpu_list c) j)) ≤ℝ rat (bit 24) * (S +ℝ E) +ℝ rat (bit 150) =
+         subst (λ w. abs (vals (cpu_list g') j -ℝ w) ≤ℝ rat (bit 24) * (S +ℝ E) +ℝ rat (bit 150)) e (ax.1 j) in
+       acc_step S E (base j) (vals (cpu_list g0) j) (vals (cpu_list c) j) (vals (cpu_list g') j) s0 eS (hc0 j l) hn)
+acc_core N S E c g' v base None step gk cc fc lc s0 sb e0 eS hc0 hs =
+    let cl' : cpu_list g' ≡ cpu_list c = ap list_of step.3 in
+    ((step.3 ∙ cc ∙ ap Some (sym cl'), subst (λ l. AllFinite l) (sym cl') fc, ap length cl' ∙ lc, step.0),
+     λ j l.
+       let zl : length (glist_of None) ≤ j = omega in
+       let z : vals (glist_of None) j ≡ 𝟘 = vals-past (glist_of None) j zl in
+       let h0 : abs (𝟘 -ℝ base j) ≤ℝ E = subst (λ w. abs (w -ℝ base j) ≤ℝ E) z (hc0 j l) in
+       let e : vals (cpu_list g') j -ℝ (base j +ℝ vals (cpu_list c) j) ≡ 𝟘 -ℝ base j =
+         ap (λ w. vals w j -ℝ (base j +ℝ vals (cpu_list c) j)) cl' ∙ ring (reify atom) unfold alike in tt in
+       let k0 : abs (𝟘 -ℝ base j) ≤ℝ E +ℝ acc_e S = lin (h0 & s0) (reify atom) unfold follows in tt in
+       subst (λ w. abs w ≤ℝ E +ℝ acc_e S) (sym e) k0)
+
+-- the same at node m of a node list
+pub acc_one : (ref : List Node) (m : ℕ) (S E : ℝ) (start mid : List Node) (c : Tensor) (base : ℕ → ℝ)
+    → Accumulated start mid m c → m < length start → dims_at start m ≡ dims_at ref m
+    → cpu_values c.storage ≡ Some (cpu_list c) → AllFinite (cpu_list c) → length (cpu_list c) ≡ numel_at ref m
+    → GradOk? (get_elem? start m)
+    → 𝟘 ≤ℝ S → S ≤ℝ rat (Q.nat (2 ^ 125)) → 𝟘 ≤ℝ E → E ≤ℝ acc_e S
+    → ((j : ℕ) → j < numel_at ref m → abs (gvals start m j -ℝ base j) ≤ℝ E)
+    → ((j : ℕ) → j < numel_at ref m → abs (base j) +ℝ abs (vals (cpu_list c) j) ≤ℝ S)
+    → GradOk? (get_elem? mid m)
+      × ((j : ℕ) → j < numel_at ref m → abs (gvals mid m j -ℝ (base j +ℝ vals (cpu_list c) j)) ≤ℝ E +ℝ acc_e S)
+acc_one ref m S E start mid c base acc lm dm cc fc lc gok s0 sb e0 eS hc hs =
+    let ne = get_elem?-some start m lm in
+    let r = acc ne.0 ne.1 in
+    let atm : get_elem? mid m ≡ Some (with_grad ne.0 (Some r.0)) =
+      ap (λ l. get_elem? l m) r.1 ∙ get?-set-same start m ne.0 (with_grad ne.0 (Some r.0)) ne.1 in
+    let num : numel_at ref m ≡ (dims_of ne.0.shape).numel = ap (λ (d : Dims). d.numel) (sym dm) ∙ ap (λ o. (dims_of? o).numel) ne.1 in
+    let gok' : GOk ne.0.grad ne.0.value (dims_of ne.0.shape).numel = subst (λ o. GradOk? o) ne.1 gok in
+    let res = acc_core (dims_of ne.0.shape).numel S E c r.0 ne.0.value base ne.0.grad r.2 gok' cc fc (lc ∙ num) s0 sb e0 eS
+      (λ j l. subst (λ w. abs (w -ℝ base j) ≤ℝ E) (ap (λ o. vals (glist? o) j) ne.1) (hc j (subst (λ z. j < z) (sym num) l)))
+      (λ j l. hs j (subst (λ z. j < z) (sym num) l)) in
+    (subst (λ o. GradOk? o) (sym atm) res.0,
+     λ j l. subst (λ w. abs (w -ℝ (base j +ℝ vals (cpu_list c) j)) ≤ℝ E +ℝ acc_e S) (sym (ap (λ o. vals (glist? o) j) atm))
+       (res.1 j (subst (λ z. j < z) num l)))
+
+-- a run of accumulations, for one node m that at most two pairs name: its gradient healthy and within errk of base
+-- plus the contributions to m, when it started within errk k of base and the sizes are at most S
+pub acc_target : (ref : List Node) (m : ℕ) (S : ℝ) (out : List (Var × Tensor)) (start final : List Node) (base : ℕ → ℝ) (k : ℕ)
+    → AccSeq start out final → ContribsOk ref out → length start ≡ length ref → ((j : ℕ) → dims_at start j ≡ dims_at ref j)
+    → GradOk? (get_elem? start m) → 𝟘 ≤ℝ S → S ≤ℝ rat (Q.nat (2 ^ 125)) → k + cnt out m ≤ 2
+    → ((j : ℕ) → j < numel_at ref m → abs (gvals start m j -ℝ base j) ≤ℝ errk k S)
+    → ((j : ℕ) → j < numel_at ref m → abs (base j) +ℝ habs out m j ≤ℝ S)
+    → GradOk? (get_elem? final m)
+      × ((j : ℕ) → j < numel_at ref m → abs (gvals final m j -ℝ (base j +ℝ hsum out m j)) ≤ℝ errk (k + cnt out m) S)
+acc_target ref m S [] start final base k e ok ls ds gok s0 sb kc hc hs =
+    (subst (λ l. GradOk? (get_elem? l m)) (sym e) gok,
+     λ j l.
+       let e1 : base j +ℝ hsum [] m j ≡ base j = ring (reify atom) unfold alike in tt in
+       let e2 : k + cnt [] m ≡ k = omega in
+       subst (λ w. abs (gvals final m j -ℝ w) ≤ℝ errk (k + cnt [] m) S) (sym e1)
+         (subst (λ z. abs (gvals final m j -ℝ base j) ≤ℝ errk z S) (sym e2)
+           (subst (λ l. abs (gvals l m j -ℝ base j) ≤ℝ errk k S) (sym e) (hc j l))))
+acc_target ref m S (q ∷ qs) start final base k (mid, acc, rest) ok ls ds gok s0 sb kc hc hs =
+    let lv : tgt q < length start = subst (λ z. tgt q < z) (sym ls) ok.0 in
+    let same = acc_same start mid (tgt q) q.1 lv acc in
+    let lm : length mid ≡ length ref = same.0 ∙ ls in
+    let dm : (j : ℕ) → dims_at mid j ≡ dims_at ref j = λ j. sbg-dims (get_elem? start j) (get_elem? mid j) (same.1 j) ∙ ds j in
+    go (eqb (tgt q) m) refl lv same lm dm (λ b k' g kc' hc' hs'. acc_target ref m S qs mid final b k' rest ok.4 lm dm g s0 sb kc' hc' hs')
+  where
+    go : (b : Bool) → eqb (tgt q) m ≡ b → tgt q < length start
+        → (length mid ≡ length start) × ((j : ℕ) → SameButGrad (get_elem? start j) (get_elem? mid j))
+          × ((j : ℕ) → eqb j (tgt q) ≡ false → get_elem? mid j ≡ get_elem? start j)
+        → length mid ≡ length ref → ((j : ℕ) → dims_at mid j ≡ dims_at ref j)
+        → ((b : ℕ → ℝ) (k' : ℕ) → GradOk? (get_elem? mid m) → k' + cnt qs m ≤ 2
+            → ((j : ℕ) → j < numel_at ref m → abs (gvals mid m j -ℝ b j) ≤ℝ errk k' S)
+            → ((j : ℕ) → j < numel_at ref m → abs (b j) +ℝ habs qs m j ≤ℝ S)
+            → GradOk? (get_elem? final m) × ((j : ℕ) → j < numel_at ref m → abs (gvals final m j -ℝ (b j +ℝ hsum qs m j)) ≤ℝ errk (k' + cnt qs m) S))
+        → GradOk? (get_elem? final m)
+          × ((j : ℕ) → j < numel_at ref m → abs (gvals final m j -ℝ (base j +ℝ hsum (q ∷ qs) m j)) ≤ℝ errk (k + cnt (q ∷ qs) m) S)
+    go true h lv same lm dm IH =
+        let tq : tgt q ≡ m = (eqb-eq-true_iff (tgt q) m).0 h in
+        let cq : cnt (q ∷ qs) m ≡ 1 + cnt qs m = ap (λ b. cond b 1 0 + cnt qs m) h in
+        let k1 : k ≤ 1 = omega only (kc, cq) in
+        let acc' : Accumulated start mid m q.1 = subst (λ z. Accumulated start mid z q.1) tq acc in
+        let lm0 : m < length start = subst (λ z. z < length start) tq lv in
+        let lc : length (cpu_list q.1) ≡ numel_at ref m = ok.3 ∙ ap (λ z. numel_at ref z) tq in
+        let ha : (j : ℕ) → habs (q ∷ qs) m j ≡ abs (vals (cpu_list q.1) j) +ℝ habs qs m j =
+          λ j. ap (λ b. cond b (abs (vals (cpu_list q.1) j)) 𝟘 +ℝ habs qs m j) h in
+        let hsq : (j : ℕ) → hsum (q ∷ qs) m j ≡ vals (cpu_list q.1) j +ℝ hsum qs m j =
+          λ j. ap (λ b. cond b (vals (cpu_list q.1) j) 𝟘 +ℝ hsum qs m j) h in
+        let one = acc_one ref m S (errk k S) start mid q.1 base acc' lm0 (ds m) ok.1 ok.2 lc gok s0 sb (errk-nonneg k S s0)
+          (errk-le k S s0 k1) hc
+          (λ j l. let hh = subst (λ w. abs (base j) +ℝ w ≤ℝ S) (ha j) (hs j l) in
+                  lin (hh & habs-nonneg qs m j) (reify atom) unfold follows in tt) in
+        let base' : ℕ → ℝ = λ j. base j +ℝ vals (cpu_list q.1) j in
+        let more = IH base' (suc k) one.0 (omega only (kc, cq))
+          (λ j l. one.1 j l)
+          (λ j l.
+             let hh = subst (λ w. abs (base j) +ℝ w ≤ℝ S) (ha j) (hs j l) in
+             let tb : abs (base' j) ≤ℝ abs (base j) +ℝ abs (vals (cpu_list q.1) j) =
+               abs_add_le (base j) (vals (cpu_list q.1) j) (abs (base j)) (abs (vals (cpu_list q.1) j)) (Ord.≤_refl ℝ_algebra _) (Ord.≤_refl ℝ_algebra _) in
+             lin (hh & tb) (reify atom) unfold follows in tt) in
+        (more.0,
+         λ j l.
+           let r1 : (base j +ℝ vals (cpu_list q.1) j) +ℝ hsum qs m j ≡ base j +ℝ (vals (cpu_list q.1) j +ℝ hsum qs m j) =
+             ring (reify atom) unfold alike in tt in
+           let e1 : base' j +ℝ hsum qs m j ≡ base j +ℝ hsum (q ∷ qs) m j = r1 ∙ ap (λ w. base j +ℝ w) (sym (hsq j)) in
+           let e2 : suc k + cnt qs m ≡ k + cnt (q ∷ qs) m = omega only (cq) in
+           subst (λ w. abs (gvals final m j -ℝ w) ≤ℝ errk (k + cnt (q ∷ qs) m) S) e1
+             (subst (λ z. abs (gvals final m j -ℝ (base' j +ℝ hsum qs m j)) ≤ℝ errk z S) e2 (more.1 j l)))
+    go false h lv same lm dm IH =
+        let cq : cnt (q ∷ qs) m ≡ 0 + cnt qs m = ap (λ b. cond b 1 0 + cnt qs m) h in
+        let mf : eqb m (tgt q) ≡ false = (eqb-eq-false_iff m (tgt q)).1 (λ e. (eqb-eq-false_iff (tgt q) m).0 h (sym e)) in
+        let keep : get_elem? mid m ≡ get_elem? start m = same.2 m mf in
+        let ha : (j : ℕ) → habs (q ∷ qs) m j ≡ 𝟘 +ℝ habs qs m j = λ j. ap (λ b. cond b (abs (vals (cpu_list q.1) j)) 𝟘 +ℝ habs qs m j) h in
+        let hsq : (j : ℕ) → hsum (q ∷ qs) m j ≡ 𝟘 +ℝ hsum qs m j = λ j. ap (λ b. cond b (vals (cpu_list q.1) j) 𝟘 +ℝ hsum qs m j) h in
+        let more = IH base k (subst (λ o. GradOk? o) (sym keep) gok) (omega only (kc, cq))
+          (λ j l. subst (λ o. abs (vals (glist? o) j -ℝ base j) ≤ℝ errk k S) (sym keep) (hc j l))
+          (λ j l. let hh = subst (λ w. abs (base j) +ℝ w ≤ℝ S) (ha j) (hs j l) in lin hh (reify atom) unfold follows in tt) in
+        (more.0,
+         λ j l.
+           let r1 : base j +ℝ hsum qs m j ≡ base j +ℝ (𝟘 +ℝ hsum qs m j) = ring (reify atom) unfold alike in tt in
+           let e1 : base j +ℝ hsum qs m j ≡ base j +ℝ hsum (q ∷ qs) m j = r1 ∙ ap (λ w. base j +ℝ w) (sym (hsq j)) in
+           let e2 : k + cnt qs m ≡ k + cnt (q ∷ qs) m = omega only (cq) in
+           subst (λ w. abs (gvals final m j -ℝ w) ≤ℝ errk (k + cnt (q ∷ qs) m) S) e1
+             (subst (λ z. abs (gvals final m j -ℝ (base j +ℝ hsum qs m j)) ≤ℝ errk z S) e2 (more.1 j l)))

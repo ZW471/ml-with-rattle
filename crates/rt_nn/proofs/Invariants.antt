@@ -5,6 +5,7 @@ from Rattle.rt_nn.crate.given use graph-impl-Graph-reset-given, graph-impl-Graph
 from Rattle.rt_nn.specs use ordered, unfreed_below, flags_ok, needs_below, leaves_below
 from Rattle.rt_nn.specs.Chain use ChainAt, sizes_ok
 from Rattle.rt_nn.specs.Values use values_ok
+from Rattle.rt_nn.specs.Walk use WalkAt, InnerAt
 from Rattle.rt_nn.types use graph-Node as Node
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from RattleGenerated.Prelude use List, usize_bits, ◌^◌
@@ -46,6 +47,10 @@ graph-impl-Graph-zero_grad = record {
 abbrev pub graph-impl-Graph-backward {𝓁} : graph-impl-Graph-backward-given {𝓁, _}
 graph-impl-Graph-backward = record {
   loop-id = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent
-      × ((now.id ≤ now.loss.field-0 + 1) × ChainAt now.self-initial.old.nodes now.self-initial.old.persistent now.loss.field-0 now.id);
-  loop-var = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent × Unit {2};
+      × ((now.id ≤ now.loss.field-0 + 1) × ChainAt now.self-initial.old.nodes now.self-initial.old.persistent now.loss.field-0 now.id)
+      × WalkAt (2 ^ usize_bits) now.args.self.old.device now.args.self.old.persistent now.loss.field-0 now.args.self.old.nodes
+          now.self-initial.old.nodes now.id now.self.old.nodes now.self.old.device now.self.old.persistent;
+  loop-var = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent
+      × InnerAt now.self-initial.old.nodes now.var-iterator-initial now.var-iterator now.self.old.nodes now.self.old.device now.args.self.old.device
+      × Unit {2};
 }

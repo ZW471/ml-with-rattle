@@ -8,6 +8,12 @@ from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
 
 pub mod Chain
 pub mod Values
+pub mod FloatIface
+pub mod Walk
+pub mod FloatRun
+pub mod FloatPlan
+pub mod Float
+pub mod FloatBound
 
 -- Whether every input of an operation is a node below `i`: what node `i` may refer to.
 abbrev pub inputs_below : Op → ℕ → Type 0

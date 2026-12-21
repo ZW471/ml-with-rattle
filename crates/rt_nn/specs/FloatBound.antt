@@ -1,0 +1,200 @@
+-- The composed float bound at the op level. `consts_of` builds Compose.antt's constants with every node's perturbation
+-- data from `perturb_of` (FloatIface.antt) and the caller's ranges and residuals; `RunHyps` replaces `FloatHyps`'
+-- node-level residuals by the op-level ones of `FloatIface.antt` (`FwdOp`, `BwdOp`, on the node's value and its inputs'
+-- values on entry) and adds what turns one into the other: the graph's clauses (`values_ok`), no node freed, every
+-- value a finite CPU list of its shape's size. `graph_float_bound`: under `RunHyps`, the bound of `Float.antt` for the
+-- constants `consts_of`; and with `graph_chain_rule`, the f32 gradients are within gamma of the derivative.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌^◌
+from native.List use get_elem?
+from native.Nat use zero-add
+from RattleIeee.Float use Float
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌, ◌<◌ as ◌<ℝ◌
+from reals.Field.Sum use sum
+from reals.Analysis.Partial use DerivAt
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
+from Rattle.rt_tensor.types use Device, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs use flags_ok, freed_at, needs_below, leaves_below, op_at, op_of?, ordered
+from Rattle.rt_nn.specs.Chain use arena_of, below_of, dims_at, dims_of, dims_of?, get_elem?-some, graph_chain_rule, numel_at, sem_at, size_rule, sizes_at_node, sizes_ok
+from Rattle.rt_nn.specs.Values use NodeRel, NodeValues, OpRel, freed_at-at, in0, in1, on_node, shapes_kept, values_ok
+from Rattle.rt_nn.specs.Walk use BackwardRan
+from Rattle.rt_nn.specs.FloatIface use BwdOp, FwdOp, NodeFacts, perturb_of
+from Rattle.rt_nn.specs.FloatPlan use PlanShape, plan_shape
+from Rattle.rt_nn.specs.FloatRun use cpu_list, cpu_of_on, errk, gvals, has_grad, list_of, vlist, vlist?
+from Rattle.rt_nn.specs.Float use FloatHyps, Gat, Sat, fwdv, float_bound
+from Rattle.rt_tensor.specs.Calculus.Arena use Curve, NodeSem, RT, bwd, ins_at, pushes
+from Rattle.rt_tensor.specs.Calculus.Compose use Consts, Din, gamma
+
+-- ---- 1. the constants
+
+abbrev pub consts_of : (nodes0 : List Node) (persistent : ℕ) → (ℕ → ℝ) → (ℕ → ℝ) → (ℕ → ℝ → ℝ) → (ℕ → ℝ → ℝ → ℝ) → (ℕ → ℕ → ℝ → ℝ)
+    → Consts (arena_of nodes0 persistent)
+consts_of nodes0 persistent B M kappa kappa' alpha = record {
+  P = λ m. perturb_of (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0); B = B; M = M; kappa = kappa; kappa' = kappa'; alpha = alpha; }
+
+-- ---- 2. the hypotheses at the op level
+
+pub record RunHyps (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) (kappa : ℕ → ℝ → ℝ) (kappa' : ℕ → ℝ → ℝ → ℝ) (alpha : ℕ → ℕ → ℝ → ℝ) : Type 2 where
+  -- the arena as `Graph` keeps it
+  pub pl : persistent ≤ length nodes0
+  pub ord : ordered nodes0
+  pub flags : flags_ok nodes0
+  pub sizes : sizes_ok nodes0
+  -- on entry: the loss of one element, no gradient, the CPU, no node freed, the graph's clauses, every value a finite
+  -- CPU list of its shape's size
+  pub loss : L < length nodes0
+  pub loss_one : numel_at nodes0 L ≡ 1
+  pub no_grad : (m : ℕ) → has_grad nodes0 m ≡ false
+  pub cpu : dev ≡ Device.Cpu
+  pub unfreed : (m : ℕ) → freed_at nodes0 m ≡ false
+  pub values : values_ok A0 nodes0
+  pub on_cpu_v : (m : ℕ) (n : Node) → get_elem? nodes0 m ≡ Some n → on_cpu n.value.storage ≡ true
+  pub finite : (m : ℕ) → AllFinite (vlist nodes0 m)
+  pub lengths : (m : ℕ) (n : Node) → get_elem? nodes0 m ≡ Some n → length (cpu_list n.value) ≡ n.value.shape.numel
+  -- the exact model at t0
+  pub consistent : (m c : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → c < (sem_at nodes0 m).n
+      → C.y m c C.t0 ≡ (sem_at nodes0 m).fwd (ins_at (arena_of nodes0 persistent) C m C.t0) (C.dom m C.t0) c
+  pub range : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → (perturb_of (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0)).Range (B m) (M m) (ins_at (arena_of nodes0 persistent) C m C.t0)
+  pub margin_pos : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → 𝟘 <ℝ M m
+  pub margin : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) m
+        +ℝ Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) m ≤ℝ M m
+  pub leaves : (m c : ℕ) → m < length nodes0 → (m < persistent) ⊎ ((sem_at nodes0 m).ar ≡ zero) → c < (sem_at nodes0 m).n
+      → fwdv nodes0 m c ≡ C.y m c C.t0
+  -- each operation's residuals, on the node's value and its inputs' values on entry
+  pub fwd_op : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → (n x y : Node) → get_elem? nodes0 m ≡ Some n → get_elem? nodes0 (in0 (op_at nodes0 m)) ≡ Some x → get_elem? nodes0 (in1 (op_at nodes0 m)) ≡ Some y
+      → FwdOp A0 (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) n.value x.value y.value
+          (B m +ℝ Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) m)
+          (M m -ℝ Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) m)
+          (kappa m (Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) m))
+  pub bwd_op : (id : ℕ) → persistent ≤ id → id ≤ L
+      → (n x y : Node) → get_elem? nodes0 id ≡ Some n → get_elem? nodes0 (in0 (op_at nodes0 id)) ≡ Some x → get_elem? nodes0 (in1 (op_at nodes0 id)) ≡ Some y
+      → BwdOp A0 dev (op_at nodes0 id) (dims_at nodes0 id) (dims_at nodes0) n.value x.value y.value
+          (B id +ℝ Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) id)
+          (M id -ℝ Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) id)
+          (Gat (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) L id)
+          (kappa' id (Din (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) id) (Gat (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) L id))
+  -- the accumulations
+  pub alpha_ok : (id m : ℕ) (S : ℝ) → 𝟘 ≤ℝ S → errk 2 S ≤ℝ alpha id m S
+  pub room : (id m : ℕ) → persistent ≤ id → id ≤ L → pushes (arena_of nodes0 persistent) id m ≡ true
+      → Sat (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) L id m ≤ℝ rat (Q.nat (2 ^ 125))
+
+-- ---- 3. from the graph's clauses to an operation's facts
+
+pub shapes_kept-at : (l : List Node) (m : ℕ) (n : Node) → shapes_kept l → get_elem? l m ≡ Some n → n.freed ≡ false → n.value.shape ≡ n.shape
+shapes_kept-at [] m n sk e f = absurd (grind_qf only (e))
+shapes_kept-at (x ∷ rest) zero n (h, _) e f =
+    let is_n : x ≡ n = grind_qf only (e) in
+    subst (λ (y : Node). y.value.shape ≡ y.shape) is_n (h (ap (λ (y : Node). y.freed) is_n ∙ f))
+shapes_kept-at (x ∷ rest) (suc m) n (_, sk) e f = shapes_kept-at rest m n sk e f
+
+pub oprel-at : (A0 : ℕ) (nodes : List Node) (m : ℕ) (n x y : Node) → NodeValues A0 nodes m
+    → get_elem? nodes m ≡ Some n → get_elem? nodes (in0 (op_at nodes m)) ≡ Some x → get_elem? nodes (in1 (op_at nodes m)) ≡ Some y
+    → n.freed ≡ false → x.freed ≡ false → y.freed ≡ false → OpRel A0 (op_at nodes m) n.value x.value y.value
+oprel-at A0 nodes m n x y nv en ex ey fn fx fy =
+    (subst (λ o. on_node (λ y'. (n.freed ≡ false) → (x.freed ≡ false) → (y'.freed ≡ false) → OpRel A0 (op_at nodes m) n.value x.value y'.value) o) ey
+      (subst (λ o. on_node (λ x'. on_node (λ y'. (n.freed ≡ false) → (x'.freed ≡ false) → (y'.freed ≡ false) → OpRel A0 (op_at nodes m) n.value x'.value y'.value)
+          (get_elem? nodes (in1 (op_at nodes m)))) o) ex
+        (subst (λ o. on_node (λ n'. on_node (λ x'. on_node (λ y'. (n'.freed ≡ false) → (x'.freed ≡ false) → (y'.freed ≡ false) → OpRel A0 (op_at nodes m) n'.value x'.value y'.value)
+            (get_elem? nodes (in1 (op_at nodes m)))) (get_elem? nodes (in0 (op_at nodes m)))) o) en nv))) fn fx fy
+
+-- the input positions 0 and 1 of an operation with inputs are its first and second input
+pub inp01 : (op : Op) (S : NodeSem) (f : ℕ → Bool) → PlanShape op S f → zero < S.ar
+    → (S.inp 0 ≡ in0 op) × (S.inp 1 ≡ in1 op)
+inp01 op S f (inl sh) pos = absurd (omega only (sh.0, pos))
+inp01 op S f (inr (inl sh)) pos = (sh.1 0, sh.1 1 ∙ sym sh.2)
+inp01 op S f (inr (inr sh)) pos = (sh.1, sh.2)
+
+-- the facts `FwdOp` and `BwdOp` ask of a node with inputs, from the hypotheses on entry
+pub nodefacts_of : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) (kappa : ℕ → ℝ → ℝ) (kappa' : ℕ → ℝ → ℝ → ℝ) (alpha : ℕ → ℕ → ℝ → ℝ)
+    → RunHyps A0 dev nodes0 persistent L C B M kappa kappa' alpha
+    → (m : ℕ) → zero < (sem_at nodes0 m).ar → (n x y : Node) → get_elem? nodes0 m ≡ Some n
+    → get_elem? nodes0 (in0 (op_at nodes0 m)) ≡ Some x → get_elem? nodes0 (in1 (op_at nodes0 m)) ≡ Some y
+    → NodeFacts A0 (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) n.value x.value y.value (λ p. vlist nodes0 ((sem_at nodes0 m).inp p)) (vlist nodes0 m)
+nodefacts_of A0 dev nodes0 persistent L C B M kappa kappa' alpha R m pos n x y en ex ey =
+    let io = inp01 (op_at nodes0 m) (sem_at nodes0 m) (λ j. false) (plan_shape (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) (λ j. false)) pos in
+    let unf : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → k.freed ≡ false = λ j k e. sym (freed_at-at nodes0 j k e) ∙ R.unfreed j in
+    let shp : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → k.value.shape ≡ k.shape = λ j k e. shapes_kept-at nodes0 j k R.values.1 e (unf j k e) in
+    let vl : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → vlist nodes0 j ≡ cpu_list k.value = λ j k e. ap vlist? e in
+    let cv : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → cpu_values k.value.storage ≡ Some (vlist nodes0 j) =
+      λ j k e. cpu_of_on k.value.storage (R.on_cpu_v j k e) ∙ ap Some (sym (vl j k e)) in
+    let l0 : vlist nodes0 ((sem_at nodes0 m).inp 0) ≡ vlist nodes0 (in0 (op_at nodes0 m)) = ap (vlist nodes0) io.0 in
+    let l1 : vlist nodes0 ((sem_at nodes0 m).inp 1) ≡ vlist nodes0 (in1 (op_at nodes0 m)) = ap (vlist nodes0) io.1 in
+    let dm : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → dims_at nodes0 j ≡ dims_of k.value.shape =
+      λ j k e. ap dims_of? e ∙ ap dims_of (sym (shp j k e)) in
+    (oprel-at A0 nodes0 m n x y (R.values.0 m) en ex ey (unf m n en) (unf _ x ex) (unf _ y ey),
+     subst (λ o. size_rule (op_of? o) (dims_of? o) (dims_at nodes0)) (sym en) (sizes_at_node (dims_at nodes0) 0 nodes0 m n R.sizes en),
+     cv m n en,
+     cv _ x ex ∙ ap Some (sym l0),
+     cv _ y ey ∙ ap Some (sym l1),
+     R.finite m,
+     subst (λ l. AllFinite l) (sym l0) (R.finite _),
+     subst (λ l. AllFinite l) (sym l1) (R.finite _),
+     ap length (vl m n en) ∙ R.lengths m n en,
+     ap length (l0 ∙ vl _ x ex) ∙ R.lengths _ x ex,
+     ap length (l1 ∙ vl _ y ey) ∙ R.lengths _ y ey,
+     dm m n en, dm _ x ex, dm _ y ey)
+
+-- a node with inputs has both inputs in the list
+pub inputs_of : (nodes0 : List Node) → ordered nodes0 → (m : ℕ) → m < length nodes0 → zero < (sem_at nodes0 m).ar
+    → (in0 (op_at nodes0 m) < length nodes0) × (in1 (op_at nodes0 m) < length nodes0)
+inputs_of nodes0 ord m lm pos = elim (plan_shape (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) (λ j. false)) [
+    | inl sh ↦ absurd (omega only (sh.0, pos))
+    | inr r ↦ elim r [
+        | inl sh ↦
+            let a : in0 (op_at nodes0 m) < length nodes0 =
+              subst (λ z. z < length nodes0) (sh.1 0) (omega only (below_of nodes0 ord m 0 lm (omega only (sh.0)), lm)) in
+            (a, subst (λ z. z < length nodes0) (sym sh.2) a)
+        | inr sh ↦
+            (subst (λ z. z < length nodes0) sh.1 (omega only (below_of nodes0 ord m 0 lm (omega only (sh.0)), lm)),
+             subst (λ z. z < length nodes0) sh.2 (omega only (below_of nodes0 ord m 1 lm (omega only (sh.0)), lm)))
+        ]
+    ]
+
+-- ---- 4. the theorem at the op level
+
+pub graph_float_hyps : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) (kappa : ℕ → ℝ → ℝ) (kappa' : ℕ → ℝ → ℝ → ℝ) (alpha : ℕ → ℕ → ℝ → ℝ)
+    → RunHyps A0 dev nodes0 persistent L C B M kappa kappa' alpha
+    → FloatHyps A0 dev nodes0 persistent L C (consts_of nodes0 persistent B M kappa kappa' alpha)
+graph_float_hyps A0 dev nodes0 persistent L C B M kappa kappa' alpha R = record {
+  pl = R.pl; ord = R.ord; flags = R.flags; sizes = R.sizes; loss = R.loss; loss_one = R.loss_one; no_grad = R.no_grad; cpu = R.cpu;
+  consistent = R.consistent; range = R.range; margin_pos = R.margin_pos; margin = R.margin; leaves = R.leaves;
+  fwd = λ m above lm pos rng.
+    let ne = get_elem?-some nodes0 m lm in
+    let li = inputs_of nodes0 R.ord m lm pos in
+    let xe = get_elem?-some nodes0 (in0 (op_at nodes0 m)) li.0 in
+    let ye = get_elem?-some nodes0 (in1 (op_at nodes0 m)) li.1 in
+    R.fwd_op m above lm pos ne.0 xe.0 ye.0 ne.1 xe.1 ye.1 (λ p. vlist nodes0 ((sem_at nodes0 m).inp p)) (vlist nodes0 m)
+      (nodefacts_of A0 dev nodes0 persistent L C B M kappa kappa' alpha R m pos ne.0 xe.0 ye.0 ne.1 xe.1 ye.1) rng;
+  bwd = λ id above le rng n x y en ex ey g gs gsh gc gf gl gw p lp np c rel.
+    let pos : zero < (sem_at nodes0 id).ar = omega only (lp) in
+    let unf : n.freed ≡ false = sym (freed_at-at nodes0 id n en) ∙ R.unfreed id in
+    let num : numel_at nodes0 id ≡ n.value.shape.numel =
+      ap (λ o. (dims_of? o).numel) en ∙ ap (λ sh. sh.numel) (sym (shapes_kept-at nodes0 id n R.values.1 en unf)) in
+    R.bwd_op id above le n x y en ex ey (λ q. vlist nodes0 ((sem_at nodes0 id).inp q)) (vlist nodes0 id)
+      (nodefacts_of A0 dev nodes0 persistent L C B M kappa kappa' alpha R id pos n x y en ex ey) rng g gs gsh gc gf (gl ∙ num) gw R.cpu p lp c rel;
+  alpha = R.alpha_ok; room = R.room; }
+
+-- The theorem with the constants from `perturb_of` and every operation's residual stated on its op-layer clauses: every
+-- node's gradient after `backward` within gamma of `bwd`'s (and `graph_chain_rule` makes `bwd`'s the derivative)
+pub graph_float_bound : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) (kappa : ℕ → ℝ → ℝ) (kappa' : ℕ → ℝ → ℝ → ℝ) (alpha : ℕ → ℕ → ℝ → ℝ)
+    → RunHyps A0 dev nodes0 persistent L C B M kappa kappa' alpha
+    → (nodes : List Node) → BackwardRan A0 dev persistent L nodes0 nodes
+    → (a c : ℕ) → c < numel_at nodes0 a
+    → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c)
+        ≤ℝ gamma (arena_of nodes0 persistent) (consts_of nodes0 persistent B M kappa kappa' alpha) L a
+graph_float_bound A0 dev nodes0 persistent L C B M kappa kappa' alpha R nodes ran a c cn =
+    float_bound A0 dev nodes0 persistent L C (consts_of nodes0 persistent B M kappa kappa' alpha)
+      (graph_float_hyps A0 dev nodes0 persistent L C B M kappa kappa' alpha R) nodes ran a c cn

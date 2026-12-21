@@ -1,0 +1,167 @@
+-- The interface between the composed float bound (`Float.antt`) and the op layer's clauses, operation by
+-- operation. `perturb_of` gives every node the perturbation data (`Calculus/Perturb.antt`) of the semantics
+-- `sem_of` builds for it: the instance of its family, or `no_range` (no point in range) for the causal softmax and
+-- `permute4`, which have none, and for a LayerNorm whose eps is not positive. `FwdOp` and `BwdOp` are the forward
+-- and the backward residual of one operation at the op level, as the composed bound uses them: from the clause the
+-- forward method proved (`OpRel`) or the clause of the gradient `local_gradients` hands an input (`GradRel`), with
+-- the inputs in range, the output (or the gradient) is within a residual of the node's real formula (`FwdRes`,
+-- `BwdRes` of `Calculus/Residual.antt`). The family modules (`FloatFwd*.antt`, `FloatBwd*.antt`) prove them under the
+-- kernels' own hypotheses; an operation they do not cover keeps them as hypotheses of the theorem.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, eqb, false, length, true, ℕ, ◌<◌, ◌≡◌, ◌/◌
+from RattleIeee.Float use Float
+from RattleFloats.Value use val
+from RattleFloats.Rounds use real
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ≤_dec
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Field.FieldLaws use rat-pos
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rt_nn.types use graph-Op as Op
+from Rattle.rt_tensor.types use Device, Tensor, ops-BinOp as BinOp, ops-UnOp as UnOp
+from Rattle.rt_tensor.specs use AllFinite, cpu_values
+from Rattle.rt_nn.specs.Chain use Dims, binary_of, bcast_col_of, bcast_mid_of, bcast_row_of, dims_of, sem_of, size_rule, softmax_of, transpose_of, unary_of
+from Rattle.rt_nn.specs.Values use GradRel, OpRel, in0, in1
+from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.Compose use no_range
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.NodesRows use layernorm_sem
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use neg_perturb, exp_perturb, log_perturb, sqrt_perturb, rsqrt_perturb, square_perturb, relu_perturb, silu_perturb, tanh_perturb, sin_perturb, cos_perturb, scale_perturb, add_scalar_perturb, pow_perturb, clamp_perturb, abs_perturb, sigmoid_perturb, recip_perturb
+from Rattle.rt_tensor.specs.Calculus.PerturbBinary use add_perturb, sub_perturb, mul_perturb, div_perturb, bcast_row_add_perturb, bcast_row_sub_perturb, bcast_row_mul_perturb, bcast_row_div_perturb, bcast_col_add_perturb, bcast_col_sub_perturb, bcast_col_mul_perturb, bcast_col_div_perturb, bcast_mid_add_perturb, bcast_mid_sub_perturb, bcast_mid_mul_perturb, bcast_mid_div_perturb
+from Rattle.rt_tensor.specs.Calculus.PerturbMatMul use matmul_perturb, matmul_batched_perturb
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use sum_all_perturb, mean_all_perturb, sum_rows_perturb, sum_cols_perturb, sum_mid_perturb, reshape_perturb, transpose_perturb, gather_perturb, scatter_add_perturb
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use softmax_perturb, cross_entropy_perturb, glu_perturb, layernorm_perturb
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.Perturb use modulate_perturbsem, attention_perturbsem, patchify_perturb, unpatchify_perturb
+from Rattle.rt_nn.specs.Chain use index_of, shift_of
+
+-- ---- 1. the perturbation data of every node
+
+abbrev pub unary_perturb_of : (op : UnOp) (x n : ℕ) (p0 p1 : ℝ) → PerturbSem (unary_of op x n p0 p1)
+unary_perturb_of UnOp.Neg x n p0 p1 = neg_perturb x n
+unary_perturb_of UnOp.Exp x n p0 p1 = exp_perturb x n
+unary_perturb_of UnOp.Log x n p0 p1 = log_perturb x n
+unary_perturb_of UnOp.Sqrt x n p0 p1 = sqrt_perturb x n
+unary_perturb_of UnOp.Rsqrt x n p0 p1 = rsqrt_perturb x n
+unary_perturb_of UnOp.Square x n p0 p1 = square_perturb x n
+unary_perturb_of UnOp.Relu x n p0 p1 = relu_perturb x n
+unary_perturb_of UnOp.Silu x n p0 p1 = silu_perturb x n
+unary_perturb_of UnOp.Tanh x n p0 p1 = tanh_perturb x n
+unary_perturb_of UnOp.Sin x n p0 p1 = sin_perturb x n
+unary_perturb_of UnOp.Cos x n p0 p1 = cos_perturb x n
+unary_perturb_of UnOp.Scale x n p0 p1 = scale_perturb x n p0
+unary_perturb_of UnOp.AddScalar x n p0 p1 = add_scalar_perturb x n p0
+unary_perturb_of UnOp.Pow x n p0 p1 = pow_perturb x n p0
+unary_perturb_of UnOp.Clamp x n p0 p1 = clamp_perturb x n p0 p1
+unary_perturb_of UnOp.Abs x n p0 p1 = abs_perturb x n
+unary_perturb_of UnOp.Sigmoid x n p0 p1 = sigmoid_perturb x n
+unary_perturb_of UnOp.Recip x n p0 p1 = recip_perturb x n
+
+abbrev pub binary_perturb_of : (op : BinOp) (a b n : ℕ) → PerturbSem (binary_of op a b n)
+binary_perturb_of BinOp.Add a b n = add_perturb a b n
+binary_perturb_of BinOp.Sub a b n = sub_perturb a b n
+binary_perturb_of BinOp.Mul a b n = mul_perturb a b n
+binary_perturb_of BinOp.Div a b n = div_perturb a b n
+
+abbrev pub bcast_row_perturb_of : (op : BinOp) (a b rows cols : ℕ) → PerturbSem (bcast_row_of op a b rows cols)
+bcast_row_perturb_of BinOp.Add a b rows cols = bcast_row_add_perturb a b rows cols
+bcast_row_perturb_of BinOp.Sub a b rows cols = bcast_row_sub_perturb a b rows cols
+bcast_row_perturb_of BinOp.Mul a b rows cols = bcast_row_mul_perturb a b rows cols
+bcast_row_perturb_of BinOp.Div a b rows cols = bcast_row_div_perturb a b rows cols
+
+abbrev pub bcast_col_perturb_of : (op : BinOp) (a b rows cols : ℕ) → PerturbSem (bcast_col_of op a b rows cols)
+bcast_col_perturb_of BinOp.Add a b rows cols = bcast_col_add_perturb a b rows cols
+bcast_col_perturb_of BinOp.Sub a b rows cols = bcast_col_sub_perturb a b rows cols
+bcast_col_perturb_of BinOp.Mul a b rows cols = bcast_col_mul_perturb a b rows cols
+bcast_col_perturb_of BinOp.Div a b rows cols = bcast_col_div_perturb a b rows cols
+
+abbrev pub bcast_mid_perturb_of : (op : BinOp) (a b O M I : ℕ) → PerturbSem (bcast_mid_of op a b O M I)
+bcast_mid_perturb_of BinOp.Add a b O M I = bcast_mid_add_perturb a b O M I
+bcast_mid_perturb_of BinOp.Sub a b O M I = bcast_mid_sub_perturb a b O M I
+bcast_mid_perturb_of BinOp.Mul a b O M I = bcast_mid_mul_perturb a b O M I
+bcast_mid_perturb_of BinOp.Div a b O M I = bcast_mid_div_perturb a b O M I
+
+-- the plain softmax has data; the causal one has none
+abbrev pub softmax_perturb_of : (causal : Bool) (x rows cols : ℕ) (s : ℝ) → PerturbSem (softmax_of causal x rows cols s)
+softmax_perturb_of false x rows cols s = softmax_perturb x rows cols s
+softmax_perturb_of true x rows cols s = no_range (softmax_of true x rows cols s)
+
+abbrev pub transpose_perturb_of : (b : Bool) (x : ℕ) (d : Dims) → PerturbSem (transpose_of b x d)
+transpose_perturb_of true x d = transpose_perturb x 1 d.d0 d.d1
+transpose_perturb_of false x d = transpose_perturb x d.d0 d.d1 d.d2
+
+-- a LayerNorm's data needs a positive eps
+abbrev pub ln_perturb_pick : (x rows cols : ℕ) (q : Q.ℚ) → (Q.◌≤◌ q Q.𝟘) ⊎ (Q.◌<◌ Q.𝟘 q) → PerturbSem (layernorm_sem x rows cols (rat q))
+ln_perturb_pick x rows cols q (inl le) = no_range (layernorm_sem x rows cols (rat q))
+ln_perturb_pick x rows cols q (inr lt) = layernorm_perturb x rows cols (rat q) (rat-pos ℝ q lt)
+
+-- the data of the node with operation op, its own sizes d and every node's sizes
+abbrev pub perturb_of : (op : Op) (d : Dims) (at : ℕ → Dims) → PerturbSem (sem_of op d at)
+perturb_of Op.Leaf d at = no_range (sem_of Op.Leaf d at)
+perturb_of (Op.Binary op a b) d at = binary_perturb_of op a.field-0 b.field-0 d.numel
+perturb_of (Op.BcastRow op a b) d at = bcast_row_perturb_of op a.field-0 b.field-0 d.rows d.cols
+perturb_of (Op.BcastCol op a b) d at = bcast_col_perturb_of op a.field-0 b.field-0 d.rows d.cols
+perturb_of (Op.BcastMid op a b) d at = bcast_mid_perturb_of op a.field-0 b.field-0 d.d0 d.d1 d.d2
+perturb_of (Op.Unary op x p0 p1) d at = unary_perturb_of op x.field-0 d.numel (real p0) (real p1)
+perturb_of (Op.Glu x) d at = glu_perturb x.field-0 d.rows d.cols
+perturb_of (Op.MatMul a b ta tb) d at = matmul_perturb a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1
+perturb_of (Op.MatMulBatched a b ta tb) d at =
+    matmul_batched_perturb a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2)
+perturb_of (Op.SumAll x) d at = sum_all_perturb x.field-0 (at x.field-0).numel
+perturb_of (Op.MeanAll x) d at = mean_all_perturb x.field-0 (at x.field-0).numel
+perturb_of (Op.SumRows x) d at = sum_rows_perturb x.field-0 (at x.field-0).rows (at x.field-0).cols
+perturb_of (Op.SumCols x) d at = sum_cols_perturb x.field-0 (at x.field-0).rows (at x.field-0).cols
+perturb_of (Op.SumMid x) d at = sum_mid_perturb x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2
+perturb_of (Op.Softmax x scale causal) d at = softmax_perturb_of causal x.field-0 d.rows d.cols (real scale)
+perturb_of (Op.CrossEntropy logits labels probs) d at =
+    cross_entropy_perturb logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels)
+perturb_of (Op.Attention qkv heads scale weights causal) d at = attention_perturbsem qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal
+perturb_of (Op.Modulate x cond scale_at shift_at base) d at =
+    modulate_perturbsem x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base)
+perturb_of (Op.LayerNorm x mean rstd eps) d at = ln_perturb_pick x.field-0 d.rows d.cols (val eps) (≤_dec (val eps) Q.𝟘)
+perturb_of (Op.Transpose x) d at = transpose_perturb_of (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0)
+perturb_of (Op.Permute4 x perm) d at = no_range (sem_of (Op.Permute4 x perm) d at)
+perturb_of (Op.Reshape x) d at = reshape_perturb x.field-0 d.numel
+perturb_of (Op.Gather table idx) d at =
+    gather_perturb table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx)
+perturb_of (Op.ScatterAdd src idx) d at = scatter_add_perturb src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx)
+perturb_of (Op.Patchify x p) d at =
+    patchify_perturb x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / p) ((at x.field-0).d3 / p) p
+perturb_of (Op.Unpatchify x p) d at = unpatchify_perturb x.field-0 d.d0 d.d1 (d.d2 / p) (d.d3 / p) p
+
+-- ---- 2. the residuals of one operation
+
+-- The facts the composed bound has on a node: its value t and its inputs' values x (first) and y (second; x again
+-- for one input) are on the CPU with the lists ts, ls 0 and ls 1 (the inputs by position), all finite, each of its
+-- tensor's size, the sizes d and at as the shapes say, the node's size rule, and its forward clause.
+abbrev pub NodeFacts : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → (ℕ → List Float) → List Float → Type 0
+NodeFacts A0 op d at t x y ls ts =
+    OpRel A0 op t x y × size_rule op d at
+    × (cpu_values t.storage ≡ Some ts) × (cpu_values x.storage ≡ Some (ls 0)) × (cpu_values y.storage ≡ Some (ls 1))
+    × AllFinite ts × AllFinite (ls 0) × AllFinite (ls 1)
+    × (length ts ≡ t.shape.numel) × (length (ls 0) ≡ x.shape.numel) × (length (ls 1) ≡ y.shape.numel)
+    × (d ≡ dims_of t.shape) × (at (in0 op) ≡ dims_of x.shape) × (at (in1 op) ≡ dims_of y.shape)
+
+-- The forward residual k at the range (B, M) of the node's data: the output list is within k of the node's formula
+-- on its input lists (`FwdRes`), when the inputs are in range.
+abbrev pub FwdOp : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → ℝ → ℝ → ℝ → Type 1
+FwdOp A0 op d at t x y B M k =
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 op d at t x y ls ts
+    → (perturb_of op d at).Range B M (ins_of ls)
+    → FwdRes (sem_of op d at) ls ts k
+
+-- The backward residual k' at the range (B, M) and an upstream gradient at most G: for an upstream gradient g of the
+-- node's shape (a finite CPU list gs of its size, every value at most G) and the gradient c that `local_gradients`
+-- hands position p (`GradRel`, on the CPU device), c is a finite CPU list of the input's size (`nin p`), within k' of
+-- the node's local gradient (`BwdRes`).
+abbrev pub BwdOp : ℕ → Device → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → ℝ → ℝ → ℝ → ℝ → Type 1
+BwdOp A0 dev op d at t x y B M G k' =
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 op d at t x y ls ts
+    → (perturb_of op d at).Range B M (ins_of ls)
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ t.shape.numel → Within (vals gs) (sem_of op d at).n G → dev ≡ Device.Cpu
+    → (p : ℕ) → p < (sem_of op d at).ar
+    → (c : Tensor) → GradRel A0 dev op t x y g p c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs × (length cs ≡ (sem_of op d at).nin p)
+      × BwdRes (sem_of op d at) ls gs p cs k'

@@ -119,7 +119,7 @@ graph-impl-Graph-local_gradients-returns-in-BcastRow known =
      bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Row known.in-BcastRow.op
        known.in-BcastRow.a known.in-BcastRow.b known.element-value.value known.borrow-bcast_backward.new en known.in-BcastRow.is
        (subst (λ o. BcastPushed nodes known.in-BcastRow.op known.in-BcastRow.a.field-0 known.in-BcastRow.b.field-0 known.args.dout Broadcast.Row o
-          known.borrow-bcast_backward.new) known.new-out.ensures.value known.bcast_backward.ensures.value))
+          known.borrow-bcast_backward.new) known.new-out.ensures.value known.bcast_backward.ensures.value), grind default_tactic)
 
 pub graph-impl-Graph-local_gradients-returns-in-BcastCol {𝓁} : graph-impl-Graph-local_gradients-returns-in-BcastCol-goal {𝓁}
 graph-impl-Graph-local_gradients-returns-in-BcastCol known =
@@ -130,7 +130,7 @@ graph-impl-Graph-local_gradients-returns-in-BcastCol known =
      bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Col known.in-BcastCol.op
        known.in-BcastCol.a known.in-BcastCol.b known.element-value.value known.borrow-bcast_backward-in-BcastCol.new en known.in-BcastCol.is
        (subst (λ o. BcastPushed nodes known.in-BcastCol.op known.in-BcastCol.a.field-0 known.in-BcastCol.b.field-0 known.args.dout Broadcast.Col o
-          known.borrow-bcast_backward-in-BcastCol.new) known.new-out.ensures.value known.bcast_backward-in-BcastCol.ensures.value))
+          known.borrow-bcast_backward-in-BcastCol.new) known.new-out.ensures.value known.bcast_backward-in-BcastCol.ensures.value), grind default_tactic)
 
 pub graph-impl-Graph-local_gradients-returns-in-BcastMid {𝓁} : graph-impl-Graph-local_gradients-returns-in-BcastMid-goal {𝓁}
 graph-impl-Graph-local_gradients-returns-in-BcastMid known =
@@ -141,7 +141,7 @@ graph-impl-Graph-local_gradients-returns-in-BcastMid known =
      bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Mid known.in-BcastMid.op
        known.in-BcastMid.a known.in-BcastMid.b known.element-value.value known.borrow-bcast_backward-in-BcastMid.new en known.in-BcastMid.is
        (subst (λ o. BcastPushed nodes known.in-BcastMid.op known.in-BcastMid.a.field-0 known.in-BcastMid.b.field-0 known.args.dout Broadcast.Mid o
-          known.borrow-bcast_backward-in-BcastMid.new) known.new-out.ensures.value known.bcast_backward-in-BcastMid.ensures.value))
+          known.borrow-bcast_backward-in-BcastMid.new) known.new-out.ensures.value known.bcast_backward-in-BcastMid.ensures.value), grind default_tactic)
 
 -- matmul_batched: a's gradient (the product with b, or for a transposed a and a shared b the product then a transpose),
 -- then b's (the product for a 3-d b; for a shared b the per-batch products reshaped, summed over the batch, reshaped)
@@ -280,4 +280,4 @@ graph-impl-Graph-local_gradients-returns-in-MatMulBatched known =
     (grind default_tactic, grind default_tactic, grind default_tactic,
      subst (λ ps'. GradList A dev nodes id g ps' known.if-needs_grad-in-MatMulBatched-2.out) (sym plan)
        (subst (λ qs. GradList A dev nodes id g (opt EA.needs_grad 0 ++ opt EB.needs_grad 1) qs) (sym (eqB ∙ ap (λ l. l ++ pb) eqA))
-         (GradList-append A dev nodes id g (opt EA.needs_grad 0) (opt EB.needs_grad 1) pa pb la lb)))
+         (GradList-append A dev nodes id g (opt EA.needs_grad 0) (opt EB.needs_grad 1) pa pb la lb)), grind default_tactic)

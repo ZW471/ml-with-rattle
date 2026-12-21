@@ -55,6 +55,8 @@ pub(crate) struct Node {
 ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at, flags_ok, needs_from, needs_at, needs_below, leaves_below, op_at };
 ghost { from Rattle.rt_nn.specs.Chain use sizes_ok, size_rule, dims_of, dims_at };
 ghost { from Rattle.rt_nn.specs.Values use values_ok, NewValues, GradsOk, Accumulated, BcastOf, ReduceOf, BcastPushed };
+ghost { from Rattle.rt_nn.specs.Walk use BackwardRan };
+ghost { from Rattle.rt_nn.specs.Float use FloatBound };
 
 /// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
 /// never frees, every node's inputs are earlier nodes (so `backward`, walking down, has a node's
@@ -430,6 +432,7 @@ impl Graph {
             (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent)
             × Accumulated self.old.nodes self.new.nodes v.field-0 grad
             × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
+            × (self.new.device ≡ self.old.device)
         }
     {
         let node = &mut self.nodes[v.0];
@@ -814,6 +817,8 @@ impl Graph {
         ensures {
             (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent)
             × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
+            × BackwardRan (2 ^ usize_bits) self.old.device self.old.persistent loss.field-0 self.old.nodes self.new.nodes
+            × FloatBound (2 ^ usize_bits) self.old.device self.old.nodes self.old.persistent loss.field-0 self.new.nodes
         }
     {
         assert!(self.nodes[loss.0].value.numel() == 1, "backward needs a loss of one element");
@@ -856,6 +861,7 @@ impl Graph {
         ensures {
             (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) × (self.new.nodes ≡ self.old.nodes)
             × GradsOk (2 ^ usize_bits) self.old.device self.old.nodes id dout result
+            × (self.new.device ≡ self.old.device)
         }
     {
         let mut out: Vec<(Var, Tensor)> = Vec::new();

@@ -60,7 +60,7 @@ graph-impl-Graph-accumulate-returns known =
         new_is ∙ ap (λ m. set old v m) (step.1 ∙ ap (λ (m : Node). with_grad m (Some step.0)) (sym n_is)),
         subst (λ (m : Node). AccumStep m.grad known.args.grad step.0 m.value.shape) (sym n_is) step.2),
      λ ok. subst (λ l. values_ok (2 ^ usize_bits) l) (sym new_is)
-       (values_ok-set (2 ^ usize_bits) old v el known.borrow-node.new at keeps (grind_qf only (step.1)) (grind_qf only (step.1)) ok))
+       (values_ok-set (2 ^ usize_bits) old v el known.borrow-node.new at keeps (grind_qf only (step.1)) (grind_qf only (step.1)) ok), grind default_tactic)
 
 -- reset and zero_grad clear one gradient a step: the values stay (`values_ok-regrad`)
 pub graph-impl-Graph-reset-loop-i-preserved {𝓁} : graph-impl-Graph-reset-loop-i-preserved-goal {𝓁}

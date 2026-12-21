@@ -1,0 +1,1171 @@
+-- The composed float bound on `Graph::backward`. For the arena of the graph on entry (`arena_of nodes0 persistent`),
+-- any curve C of its values and any constants K (Compose.antt's `Consts`: each node's perturbation data, the range
+-- (B m, M m) of its exact inputs, and the kernels' residuals), under `FloatHyps` (the graph as `Graph` keeps it, on
+-- the CPU, no gradient on entry, the exact model at C.t0 in range with its margins, the leaves exact, every forward
+-- kernel within kappa of its formula, every backward kernel within kappa' of its local gradient, and room for the
+-- accumulations), every walk of `backward` (`BackwardRan`, which `backward` ensures) leaves on every node a gradient
+-- within gamma (Compose.antt's recursion) of the gradient that the real model `bwd` leaves; `graph_chain_rule` proves
+-- that model's gradients are the derivative of the loss along any curve of the parameters. The proof carries
+-- Compose's `Kept` along the walk (`FKept`), each step by `ComposeStep.antt`, with the run's gradients as data.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ⊤, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌^◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length-set, set
+from native.Bool use eqb, ltb, eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from RattleIeee.Float use Float
+from RattleFloats.Rounds use bit, real
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌, ◌<◌ as ◌<ℝ◌
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs use flags_ok, inputs_below, needs_at, needs_from, needs_from-ext, needs_of, op_at, op_of?, ordered
+from native.Nat use zero-add
+from Rattle.rt_nn.specs.Chain use arena_of, below_of, flags_at, ordered_at, dims_at, dims_of, dims_of?, get_elem?-some, numel_at, own_count, sem_at, shapes_of_sizes, sizes_ok
+from Rattle.rt_nn.specs.Values use Accumulated, AccumStep, GradClause, GradList, GradRel, GradsOk, Rel_reshape_, get?-set-same, grad_plan, in0, in1, input_at, on_node, opt, with_grad
+from Rattle.rt_nn.specs.FloatPlan use PlanShape, plan_shape
+from Rattle.rt_nn.specs.Walk use AccSeq, BackwardRan, FStep, FWalk, Freed, Processed, SeedOk, SeedVals, freed_node
+from Rattle.rt_nn.specs.FloatRun
+    use ContribsOk, GOk, GradOk?, GradsOkAll, acc_same, acc_seq_same, acc_target, cnt, errk-nonneg, habs, habs-nonneg, hsum, list_of, tgt, SameButGrad, SameButGrad-refl, SameButGrad-trans, cpu_list, cpu_of_on, errk, get?-set-ne, glist, glist?, glist_of,
+        gvals, has_grad, has_grad?, sbg-dims, sbg-needs, sbg-op, sbg-regrad, some?, value?, vlist
+from Rattle.rt_tensor.specs.Calculus.Arena use Arena, Curve, RT, State, anyb, band, bor, bwd, ins_at, pushes, pushes_at, true_ne_false, zero_or_pos
+from reals.Field.Sum use sum
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, NearIns, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.Compose use Bounds, Consts, Din, Exact, Gup, Kept, Sacc, bbwd, gamma, kept_init, run_range, tstepB, twalk
+from Rattle.rt_tensor.specs.Calculus.ComposeStep use FwdComputed, Kept-ext, fcins, frun, kept_process, kept_skip, processed_f, processed_prem, run_range_f
+from Rattle.rt_tensor.specs.Calculus.Accumulate use one32_fin, one32_val, vals-past
+from Rattle.rt_tensor.specs.Calculus.Gemm use one32
+from Rattle.rt_tensor.specs.Calculus.Compose use abs_le_add, near_self
+from RattleFloats.Ieee use fin
+from RattleFloats.Value use IsFinite
+from RattleIntegers.Integer use pos
+
+-- ---- 1. the hypotheses
+
+-- the run's forward values: the nodes' values on entry
+abbrev pub fwdv : List Node → ℕ → ℕ → ℝ
+fwdv nodes0 m = vals (vlist nodes0 m)
+
+-- the bounds of the walk when it reaches node id: iteration L - id
+abbrev pub Gat : (A : Arena) (K : Consts A) → ℕ → ℕ → ℝ
+Gat A K L id = Gup (bbwd A K L (L - id)) id
+
+abbrev pub Sat : (A : Arena) (K : Consts A) → ℕ → ℕ → ℕ → ℝ
+Sat A K L id m = Sacc A K (bbwd A K L (L - id)) id m
+
+-- node m's forward kernel is within kappa of its formula, for inputs in range
+abbrev pub FwdOkAt : (nodes0 : List Node) (persistent : ℕ) → Consts (arena_of nodes0 persistent) → ℕ → Type 1
+FwdOkAt nodes0 persistent K m =
+    (K.P m).Range (K.B m +ℝ Din (arena_of nodes0 persistent) K m) (K.M m -ℝ Din (arena_of nodes0 persistent) K m)
+      (fcins (arena_of nodes0 persistent) (fwdv nodes0) m)
+    → FwdRes (sem_at nodes0 m) (λ p. vlist nodes0 ((sem_at nodes0 m).inp p)) (vlist nodes0 m) (K.kappa m (Din (arena_of nodes0 persistent) K m))
+
+-- node id's backward kernels: for an upstream gradient g of the node's value's shape (a finite CPU list of the node's
+-- size, at most the walk's bound there), every gradient `local_gradients` may hand a position whose input needs one
+-- (`GradRel`, on the values of the node and its inputs on entry) is a finite CPU list of the input's size within kappa'
+-- of the local gradient
+abbrev pub BwdOkAt : ℕ → Device → (nodes0 : List Node) (persistent : ℕ) → ℕ → Consts (arena_of nodes0 persistent) → ℕ → Type 1
+BwdOkAt A0 dev nodes0 persistent L K id =
+    (K.P id).Range (K.B id +ℝ Din (arena_of nodes0 persistent) K id) (K.M id -ℝ Din (arena_of nodes0 persistent) K id)
+      (fcins (arena_of nodes0 persistent) (fwdv nodes0) id)
+    → (n x y : Node) → get_elem? nodes0 id ≡ Some n → get_elem? nodes0 (in0 (op_at nodes0 id)) ≡ Some x
+    → get_elem? nodes0 (in1 (op_at nodes0 id)) ≡ Some y
+    → (g : Tensor) (gs : List Float) → g.shape ≡ n.value.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ numel_at nodes0 id → Within (vals gs) (sem_at nodes0 id).n (Gat (arena_of nodes0 persistent) K L id)
+    → (p : ℕ) → p < (sem_at nodes0 id).ar → needs_at nodes0 ((sem_at nodes0 id).inp p) ≡ true
+    → (c : Tensor) → GradRel A0 dev (op_at nodes0 id) n.value x.value y.value g p c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs × (length cs ≡ (sem_at nodes0 id).nin p)
+      × BwdRes (sem_at nodes0 id) (λ q. vlist nodes0 ((sem_at nodes0 id).inp q)) gs p cs
+          (K.kappa' id (Din (arena_of nodes0 persistent) K id) (Gat (arena_of nodes0 persistent) K L id))
+
+pub record FloatHyps (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ)
+    (C : Curve (arena_of nodes0 persistent)) (K : Consts (arena_of nodes0 persistent)) : Type 2 where
+  -- the arena as `Graph` keeps it
+  pub pl : persistent ≤ length nodes0
+  pub ord : ordered nodes0
+  pub flags : flags_ok nodes0
+  pub sizes : sizes_ok nodes0
+  -- on entry: the loss is a node of one element, no node has a gradient, the graph's device is the CPU
+  pub loss : L < length nodes0
+  pub loss_one : numel_at nodes0 L ≡ 1
+  pub no_grad : (m : ℕ) → has_grad nodes0 m ≡ false
+  pub cpu : dev ≡ Device.Cpu
+  -- the exact model at t0: every node with inputs its formula on inputs in range, with margins for the forward errors
+  pub consistent : (m c : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → c < (sem_at nodes0 m).n
+      → C.y m c C.t0 ≡ (sem_at nodes0 m).fwd (ins_at (arena_of nodes0 persistent) C m C.t0) (C.dom m C.t0) c
+  pub range : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → (K.P m).Range (K.B m) (K.M m) (ins_at (arena_of nodes0 persistent) C m C.t0)
+  pub margin_pos : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → 𝟘 <ℝ K.M m
+  pub margin : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → Din (arena_of nodes0 persistent) K m +ℝ Din (arena_of nodes0 persistent) K m ≤ℝ K.M m
+  -- the leaves' values (parameters and inputs) are the exact model's
+  pub leaves : (m c : ℕ) → m < length nodes0 → (m < persistent) ⊎ ((sem_at nodes0 m).ar ≡ zero) → c < (sem_at nodes0 m).n
+      → fwdv nodes0 m c ≡ C.y m c C.t0
+  -- the kernels' residuals
+  pub fwd : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → FwdOkAt nodes0 persistent K m
+  pub bwd : (id : ℕ) → persistent ≤ id → id ≤ L → BwdOkAt A0 dev nodes0 persistent L K id
+  -- the accumulations: alpha bounds two FMAs by 1.0, and the sizes they add leave room below 2^125
+  pub alpha : (id m : ℕ) (S : ℝ) → 𝟘 ≤ℝ S → errk 2 S ≤ℝ K.alpha id m S
+  pub room : (id m : ℕ) → persistent ≤ id → id ≤ L → pushes (arena_of nodes0 persistent) id m ≡ true
+      → Sat (arena_of nodes0 persistent) K L id m ≤ℝ rat (Q.nat (2 ^ 125))
+
+-- Compose's hypotheses from these
+pub exact_of : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K → Exact (arena_of nodes0 persistent) C K
+exact_of A0 dev nodes0 persistent L C K H = record {
+  below = below_of nodes0 H.ord; sizes = shapes_of_sizes nodes0 H.ord H.sizes; consistent = H.consistent; range = H.range;
+  margin_pos = H.margin_pos; margin = H.margin; }
+
+pub fcomp_of : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K
+    → FwdComputed (arena_of nodes0 persistent) C K (fwdv nodes0)
+fcomp_of A0 dev nodes0 persistent L C K H = record {
+  leaves = H.leaves;
+  fres = λ m above lm pos near d'.
+    H.fwd m above lm pos (run_range (arena_of nodes0 persistent) C K (frun (arena_of nodes0 persistent) (fwdv nodes0)) (exact_of A0 dev nodes0 persistent L C K H) m above lm pos near) d'; }
+
+-- ---- 2. what the walk keeps
+
+-- two nodes with the same operation, shape and flag
+abbrev pub SameMeta : Option Node → Option Node → Type 0
+SameMeta (Some a) (Some b) = (b.shape ≡ a.shape) × (b.op ≡ a.op) × (b.needs_grad ≡ a.needs_grad)
+SameMeta (Some a) None = ⊥
+SameMeta None (Some b) = ⊥
+SameMeta None None = ⊤
+
+-- after k iterations: Compose's `Kept` with the run's gradients the nodes' (the exact walk's flags its, every exact
+-- gradient within gb, every node's gradient within eb of it), the gradients present exactly where the walk's flags
+-- say, all healthy, and the nodes as on entry but for their gradients, and the values of the nodes processed
+abbrev pub FKept : (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent)) (K : Consts (arena_of nodes0 persistent))
+    → List Node → ℕ → Type 0
+FKept nodes0 persistent L C K nodes k =
+    Kept (arena_of nodes0 persistent) (bwd (arena_of nodes0 persistent) C L k) (gvals nodes) (bbwd (arena_of nodes0 persistent) K L k)
+      (twalk (arena_of nodes0 persistent) L k)
+    × ((m : ℕ) → has_grad nodes m ≡ twalk (arena_of nodes0 persistent) L k m)
+    × GradsOkAll nodes
+    × (length nodes ≡ length nodes0)
+    × ((m : ℕ) → SameMeta (get_elem? nodes0 m) (get_elem? nodes m))
+    × ((m : ℕ) → m + k ≤ L → SameButGrad (get_elem? nodes0 m) (get_elem? nodes m))
+
+-- ---- 3. small facts about the nodes
+
+pub sbg-meta : (a b : Option Node) → SameButGrad a b → SameMeta a b
+sbg-meta (Some a) (Some b) h = (h.1, h.2, h.3)
+sbg-meta (Some a) None h = absurd h
+sbg-meta None (Some b) h = absurd h
+sbg-meta None None h = tt
+
+pub meta-trans : (a b c : Option Node) → SameMeta a b → SameMeta b c → SameMeta a c
+meta-trans (Some a) (Some b) (Some c) h k = (k.0 ∙ h.0, k.1 ∙ h.1, k.2 ∙ h.2)
+meta-trans (Some a) (Some b) None h k = absurd k
+meta-trans (Some a) None c h k = absurd h
+meta-trans None (Some b) c h k = absurd h
+meta-trans None None (Some c) h k = absurd k
+meta-trans None None None h k = tt
+
+pub grad_none : (o : Option Tensor) → some? o ≡ false → o ≡ None
+grad_none (Some g) e = absurd (grind_qf only (e))
+grad_none None e = refl
+
+-- a node without a gradient: none to read, and nothing to keep healthy
+pub nograd-glist : (o : Option Node) → has_grad? o ≡ false → glist? o ≡ []
+nograd-glist (Some n) e = ap glist_of (grad_none n.grad e)
+nograd-glist None e = refl
+
+pub nograd-ok : (o : Option Node) → has_grad? o ≡ false → GradOk? o
+nograd-ok (Some n) e = subst (λ g. GOk g n.value (dims_of n.shape).numel) (sym (grad_none n.grad e)) tt
+nograd-ok None e = tt
+
+pub pos_of_ne : (c : ℕ) → (c ≡ 0 → ⊥) → 1 ≤ c
+pos_of_ne zero ne = absurd (ne refl)
+pos_of_ne (suc c) ne = omega
+
+-- 1.0 is the real 1
+pub real_one32 : real one32 ≡ 𝟙
+real_one32 = ap rat one32_val ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- the seed's list: one element, 1.0
+pub seed_vals : (xs : List Float) → length xs ≡ 1 → ((i : ℕ) (v : Float) → get_elem? xs i ≡ Some v → v ≡ one32)
+    → (c : ℕ) → vals xs c ≡ cond (eqb c 0) 𝟙 𝟘
+seed_vals xs l1 el c = go (eqb c 0) refl
+  where
+    go : (b : Bool) → eqb c 0 ≡ b → vals xs c ≡ cond b 𝟙 𝟘
+    go true h =
+        let c0 : c ≡ 0 = (eqb-eq-true_iff c 0).0 h in
+        let lt : c < length xs = omega only (c0, l1) in
+        let ge : get_elem? xs c ≡ Some (get_or xs c (fin false 0 (pos 0))) = get_elem?-eq-get_or xs (fin false 0 (pos 0)) lt in
+        ap real (el c _ ge) ∙ real_one32
+    go false h =
+        let ge : length xs ≤ c = omega only (l1, pos_of_ne c ((eqb-eq-false_iff c 0).0 h)) in
+        vals-past xs c ge
+
+-- a list where only node j changed (to n'): the gradients' reals, flags and health, from n' and the old list
+pub regrad-gvals : (l l' : List Node) (j : ℕ) (n' : Node) → get_elem? l' j ≡ Some n' → ((m : ℕ) → eqb m j ≡ false → get_elem? l' m ≡ get_elem? l m)
+    → (F : ℕ → ℕ → ℝ) → ((c : ℕ) → vals (glist_of n'.grad) c ≡ F j c) → ((m c : ℕ) → eqb m j ≡ false → gvals l m c ≡ F m c)
+    → (m c : ℕ) → gvals l' m c ≡ F m c
+regrad-gvals l l' j n' at other F fj fo m c = go (eqb m j) refl
+  where
+    go : (b : Bool) → eqb m j ≡ b → gvals l' m c ≡ F m c
+    go true h =
+        let mj : m ≡ j = (eqb-eq-true_iff m j).0 h in
+        subst (λ i. gvals l' i c ≡ F i c) (sym mj) (ap (λ o. vals (glist? o) c) at ∙ fj c)
+    go false h = ap (λ o. vals (glist? o) c) (other m h) ∙ fo m c h
+
+pub regrad-has : (l l' : List Node) (j : ℕ) (n' : Node) → get_elem? l' j ≡ Some n' → ((m : ℕ) → eqb m j ≡ false → get_elem? l' m ≡ get_elem? l m)
+    → (f : ℕ → Bool) → some? n'.grad ≡ f j → ((m : ℕ) → eqb m j ≡ false → has_grad l m ≡ f m)
+    → (m : ℕ) → has_grad l' m ≡ f m
+regrad-has l l' j n' at other f fj fo m = go (eqb m j) refl
+  where
+    go : (b : Bool) → eqb m j ≡ b → has_grad l' m ≡ f m
+    go true h =
+        let mj : m ≡ j = (eqb-eq-true_iff m j).0 h in
+        subst (λ i. has_grad l' i ≡ f i) (sym mj) (ap has_grad? at ∙ fj)
+    go false h = ap has_grad? (other m h) ∙ fo m h
+
+pub regrad-ok : (l l' : List Node) (j : ℕ) (n' : Node) → get_elem? l' j ≡ Some n' → ((m : ℕ) → eqb m j ≡ false → get_elem? l' m ≡ get_elem? l m)
+    → GradOk? (Some n') → ((m : ℕ) → eqb m j ≡ false → GradOk? (get_elem? l m))
+    → (m : ℕ) → GradOk? (get_elem? l' m)
+regrad-ok l l' j n' at other fj fo m = go (eqb m j) refl
+  where
+    go : (b : Bool) → eqb m j ≡ b → GradOk? (get_elem? l' m)
+    go true h =
+        let mj : m ≡ j = (eqb-eq-true_iff m j).0 h in
+        subst (λ i. GradOk? (get_elem? l' i)) (sym mj) (subst (λ o. GradOk? o) (sym at) fj)
+    go false h = subst (λ o. GradOk? o) (sym (other m h)) (fo m h)
+
+pub eqb-self : (j : ℕ) → eqb j j ≡ true
+eqb-self j = (eqb-eq-true_iff j j).1 refl
+
+zero_le : (c : ℕ) → length (glist_of None) ≤ c
+zero_le c = omega
+
+-- ---- 4. the walk's start: the seed on the loss, nothing else
+
+pub fkept_init : (A0 : ℕ) (dev : Device) (nodes0 nodes1 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K → SeedOk nodes0 nodes1 L dev
+    → FKept nodes0 persistent L C K nodes1 zero
+unfolding bwd bbwd twalk
+fkept_init A0 dev nodes0 nodes1 persistent L C K H (seed, sv, acc) =
+    let ne = get_elem?-some nodes0 L H.loss in
+    let r = acc ne.0 ne.1 in
+    let gn : ne.0.grad ≡ None = grad_none ne.0.grad (ap has_grad? (sym ne.1) ∙ H.no_grad L) in
+    let step : Rel_reshape_ seed r.0 ne.0.value.shape = subst (λ o. AccumStep o seed r.0 ne.0.value.shape) gn r.2 in
+    let cs : cpu_values seed.storage ≡ Some (cpu_list seed) = cpu_of_on seed.storage (sv.0 H.cpu) in
+    let sf = sv.1 (cpu_list seed) cs in
+    let gl : cpu_list r.0 ≡ cpu_list seed = ap list_of step.3 in
+    let atL : get_elem? nodes1 L ≡ Some (with_grad ne.0 (Some r.0)) =
+      ap (λ l. get_elem? l L) r.1 ∙ get?-set-same nodes0 L ne.0 (with_grad ne.0 (Some r.0)) ne.1 in
+    let other : (m : ℕ) → eqb m L ≡ false → get_elem? nodes1 m ≡ get_elem? nodes0 m =
+      λ m h. ap (λ l. get_elem? l m) r.1 ∙ get?-set-ne nodes0 L m (with_grad ne.0 (Some r.0)) h in
+    let sb : (m : ℕ) → SameButGrad (get_elem? nodes0 m) (get_elem? nodes1 m) =
+      λ m. subst (λ l. SameButGrad (get_elem? nodes0 m) (get_elem? l m)) (sym r.1) (sbg-regrad nodes0 L ne.0 (Some r.0) ne.1 m) in
+    let gok0 : GOk (Some r.0) ne.0.value (dims_of ne.0.shape).numel =
+      (step.3 ∙ cs ∙ ap Some (sym gl),
+       subst (λ l. AllFinite l) (sym gl) (λ i x lt e. subst (λ y. IsFinite y) (sym (sf.1 i x e)) one32_fin),
+       ap length gl ∙ sf.0 ∙ sym H.loss_one ∙ ap (λ o. (dims_of? o).numel) ne.1,
+       step.0) in
+    let nog : (m : ℕ) → glist nodes0 m ≡ [] = λ m. nograd-glist (get_elem? nodes0 m) (H.no_grad m) in
+    let gv = regrad-gvals nodes0 nodes1 L (with_grad ne.0 (Some r.0)) atL other (λ m c. cond (eqb m L) (cond (eqb c 0) 𝟙 𝟘) 𝟘)
+      (λ c. ap (λ l. vals l c) gl ∙ seed_vals (cpu_list seed) sf.0 sf.1 c ∙ ap (λ b. cond b (cond (eqb c 0) 𝟙 𝟘) 𝟘) (sym (eqb-self L)))
+      (λ m c h. ap (λ l. vals l c) (nog m) ∙ vals-past [] c (zero_le c) ∙ ap (λ b. cond b (cond (eqb c 0) 𝟙 𝟘) 𝟘) (sym h)) in
+    let hg = regrad-has nodes0 nodes1 L (with_grad ne.0 (Some r.0)) atL other (λ m. eqb m L) (sym (eqb-self L))
+      (λ m h. H.no_grad m ∙ sym h) in
+    let gk = regrad-ok nodes0 nodes1 L (with_grad ne.0 (Some r.0)) atL other gok0
+      (λ m h. nograd-ok (get_elem? nodes0 m) (H.no_grad m)) in
+    let ki = kept_init (arena_of nodes0 persistent) C K (frun (arena_of nodes0 persistent) (fwdv nodes0)) L in
+    ((ki.0, ki.1, λ m c cn. subst (λ w. abs ((bwd (arena_of nodes0 persistent) C L zero).g m c -ℝ w) ≤ℝ 𝟘) (sym (gv m c)) (near_self _)),
+     hg,
+     gk,
+     ap length r.1 ∙ length-set nodes0 L (with_grad ne.0 (Some r.0)),
+     λ m. sbg-meta _ _ (sb m),
+     λ m le. sb m)
+
+
+-- ---- 5. a step that processes nothing
+
+pub twalk_skip : (A : Arena) (L k : ℕ)
+    → ((A.needs (L - k) ≡ false) ⊎ ((twalk A L k (L - k) ≡ false) ⊎ (ltb (L - k) A.persistent ≡ true)))
+    → (m : ℕ) → twalk A L (suc k) m ≡ twalk A L k m
+unfolding twalk
+twalk_skip A L k why m = go (A.needs (L - k)) (twalk A L k (L - k)) (ltb (L - k) A.persistent) refl refl refl
+  where
+    go : (nb tb pb : Bool) → A.needs (L - k) ≡ nb → twalk A L k (L - k) ≡ tb → ltb (L - k) A.persistent ≡ pb
+        → tstepB A (L - k) nb tb pb (twalk A L k) m ≡ twalk A L k m
+    go true true false en et ep = elim why [
+        | inl e ↦ absurd (true_ne_false (sym en ∙ e))
+        | inr w ↦ elim w [
+            | inl e ↦ absurd (true_ne_false (sym et ∙ e))
+            | inr e ↦ absurd (true_ne_false (sym e ∙ ep))
+            ]
+        ]
+    go true true true en et ep = refl
+    go true false pb en et ep = refl
+    go false tb pb en et ep = refl
+
+-- the gradients' reals, flags and health as before, every node as before but for its gradient: the kept state moves on
+pub fkept_skip : (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent)) (K : Consts (arena_of nodes0 persistent))
+    (k : ℕ) (prev next : List Node) → FKept nodes0 persistent L C K prev k
+    → (((arena_of nodes0 persistent).needs (L - k) ≡ false) ⊎ ((twalk (arena_of nodes0 persistent) L k (L - k) ≡ false) ⊎ (ltb (L - k) persistent ≡ true)))
+    → ((m c : ℕ) → gvals next m c ≡ gvals prev m c) → ((m : ℕ) → has_grad next m ≡ has_grad prev m) → GradsOkAll next
+    → length next ≡ length prev → ((m : ℕ) → SameButGrad (get_elem? prev m) (get_elem? next m))
+    → FKept nodes0 persistent L C K next (suc k)
+fkept_skip nodes0 persistent L C K k prev next (kk, fl, gk, len, meta, sbg) why e1 e2 e3 e4 e5 =
+    (Kept-ext (arena_of nodes0 persistent) _ (gvals prev) (gvals next) _ _ (λ m c cn. e1 m c)
+       (kept_skip (arena_of nodes0 persistent) C K L k (gvals prev) why kk),
+     λ m. e2 m ∙ fl m ∙ sym (twalk_skip (arena_of nodes0 persistent) L k why m),
+     e3,
+     e4 ∙ len,
+     λ m. meta-trans _ _ _ (meta m) (sbg-meta _ _ (e5 m)),
+     λ m le. SameButGrad-trans _ _ _ (sbg m (omega only (le))) (e5 m))
+
+-- a node given back the gradient it had: nothing changes but the node's record
+pub regrad-same : (l : List Node) (i : ℕ) (n : Node) (gr : Option Tensor) → get_elem? l i ≡ Some n → gr ≡ n.grad
+    → ((m c : ℕ) → gvals (set l i (with_grad n gr)) m c ≡ gvals l m c) × ((m : ℕ) → has_grad (set l i (with_grad n gr)) m ≡ has_grad l m)
+      × (GradsOkAll l → GradsOkAll (set l i (with_grad n gr))) × (length (set l i (with_grad n gr)) ≡ length l)
+      × ((m : ℕ) → SameButGrad (get_elem? l m) (get_elem? (set l i (with_grad n gr)) m))
+regrad-same l i n gr at e =
+    let at' : get_elem? (set l i (with_grad n gr)) i ≡ Some (with_grad n gr) = get?-set-same l i n (with_grad n gr) at in
+    let other : (m : ℕ) → eqb m i ≡ false → get_elem? (set l i (with_grad n gr)) m ≡ get_elem? l m =
+      λ m h. get?-set-ne l i m (with_grad n gr) h in
+    (regrad-gvals l (set l i (with_grad n gr)) i (with_grad n gr) at' other (gvals l)
+       (λ c. ap (λ o. vals (glist_of o) c) e ∙ ap (λ o. vals (glist? o) c) (sym at)) (λ m c h. refl),
+     regrad-has l (set l i (with_grad n gr)) i (with_grad n gr) at' other (has_grad l) (ap some? e ∙ ap has_grad? (sym at)) (λ m h. refl),
+     λ gk. regrad-ok l (set l i (with_grad n gr)) i (with_grad n gr) at' other
+       (subst (λ o. GOk o n.value (dims_of n.shape).numel) (sym e) (subst (λ o. GradOk? o) at (gk i))) (λ m h. gk m),
+     length-set l i (with_grad n gr),
+     sbg-regrad l i n gr at)
+
+-- ---- 6. the pairs `local_gradients` returns, against the positions
+
+pub GradClause-at : (A0 : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (p : ℕ) (c : Tensor) (n x y : Node)
+    → get_elem? nodes id ≡ Some n → get_elem? nodes (in0 (op_at nodes id)) ≡ Some x → get_elem? nodes (in1 (op_at nodes id)) ≡ Some y
+    → GradClause A0 dev nodes id g p c → GradRel A0 dev (op_at nodes id) n.value x.value y.value g p c
+GradClause-at A0 dev nodes id g p c n x y en ex ey h =
+    subst (λ o. on_node (λ y'. GradRel A0 dev (op_at nodes id) n.value x.value y'.value g p c) o) ey
+      (subst (λ o. on_node (λ x'. on_node (λ y'. GradRel A0 dev (op_at nodes id) n.value x'.value y'.value g p c)
+          (get_elem? nodes (in1 (op_at nodes id)))) o) ex
+        (subst (λ o. on_node (λ n'. on_node (λ x'. on_node (λ y'. GradRel A0 dev (op_at nodes id) n'.value x'.value y'.value g p c)
+            (get_elem? nodes (in1 (op_at nodes id)))) (get_elem? nodes (in0 (op_at nodes id)))) o) en h))
+
+-- a list for the positions ps ++ ps' is one for ps followed by one for ps'
+pub GradList-split : (A0 : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (ps ps' : List ℕ) (qs : List (Var × Tensor))
+    → GradList A0 dev nodes id g (ps ++ ps') qs
+    → (qs1 : List (Var × Tensor)) × (qs2 : List (Var × Tensor)) × (qs ≡ qs1 ++ qs2) × GradList A0 dev nodes id g ps qs1 × GradList A0 dev nodes id g ps' qs2
+GradList-split A0 dev nodes id g [] ps' qs h = ([], qs, refl, tt, h)
+GradList-split A0 dev nodes id g (p ∷ ps) ps' [] h = absurd h
+GradList-split A0 dev nodes id g (p ∷ ps) ps' (q ∷ qs) (h0, h1, hs) =
+    let r = GradList-split A0 dev nodes id g ps ps' qs hs in
+    (q ∷ r.0, r.1, ap (λ l. q ∷ l) r.2, (h0, h1, r.3), r.4)
+
+-- one optional position: one pair naming its input, or none
+abbrev pub OptPair : ℕ → Device → List Node → ℕ → Tensor → Bool → ℕ → List (Var × Tensor) → Type 0
+OptPair A0 dev nodes id g true p qs =
+    (q : Var × Tensor) × (qs ≡ [ q ]) × (tgt q ≡ input_at (op_at nodes id) p) × GradClause A0 dev nodes id g p q.1
+OptPair A0 dev nodes id g false p qs = qs ≡ []
+
+pub opt-pair : (A0 : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (f : Bool) (p : ℕ) (qs : List (Var × Tensor))
+    → GradList A0 dev nodes id g (opt f p) qs → OptPair A0 dev nodes id g f p qs
+opt-pair A0 dev nodes id g true p [] h = absurd h
+opt-pair A0 dev nodes id g true p (q ∷ []) (h0, h1, _) = (q, refl, h0, h1)
+opt-pair A0 dev nodes id g true p (q ∷ (q' ∷ qs)) (h0, h1, h2) = absurd h2
+opt-pair A0 dev nodes id g false p [] h = refl
+opt-pair A0 dev nodes id g false p (q ∷ qs) h = absurd h
+
+-- the sums and counts over an append
+pub hsum-app : (a b : List (Var × Tensor)) (m c : ℕ) → hsum (a ++ b) m c ≡ hsum a m c +ℝ hsum b m c
+hsum-app [] b m c = ring (reify atom) unfold alike in tt
+hsum-app (q ∷ qs) b m c =
+    let r = hsum-app qs b m c in
+    ap (λ w. cond (eqb (tgt q) m) (vals (cpu_list q.1) c) 𝟘 +ℝ w) r ∙ ring (reify atom) unfold alike in tt
+
+pub habs-app : (a b : List (Var × Tensor)) (m c : ℕ) → habs (a ++ b) m c ≡ habs a m c +ℝ habs b m c
+habs-app [] b m c = ring (reify atom) unfold alike in tt
+habs-app (q ∷ qs) b m c =
+    let r = habs-app qs b m c in
+    ap (λ w. cond (eqb (tgt q) m) (abs (vals (cpu_list q.1) c)) 𝟘 +ℝ w) r ∙ ring (reify atom) unfold alike in tt
+
+pub cnt-app : (a b : List (Var × Tensor)) (m : ℕ) → cnt (a ++ b) m ≡ cnt a m + cnt b m
+cnt-app [] b m = omega
+cnt-app (q ∷ qs) b m = let r = cnt-app qs b m in omega only (r)
+
+pub contribs-app : (ref : List Node) (a b : List (Var × Tensor)) → ContribsOk ref a → ContribsOk ref b → ContribsOk ref (a ++ b)
+contribs-app ref [] b ha hb = hb
+contribs-app ref (q ∷ qs) b (h0, h1, h2, h3, h4) hb = (h0, h1, h2, h3, contribs-app ref qs b h4 hb)
+
+-- ---- 7. one processed node
+
+-- the facts of an iteration that processes node L - k, holding the gradient g
+pub record StepCtx (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor) : Type 2 where
+  pub H : FloatHyps A0 dev nodes0 persistent L C K
+  pub kL : k ≤ L
+  pub kept : FKept nodes0 persistent L C K prev k
+  pub at : get_elem? prev (L - k) ≡ Some n
+  pub needs : n.needs_grad ≡ true
+  pub grad : n.grad ≡ Some g
+  pub above : persistent ≤ L - k
+
+-- a node the same but for its gradient as one that exists
+pub sbg-some : (a : Node) (o : Option Node) → SameButGrad (Some a) o → (b : Node) × (o ≡ Some b) × SameButGrad (Some a) (Some b)
+sbg-some a (Some b) h = (b, refl, h)
+sbg-some a None h = absurd h
+
+-- what the walk's bound gives the upstream gradient: at most gb + eb, the bound Gat
+pub within_gat : (A : Arena) (C : Curve A) (K : Consts A) (L k i : ℕ) (t : ℕ → ℕ → ℝ) → i ≡ L - k → k ≤ L
+    → Kept A (bwd A C L k) t (bbwd A K L k) (twalk A L k) → Within (t i) (A.sem i).n (Gat A K L i)
+within_gat A C K L k i t ei kl kk c cn =
+    let e : L - i ≡ k = omega only (ei, kl) in
+    subst (λ z. abs (t i c) ≤ℝ Gup (bbwd A K L z) i) (sym e)
+      (abs_le_add _ _ _ _ (kk.1 i c cn) (kk.2 i c cn))
+
+-- one pair: its target is input p of the node, its gradient a finite CPU list of the target's size within kappa'
+abbrev pub EntryOk : (nodes0 : List Node) (persistent L : ℕ) (K : Consts (arena_of nodes0 persistent)) → ℕ → List Float → ℕ → Var × Tensor → Type 1
+EntryOk nodes0 persistent L K i gs p q =
+    (cpu_values q.1.storage ≡ Some (cpu_list q.1)) × AllFinite (cpu_list q.1) × (length (cpu_list q.1) ≡ numel_at nodes0 (tgt q))
+    × (tgt q < length nodes0)
+    × ((d' : (sem_at nodes0 i).Dom (fcins (arena_of nodes0 persistent) (fwdv nodes0) i))
+       (s' : (sem_at nodes0 i).Sm (fcins (arena_of nodes0 persistent) (fwdv nodes0) i))
+       → Near (vals (cpu_list q.1)) ((sem_at nodes0 i).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) i) d' s' (vals gs) p)
+           ((sem_at nodes0 i).nin p) (K.kappa' i (Din (arena_of nodes0 persistent) K i) (Gat (arena_of nodes0 persistent) K L i)))
+
+pub entry_ok : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → StepCtx A0 dev nodes0 persistent L C K k prev n g
+    → in0 (op_at nodes0 (L - k)) < L - k → in1 (op_at nodes0 (L - k)) < L - k
+    → (p : ℕ) → p < (sem_at nodes0 (L - k)).ar → needs_at nodes0 ((sem_at nodes0 (L - k)).inp p) ≡ true
+    → (q : Var × Tensor) → tgt q ≡ (sem_at nodes0 (L - k)).inp p
+    → GradClause A0 dev (set prev (L - k) (with_grad n None)) (L - k) g p q.1
+    → EntryOk nodes0 persistent L K (L - k) (cpu_list g) p q
+entry_ok A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 p lp np q tq gc =
+    let i = L - k in
+    let H = S.H in
+    let kk = S.kept in
+    let li : i < length nodes0 = omega only (S.kL, H.loss) in
+    let n0e = get_elem?-some nodes0 i li in
+    let sb0 : SameButGrad (Some n0e.0) (Some n) = subst (λ o. SameButGrad o (Some n)) n0e.1 (subst (λ o. SameButGrad (get_elem? nodes0 i) o) S.at (kk.5 i (omega only (S.kL)))) in
+    let prev1 = set prev i (with_grad n None) in
+    let at1 : get_elem? prev1 i ≡ Some (with_grad n None) = get?-set-same prev i n (with_grad n None) S.at in
+    let op1 : op_at prev1 i ≡ op_at nodes0 i = ap op_of? at1 ∙ sb0.2 ∙ ap op_of? (sym n0e.1) in
+    let side : (j : ℕ) → j < i → (xj : Node) × (get_elem? nodes0 j ≡ Some xj) × (xp : Node) × (get_elem? prev1 j ≡ Some xp) × (xp.value ≡ xj.value) =
+      λ j lj.
+        let e0 = get_elem?-some nodes0 j (omega only (lj, li)) in
+        let sbj : SameButGrad (Some e0.0) (get_elem? prev j) = subst (λ o. SameButGrad o (get_elem? prev j)) e0.1 (kk.5 j (omega only (lj, S.kL))) in
+        let bj = sbg-some e0.0 (get_elem? prev j) sbj in
+        let nej : eqb j i ≡ false = (eqb-eq-false_iff j i).1 (λ e. omega only (lj, e)) in
+        (e0.0, e0.1, bj.0, get?-set-ne prev i j (with_grad n None) nej ∙ bj.1, bj.2.0) in
+    let xa = side (in0 (op_at nodes0 i)) lt0 in
+    let xb = side (in1 (op_at nodes0 i)) lt1 in
+    let rel1 : GradRel A0 dev (op_at prev1 i) n.value xa.2.value xb.2.value g p q.1 =
+      GradClause-at A0 dev prev1 i g p q.1 (with_grad n None) xa.2 xb.2 at1
+        (ap (λ o. get_elem? prev1 (in0 o)) op1 ∙ xa.3) (ap (λ o. get_elem? prev1 (in1 o)) op1 ∙ xb.3) gc in
+    let rel0 : GradRel A0 dev (op_at nodes0 i) n0e.0.value xa.0.value xb.0.value g p q.1 =
+      subst (λ o. GradRel A0 dev o n0e.0.value xa.0.value xb.0.value g p q.1) op1
+        (subst (λ v. GradRel A0 dev (op_at prev1 i) v xa.0.value xb.0.value g p q.1) sb0.0
+          (subst (λ v. GradRel A0 dev (op_at prev1 i) n.value v xb.0.value g p q.1) xa.4
+            (subst (λ v. GradRel A0 dev (op_at prev1 i) n.value xa.2.value v g p q.1) xb.4 rel1))) in
+    let gok : GOk (Some g) n.value (dims_of n.shape).numel = subst (λ o. GOk o n.value (dims_of n.shape).numel) S.grad (subst (λ o. GradOk? o) S.at (kk.2 i)) in
+    let num0 : (dims_of n.shape).numel ≡ numel_at nodes0 i = ap (λ sh. (dims_of sh).numel) sb0.1 ∙ ap (λ o. (dims_of? o).numel) (sym n0e.1) in
+    let tv : (c : ℕ) → gvals prev i c ≡ vals (cpu_list g) c = λ c. ap (λ o. vals (glist? o) c) S.at ∙ ap (λ o. vals (glist_of o) c) S.grad in
+    let wg : Within (vals (cpu_list g)) (sem_at nodes0 i).n (Gat (arena_of nodes0 persistent) K L i) =
+      λ c cn. subst (λ w. abs w ≤ℝ Gat (arena_of nodes0 persistent) K L i) (tv c)
+        (within_gat (arena_of nodes0 persistent) C K L k i (gvals prev) refl S.kL kk.0 c cn) in
+    let pos : zero < (sem_at nodes0 i).ar = omega only (lp) in
+    let rng = run_range_f (arena_of nodes0 persistent) C K (fwdv nodes0) (exact_of A0 dev nodes0 persistent L C K H)
+      (fcomp_of A0 dev nodes0 persistent L C K H) i S.above li pos in
+    let res = H.bwd i S.above (omega only (S.kL)) rng n0e.0 xa.0 xb.0 n0e.1 xa.1 xb.1 g (cpu_list g) (gok.3 ∙ ap (λ (v : Tensor). v.shape) sb0.0) gok.0 gok.1 (gok.2 ∙ num0) wg
+      p lp np q.1 rel0 in
+    let cl : cpu_list q.1 ≡ res.0 = ap list_of res.1 in
+    let nin : (sem_at nodes0 i).nin p ≡ numel_at nodes0 (tgt q) =
+      shapes_of_sizes nodes0 H.ord H.sizes i p li lp ∙ own_count nodes0 H.sizes ((sem_at nodes0 i).inp p) ∙ ap (λ z. numel_at nodes0 z) (sym tq) in
+    let ltq : tgt q < length nodes0 = subst (λ z. z < length nodes0) (sym tq) (omega only (below_of nodes0 H.ord i p li lp, li)) in
+    (res.1 ∙ ap Some (sym cl), subst (λ l. AllFinite l) (sym cl) res.2, ap length cl ∙ res.3 ∙ nin, ltq,
+     λ d' s'. subst (λ l. Near (vals l) ((sem_at nodes0 i).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) i) d' s' (vals (cpu_list g)) p)
+         ((sem_at nodes0 i).nin p) (K.kappa' i (Din (arena_of nodes0 persistent) K i) (Gat (arena_of nodes0 persistent) K L i))) (sym cl)
+       (res.4 d' s'))
+
+-- ---- 8. the pairs against the positions: the run's local gradients by position
+
+-- what one processed node's pairs give, against the positions of its semantics
+pub record Bridge (nodes0 : List Node) (persistent L : ℕ) (K : Consts (arena_of nodes0 persistent)) (i : ℕ) (gs : List Float)
+    (out : List (Var × Tensor)) : Type 1 where
+  pub Hd : ℕ → ℕ → ℝ
+  pub contribs : ContribsOk nodes0 out
+  pub hres : (p : ℕ) → p < (sem_at nodes0 i).ar → needs_at nodes0 ((sem_at nodes0 i).inp p) ≡ true
+      → (d' : (sem_at nodes0 i).Dom (fcins (arena_of nodes0 persistent) (fwdv nodes0) i))
+        (s' : (sem_at nodes0 i).Sm (fcins (arena_of nodes0 persistent) (fwdv nodes0) i))
+      → Near (Hd p) ((sem_at nodes0 i).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) i) d' s' (vals gs) p)
+          ((sem_at nodes0 i).nin p) (K.kappa' i (Din (arena_of nodes0 persistent) K i) (Gat (arena_of nodes0 persistent) K L i))
+  pub cnt2 : (m : ℕ) → cnt out m ≤ 2
+  pub cnt0 : (m : ℕ) → pushes (arena_of nodes0 persistent) i m ≡ false → cnt out m ≡ 0
+  pub cntp : (m : ℕ) → pushes (arena_of nodes0 persistent) i m ≡ true → 0 < cnt out m
+  pub hsum_eq : (m c : ℕ) → hsum out m c ≡ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) i m p) (Hd p c) 𝟘) (sem_at nodes0 i).ar
+  pub habs_eq : (m c : ℕ) → habs out m c ≡ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) i m p) (abs (Hd p c)) 𝟘) (sem_at nodes0 i).ar
+
+-- an optional pair's contribution, by coordinate
+abbrev pub optv : List (Var × Tensor) → ℕ → ℝ
+optv [] c = 𝟘
+optv (q ∷ qs) c = vals (cpu_list q.1) c
+
+pub opt-sums : (A0 : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (f : Bool) (p : ℕ) (qs : List (Var × Tensor))
+    → OptPair A0 dev nodes id g f p qs → (v : ℕ) → input_at (op_at nodes id) p ≡ v
+    → ((m c : ℕ) → hsum qs m c ≡ cond (band f (eqb v m)) (optv qs c) 𝟘)
+      × ((m c : ℕ) → habs qs m c ≡ cond (band f (eqb v m)) (abs (optv qs c)) 𝟘)
+      × ((m : ℕ) → cnt qs m ≡ cond (band f (eqb v m)) 1 0)
+opt-sums A0 dev nodes id g true p qs (q, e, t, gc) v ev =
+    let tv : tgt q ≡ v = t ∙ ev in
+    (λ m c. subst (λ l. hsum l m c ≡ cond (eqb v m) (optv l c) 𝟘) (sym e)
+       (ap (λ z. cond (eqb z m) (vals (cpu_list q.1) c) 𝟘 +ℝ 𝟘) tv ∙ ring (reify atom) unfold alike in tt),
+     λ m c. subst (λ l. habs l m c ≡ cond (eqb v m) (abs (optv l c)) 𝟘) (sym e)
+       (ap (λ z. cond (eqb z m) (abs (vals (cpu_list q.1) c)) 𝟘 +ℝ 𝟘) tv ∙ ring (reify atom) unfold alike in tt),
+     λ m. subst (λ l. cnt l m ≡ cond (eqb v m) 1 0) (sym e) (ap (λ z. cond (eqb z m) 1 0 + 0) tv ∙ plus0 (cond (eqb v m) 1 0)))
+  where
+    plus0 : (x : ℕ) → x + 0 ≡ x
+    plus0 x = omega
+opt-sums A0 dev nodes id g false p qs e v ev =
+    (λ m c. subst (λ l. hsum l m c ≡ 𝟘) (sym e) refl,
+     λ m c. subst (λ l. habs l m c ≡ 𝟘) (sym e) refl,
+     λ m. subst (λ l. cnt l m ≡ 0) (sym e) refl)
+
+-- an optional pair at a position: its contribution healthy, and within kappa' where the position's input needs one
+pub opt-entry : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → StepCtx A0 dev nodes0 persistent L C K k prev n g
+    → in0 (op_at nodes0 (L - k)) < L - k → in1 (op_at nodes0 (L - k)) < L - k
+    → (f : Bool) (p : ℕ) (qs : List (Var × Tensor))
+    → OptPair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g f p qs
+    → p < (sem_at nodes0 (L - k)).ar → input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) p ≡ (sem_at nodes0 (L - k)).inp p
+    → (f ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp p))
+    → ContribsOk nodes0 qs
+      × (needs_at nodes0 ((sem_at nodes0 (L - k)).inp p) ≡ true
+         → (d' : (sem_at nodes0 (L - k)).Dom (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)))
+           (s' : (sem_at nodes0 (L - k)).Sm (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)))
+         → Near (optv qs) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) p)
+             ((sem_at nodes0 (L - k)).nin p) (K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gat (arena_of nodes0 persistent) K L (L - k))))
+opt-entry A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 true p qs (q, e, t, gc) lp ti fn =
+    let en = entry_ok A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 p lp (sym fn) q (t ∙ ti) gc in
+    (subst (λ l. ContribsOk nodes0 l) (sym e) (en.3, en.0, en.1, en.2, tt),
+     λ nd d' s'. subst (λ l. Near (optv l) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) p)
+             ((sem_at nodes0 (L - k)).nin p) (K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gat (arena_of nodes0 persistent) K L (L - k)))) (sym e)
+       (en.4 d' s'))
+opt-entry A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 false p qs e lp ti fn =
+    (subst (λ l. ContribsOk nodes0 l) (sym e) tt, λ nd. absurd (true_ne_false (sym nd ∙ sym fn)))
+
+abbrev pub pick2 : ℕ → ℝ → ℝ → ℝ
+pick2 zero x y = x
+pick2 (suc p) x y = y
+
+-- the counts of two optional pairs
+pub cnt_bools : (Pa Pb : Bool)
+    → (cond Pa 1 0 + cond Pb 1 0 ≤ 2) × (bor (bor false Pa) Pb ≡ false → cond Pa 1 0 + cond Pb 1 0 ≡ 0)
+      × (bor (bor false Pa) Pb ≡ true → 0 < cond Pa 1 0 + cond Pb 1 0)
+cnt_bools true true = (omega, λ e. absurd (true_ne_false e), λ e. omega)
+cnt_bools true false = (omega, λ e. absurd (true_ne_false e), λ e. omega)
+cnt_bools false true = (omega, λ e. absurd (true_ne_false e), λ e. omega)
+cnt_bools false false = (omega, λ e. omega, λ e. absurd (true_ne_false (sym e)))
+
+pub pos01 : (p : ℕ) → p < 2 → (p ≡ 0) ⊎ (p ≡ 1)
+pos01 zero l = inl refl
+pos01 (suc zero) l = inr refl
+pos01 (suc (suc p)) l = absurd (grind_qf only (l))
+
+-- the sum over two positions
+pub sum2 : (F : ℕ → ℝ) → sum F 2 ≡ (𝟘 +ℝ F 0) +ℝ F 1
+unfolding sum
+sum2 F = refl
+
+pub sum1 : (F : ℕ → ℝ) → sum F 1 ≡ 𝟘 +ℝ F 0
+unfolding sum
+sum1 F = refl
+
+pub sum0 : (F : ℕ → ℝ) → sum F 0 ≡ 𝟘
+unfolding sum
+sum0 F = refl
+
+-- an operation with two inputs: a pair for each input that needs a gradient, in either order
+pub bridge_two : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → (S : StepCtx A0 dev nodes0 persistent L C K k prev n g) → (out : List (Var × Tensor))
+    → (sem_at nodes0 (L - k)).ar ≡ 2
+    → (sem_at nodes0 (L - k)).inp 0 ≡ input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) 0
+    → (sem_at nodes0 (L - k)).inp 1 ≡ input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) 1
+    → in0 (op_at nodes0 (L - k)) < L - k → in1 (op_at nodes0 (L - k)) < L - k
+    → (fa fb : Bool) → fa ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 0) → fb ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 1)
+    → (qa qb : List (Var × Tensor)) → ((out ≡ qa ++ qb) ⊎ (out ≡ qb ++ qa))
+    → OptPair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g fa 0 qa
+    → OptPair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g fb 1 qb
+    → Bridge nodes0 persistent L K (L - k) (cpu_list g) out
+bridge_two A0 dev nodes0 persistent L C K k prev n g S out ear e0 e1 lt0 lt1 fa fb efa efb qa qb eo pa pb =
+    let ea = opt-entry A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 fa 0 qa pa (omega only (ear)) (sym e0) efa in
+    let eb = opt-entry A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 fb 1 qb pb (omega only (ear)) (sym e1) efb in
+    let sa = opt-sums A0 dev (set prev (L - k) (with_grad n None)) (L - k) g fa 0 qa pa ((sem_at nodes0 (L - k)).inp 0) (sym e0) in
+    let sb = opt-sums A0 dev (set prev (L - k) (with_grad n None)) (L - k) g fb 1 qb pb ((sem_at nodes0 (L - k)).inp 1) (sym e1) in
+    let pa0 : (m : ℕ) → pushes_at (arena_of nodes0 persistent) (L - k) m 0 ≡ band fa (eqb ((sem_at nodes0 (L - k)).inp 0) m) =
+      λ m. ap (λ v. band v (eqb ((sem_at nodes0 (L - k)).inp 0) m)) (sym efa) in
+    let pa1 : (m : ℕ) → pushes_at (arena_of nodes0 persistent) (L - k) m 1 ≡ band fb (eqb ((sem_at nodes0 (L - k)).inp 1) m) =
+      λ m. ap (λ v. band v (eqb ((sem_at nodes0 (L - k)).inp 1) m)) (sym efb) in
+    let Pa : ℕ → Bool = λ m. band fa (eqb ((sem_at nodes0 (L - k)).inp 0) m) in
+    let Pb : ℕ → Bool = λ m. band fb (eqb ((sem_at nodes0 (L - k)).inp 1) m) in
+    let push : (m : ℕ) → pushes (arena_of nodes0 persistent) (L - k) m ≡ bor (bor false (Pa m)) (Pb m) =
+      λ m. ap (λ z. anyb z (pushes_at (arena_of nodes0 persistent) (L - k) m)) ear ∙ ap (λ v. bor (bor false v) (pushes_at (arena_of nodes0 persistent) (L - k) m 1)) (pa0 m)
+        ∙ ap (λ v. bor (bor false (Pa m)) v) (pa1 m) in
+    let cnt_is : (m : ℕ) → cnt out m ≡ cond (Pa m) 1 0 + cond (Pb m) 1 0 =
+      λ m. elim eo [
+        | inl e ↦ ap (λ l. cnt l m) e ∙ cnt-app qa qb m ∙ ap (λ z. z + cnt qb m) (sa.2 m) ∙ ap (λ z. cond (Pa m) 1 0 + z) (sb.2 m)
+        | inr e ↦ ap (λ l. cnt l m) e ∙ cnt-app qb qa m ∙ ap (λ z. z + cnt qa m) (sb.2 m) ∙ ap (λ z. cond (Pb m) 1 0 + z) (sa.2 m) ∙ comm (cond (Pb m) 1 0) (cond (Pa m) 1 0)
+        ] in
+    let sum_is : (F : ℕ → ℕ → ℝ) (m c : ℕ) → sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘) (sem_at nodes0 (L - k)).ar
+        ≡ cond (Pa m) (F 0 c) 𝟘 +ℝ cond (Pb m) (F 1 c) 𝟘 =
+      λ F m c. ap (λ z. sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘) z) ear
+        ∙ sum2 (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘)
+        ∙ ap (λ v. (𝟘 +ℝ cond v (F 0 c) 𝟘) +ℝ cond (pushes_at (arena_of nodes0 persistent) (L - k) m 1) (F 1 c) 𝟘) (pa0 m)
+        ∙ ap (λ v. (𝟘 +ℝ cond (Pa m) (F 0 c) 𝟘) +ℝ cond v (F 1 c) 𝟘) (pa1 m)
+        ∙ ring (reify atom) unfold alike in tt in
+    let hsum_is : (m c : ℕ) → hsum out m c ≡ cond (Pa m) (optv qa c) 𝟘 +ℝ cond (Pb m) (optv qb c) 𝟘 =
+      λ m c. elim eo [
+        | inl e ↦ ap (λ l. hsum l m c) e ∙ hsum-app qa qb m c ∙ ap (λ w. w +ℝ hsum qb m c) (sa.0 m c)
+            ∙ ap (λ w. cond (Pa m) (optv qa c) 𝟘 +ℝ w) (sb.0 m c)
+        | inr e ↦ ap (λ l. hsum l m c) e ∙ hsum-app qb qa m c ∙ ap (λ w. w +ℝ hsum qa m c) (sb.0 m c)
+            ∙ ap (λ w. cond (Pb m) (optv qb c) 𝟘 +ℝ w) (sa.0 m c) ∙ ring (reify atom) unfold alike in tt
+        ] in
+    let habs_is : (m c : ℕ) → habs out m c ≡ cond (Pa m) (abs (optv qa c)) 𝟘 +ℝ cond (Pb m) (abs (optv qb c)) 𝟘 =
+      λ m c. elim eo [
+        | inl e ↦ ap (λ l. habs l m c) e ∙ habs-app qa qb m c ∙ ap (λ w. w +ℝ habs qb m c) (sa.1 m c)
+            ∙ ap (λ w. cond (Pa m) (abs (optv qa c)) 𝟘 +ℝ w) (sb.1 m c)
+        | inr e ↦ ap (λ l. habs l m c) e ∙ habs-app qb qa m c ∙ ap (λ w. w +ℝ habs qa m c) (sb.1 m c)
+            ∙ ap (λ w. cond (Pb m) (abs (optv qb c)) 𝟘 +ℝ w) (sa.1 m c) ∙ ring (reify atom) unfold alike in tt
+        ] in
+    let KP = K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gat (arena_of nodes0 persistent) K L (L - k)) in
+    record {
+      Hd = λ p c. pick2 p (optv qa c) (optv qb c);
+      contribs = elim eo [
+        | inl e ↦ subst (λ l. ContribsOk nodes0 l) (sym e) (contribs-app nodes0 qa qb ea.0 eb.0)
+        | inr e ↦ subst (λ l. ContribsOk nodes0 l) (sym e) (contribs-app nodes0 qb qa eb.0 ea.0)
+        ];
+      hres = λ p lp np d' s'. elim (pos01 p (subst (λ z. p < z) ear lp)) [
+        | inl e ↦ subst (λ q. needs_at nodes0 ((sem_at nodes0 (L - k)).inp q) ≡ true
+              → Near (λ c. pick2 q (optv qa c) (optv qb c)) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) q)
+                  ((sem_at nodes0 (L - k)).nin q) KP) (sym e) (λ nd. ea.1 nd d' s') np
+        | inr e ↦ subst (λ q. needs_at nodes0 ((sem_at nodes0 (L - k)).inp q) ≡ true
+              → Near (λ c. pick2 q (optv qa c) (optv qb c)) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) q)
+                  ((sem_at nodes0 (L - k)).nin q) KP) (sym e) (λ nd. eb.1 nd d' s') np
+        ];
+      cnt2 = λ m. subst (λ z. z ≤ 2) (sym (cnt_is m)) (cnt_bools (Pa m) (Pb m)).0;
+      cnt0 = λ m e. cnt_is m ∙ (cnt_bools (Pa m) (Pb m)).1 (sym (push m) ∙ e);
+      cntp = λ m e. subst (λ z. 0 < z) (sym (cnt_is m)) ((cnt_bools (Pa m) (Pb m)).2 (sym (push m) ∙ e));
+      hsum_eq = λ m c. hsum_is m c ∙ sym (sum_is (λ p c'. pick2 p (optv qa c') (optv qb c')) m c);
+      habs_eq = λ m c. habs_is m c ∙ sym (sum_is (λ p c'. abs (pick2 p (optv qa c') (optv qb c'))) m c); }
+  where
+    comm : (x y : ℕ) → x + y ≡ y + x
+    comm x y = omega
+
+-- an operation with one input: one pair, for its input, which needs a gradient
+pub bridge_one : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → (S : StepCtx A0 dev nodes0 persistent L C K k prev n g) → (out : List (Var × Tensor))
+    → (sem_at nodes0 (L - k)).ar ≡ 1
+    → (sem_at nodes0 (L - k)).inp 0 ≡ input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) 0
+    → in0 (op_at nodes0 (L - k)) < L - k → in1 (op_at nodes0 (L - k)) < L - k
+    → true ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 0)
+    → OptPair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g true 0 out
+    → Bridge nodes0 persistent L K (L - k) (cpu_list g) out
+bridge_one A0 dev nodes0 persistent L C K k prev n g S out ear e0 lt0 lt1 fa pa =
+    let ea = opt-entry A0 dev nodes0 persistent L C K k prev n g S lt0 lt1 true 0 out pa (omega only (ear)) (sym e0) fa in
+    let sa = opt-sums A0 dev (set prev (L - k) (with_grad n None)) (L - k) g true 0 out pa ((sem_at nodes0 (L - k)).inp 0) (sym e0) in
+    let pa0 : (m : ℕ) → pushes_at (arena_of nodes0 persistent) (L - k) m 0 ≡ eqb ((sem_at nodes0 (L - k)).inp 0) m =
+      λ m. ap (λ v. band v (eqb ((sem_at nodes0 (L - k)).inp 0) m)) (sym fa) in
+    let push : (m : ℕ) → pushes (arena_of nodes0 persistent) (L - k) m ≡ bor false (eqb ((sem_at nodes0 (L - k)).inp 0) m) =
+      λ m. ap (λ z. anyb z (pushes_at (arena_of nodes0 persistent) (L - k) m)) ear ∙ ap (λ v. bor false v) (pa0 m) in
+    let sum_is : (F : ℕ → ℕ → ℝ) (m c : ℕ) → sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘) (sem_at nodes0 (L - k)).ar
+        ≡ cond (eqb ((sem_at nodes0 (L - k)).inp 0) m) (F 0 c) 𝟘 =
+      λ F m c. ap (λ z. sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘) z) ear
+        ∙ sum1 (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (F p c) 𝟘)
+        ∙ ap (λ v. 𝟘 +ℝ cond v (F 0 c) 𝟘) (pa0 m) ∙ ring (reify atom) unfold alike in tt in
+    let KP = K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gat (arena_of nodes0 persistent) K L (L - k)) in
+    record {
+      Hd = λ p c. optv out c;
+      contribs = ea.0;
+      hres = λ p lp np d' s'.
+        subst (λ q. needs_at nodes0 ((sem_at nodes0 (L - k)).inp q) ≡ true
+            → Near (λ c. optv out c) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) q)
+                ((sem_at nodes0 (L - k)).nin q) KP) (sym (pos0 p (subst (λ z. p < z) ear lp))) (λ nd. ea.1 nd d' s') np;
+      cnt2 = λ m. subst (λ z. z ≤ 2) (sym (sa.2 m)) (le1 (eqb ((sem_at nodes0 (L - k)).inp 0) m));
+      cnt0 = λ m e. sa.2 m ∙ zero_of (eqb ((sem_at nodes0 (L - k)).inp 0) m) (sym (push m) ∙ e);
+      cntp = λ m e. subst (λ z. 0 < z) (sym (sa.2 m)) (pos_of (eqb ((sem_at nodes0 (L - k)).inp 0) m) (sym (push m) ∙ e));
+      hsum_eq = λ m c. sa.0 m c ∙ sym (sum_is (λ p c'. optv out c') m c);
+      habs_eq = λ m c. sa.1 m c ∙ sym (sum_is (λ p c'. abs (optv out c')) m c); }
+  where
+    pos0 : (p : ℕ) → p < 1 → p ≡ 0
+    pos0 p l = omega
+    le1 : (b : Bool) → cond b 1 0 ≤ 2
+    le1 true = omega
+    le1 false = omega
+    zero_of : (b : Bool) → bor false b ≡ false → ◌≡◌ {A = ℕ} (cond b 1 0) 0
+    zero_of true e = absurd (true_ne_false e)
+    zero_of false e = refl
+    pos_of : (b : Bool) → bor false b ≡ true → 0 < cond b 1 0
+    pos_of true e = omega
+    pos_of false e = absurd (true_ne_false (sym e))
+
+-- a node without positions: no pair
+pub bridge_zero : (nodes0 : List Node) (persistent L : ℕ) (K : Consts (arena_of nodes0 persistent)) (i : ℕ) (gs : List Float)
+    (out : List (Var × Tensor)) → (sem_at nodes0 i).ar ≡ 0 → out ≡ [] → Bridge nodes0 persistent L K i gs out
+bridge_zero nodes0 persistent L K i gs out ear eo =
+    let push : (m : ℕ) → pushes (arena_of nodes0 persistent) i m ≡ false = λ m. ap (λ z. anyb z (pushes_at (arena_of nodes0 persistent) i m)) ear in
+    let sum_is : (F : ℕ → ℕ → ℝ) (m c : ℕ) → sum (λ p. cond (pushes_at (arena_of nodes0 persistent) i m p) (F p c) 𝟘) (sem_at nodes0 i).ar ≡ 𝟘 =
+      λ F m c. ap (λ z. sum (λ p. cond (pushes_at (arena_of nodes0 persistent) i m p) (F p c) 𝟘) z) ear ∙ sum0 _ in
+    record {
+      Hd = λ p c. 𝟘;
+      contribs = subst (λ l. ContribsOk nodes0 l) (sym eo) tt;
+      hres = λ p lp np d' s'. absurd (omega only (lp, ear));
+      cnt2 = λ m. subst (λ l. cnt l m ≤ 2) (sym eo) omega;
+      cnt0 = λ m e. ap (λ l. cnt l m) eo;
+      cntp = λ m e. absurd (true_ne_false (sym e ∙ push m));
+      hsum_eq = λ m c. ap (λ l. hsum l m c) eo ∙ sym (sum_is (λ p c'. 𝟘) m c);
+      habs_eq = λ m c. ap (λ l. habs l m c) eo ∙ sym (sum_is (λ p c'. abs 𝟘) m c); }
+
+-- ---- 9. helpers of the processed step
+
+pub meta-dims : (a b : Option Node) → SameMeta a b → dims_of? b ≡ dims_of? a
+meta-dims (Some a) (Some b) h = ap dims_of h.0
+meta-dims (Some a) None h = absurd h
+meta-dims None (Some b) h = absurd h
+meta-dims None None h = refl
+
+pub anyb-all-false : (n : ℕ) (f : ℕ → Bool) → ((p : ℕ) → p < n → f p ≡ false) → anyb n f ≡ false
+anyb-all-false zero f h = refl
+anyb-all-false (suc n) f h =
+    let r = anyb-all-false n f (λ p l. h p (omega only (l))) in
+    ap (λ v. bor v (f n)) r ∙ h n (omega)
+
+pub errk-mono : (a b : ℕ) (S : ℝ) → 𝟘 ≤ℝ S → a ≤ b → errk a S ≤ℝ errk b S
+errk-mono zero b S s0 le = errk-nonneg b S s0
+errk-mono (suc a) zero S s0 le = absurd (grind_qf only (le))
+errk-mono (suc a) (suc b) S s0 le =
+    let r = errk-mono a b S s0 (omega only (le)) in
+    lin r (reify atom) unfold follows in tt
+
+-- the walk's flags after a processed node
+pub twalk_proc : (A : Arena) (L k : ℕ) → A.needs (L - k) ≡ true → twalk A L k (L - k) ≡ true → ltb (L - k) A.persistent ≡ false
+    → (m : ℕ) → twalk A L (suc k) m ≡ cond (eqb m (L - k)) false (bor (twalk A L k m) (pushes A (L - k) m))
+unfolding twalk
+twalk_proc A L k en et ep m =
+    subst (λ nb. tstepB A (L - k) nb (twalk A L k (L - k)) (ltb (L - k) A.persistent) (twalk A L k) m ≡ cond (eqb m (L - k)) false (bor (twalk A L k m) (pushes A (L - k) m))) (sym en)
+      (subst (λ tb. tstepB A (L - k) true tb (ltb (L - k) A.persistent) (twalk A L k) m ≡ cond (eqb m (L - k)) false (bor (twalk A L k m) (pushes A (L - k) m))) (sym et)
+        (subst (λ pb. tstepB A (L - k) true true pb (twalk A L k) m ≡ cond (eqb m (L - k)) false (bor (twalk A L k m) (pushes A (L - k) m))) (sym ep) refl))
+
+-- one accumulation leaves a gradient on the node it names, and keeps the others'
+pub acc_has_one : (start mid : List Node) (v : ℕ) (c : Tensor) → v < length start → Accumulated start mid v c
+    → (m : ℕ) → ((has_grad start m ≡ true) ⊎ (eqb v m ≡ true)) → has_grad mid m ≡ true
+acc_has_one start mid v c lv acc m h =
+    let ne = get_elem?-some start v lv in
+    let r = acc ne.0 ne.1 in
+    let atv : get_elem? mid v ≡ Some (with_grad ne.0 (Some r.0)) = ap (λ l. get_elem? l v) r.1 ∙ get?-set-same start v ne.0 (with_grad ne.0 (Some r.0)) ne.1 in
+    let other : (j : ℕ) → eqb j v ≡ false → get_elem? mid j ≡ get_elem? start j =
+      λ j e. ap (λ l. get_elem? l j) r.1 ∙ get?-set-ne start v j (with_grad ne.0 (Some r.0)) e in
+    regrad-has start mid v (with_grad ne.0 (Some r.0)) atv other (λ j. bor (has_grad start j) (eqb v j)) (sym (orr (has_grad start v) (eqb-self v)))
+      (λ j e. sym (orf (has_grad start j) ((eqb-eq-false_iff v j).1 (λ x. (eqb-eq-false_iff j v).0 e (sym x))))) m
+      ∙ orl (has_grad start m) (eqb v m) h
+  where
+    orr : (a : Bool) {b : Bool} → b ≡ true → bor a b ≡ true
+    orr true e = refl
+    orr false e = e
+    orf : (a : Bool) {b : Bool} → b ≡ false → bor a b ≡ a
+    orf true e = refl
+    orf false e = e
+    orl : (a b : Bool) → (a ≡ true) ⊎ (b ≡ true) → bor a b ≡ true
+    orl true b h = refl
+    orl false b h = elim h [ | inl x ↦ absurd (true_ne_false (sym x)) | inr y ↦ y ]
+
+-- a run of accumulations leaves a gradient on every node a pair names
+pub acc_seq_has : (ref : List Node) (out : List (Var × Tensor)) (start final : List Node)
+    → AccSeq start out final → ContribsOk ref out → length start ≡ length ref → (m : ℕ)
+    → ((has_grad start m ≡ true) ⊎ (0 < cnt out m)) → has_grad final m ≡ true
+acc_seq_has ref [] start final e ok ls m h = elim h [
+    | inl hs ↦ ap (λ l. has_grad l m) e ∙ hs
+    | inr c ↦ absurd (grind_qf only (c))
+    ]
+acc_seq_has ref (q ∷ qs) start final (mid, acc, rest) ok ls m h =
+    let lv : tgt q < length start = subst (λ z. tgt q < z) (sym ls) ok.0 in
+    let same = acc_same start mid (tgt q) q.1 lv acc in
+    acc_seq_has ref qs mid final rest ok.4 (same.0 ∙ ls) m (go (eqb (tgt q) m) refl (acc_has_one start mid (tgt q) q.1 lv acc m))
+  where
+    go : (b : Bool) → eqb (tgt q) m ≡ b → (((has_grad start m ≡ true) ⊎ (eqb (tgt q) m ≡ true)) → has_grad mid m ≡ true)
+        → (has_grad mid m ≡ true) ⊎ (0 < cnt qs m)
+    go true e one = inl (one (inr e))
+    go false e one =
+        let cq : cnt (q ∷ qs) m ≡ 0 + cnt qs m = ap (λ b. cond b 1 0 + cnt qs m) e in
+        elim h [
+          | inl hs ↦ inl (one (inl hs))
+          | inr c ↦ inr (omega only (c, cq))
+          ]
+
+-- freeing node i (or not, for the loss): every other node, and every gradient, as before
+pub free_facts : (L i : ℕ) (mid next : List Node) (n1 : Node) → get_elem? mid i ≡ Some n1 → n1.grad ≡ None
+    → (((i ≡ L) × (next ≡ mid)) ⊎ ((¬ (i ≡ L)) × Freed mid i next))
+    → ((m : ℕ) → eqb m i ≡ false → get_elem? next m ≡ get_elem? mid m) × ((m : ℕ) → SameMeta (get_elem? mid m) (get_elem? next m))
+      × ((m c : ℕ) → gvals next m c ≡ gvals mid m c) × ((m : ℕ) → has_grad next m ≡ has_grad mid m) × (length next ≡ length mid)
+      × GradOk? (get_elem? next i)
+free_facts L i mid next n1 at gn (inl (e, nm)) =
+    (λ m h. ap (λ l. get_elem? l m) nm, λ m. subst (λ l. SameMeta (get_elem? mid m) (get_elem? l m)) (sym nm) (sbg-meta _ _ (SameButGrad-refl (get_elem? mid m))),
+     λ m c. ap (λ l. gvals l m c) nm, λ m. ap (λ l. has_grad l m) nm, ap length nm,
+     subst (λ l. GradOk? (get_elem? l i)) (sym nm) (subst (λ o. GradOk? o) (sym at) (subst (λ o. GOk o n1.value (dims_of n1.shape).numel) (sym gn) tt)))
+free_facts L i mid next n1 at gn (inr (e, (n', at', v, nx))) =
+    let nn : n' ≡ n1 = some_inj' n' n1 (sym at' ∙ at) in
+    let atn : get_elem? next i ≡ Some (freed_node n' v) = ap (λ l. get_elem? l i) nx ∙ get?-set-same mid i n' (freed_node n' v) at' in
+    let other : (m : ℕ) → eqb m i ≡ false → get_elem? next m ≡ get_elem? mid m = λ m h. ap (λ l. get_elem? l m) nx ∙ get?-set-ne mid i m (freed_node n' v) h in
+    (other,
+     λ m. meta_go m (eqb m i) refl other atn at',
+     regrad-gvals mid next i (freed_node n' v) atn other (gvals mid) (λ c. ap (λ o. vals (glist? o) c) (sym at')) (λ m c h. refl),
+     regrad-has mid next i (freed_node n' v) atn other (has_grad mid) (ap has_grad? (sym at')) (λ m h. refl),
+     ap length nx ∙ length-set mid i (freed_node n' v),
+     subst (λ o. GradOk? o) (sym atn) (subst (λ o. GOk o v (dims_of n'.shape).numel) (sym (ap (λ (x : Node). x.grad) nn ∙ gn)) tt))
+  where
+    some_inj' : (a b : Node) → Some a ≡ Some b → a ≡ b
+    some_inj' a b q = grind_qf only (q)
+    meta_go : (m : ℕ) (b : Bool) → eqb m i ≡ b → ((j : ℕ) → eqb j i ≡ false → get_elem? next j ≡ get_elem? mid j)
+        → get_elem? next i ≡ Some (freed_node n' v) → get_elem? mid i ≡ Some n' → SameMeta (get_elem? mid m) (get_elem? next m)
+    meta_go m true h other atn at' =
+        let mi : m ≡ i = (eqb-eq-true_iff m i).0 h in
+        subst (λ j. SameMeta (get_elem? mid j) (get_elem? next j)) (sym mi)
+          (subst (λ o. SameMeta o (get_elem? next i)) (sym at') (subst (λ o. SameMeta (Some n') o) (sym atn) (refl, refl, refl)))
+    meta_go m false h other atn at' =
+        subst (λ o. SameMeta (get_elem? mid m) o) (sym (other m h)) (sbg-meta _ _ (SameButGrad-refl (get_elem? mid m)))
+
+-- an input of node i is below it, so node i never pushes to itself
+pub no_self_push : (nodes0 : List Node) (persistent i : ℕ) → ordered nodes0 → i < length nodes0
+    → pushes (arena_of nodes0 persistent) i i ≡ false
+no_self_push nodes0 persistent i ord li =
+    anyb-all-false (sem_at nodes0 i).ar (pushes_at (arena_of nodes0 persistent) i i)
+      (λ p lp. band-false (needs_at nodes0 ((sem_at nodes0 i).inp p))
+        ((eqb-eq-false_iff ((sem_at nodes0 i).inp p) i).1 (λ e. omega only (below_of nodes0 ord i p li lp, e))))
+  where
+    band-false : (a : Bool) {b : Bool} → b ≡ false → band a b ≡ false
+    band-false true e = e
+    band-false false e = refl
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub bor-true : (a : Bool) → bor a true ≡ true
+bor-true true = refl
+bor-true false = refl
+
+pub bor-false : (a : Bool) → bor a false ≡ a
+bor-false true = refl
+bor-false false = refl
+
+-- the gradient a run of accumulations leaves on a node it names is healthy, whatever its size
+pub target_ok : (ref : List Node) (m : ℕ) (S : ℝ) (out : List (Var × Tensor)) (start final : List Node)
+    → AccSeq start out final → ContribsOk ref out → length start ≡ length ref → ((j : ℕ) → dims_at start j ≡ dims_at ref j)
+    → GradOk? (get_elem? start m) → cnt out m ≤ 2 → S ≤ℝ rat (Q.nat (2 ^ 125))
+    → ((j : ℕ) → j < numel_at ref m → abs (gvals start m j) +ℝ habs out m j ≤ℝ S)
+    → GradOk? (get_elem? final m)
+target_ok ref m S out start final acc ok ls ds gk c2 room prem = elim (zero_or_pos (numel_at ref m)) [
+    | inl z ↦ (acc_target ref m 𝟘 out start final (λ j. gvals start m j) 0 acc ok ls ds gk (lin tt (reify atom) unfold follows in tt)
+        (lin tt (reify atom) unfold follows in tt) (omega only (c2)) (λ j l. absurd (omega only (z, l))) (λ j l. absurd (omega only (z, l)))).0
+    | inr ps ↦
+        let p0 = prem 0 ps in
+        let s0 : 𝟘 ≤ℝ S = lin (p0 & Ord.abs_nonneg ℝ_algebra (gvals start m 0) & habs-nonneg out m 0) (reify atom) unfold follows in tt in
+        (acc_target ref m S out start final (λ j. gvals start m j) 0 acc ok ls ds gk s0 room (omega only (c2))
+          (λ j l. near_self (gvals start m j)) prem).0
+    ]
+
+-- ---- 10. the processed step
+
+pub fkept_process : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → (S : StepCtx A0 dev nodes0 persistent L C K k prev n g) → (out : List (Var × Tensor)) (mid next : List Node)
+    → Bridge nodes0 persistent L K (L - k) (cpu_list g) out
+    → AccSeq (set prev (L - k) (with_grad n None)) out mid
+    → (((L - k ≡ L) × (next ≡ mid)) ⊎ ((¬ (L - k ≡ L)) × Freed mid (L - k) next))
+    → FKept nodes0 persistent L C K next (suc k)
+fkept_process A0 dev nodes0 persistent L C K k prev n g S out mid next Br acc br =
+    let H = S.H in
+    let kk = S.kept in
+    let li : L - k < length nodes0 = omega only (S.kL, H.loss) in
+    let n0e = get_elem?-some nodes0 (L - k) li in
+    let sb0 : SameButGrad (Some n0e.0) (Some n) =
+      subst (λ o. SameButGrad o (Some n)) n0e.1 (subst (λ o. SameButGrad (get_elem? nodes0 (L - k)) o) S.at (kk.5 (L - k) (omega only (S.kL)))) in
+    let at1 : get_elem? (set prev (L - k) (with_grad n None)) (L - k) ≡ Some (with_grad n None) = get?-set-same prev (L - k) n (with_grad n None) S.at in
+    let other1 : (m : ℕ) → eqb m (L - k) ≡ false → get_elem? (set prev (L - k) (with_grad n None)) m ≡ get_elem? prev m =
+      λ m h. get?-set-ne prev (L - k) m (with_grad n None) h in
+    let len1 : length (set prev (L - k) (with_grad n None)) ≡ length nodes0 = length-set prev (L - k) (with_grad n None) ∙ kk.3 in
+    let meta1 : (j : ℕ) → SameMeta (get_elem? nodes0 j) (get_elem? (set prev (L - k) (with_grad n None)) j) =
+      λ j. meta-trans _ _ _ (kk.4 j) (sbg-meta _ _ (sbg-regrad prev (L - k) n None S.at j)) in
+    let dims1 : (j : ℕ) → dims_at (set prev (L - k) (with_grad n None)) j ≡ dims_at nodes0 j = λ j. meta-dims _ _ (meta1 j) in
+    let gok1 : GradsOkAll (set prev (L - k) (with_grad n None)) =
+      regrad-ok prev (set prev (L - k) (with_grad n None)) (L - k) (with_grad n None) at1 other1 tt (λ m h. kk.2 m) in
+    let same = acc_seq_same nodes0 out (set prev (L - k) (with_grad n None)) mid acc Br.contribs len1 in
+    let cnti : cnt out (L - k) ≡ 0 = Br.cnt0 (L - k) (no_self_push nodes0 persistent (L - k) H.ord li) in
+    let midi : get_elem? mid (L - k) ≡ Some (with_grad n None) = same.2 (L - k) cnti ∙ at1 in
+    let fr = free_facts L (L - k) mid next (with_grad n None) midi refl br in
+    let E = exact_of A0 dev nodes0 persistent L C K H in
+    let Qc = fcomp_of A0 dev nodes0 persistent L C K H in
+    let en : needs_at nodes0 (L - k) ≡ true = ap needs_of n0e.1 ∙ sym sb0.3 ∙ S.needs in
+    let et : twalk (arena_of nodes0 persistent) L k (L - k) ≡ true = sym (kk.1 (L - k)) ∙ ap has_grad? S.at ∙ ap some? S.grad in
+    let ep : ltb (L - k) persistent ≡ false = (ltb-eq-false_iff (L - k) persistent).1 S.above in
+    let gl : glist prev (L - k) ≡ cpu_list g = ap glist? S.at ∙ ap glist_of S.grad in
+    let ek : L - (L - k) ≡ k = omega only (S.kL) in
+    let KP = K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gup (bbwd (arena_of nodes0 persistent) K L k) (L - k)) in
+    let hres : (p : ℕ) → p < (sem_at nodes0 (L - k)).ar → needs_at nodes0 ((sem_at nodes0 (L - k)).inp p) ≡ true
+        → (d' : (sem_at nodes0 (L - k)).Dom (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)))
+          (s' : (sem_at nodes0 (L - k)).Sm (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)))
+        → Near (Br.Hd p) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (gvals prev (L - k)) p)
+            ((sem_at nodes0 (L - k)).nin p) KP =
+      λ p lp np d' s'.
+        subst (λ l. Near (Br.Hd p) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals l) p)
+            ((sem_at nodes0 (L - k)).nin p) KP) (sym gl)
+          (subst (λ z. Near (Br.Hd p) ((sem_at nodes0 (L - k)).vjp (fcins (arena_of nodes0 persistent) (fwdv nodes0) (L - k)) d' s' (vals (cpu_list g)) p)
+              ((sem_at nodes0 (L - k)).nin p) (K.kappa' (L - k) (Din (arena_of nodes0 persistent) K (L - k)) (Gup (bbwd (arena_of nodes0 persistent) K L z) (L - k)))) ek
+            (Br.hres p lp np d' s')) in
+    let t'0 : (c : ℕ) → c < (sem_at nodes0 (L - k)).n → gvals next (L - k) c ≡ 𝟘 =
+      λ c cn. fr.2 (L - k) c ∙ ap (λ o. vals (glist? o) c) midi ∙ vals-past [] c (zero_le c) in
+    let keep : (m : ℕ) → eqb m (L - k) ≡ false → pushes (arena_of nodes0 persistent) (L - k) m ≡ false → get_elem? next m ≡ get_elem? prev m =
+      λ m h e. fr.0 m h ∙ same.2 m (Br.cnt0 m e) ∙ other1 m h in
+    let tkeep : (m c : ℕ) → eqb m (L - k) ≡ false → pushes (arena_of nodes0 persistent) (L - k) m ≡ false → c < (sem_at nodes0 m).n
+        → gvals next m c ≡ gvals prev m c =
+      λ m c h e cn. ap (λ o. vals (glist? o) c) (keep m h e) in
+    let Sm : ℕ → ℝ = λ m. Sacc (arena_of nodes0 persistent) K (bbwd (arena_of nodes0 persistent) K L k) (L - k) m in
+    let room : (m : ℕ) → pushes (arena_of nodes0 persistent) (L - k) m ≡ true → Sm m ≤ℝ rat (Q.nat (2 ^ 125)) =
+      λ m e. subst (λ z. Sacc (arena_of nodes0 persistent) K (bbwd (arena_of nodes0 persistent) K L z) (L - k) m ≤ℝ rat (Q.nat (2 ^ 125))) ek
+        (H.room (L - k) m S.above (omega only (S.kL)) e) in
+    let premT : (m : ℕ) → eqb m (L - k) ≡ false
+        → ((c : ℕ) → c < (sem_at nodes0 m).n → abs (gvals prev m c) +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (abs (Br.Hd p c)) 𝟘) (sem_at nodes0 (L - k)).ar ≤ℝ Sm m)
+        → (j : ℕ) → j < numel_at nodes0 m → abs (gvals (set prev (L - k) (with_grad n None)) m j) +ℝ habs out m j ≤ℝ Sm m =
+      λ m h pr j l.
+        let l' : j < (sem_at nodes0 m).n = subst (λ z. j < z) (sym (own_count nodes0 H.sizes m)) l in
+        subst (λ w. abs (gvals (set prev (L - k) (with_grad n None)) m j) +ℝ w ≤ℝ Sm m) (sym (Br.habs_eq m j))
+          (subst (λ o. abs (vals (glist? o) j) +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (abs (Br.Hd p j)) 𝟘) (sem_at nodes0 (L - k)).ar ≤ℝ Sm m)
+            (sym (other1 m h)) (pr j l')) in
+    let tacc : (m : ℕ) → eqb m (L - k) ≡ false → pushes (arena_of nodes0 persistent) (L - k) m ≡ true
+        → ((c : ℕ) → c < (sem_at nodes0 m).n → abs (gvals prev m c) +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (abs (Br.Hd p c)) 𝟘) (sem_at nodes0 (L - k)).ar ≤ℝ Sm m)
+        → Near (gvals next m) (λ c. gvals prev m c +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (Br.Hd p c) 𝟘) (sem_at nodes0 (L - k)).ar)
+            (sem_at nodes0 m).n (K.alpha (L - k) m (Sm m)) =
+      λ m h e pr c cn.
+        let p0 = pr 0 (omega only (cn)) in
+        let s0 : 𝟘 ≤ℝ Sm m =
+          lin (p0 & Ord.abs_nonneg ℝ_algebra (gvals prev m 0)
+                 & subst (λ w. 𝟘 ≤ℝ w) (Br.habs_eq m 0) (habs-nonneg out m 0)) (reify atom) unfold follows in tt in
+        let cl : c < numel_at nodes0 m = subst (λ z. c < z) (own_count nodes0 H.sizes m) cn in
+        let at = acc_target nodes0 m (Sm m) out (set prev (L - k) (with_grad n None)) mid (λ j. gvals (set prev (L - k) (with_grad n None)) m j) 0
+          acc Br.contribs len1 dims1 (gok1 m) s0 (room m e) (omega only (Br.cnt2 m))
+          (λ j l. near_self (gvals (set prev (L - k) (with_grad n None)) m j)) (premT m h pr) in
+        let b1 = at.1 c cl in
+        let b2 : errk (0 + cnt out m) (Sm m) ≤ℝ K.alpha (L - k) m (Sm m) =
+          let r1 = errk-mono (0 + cnt out m) 2 (Sm m) s0 (omega only (Br.cnt2 m)) in
+          let r2 = H.alpha (L - k) m (Sm m) s0 in
+          lin (r1 & r2) (reify atom) unfold follows in tt in
+        let e1 : gvals mid m c ≡ gvals next m c = sym (fr.2 m c) in
+        let e2 : gvals (set prev (L - k) (with_grad n None)) m c ≡ gvals prev m c = ap (λ o. vals (glist? o) c) (other1 m h) in
+        let e3 : hsum out m c ≡ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (Br.Hd p c) 𝟘) (sem_at nodes0 (L - k)).ar = Br.hsum_eq m c in
+        let b3 = subst (λ w. abs (gvals mid m c -ℝ (gvals (set prev (L - k) (with_grad n None)) m c +ℝ w)) ≤ℝ errk (0 + cnt out m) (Sm m)) e3 b1 in
+        let b4 = subst (λ w. abs (gvals mid m c -ℝ (w +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (Br.Hd p c) 𝟘) (sem_at nodes0 (L - k)).ar)) ≤ℝ errk (0 + cnt out m) (Sm m)) e2 b3 in
+        let b5 = subst (λ w. abs (w -ℝ (gvals prev m c +ℝ sum (λ p. cond (pushes_at (arena_of nodes0 persistent) (L - k) m p) (Br.Hd p c) 𝟘) (sem_at nodes0 (L - k)).ar)) ≤ℝ errk (0 + cnt out m) (Sm m)) e1 b4 in
+        lin (b5 & b2) (reify atom) unfold follows in tt in
+    let KPk = processed_f (arena_of nodes0 persistent) C K (fwdv nodes0) E Qc (L - k) S.above li
+      (bwd (arena_of nodes0 persistent) C L k) (gvals prev) (bbwd (arena_of nodes0 persistent) K L k) (twalk (arena_of nodes0 persistent) L k)
+      kk.0 Br.Hd hres (gvals next) t'0 tkeep tacc in
+    let K1 = kept_process (arena_of nodes0 persistent) C K L k (gvals prev) (gvals next) en et ep kk.0 KPk in
+    let tw = twalk_proc (arena_of nodes0 persistent) L k en et ep in
+    let pr = processed_prem (arena_of nodes0 persistent) C K (fwdv nodes0) E Qc (L - k) S.above li
+      (bwd (arena_of nodes0 persistent) C L k) (gvals prev) (bbwd (arena_of nodes0 persistent) K L k) (twalk (arena_of nodes0 persistent) L k)
+      kk.0 Br.Hd hres in
+    let flags : (m : ℕ) → has_grad next m ≡ twalk (arena_of nodes0 persistent) L (suc k) m =
+      λ m. elim (bool_cases (eqb m (L - k))) [
+        | inl hb ↦
+            let mi : m ≡ L - k = (eqb-eq-true_iff m (L - k)).0 hb in
+            fr.3 m ∙ ap (λ j. has_grad mid j) mi ∙ ap has_grad? midi
+            ∙ sym (ap (λ b. cond b false (bor (twalk (arena_of nodes0 persistent) L k m) (pushes (arena_of nodes0 persistent) (L - k) m))) hb)
+            ∙ sym (tw m)
+        | inr hb ↦ elim (bool_cases (pushes (arena_of nodes0 persistent) (L - k) m)) [
+            | inl hp ↦
+                fr.3 m ∙ acc_seq_has nodes0 out (set prev (L - k) (with_grad n None)) mid acc Br.contribs len1 m (inr (Br.cntp m hp))
+                  ∙ sym (bor-true (twalk (arena_of nodes0 persistent) L k m))
+                  ∙ ap (λ v. bor (twalk (arena_of nodes0 persistent) L k m) v) (sym hp)
+                  ∙ sym (ap (λ b. cond b false (bor (twalk (arena_of nodes0 persistent) L k m) (pushes (arena_of nodes0 persistent) (L - k) m))) hb)
+                  ∙ sym (tw m)
+            | inr hp ↦
+                ap has_grad? (keep m hb hp) ∙ kk.1 m
+                  ∙ sym (bor-false (twalk (arena_of nodes0 persistent) L k m))
+                  ∙ ap (λ v. bor (twalk (arena_of nodes0 persistent) L k m) v) (sym hp)
+                  ∙ sym (ap (λ b. cond b false (bor (twalk (arena_of nodes0 persistent) L k m) (pushes (arena_of nodes0 persistent) (L - k) m))) hb)
+                  ∙ sym (tw m)
+            ]
+        ] in
+    let oks : GradsOkAll next =
+      λ m. elim (bool_cases (eqb m (L - k))) [
+        | inl hb ↦ subst (λ j. GradOk? (get_elem? next j)) (sym ((eqb-eq-true_iff m (L - k)).0 hb)) fr.5
+        | inr hb ↦ subst (λ o. GradOk? o) (sym (fr.0 m hb)) (elim (bool_cases (pushes (arena_of nodes0 persistent) (L - k) m)) [
+            | inl hp ↦ target_ok nodes0 m (Sm m) out (set prev (L - k) (with_grad n None)) mid acc Br.contribs len1 dims1 (gok1 m) (Br.cnt2 m) (room m hp)
+                (premT m hb (λ c cn. pr m c cn))
+            | inr hp ↦ subst (λ o. GradOk? o) (sym (same.2 m (Br.cnt0 m hp))) (gok1 m)
+            ])
+        ] in
+    (K1, flags, oks,
+     fr.4 ∙ same.0 ∙ len1,
+     λ m. meta-trans _ _ _ (meta1 m) (meta-trans _ _ _ (sbg-meta _ _ (same.1 m)) (fr.1 m)),
+     λ m le.
+       let h : eqb m (L - k) ≡ false = (eqb-eq-false_iff m (L - k)).1 (λ x. omega only (le, x)) in
+       subst (λ o. SameButGrad (get_elem? nodes0 m) o) (sym (fr.0 m h))
+         (SameButGrad-trans _ _ _ (SameButGrad-trans _ _ _ (kk.5 m (omega only (le))) (sbg-regrad prev (L - k) n None S.at m)) (same.1 m)))
+
+-- ---- 11. one iteration, whichever branch it takes; the whole walk
+
+pub meta-needs : (a b : Option Node) → SameMeta a b → needs_of b ≡ needs_of a
+meta-needs (Some a) (Some b) h = h.2
+meta-needs (Some a) None h = absurd h
+meta-needs None (Some b) h = absurd h
+meta-needs None None h = refl
+
+pub meta-op : (a b : Option Node) → SameMeta a b → op_of? b ≡ op_of? a
+meta-op (Some a) (Some b) h = h.1
+meta-op (Some a) None h = absurd h
+meta-op None (Some b) h = absurd h
+meta-op None None h = refl
+
+pub gl-nil : (A0 : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (qs : List (Var × Tensor))
+    → GradList A0 dev nodes id g [] qs → qs ≡ []
+gl-nil A0 dev nodes id g [] h = refl
+gl-nil A0 dev nodes id g (q ∷ qs) h = absurd h
+
+-- a processed node's pairs against its positions, by the shape of its plan
+pub bridge_of : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) (k : ℕ) (prev : List Node) (n : Node) (g : Tensor)
+    → (S : StepCtx A0 dev nodes0 persistent L C K k prev n g) → (out : List (Var × Tensor))
+    → GradsOk A0 dev (set prev (L - k) (with_grad n None)) (L - k) g out
+    → Bridge nodes0 persistent L K (L - k) (cpu_list g) out
+bridge_of A0 dev nodes0 persistent L C K k prev n g S out gok =
+    let H = S.H in
+    let kk = S.kept in
+    let li : L - k < length nodes0 = omega only (S.kL, H.loss) in
+    let n0e = get_elem?-some nodes0 (L - k) li in
+    let at1 : get_elem? (set prev (L - k) (with_grad n None)) (L - k) ≡ Some (with_grad n None) = get?-set-same prev (L - k) n (with_grad n None) S.at in
+    let meta1 : (j : ℕ) → SameMeta (get_elem? nodes0 j) (get_elem? (set prev (L - k) (with_grad n None)) j) =
+      λ j. meta-trans _ _ _ (kk.4 j) (sbg-meta _ _ (sbg-regrad prev (L - k) n None S.at j)) in
+    let op1 : op_at (set prev (L - k) (with_grad n None)) (L - k) ≡ op_at nodes0 (L - k) = meta-op _ _ (meta1 (L - k)) in
+    let fe : (j : ℕ) → needs_at (set prev (L - k) (with_grad n None)) j ≡ needs_at nodes0 j = λ j. meta-needs _ _ (meta1 j) in
+    let gl : GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g (grad_plan (op_at nodes0 (L - k)) (needs_at (set prev (L - k) (with_grad n None)))) out =
+      subst (λ o. GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g (grad_plan o (needs_at (set prev (L - k) (with_grad n None)))) out) op1 gok in
+    let below : (p : ℕ) → p < (sem_at nodes0 (L - k)).ar → (sem_at nodes0 (L - k)).inp p < L - k = λ p lp. below_of nodes0 H.ord (L - k) p li lp in
+    let nd0 : needs_from (needs_at nodes0) (op_at nodes0 (L - k)) true =
+      subst (λ o. needs_from (needs_at nodes0) (op_of? o) true) (sym n0e.1)
+        (subst (λ v. needs_from (needs_at nodes0) n0e.0.op v) (ap needs_of (sym n0e.1) ∙ sym (fe (L - k)) ∙ ap needs_of at1 ∙ S.needs)
+          (flags_at (needs_at nodes0) 0 nodes0 (L - k) n0e.0 H.flags n0e.1)) in
+    let ib : inputs_below (op_at nodes0 (L - k)) (L - k) =
+      subst (λ o. inputs_below (op_of? o) (L - k)) (sym n0e.1) (subst (λ z. inputs_below n0e.0.op z) (zero-add (L - k)) (ordered_at 0 nodes0 (L - k) n0e.0 H.ord n0e.1)) in
+    let nd1 : needs_from (needs_at (set prev (L - k) (with_grad n None))) (op_at nodes0 (L - k)) true =
+      needs_from-ext (needs_at nodes0) (needs_at (set prev (L - k) (with_grad n None))) (op_at nodes0 (L - k)) true (L - k) ib (λ j l. sym (fe j)) nd0 in
+    elim (plan_shape (op_at nodes0 (L - k)) (dims_at nodes0 (L - k)) (dims_at nodes0) (needs_at (set prev (L - k) (with_grad n None)))) [
+      | inl sh ↦ bridge_zero nodes0 persistent L K (L - k) (cpu_list g) out sh.0
+          (gl-nil A0 dev (set prev (L - k) (with_grad n None)) (L - k) g out (subst (λ ps. GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g ps out) sh.1 gl))
+      | inr rest ↦ elim rest [
+          | inl sh ↦
+              let lt0 : in0 (op_at nodes0 (L - k)) < L - k = subst (λ z. z < L - k) (sh.1 0) (below 0 (omega only (sh.0))) in
+              let lt1 : in1 (op_at nodes0 (L - k)) < L - k = subst (λ z. z < L - k) (sym sh.2) lt0 in
+              let fa : true ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 0) =
+                sym (sh.4 nd1) ∙ fe (in0 (op_at nodes0 (L - k))) ∙ ap (needs_at nodes0) (sym (sh.1 0)) in
+              let pa = opt-pair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g true 0 out
+                (subst (λ ps. GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g ps out) sh.3 gl) in
+              bridge_one A0 dev nodes0 persistent L C K k prev n g S out sh.0 (sh.1 0 ∙ ap in0 (sym op1)) lt0 lt1 fa pa
+          | inr sh ↦
+              let lt0 : in0 (op_at nodes0 (L - k)) < L - k = subst (λ z. z < L - k) sh.1 (below 0 (omega only (sh.0))) in
+              let lt1 : in1 (op_at nodes0 (L - k)) < L - k = subst (λ z. z < L - k) sh.2 (below 1 (omega only (sh.0))) in
+              let f = needs_at (set prev (L - k) (with_grad n None)) in
+              let efa : f (in0 (op_at nodes0 (L - k))) ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 0) = fe _ ∙ ap (needs_at nodes0) (sym sh.1) in
+              let efb : f (in1 (op_at nodes0 (L - k))) ≡ needs_at nodes0 ((sem_at nodes0 (L - k)).inp 1) = fe _ ∙ ap (needs_at nodes0) (sym sh.2) in
+              let e0 : (sem_at nodes0 (L - k)).inp 0 ≡ input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) 0 = sh.1 ∙ ap in0 (sym op1) in
+              let e1 : (sem_at nodes0 (L - k)).inp 1 ≡ input_at (op_at (set prev (L - k) (with_grad n None)) (L - k)) 1 = sh.2 ∙ ap in1 (sym op1) in
+              elim sh.3 [
+                | inl pe ↦
+                    let sp = GradList-split A0 dev (set prev (L - k) (with_grad n None)) (L - k) g (opt (f (in0 (op_at nodes0 (L - k)))) 0)
+                      (opt (f (in1 (op_at nodes0 (L - k)))) 1) out (subst (λ ps. GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g ps out) pe gl) in
+                    bridge_two A0 dev nodes0 persistent L C K k prev n g S out sh.0 e0 e1 lt0 lt1 _ _ efa efb sp.0 sp.1 (inl sp.2)
+                      (opt-pair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g _ 0 sp.0 sp.3)
+                      (opt-pair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g _ 1 sp.1 sp.4)
+                | inr pe ↦
+                    let sp = GradList-split A0 dev (set prev (L - k) (with_grad n None)) (L - k) g (opt (f (in1 (op_at nodes0 (L - k)))) 1)
+                      (opt (f (in0 (op_at nodes0 (L - k)))) 0) out (subst (λ ps. GradList A0 dev (set prev (L - k) (with_grad n None)) (L - k) g ps out) pe gl) in
+                    bridge_two A0 dev nodes0 persistent L C K k prev n g S out sh.0 e0 e1 lt0 lt1 _ _ efa efb sp.1 sp.0 (inr sp.2)
+                      (opt-pair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g _ 0 sp.1 sp.4)
+                      (opt-pair A0 dev (set prev (L - k) (with_grad n None)) (L - k) g _ 1 sp.0 sp.3)
+                ]
+          ]
+      ]
+
+pub fkept_step : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K
+    → (k : ℕ) → k ≤ L → (prev next : List Node) → FKept nodes0 persistent L C K prev k
+    → FStep A0 dev persistent L prev (L - k) next → FKept nodes0 persistent L C K next (suc k)
+fkept_step A0 dev nodes0 persistent L C K H k kL prev next kk st = elim st [
+    | inl s1 ↦
+        let nf : needs_at nodes0 (L - k) ≡ false = sym (meta-needs _ _ (kk.4 (L - k))) ∙ s1.0 in
+        fkept_skip nodes0 persistent L C K k prev next kk (inl nf)
+          (λ m c. ap (λ l. gvals l m c) s1.1) (λ m. ap (λ l. has_grad l m) s1.1) (subst (λ l. GradsOkAll l) (sym s1.1) kk.2) (ap length s1.1)
+          (λ m. subst (λ l. SameButGrad (get_elem? prev m) (get_elem? l m)) (sym s1.1) (SameButGrad-refl (get_elem? prev m)))
+    | inr r ↦ elim r [
+        | inl s2 ↦
+            let rs = regrad-same prev (L - k) s2.0 None s2.1 (sym s2.3) in
+            let tf : twalk (arena_of nodes0 persistent) L k (L - k) ≡ false = sym (kk.1 (L - k)) ∙ ap has_grad? s2.1 ∙ ap some? s2.3 in
+            fkept_skip nodes0 persistent L C K k prev next kk (inr (inl tf))
+              (λ m c. ap (λ l. gvals l m c) s2.4 ∙ rs.0 m c) (λ m. ap (λ l. has_grad l m) s2.4 ∙ rs.1 m)
+              (subst (λ l. GradsOkAll l) (sym s2.4) (rs.2 kk.2)) (ap length s2.4 ∙ rs.3)
+              (λ m. subst (λ l. SameButGrad (get_elem? prev m) (get_elem? l m)) (sym s2.4) (rs.4 m))
+        | inr r2 ↦ elim r2 [
+            | inl s3 ↦
+                let rs = regrad-same prev (L - k) s3.0 (Some s3.1) s3.2 (sym s3.4) in
+                let pt : ltb (L - k) persistent ≡ true = (ltb-eq-true_iff (L - k) persistent).1 s3.5 in
+                fkept_skip nodes0 persistent L C K k prev next kk (inr (inr pt))
+                  (λ m c. ap (λ l. gvals l m c) s3.6 ∙ rs.0 m c) (λ m. ap (λ l. has_grad l m) s3.6 ∙ rs.1 m)
+                  (subst (λ l. GradsOkAll l) (sym s3.6) (rs.2 kk.2)) (ap length s3.6 ∙ rs.3)
+                  (λ m. subst (λ l. SameButGrad (get_elem? prev m) (get_elem? l m)) (sym s3.6) (rs.4 m))
+            | inr s4 ↦
+                let S : StepCtx A0 dev nodes0 persistent L C K k prev s4.0 s4.1 =
+                  record { H = H; kL = kL; kept = kk; at = s4.2; needs = s4.3; grad = s4.4; above = s4.5; } in
+                let pr = s4.6 in
+                fkept_process A0 dev nodes0 persistent L C K k prev s4.0 s4.1 S pr.0 pr.2 next
+                  (bridge_of A0 dev nodes0 persistent L C K k prev s4.0 s4.1 S pr.0 pr.1) pr.3 pr.4
+            ]
+        ]
+    ]
+
+-- every state of the walk keeps the bounds
+pub fkept_walk : (A0 : ℕ) (dev : Device) (nodes0 nodes1 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K → SeedOk nodes0 nodes1 L dev
+    → (k : ℕ) → k ≤ suc L → (nodes : List Node) → FWalk A0 dev persistent L nodes1 k nodes → FKept nodes0 persistent L C K nodes k
+unfolding FWalk
+fkept_walk A0 dev nodes0 nodes1 persistent L C K H sd zero kl nodes w =
+    subst (λ l. FKept nodes0 persistent L C K l zero) (sym w) (fkept_init A0 dev nodes0 nodes1 persistent L C K H sd)
+fkept_walk A0 dev nodes0 nodes1 persistent L C K H sd (suc k) kl nodes (prev, w, st) =
+    fkept_step A0 dev nodes0 persistent L C K H k (omega only (kl)) prev nodes
+      (fkept_walk A0 dev nodes0 nodes1 persistent L C K H sd k (omega only (kl)) prev w) st
+
+-- ---- 12. The theorem. For the graph with the node list nodes0 on entry to `backward`, its parameter count persistent,
+-- the loss L and the graph's device dev: under `FloatHyps` for a curve C of its values and constants K, every result
+-- nodes of `backward` (every node list `BackwardRan` allows, which `backward` ensures) leaves on every node a a gradient
+-- whose real values (0 for none) are within gamma (Compose.antt) of the gradient that the real model `bwd` leaves.
+pub float_bound : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K
+    → (nodes : List Node) → BackwardRan A0 dev persistent L nodes0 nodes
+    → (a c : ℕ) → c < numel_at nodes0 a
+    → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c) ≤ℝ gamma (arena_of nodes0 persistent) K L a
+float_bound A0 dev nodes0 persistent L C K H nodes ran a c cn =
+    (fkept_walk A0 dev nodes0 ran.0 persistent L C K H ran.1 (suc L) (omega) nodes ran.2).0.2 a c
+      (subst (λ z. c < z) (sym (own_count nodes0 H.sizes a)) cn)
+
+-- the theorem as `backward` ensures it, for every curve and every constants
+abbrev pub FloatBound : ℕ → Device → (nodes0 : List Node) (persistent L : ℕ) → List Node → Type 2
+FloatBound A0 dev nodes0 persistent L nodes =
+    (C : Curve (arena_of nodes0 persistent)) (K : Consts (arena_of nodes0 persistent)) → FloatHyps A0 dev nodes0 persistent L C K
+    → (a c : ℕ) → c < numel_at nodes0 a
+    → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c) ≤ℝ gamma (arena_of nodes0 persistent) K L a
+
+pub float_bound_of_run : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (nodes : List Node)
+    → BackwardRan A0 dev persistent L nodes0 nodes → FloatBound A0 dev nodes0 persistent L nodes
+float_bound_of_run A0 dev nodes0 persistent L nodes ran C K H a c cn = float_bound A0 dev nodes0 persistent L C K H nodes ran a c cn
