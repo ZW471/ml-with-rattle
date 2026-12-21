@@ -383,43 +383,53 @@ pub matmul_sem-nin : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (q : ℕ)
     → (matmul_sem a b ta tb M K N).nin q ≡ pos2 q (M *ℕ K) (K *ℕ N)
 unfolding matmul_sem
 matmul_sem-nin a b ta tb M K N q = refl
+
 pub matmul_sem-dom : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ins : ℕ → RT) → (matmul_sem a b ta tb M K N).Dom ins
 unfolding matmul_sem
 matmul_sem-dom a b ta tb M K N ins = tt
+
 pub matmul_sem-sm : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ins : ℕ → RT) → (matmul_sem a b ta tb M K N).Sm ins
 unfolding matmul_sem
 matmul_sem-sm a b ta tb M K N ins = tt
+
 pub matmul_sem-fwd : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ins : ℕ → RT) (d : (matmul_sem a b ta tb M K N).Dom ins) (x : ℕ)
     → (matmul_sem a b ta tb M K N).fwd ins d x ≡ mm_fwd ta tb M K N (ins 0) (ins 1) x
 unfolding matmul_sem
 matmul_sem-fwd a b ta tb M K N ins d x = refl
+
 pub matmul_sem-vjp : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ins : ℕ → RT) (d : (matmul_sem a b ta tb M K N).Dom ins)
     (s : (matmul_sem a b ta tb M K N).Sm ins) (dout : RT) (q x : ℕ)
     → (matmul_sem a b ta tb M K N).vjp ins d s dout q x
         ≡ pos2r q (mm_vjp_a ta tb M K N (ins 1) dout x) (mm_vjp_b ta tb M K N (ins 0) dout x)
 unfolding matmul_sem
 matmul_sem-vjp a b ta tb M K N ins d s dout q x = refl
+
 pub matmul_batched_sem-n : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool)
     → (matmul_batched_sem a b ta tb B M K N shared).n ≡ B *ℕ (M *ℕ N)
 unfolding matmul_batched_sem
 matmul_batched_sem-n a b ta tb B M K N shared = refl
+
 pub matmul_batched_sem-nin : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (q : ℕ)
     → (matmul_batched_sem a b ta tb B M K N shared).nin q ≡ pos2 q (B *ℕ (M *ℕ K)) (bcount shared B (K *ℕ N))
 unfolding matmul_batched_sem
 matmul_batched_sem-nin a b ta tb B M K N shared q = refl
+
 pub matmul_batched_sem-dom : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (ins : ℕ → RT)
     → (matmul_batched_sem a b ta tb B M K N shared).Dom ins
 unfolding matmul_batched_sem
 matmul_batched_sem-dom a b ta tb B M K N shared ins = tt
+
 pub matmul_batched_sem-sm : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (ins : ℕ → RT)
     → (matmul_batched_sem a b ta tb B M K N shared).Sm ins
 unfolding matmul_batched_sem
 matmul_batched_sem-sm a b ta tb B M K N shared ins = tt
+
 pub matmul_batched_sem-fwd : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (ins : ℕ → RT)
     (d : (matmul_batched_sem a b ta tb B M K N shared).Dom ins) (x : ℕ)
     → (matmul_batched_sem a b ta tb B M K N shared).fwd ins d x ≡ bmm_fwd ta tb shared M K N (ins 0) (ins 1) x
 unfolding matmul_batched_sem
 matmul_batched_sem-fwd a b ta tb B M K N shared ins d x = refl
+
 pub matmul_batched_sem-vjp : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (ins : ℕ → RT)
     (d : (matmul_batched_sem a b ta tb B M K N shared).Dom ins) (s : (matmul_batched_sem a b ta tb B M K N shared).Sm ins)
     (dout : RT) (q x : ℕ)
@@ -428,6 +438,5 @@ pub matmul_batched_sem-vjp : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared 
             (bgrad shared B (K *ℕ N) (bmm_db ta tb M K N (ins 0) dout) x)
 unfolding matmul_batched_sem
 matmul_batched_sem-vjp a b ta tb B M K N shared ins d s dout q x = refl
-pub matmul_sem-nin : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (q : ℕ) → (matmul_sem a b ta tb M K N).nin q ≡ pos2 q (M *ℕ K) (K *ℕ N)
-pub matmul_batched_sem-n : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) → (matmul_batched_sem a b ta tb B M K N shared).n ≡ B *ℕ (M *ℕ N)
-pub matmul_batched_sem-nin : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (q : ℕ) → (matmul_batched_sem a b ta tb B M K N shared).nin q ≡ pos2 q (B *ℕ (M *ℕ K)) (bcount shared B (K *ℕ N))
+
+

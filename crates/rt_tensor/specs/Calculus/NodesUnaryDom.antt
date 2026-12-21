@@ -21,14 +21,13 @@ from reals.Solver.Ring use ring
 from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
 from Rattle.rt_tensor.specs.Calculus.Basic use add_scalar_deriv, neg_deriv, scale_deriv, square_deriv
 from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, curve_after, curve_after_on
-from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView, guarded, guarded-lt, unary_sem, unary_sem-view
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView, guarded, guarded-lt, unary_sem, unary_sem-ar, unary_sem-inp, unary_sem-n, unary_sem-nin, unary_sem-view
 from Rattle.rt_tensor.specs.Calculus.Piecewise use relu_deriv_neg, relu_deriv_pos
 from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum, recip_deriv, sigmoid, sigmoid_deriv, silu_deriv
 from Rattle.rt_tensor.specs.Calculus.Unary use abs_deriv_neg, abs_deriv_pos, clamp_deriv_above, clamp_deriv_below, clamp_deriv_inside, cos_at, pow_at, rsqrt_deriv, sin_at, tanh, tanh_deriv
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from Rattle.rt_tensor.specs.Calculus.NodesUnary use unary_sem-ar, unary_sem-inp, unary_sem-n, unary_sem-nin
 
 -- ---- 1. the algebra shared by the three kinds
 
@@ -379,6 +378,7 @@ unfolding clamp_sem unary_kink_sem
 clamp_sem-inp x n p0 p1 q = refl
 
 -- ---- what each node is, for the modules that cannot unfold the constructors (`PerturbUnary`)
+
 pub unary_on_sem-view : (D : ℝ → Type 0) (pr : (u : ℝ) (h k : D u) → h ≡ k) (x n : ℕ) (f f' : (u : ℝ) → D u → ℝ)
     (df : (u : ℝ) (h : D u) → DerivAt (λ y (k : D y). f y k) u h (f' u h))
     → UnaryView (unary_on_sem D pr x n f f' df) n D (λ u. Unit {1}) f (λ u h g. f' u h)
@@ -393,6 +393,7 @@ unary_on_sem-view D pr x n f f' df = record {
   sm_at = λ ins s c l. tt;
   fwd = λ ins d c l. guarded-lt n (λ c l. f (ins 0 c) (d c l).down) c l;
   vjp = λ ins d s dout p c l. guarded-lt n (λ c l. dout c * f' (ins 0 c) (d c l).down) c l; }
+
 pub unary_kink_sem-view : (x n : ℕ) (f : ℝ → ℝ) (Good : ℝ → Type 1) (d : (u : ℝ) → Good u → ℝ)
     (df : (u : ℝ) (g : Good u) → DerivAt (λ y (k : Unit {0}). f y) u tt (d u g))
     → UnaryView (unary_kink_sem x n f Good d df) n (λ u. Unit {0}) Good (λ u h. f u) (λ u h g. d u g)
@@ -407,160 +408,242 @@ unary_kink_sem-view x n f Good d df = record {
   sm_at = λ ins s. s;
   fwd = λ ins dm c l. refl;
   vjp = λ ins dm s dout p c l. guarded-lt n (λ c l. dout c * d (ins 0 c) (s c l)) c l; }
+
 pub exp_sem-view : (x n : ℕ) → UnaryView (exp_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. exp u) (λ u h g. exp u)
 unfolding exp_sem
 exp_sem-view x n = unary_sem-view x n _ _ _
+
 pub neg_sem-view : (x n : ℕ)
     → UnaryView (neg_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. neg u) (λ u h g. neg 𝟙)
 unfolding neg_sem
 neg_sem-view x n = unary_sem-view x n _ _ _
+
 pub square_sem-view : (x n : ℕ)
     → UnaryView (square_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * u) (λ u h g. whole 2 * u)
 unfolding square_sem
 square_sem-view x n = unary_sem-view x n _ _ _
+
 pub scale_sem-view : (x n : ℕ) (p : ℝ)
     → UnaryView (scale_sem x n p) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * p) (λ u h g. p)
 unfolding scale_sem
 scale_sem-view x n p = unary_sem-view x n _ _ _
+
 pub add_scalar_sem-view : (x n : ℕ) (p : ℝ)
     → UnaryView (add_scalar_sem x n p) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u + p) (λ u h g. 𝟙)
 unfolding add_scalar_sem
 add_scalar_sem-view x n p = unary_sem-view x n _ _ _
+
 pub sigmoid_sem-view : (x n : ℕ)
     → UnaryView (sigmoid_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. sigmoid u)
         (λ u h g. sigmoid u * (𝟙 - sigmoid u))
 unfolding sigmoid_sem
 sigmoid_sem-view x n = unary_sem-view x n _ _ _
+
 pub silu_sem-view : (x n : ℕ)
     → UnaryView (silu_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * sigmoid u)
         (λ u h g. sigmoid u * (𝟙 + u * (𝟙 - sigmoid u)))
 unfolding silu_sem
 silu_sem-view x n = unary_sem-view x n _ _ _
+
 pub tanh_sem-view : (x n : ℕ)
     → UnaryView (tanh_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. tanh u) (λ u h g. 𝟙 - tanh u * tanh u)
 unfolding tanh_sem
 tanh_sem-view x n = unary_sem-view x n _ _ _
+
 pub sin_sem-view : (x n : ℕ) → UnaryView (sin_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. sin u) (λ u h g. cos u)
 unfolding sin_sem
 sin_sem-view x n = unary_sem-view x n _ _ _
+
 pub cos_sem-view : (x n : ℕ)
     → UnaryView (cos_sem x n) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. cos u) (λ u h g. neg (sin u))
 unfolding cos_sem
 cos_sem-view x n = unary_sem-view x n _ _ _
+
 pub log_sem-view : (x n : ℕ)
     → UnaryView (log_sem x n) n (λ u. 𝟘 < u) (λ u. Unit {1}) log (λ u h g. inv u (inr h))
 unfolding log_sem unary_pos_sem
 log_sem-view x n = unary_on_sem-view _ _ x n _ _ _
+
 pub sqrt_sem-view : (x n : ℕ)
     → UnaryView (sqrt_sem x n) n (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. sqrt u)
         (λ u h g. ½ * inv (sqrt u) (inr (sqrt-pos u h)))
 unfolding sqrt_sem unary_pos_sem
 sqrt_sem-view x n = unary_on_sem-view _ _ x n _ _ _
+
 pub rsqrt_sem-view : (x n : ℕ)
     → UnaryView (rsqrt_sem x n) n (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. inv (sqrt u) (inr (sqrt-pos u h)))
         (λ u h g. neg ½ * inv (sqrt u) (inr (sqrt-pos u h)) * inv (sqrt u) (inr (sqrt-pos u h))
           * inv (sqrt u) (inr (sqrt-pos u h)))
 unfolding rsqrt_sem unary_pos_sem
 rsqrt_sem-view x n = unary_on_sem-view _ _ x n _ _ _
+
 pub pow_sem-view : (x n : ℕ) (p : ℝ)
     → UnaryView (pow_sem x n p) n (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. pow u h p) (λ u h g. p * pow u h (p - 𝟙))
 unfolding pow_sem unary_pos_sem
 pow_sem-view x n p = unary_on_sem-view _ _ x n _ _ _
+
 pub recip_sem-view : (x n : ℕ)
     → UnaryView (recip_sem x n) n (λ u. u # 𝟘) (λ u. Unit {1}) inv
         (λ u h g. neg (inv (u * u) (inr (square-pos u h))))
 unfolding recip_sem unary_nz_sem
 recip_sem-view x n = unary_on_sem-view _ _ x n _ _ _
+
 pub relu_sem-view : (x n : ℕ)
     → UnaryView (relu_sem x n) n (λ u. Unit {0}) relu_good (λ u h. max u 𝟘) (λ u h g. relu_d u g)
 unfolding relu_sem
 relu_sem-view x n = unary_kink_sem-view x n _ _ _ _
+
 pub abs_sem-view : (x n : ℕ) → UnaryView (abs_sem x n) n (λ u. Unit {0}) relu_good (λ u h. abs u) (λ u h g. abs_d u g)
 unfolding abs_sem
 abs_sem-view x n = unary_kink_sem-view x n _ _ _ _
+
 pub clamp_sem-view : (x n : ℕ) (p0 p1 : ℝ)
     → UnaryView (clamp_sem x n p0 p1) n (λ u. Unit {0}) (clamp_good p0 p1) (λ u h. min (max u p0) p1)
         (λ u h g. clamp_d p0 p1 u g)
 unfolding clamp_sem
 clamp_sem-view x n p0 p1 = unary_kink_sem-view x n _ _ _ _
 -- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
 pub exp_sem-n : (x n : ℕ) → (exp_sem x n).n ≡ n
+unfolding exp_sem
 exp_sem-n x n = unary_sem-n x n _ _ _
+
 pub exp_sem-nin : (x n : ℕ) (q : ℕ) → (exp_sem x n).nin q ≡ n
+unfolding exp_sem
 exp_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub neg_sem-n : (x n : ℕ) → (neg_sem x n).n ≡ n
+unfolding neg_sem
 neg_sem-n x n = unary_sem-n x n _ _ _
+
 pub neg_sem-nin : (x n : ℕ) (q : ℕ) → (neg_sem x n).nin q ≡ n
+unfolding neg_sem
 neg_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub square_sem-n : (x n : ℕ) → (square_sem x n).n ≡ n
+unfolding square_sem
 square_sem-n x n = unary_sem-n x n _ _ _
+
 pub square_sem-nin : (x n : ℕ) (q : ℕ) → (square_sem x n).nin q ≡ n
+unfolding square_sem
 square_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub sigmoid_sem-n : (x n : ℕ) → (sigmoid_sem x n).n ≡ n
+unfolding sigmoid_sem
 sigmoid_sem-n x n = unary_sem-n x n _ _ _
+
 pub sigmoid_sem-nin : (x n : ℕ) (q : ℕ) → (sigmoid_sem x n).nin q ≡ n
+unfolding sigmoid_sem
 sigmoid_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub silu_sem-n : (x n : ℕ) → (silu_sem x n).n ≡ n
+unfolding silu_sem
 silu_sem-n x n = unary_sem-n x n _ _ _
+
 pub silu_sem-nin : (x n : ℕ) (q : ℕ) → (silu_sem x n).nin q ≡ n
+unfolding silu_sem
 silu_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub tanh_sem-n : (x n : ℕ) → (tanh_sem x n).n ≡ n
+unfolding tanh_sem
 tanh_sem-n x n = unary_sem-n x n _ _ _
+
 pub tanh_sem-nin : (x n : ℕ) (q : ℕ) → (tanh_sem x n).nin q ≡ n
+unfolding tanh_sem
 tanh_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub sin_sem-n : (x n : ℕ) → (sin_sem x n).n ≡ n
+unfolding sin_sem
 sin_sem-n x n = unary_sem-n x n _ _ _
+
 pub sin_sem-nin : (x n : ℕ) (q : ℕ) → (sin_sem x n).nin q ≡ n
+unfolding sin_sem
 sin_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub cos_sem-n : (x n : ℕ) → (cos_sem x n).n ≡ n
+unfolding cos_sem
 cos_sem-n x n = unary_sem-n x n _ _ _
+
 pub cos_sem-nin : (x n : ℕ) (q : ℕ) → (cos_sem x n).nin q ≡ n
+unfolding cos_sem
 cos_sem-nin x n q = unary_sem-nin x n _ _ _ q
+
 pub scale_sem-n : (x n : ℕ) (p : ℝ) → (scale_sem x n p).n ≡ n
+unfolding scale_sem
 scale_sem-n x n p = unary_sem-n x n _ _ _
+
 pub scale_sem-nin : (x n : ℕ) (p : ℝ) (q : ℕ) → (scale_sem x n p).nin q ≡ n
+unfolding scale_sem
 scale_sem-nin x n p q = unary_sem-nin x n _ _ _ q
+
 pub add_scalar_sem-n : (x n : ℕ) (p : ℝ) → (add_scalar_sem x n p).n ≡ n
+unfolding add_scalar_sem
 add_scalar_sem-n x n p = unary_sem-n x n _ _ _
+
 pub add_scalar_sem-nin : (x n : ℕ) (p : ℝ) (q : ℕ) → (add_scalar_sem x n p).nin q ≡ n
+unfolding add_scalar_sem
 add_scalar_sem-nin x n p q = unary_sem-nin x n _ _ _ q
+
 pub log_sem-n : (x n : ℕ) → (log_sem x n).n ≡ n
 unfolding log_sem unary_pos_sem unary_on_sem
 log_sem-n x n = refl
+
 pub log_sem-nin : (x n : ℕ) (q : ℕ) → (log_sem x n).nin q ≡ n
+unfolding log_sem unary_pos_sem unary_on_sem
 log_sem-nin x n q = refl
+
 pub sqrt_sem-n : (x n : ℕ) → (sqrt_sem x n).n ≡ n
 unfolding sqrt_sem unary_pos_sem unary_on_sem
 sqrt_sem-n x n = refl
+
 pub sqrt_sem-nin : (x n : ℕ) (q : ℕ) → (sqrt_sem x n).nin q ≡ n
+unfolding sqrt_sem unary_pos_sem unary_on_sem
 sqrt_sem-nin x n q = refl
+
 pub rsqrt_sem-n : (x n : ℕ) → (rsqrt_sem x n).n ≡ n
 unfolding rsqrt_sem unary_pos_sem unary_on_sem
 rsqrt_sem-n x n = refl
+
 pub rsqrt_sem-nin : (x n : ℕ) (q : ℕ) → (rsqrt_sem x n).nin q ≡ n
+unfolding rsqrt_sem unary_pos_sem unary_on_sem
 rsqrt_sem-nin x n q = refl
+
 pub pow_sem-n : (x n : ℕ) (p : ℝ) → (pow_sem x n p).n ≡ n
 unfolding pow_sem unary_pos_sem unary_on_sem
 pow_sem-n x n p = refl
+
 pub pow_sem-nin : (x n : ℕ) (p : ℝ) (q : ℕ) → (pow_sem x n p).nin q ≡ n
+unfolding pow_sem unary_pos_sem unary_on_sem
 pow_sem-nin x n p q = refl
+
 pub recip_sem-n : (x n : ℕ) → (recip_sem x n).n ≡ n
 unfolding recip_sem unary_nz_sem unary_on_sem
 recip_sem-n x n = refl
+
 pub recip_sem-nin : (x n : ℕ) (q : ℕ) → (recip_sem x n).nin q ≡ n
+unfolding recip_sem unary_nz_sem unary_on_sem
 recip_sem-nin x n q = refl
+
 pub relu_sem-n : (x n : ℕ) → (relu_sem x n).n ≡ n
 unfolding relu_sem unary_kink_sem
 relu_sem-n x n = refl
+
 pub relu_sem-nin : (x n : ℕ) (q : ℕ) → (relu_sem x n).nin q ≡ n
+unfolding relu_sem unary_kink_sem
 relu_sem-nin x n q = refl
+
 pub abs_sem-n : (x n : ℕ) → (abs_sem x n).n ≡ n
 unfolding abs_sem unary_kink_sem
 abs_sem-n x n = refl
+
 pub abs_sem-nin : (x n : ℕ) (q : ℕ) → (abs_sem x n).nin q ≡ n
+unfolding abs_sem unary_kink_sem
 abs_sem-nin x n q = refl
+
 pub clamp_sem-n : (x n : ℕ) (p0 p1 : ℝ) → (clamp_sem x n p0 p1).n ≡ n
 unfolding clamp_sem unary_kink_sem
 clamp_sem-n x n p0 p1 = refl
+
 pub clamp_sem-nin : (x n : ℕ) (p0 p1 : ℝ) (q : ℕ) → (clamp_sem x n p0 p1).nin q ≡ n
+unfolding clamp_sem unary_kink_sem
 clamp_sem-nin x n p0 p1 q = refl

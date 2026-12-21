@@ -6,11 +6,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod ElementwiseLoops ⦃this_target : ThisTarget⦄ where
 
+from Rattle.rt_tensor.crate.needs use
     cpu-binary-loop-i-preserved-goal, cpu-binary-loop-i-2-preserved-goal, cpu-binary-returns-goal,
     cpu-binary_scalar-loop-i-preserved-goal, cpu-binary_scalar-loop-i-2-preserved-goal, cpu-binary_scalar-returns-goal,
-    cpu-unary-loop-i-preserved-goal, cpu-unary-loop-i-2-preserved-goal, cpu-unary-returns-goal,
-    cpu-axpy-loop-i-preserved-goal, cpu-axpy-loop-i-2-preserved-goal, cpu-axpy-returns-goal,
-    cpu-add_in_place-loop-i-preserved-goal, cpu-add_in_place-loop-i-2-preserved-goal, cpu-add_in_place-returns-goal
+    cpu-unary-loop-i-preserved-goal, cpu-unary-loop-i-2-preserved-goal, cpu-unary-returns-goal
 from Rattle.rt_tensor.crate.proofs.ElementwiseIeee use add_comm_fin, lane_of, lane3_of, mul_add_comm, mul_add_no_nan
 from Rattle.rt_tensor.crate.proofs.ElementwiseLists use
     at_replicate, at_window, kept_set, kept_store, some_lt, some_same, upto_all, upto_set, upto_store

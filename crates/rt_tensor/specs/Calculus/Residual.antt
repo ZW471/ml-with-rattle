@@ -1,0 +1,33 @@
+-- The float side of a node, as the composed bound of `Compose.antt` reads it: the real values of a CPU tensor's
+-- floats by flat index (+0 past the end), a node's inputs read from their lists by position, and the two
+-- residuals the op layer's contracts establish. A forward residual says the output list is within k of the
+-- node's exact formula on its input lists, for any domain proof; a backward residual says the gradient handed
+-- to input position p is within k of the node's local gradient from the upstream gradient's list. These are the
+-- `fres` and `hres` hypotheses of `Compose.antt`, with `fwdv` the values of the nodes' tensors.
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use real
+from RattleIntegers.Integer use pos
+from native.List use get_or
+from std.List use List
+from std.Bool use false
+from reals.Dedekind use ℝ
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near
+
+-- the real values of a list of floats, by index, +0 past the end
+abbrev pub vals : List Float → RT
+vals xs c = real (get_or xs c (fin false 0 (pos 0)))
+
+-- a node's inputs, read from their lists by position
+abbrev pub ins_of : (ℕ → List Float) → ℕ → RT
+ins_of ls p = vals (ls p)
+
+-- the output list is within k of the node's exact formula on its input lists
+abbrev pub FwdRes : (S : NodeSem) → (ℕ → List Float) → List Float → ℝ → Type 1
+FwdRes S ls os k = (d : S.Dom (ins_of ls)) → Near (vals os) (S.fwd (ins_of ls) d) S.n k
+
+-- the gradient list handed to input position p is within k of the node's local gradient from dout's list
+abbrev pub BwdRes : (S : NodeSem) → (ℕ → List Float) → List Float → ℕ → List Float → ℝ → Type 1
+BwdRes S ls dout p gs k =
+    (d : S.Dom (ins_of ls)) (s : S.Sm (ins_of ls)) → Near (vals gs) (S.vjp (ins_of ls) d s (vals dout) p) (S.nin p) k

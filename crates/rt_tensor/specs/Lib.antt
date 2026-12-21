@@ -78,6 +78,11 @@ abbrev pub cpu_length : Storage → Option ℕ
 cpu_length (Cpu values) = Some (length values)
 cpu_length (Cuda _) = None
 
+-- The values a tensor's storage holds, when they are on the CPU.
+abbrev pub cpu_values : Storage → Option (List Float)
+cpu_values (Cpu values) = Some values
+cpu_values (Cuda _) = None
+
 -- ---- The ranges of Adam's inputs, for the numerics of `cpu::adam_step`
 
 abbrev pub plus_zero : Float
