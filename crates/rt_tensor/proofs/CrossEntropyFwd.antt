@@ -1,0 +1,231 @@
+-- The goals of `cpu::cross_entropy`: `probs` is `softmax_rows`' result at scale 1.0, and the loop folds the
+-- rows' losses, each with `row_loss`'s value clause; read on the flat logits, a row's real loss is
+-- `NodesRows.ce_row`, and `mean_core` turns the fold divided by the row count into the mean's clause.
+from RattleGenerated.Prelude use ThisTarget, length, Some, None
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+mod CrossEntropyFwd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-cross_entropy-loop-r-init-goal, cpu-cross_entropy-loop-r-preserved-goal, cpu-cross_entropy-returns-goal
+from Rattle.rt_tensor.crate.proofs.CrossEntropyMeanMath use abs_sub_tri, fsum_b22, loss_bound, mean_core
+from Rattle.rt_tensor.crate.proofs.CrossEntropyFwdMath use ce_eps_real
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.Glue use of_int32_val
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
+from Rattle.rt_tensor.specs use mul-suc-le, one
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use LossHyp, MeanHyp, RowLossValue, SoftmaxRowsFwd, ce_eps, lab_of, mean_eps, reals_of
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
+from Rattle.rt_tensor.specs.Calculus.NodesRows use ce_loss, ce_row, whole-pos
+from Rattle.rt_tensor.specs.Calculus.Rows use log-cong, lse-pos, pos_of
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from RattleLanguage.Target use address_space
+from RattleSep.Proofs.Ieee.Fits use of_int-fits
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_int, rounded
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, unit_error, val
+from RattleIntegers.Integer use pos, ℤ
+from RattleGenerated.Prelude use List
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Solver.Order as Ord
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from native.Rat use nat-add, nat-mul, nat_mono
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same_z : (a b : ℤ) → Some a ≡ Some b → a ≡ b
+some_same_z a b same = grind_qf
+
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k +ℕ 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k +ℕ 1 ≡ suc k = omega in ap (fsum x) e
+
+abbrev updF : (ℕ → Float) → ℕ → Float → ℕ → Float
+updF E i e j = cond (eqb j i) e (E j)
+
+updF-same : (E : ℕ → Float) (i : ℕ) (e : Float) → updF E i e i ≡ e
+updF-same E i e = rw ((eqb-eq-true_iff i i).1 refl) refl
+
+updF-other : (E : ℕ → Float) (i j : ℕ) (e : Float) → j ≢ i → updF E i e j ≡ E j
+updF-other E i j e ne = rw ((eqb-eq-false_iff j i).1 ne) refl
+
+-- ---- a row of the flat logits
+
+row_entry : (cols q j : ℕ) (x : List Float) → j <ℕ cols → entry (row_of cols x q) j ≡ entry x (q *ℕ cols +ℕ j)
+row_entry cols q j x jl =
+    get_or-drop (q *ℕ cols) (take (q *ℕ cols +ℕ cols) x) j (fin false 0 (pos 0))
+    ∙ get_or-take (q *ℕ cols +ℕ cols) x (q *ℕ cols +ℕ j) (fin false 0 (pos 0)) (omega only (jl))
+
+row_len : (rows cols q : ℕ) (x : List Float) → length x ≡ rows *ℕ cols → q <ℕ rows → length (row_of cols x q) ≡ cols
+row_len rows cols q x len ql =
+    let fit : q *ℕ cols +ℕ cols ≤ℕ rows *ℕ cols = mul-suc-le q rows cols ql in
+    length-drop (q *ℕ cols) (take (q *ℕ cols +ℕ cols) x)
+    ∙ ap (λ k. k -ℕ q *ℕ cols) (length-take_of_le (q *ℕ cols +ℕ cols) x (omega only (fit, len))) ∙ omega
+
+-- the real loss of a row, read on the flat logits
+row_loss_is : (rows cols q k : ℕ) (x : List Float) (len : length x ≡ rows *ℕ cols) (ql : q <ℕ rows) (kl : k <ℕ cols)
+    (lt : k <ℕ length (row_of cols x q)) (pc : 0 <ℕ cols)
+    → log (sum (λ j. exp (reals_of (row_of cols x q) j)) (length (row_of cols x q)))
+        (lse-pos (reals_of (row_of cols x q)) (length (row_of cols x q)) (pos_of lt)) - reals_of (row_of cols x q) k
+      ≡ log (sum (λ j. exp (reals_of x (q *ℕ cols +ℕ j))) cols) (lse-pos (λ j. reals_of x (q *ℕ cols +ℕ j)) cols pc) - reals_of x (q *ℕ cols +ℕ k)
+row_loss_is rows cols q k x len ql kl lt pc =
+    let R = row_of cols x q in
+    let sum_eq : sum (λ j. exp (reals_of R j)) (length R) ≡ sum (λ j. exp (reals_of x (q *ℕ cols +ℕ j))) cols =
+      ap (λ n. sum (λ j. exp (reals_of R j)) n) (row_len rows cols q x len ql)
+      ∙ sum-ext-lt _ _ cols (λ j l. ap exp (ap real (row_entry cols q j x l))) in
+    ap₂ (λ a b. a - b) (log-cong _ _ sum_eq _ _) (ap real (row_entry cols q k x kl))
+
+-- a row loss in range: finite, at most 2 X + 21 + 1 in size, so at most 2 ^ 22 over ℚ
+loss_in : (R : List Float) (X : ℚ) (k : ℕ) (L : Float) → LossHyp R X → (kl : k <ℕ length R)
+    → RowLossValue R (pos k) L
+    → IsFinite L × Q.◌≤◌ (Q.abs (val L)) (Q.nat (2 ^ 22))
+      × (abs (log (sum (λ j. exp (reals_of R j)) (length R)) (lse-pos (reals_of R) (length R) (pos_of kl)) - reals_of R k)
+          ≤ rat (2 Q.// 1) * rat X + rat (21 Q.// 1))
+loss_in R X k L hyp kl rv =
+    let (LF, Lb) = rv X k hyp refl kl in
+    let n = length R in
+    let yb : (j : ℕ) → j <ℕ n → abs (reals_of R j) ≤ rat X =
+      λ j l. subst (λ w. w ≤ rat X) (rat-abs ℝ_algebra _) (rat_mono _ _ (hyp.3 j (entry R j) (get_elem?-eq-get_or R (fin false 0 (pos 0)) l)).1) in
+    let X0 : 𝟘 ≤ rat {R = ℝ} X = rat_mono _ _ hyp.1 in
+    let X1 : rat {R = ℝ} X ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ hyp.2 in
+    let TB = loss_bound (reals_of R) n k (rat X) (lse-pos (reals_of R) n (pos_of kl)) hyp.0 kl X0 yb in
+    let N1 : rat {R = ℝ} (Q.nat n) ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ (nat_mono n (2 ^ 20) hyp.0) in
+    let N0 : 𝟘 ≤ rat {R = ℝ} (Q.nat n) = rat_mono _ _ (nat_mono 0 n omega) in
+    let e1 : rat {R = ℝ} (ce_eps n X) ≤ 𝟙 = lin (of_≡ (ce_eps_real n X) & N1 & X1 & N0 & X0) (reify atom) unfold follows in tt in
+    let Lr : abs (real L) ≤ rat (Q.nat (2 ^ 22)) =
+      lin (Lb & TB & e1 & X1 & abs_sub_tri (real L) (log (sum (λ j. exp (reals_of R j)) n) (lse-pos (reals_of R) n (pos_of kl)) - reals_of R k))
+        (reify atom) unfold follows in tt in
+    (LF, rat_reflects _ _ (subst (λ w. w ≤ rat (Q.nat (2 ^ 22))) (sym (rat-abs ℝ_algebra (val L))) Lr), TB)
+
+-- ---- the loop over the rows
+
+pub cpu-cross_entropy-loop-r-init {𝓁} : cpu-cross_entropy-loop-r-init-goal {𝓁}
+unfolding fsum
+cpu-cross_entropy-loop-r-init known X hyp = (λ q. fin false 0 (pos 0), λ q l. absurd (omega only (l)), refl)
+
+-- the row's loss, with its clause, is the fold's next term; the label read is the row's
+pub cpu-cross_entropy-loop-r-preserved {𝓁} : cpu-cross_entropy-loop-r-preserved-goal {𝓁}
+cpu-cross_entropy-loop-r-preserved known X hyp =
+    let x = known.args.logits.now in
+    let labels = known.args.labels.now in
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    let r = known.loop-r.r in
+    let (Lf, done, sum_eq) = known.loop-r.invariant X hyp in
+    let small : r +ℕ 1 <ℕ address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let rr : (r +ℕ 1) % address_space known.target ≡ r +ℕ 1 = mod-eq_of_lt small in
+    let rl : r <ℕ rows = known.loop-r-test.is in
+    let row_is : known.checked_subslice.result.now ≡ row_of cols x r =
+      known.checked_subslice.ensures.picks ∙ ap (λ e. drop (r *ℕ cols) (take e x)) (add-mul r 1 cols ∙ ap (λ w. r *ℕ cols +ℕ w) (one-mul cols)) in
+    let (lab_is, lab_lt) = hyp.2 r rl in
+    let l_is : known.element-labels.value ≡ pos (lab_of labels r) = some_same_z _ _ (sym known.element-labels.is ∙ lab_is) in
+    let L = known.row_loss.result in
+    let rv : RowLossValue (row_of cols x r) (pos (lab_of labels r)) L =
+      subst₂ (λ a b. RowLossValue a b L) row_is l_is known.row_loss.ensures.value.1 in
+    let len_r : length (row_of cols x r) ≡ cols = row_len rows cols r x known.requires.0 rl in
+    let kl : lab_of labels r <ℕ length (row_of cols x r) = omega only (lab_lt, len_r) in
+    let (LF, LB, _) = loss_in (row_of cols x r) X (lab_of labels r) L (hyp.1 r rl) kl rv in
+    let L' = updF Lf r L in
+    let DONE : (q : ℕ) → q <ℕ r +ℕ 1 → RowLossValue (row_of cols x q) (pos (lab_of labels q)) (L' q) =
+      λ q l. elim (dec_lt q r) [
+      | yes qr ↦ subst (λ w. RowLossValue (row_of cols x q) (pos (lab_of labels q)) w) (sym (updF-other Lf r q L (λ e. omega only (e, qr)))) (done q qr)
+      | no rq ↦
+          let qr : q ≡ r = omega only (l, rq) in
+          subst (λ i. RowLossValue (row_of cols x i) (pos (lab_of labels i)) (L' i)) (sym qr)
+            (subst (λ w. RowLossValue (row_of cols x r) (pos (lab_of labels r)) w) (sym (updF-same Lf r L)) rv)
+      ] in
+    let BND : (q : ℕ) → q <ℕ r +ℕ 1 → IsFinite (L' q) × Q.◌≤◌ (Q.abs (val (L' q))) (Q.nat (2 ^ 22)) =
+      λ q l.
+        let ql : q <ℕ rows = omega only (l, rl) in
+        let len_q : length (row_of cols x q) ≡ cols = row_len rows cols q x known.requires.0 ql in
+        let (lq_is, lq_lt) = hyp.2 q ql in
+        let (F', B', _) = loss_in (row_of cols x q) X (lab_of labels q) (L' q) (hyp.1 q ql) (omega only (lq_lt, len_q)) (DONE q l) in
+        (F', B') in
+    let few : r +ℕ 1 ≤ℕ 2 ^ 20 = omega only (hyp.0, rl) in
+    let SF : IsFinite (fsum L' (r +ℕ 1)) = fsum_b22 L' (r +ℕ 1) few BND in
+    let fold_eq : fsum Lf r ≡ fsum L' r = fsum_ext Lf L' r (λ q l. sym (updF-other Lf r q L (λ e. omega only (e, l)))) in
+    let L_round : rounded binary32 L ≡ L = operand_of L known.row_loss.range.0 LF in
+    let sum_is : known.add-total.result ≡ fsum L' (r +ℕ 1) =
+      result_of _ _
+        (known.add-total.ensures.value ∙ ap₂ (F.add binary32) (sum_eq ∙ fold_eq) (L_round ∙ sym (updF-same Lf r L)) ∙ sym (fsum-next L' r))
+        SF in
+    (L', λ q l. DONE q (subst (λ i. q <ℕ i) rr l),
+      subst (λ i. rounded binary32 known.add-total.result ≡ fsum L' i) (sym rr)
+        (operand_of _ known.add-total.range.0 (subst IsFinite (sym sum_is) SF) ∙ sum_is))
+
+-- ---- the result
+
+pub cpu-cross_entropy-returns {𝓁} : cpu-cross_entropy-returns-goal {𝓁}
+cpu-cross_entropy-returns known =
+    let x = known.args.logits.now in
+    let labels = known.args.labels.now in
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    (subst (λ w. SoftmaxRowsFwd rows cols x one w) (sym known.end-probs) known.softmax_rows.ensures.value,
+      λ X pr pc hyp.
+        let (Lf, done, sum_eq) = known.loop-r.invariant X hyp in
+        let rN : known.loop-r.r ≡ rows = omega only (known.loop-r.is-between, known.loop-r-test.is) in
+        let sum_eq' : rounded binary32 known.loop-r.total ≡ fsum Lf rows = subst (λ i. rounded binary32 known.loop-r.total ≡ fsum Lf i) rN sum_eq in
+        let Tq = λ (q : ℕ). ce_row (reals_of x) cols (lab_of labels) pc q in
+        let e = rat {R = ℝ} (ce_eps cols X) in
+        let B = rat (2 Q.// 1) * rat {R = ℝ} X + rat (21 Q.// 1) in
+        let LT : (q : ℕ) → q <ℕ rows → IsFinite (Lf q) × (abs (real (Lf q) - Tq q) ≤ e) × (abs (Tq q) ≤ B) =
+          λ q ql.
+            let len_q : length (row_of cols x q) ≡ cols = row_len rows cols q x known.requires.0 ql in
+            let (lq_is, lq_lt) = hyp.2 q ql in
+            let kl : lab_of labels q <ℕ length (row_of cols x q) = omega only (lq_lt, len_q) in
+            let rv = done q (omega only (ql, rN)) in
+            let (LF, _, TB) = loss_in (row_of cols x q) X (lab_of labels q) (Lf q) (hyp.1 q ql) kl rv in
+            let (_, Lb) = rv X (lab_of labels q) (hyp.1 q ql) refl kl in
+            let same = row_loss_is rows cols q (lab_of labels q) x known.requires.0 ql lq_lt kl pc in
+            let eq_e : rat {R = ℝ} (ce_eps (length (row_of cols x q)) X) ≡ e = ap (λ n. rat (ce_eps n X)) len_q in
+            (LF,
+              lin (subst (λ w. abs (real (Lf q) - w) ≤ rat (ce_eps (length (row_of cols x q)) X) * 𝟙 + rat Q.𝟘) same Lb & of_≡ eq_e)
+                (reify atom) unfold follows in tt,
+              subst (λ w. abs w ≤ B) same TB) in
+        let X0 : 𝟘 ≤ rat {R = ℝ} X = rat_mono _ _ (hyp.1 0 pr).1 in
+        let X1 : rat {R = ℝ} X ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ (hyp.1 0 pr).2 in
+        let N1 : rat {R = ℝ} (Q.nat cols) ≤ rat (Q.nat (2 ^ 20)) =
+          rat_mono _ _ (nat_mono cols (2 ^ 20) (subst (λ n. n ≤ℕ 2 ^ 20) (row_len rows cols 0 x known.requires.0 pr) (hyp.1 0 pr).0)) in
+        let N0 : 𝟘 ≤ rat {R = ℝ} (Q.nat cols) = rat_mono _ _ (nat_mono 0 cols omega) in
+        let e0 : 𝟘 ≤ e = lin (of_≡ (ce_eps_real cols X) & N0 & X0) (reify atom) unfold follows in tt in
+        let e1 : e ≤ 𝟙 = lin (of_≡ (ce_eps_real cols X) & N1 & X1 & N0 & X0) (reify atom) unfold follows in tt in
+        let B0 : 𝟘 ≤ B = lin X0 (reify atom) unfold follows in tt in
+        let B1 : B ≤ rat (Q.nat (2 ^ 21)) + rat (21 Q.// 1) = lin X1 (reify atom) unfold follows in tt in
+        let rows24 : rows ≤ℕ 2 ^ 24 = omega only (hyp.0) in
+        let (rfF, rfv) = of_int32_val rows rows24 in
+        let rff : T (fits binary32 (of_int binary32 (pos rows))) = of_int-fits binary32 (pos rows) in
+        elim known.if-rows-eq0.branch [
+        | inl way ↦ absurd (omega only (way.if-rows-eq0.is, pr))
+        | inr way ↦
+            let resE : canonicalize way.div.result ≡ F.div binary32 (fsum Lf rows) (rounded binary32 (of_int binary32 (pos rows))) =
+              way.div.ensures.value ∙ ap (λ w. F.div binary32 w (rounded binary32 (of_int binary32 (pos rows)))) sum_eq' in
+            let (resF, bound) = mean_core Lf Tq rows e B (of_int binary32 (pos rows)) way.div.result (whole-pos rows pr)
+                pr hyp.0 e0 e1 B0 B1 LT rfF rff rfv resE in
+            let me : rat {R = ℝ} (mean_eps rows cols X)
+                ≡ e + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 rows) 2)) * rat (bit 24) * (rat (Q.nat 2) * rat X + rat (Q.nat 23)) =
+              rat-add _ _ ∙ ap (λ w. e + w) (rat-mul _ _ ∙ ap₂ (λ a b. a * b) (rat-mul _ _) (rat-add _ _ ∙ ap (λ w. w + rat (Q.nat 23)) (rat-mul _ _))) in
+            let r0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (N.◌+◌ (N.◌*◌ 2 rows) 2)) = rat_mono _ _ (nat_mono 0 _ omega) in
+            (subst IsFinite (sym way.value-is) resF,
+              subst (λ w. abs (real w - ce_loss (reals_of x) rows cols (lab_of labels) pr pc) ≤ rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘)
+                (sym way.value-is)
+                (lin (bound & of_≡ me & r0 ✕ X0 & r0) (reify atom) unfold follows in tt))
+        ])

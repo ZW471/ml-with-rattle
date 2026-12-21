@@ -1,0 +1,501 @@
+-- The goals of `cpu::softmax_row`: the maximum loop keeps the largest product so far (`max_take`,
+-- `max_keep`), the exponential loop writes each `ExpAt` and folds them into the sum as `fsum` does, the
+-- scaling loop multiplies each by the rounded inverse, and `softmax_core` turns the three into the clause.
+from RattleGenerated.Prelude use ThisTarget, Some, None
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+mod SoftmaxFwd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-softmax_causal-loop-r-preserved-goal, cpu-softmax_causal_row-returns-goal, cpu-softmax_rows-loop-r-preserved-goal, cpu-softmax_row-loop-c-preserved-goal, cpu-softmax_row-loop-c-2-init-goal, cpu-softmax_row-loop-c-2-preserved-goal,
+    cpu-softmax_row-loop-c-3-preserved-goal, cpu-softmax_row-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, MaxV, SoftmaxFwdElement, SoftmaxFwdHyp, prod_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
+from Rattle.rt_tensor.specs use index2-lt, mul-suc-le
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMax use max_keep, max_take
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core, softmax_exact
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use bigB, diff_facts, exp_term, fits_of_RW
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
+from Rattle.rt_tensor.crate.proofs.Steps use exp_case
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_bits, rounded
+from RattleFloats.Rounds use RoundsWithin, real
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use List, ◌++◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use RattleFloats.Solve.Rat as SR
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-set-ne,
+    get_or-set_same, get_or-take, length, length-append, length-drop, length-set, length-take_of_le, set, take
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an element read from a row is in it, and is its entry
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the fold's step, at k + 1
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k + 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k + 1 ≡ suc k = omega in ap (fsum x) e
+
+-- the inputs and products of a row that the hypotheses bound
+row_x : (x : List Float) (s : Float) (Z : ℚ) → SoftmaxFwdHyp x s Z → (k : ℕ) → k < length x
+    → IsFinite (entry x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (entry x k)) (val s))) Z
+row_x x s Z hyp k inside = hyp.4 k (entry x k) (get_elem?-eq-get_or x (fin false 0 (pos 0)) inside)
+
+prod_fin : (x : List Float) (s : Float) (Z : ℚ) → SoftmaxFwdHyp x s Z → (k : ℕ) → k < length x
+    → IsFinite (prod_at x s k) × Q.◌≤◌ (Q.abs (val (prod_at x s k))) bigB
+prod_fin x s Z hyp k inside =
+    let (xF, xZ) = row_x x s Z hyp k inside in
+    let p = prod_facts (entry x k) s Z xF hyp.1 xZ hyp.3 in
+    (p.0.0, p.1)
+
+-- the maximum's facts
+max_fin : (x : List Float) (s : Float) (Z : ℚ) (m : Float) → SoftmaxFwdHyp x s Z → MaxV (prod_at x s) (length x) m
+    → IsFinite m × Q.◌≤◌ (Q.abs (val m)) bigB
+max_fin x s Z m hyp mx =
+    let (k, kn, mk, _) = mx in
+    let (F, B) = prod_fin x s Z hyp k kn in
+    (subst IsFinite (sym mk) F, subst (λ w. Q.◌≤◌ (Q.abs (val w)) bigB) (sym mk) B)
+
+-- an exponential that the loop wrote: finite, in [0, 2]
+exp_fin : (x : List Float) (s : Float) (Z : ℚ) (m e : Float) (k : ℕ) → SoftmaxFwdHyp x s Z → MaxV (prod_at x s) (length x) m
+    → k < length x → ExpAt (prod_at x s) m k e → IsFinite e × Q.◌≤◌ Q.𝟘 (val e) × Q.◌≤◌ (val e) (Q.nat 2)
+exp_fin x s Z m e k hyp mx kn ea =
+    let (_, _, _, all) = mx in
+    let (PF, PB) = prod_fin x s Z hyp k kn in
+    let (MF, MB) = max_fin x s Z m hyp mx in
+    let BB : Q.◌≤◌ bigB bigB = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let (eF, e0, e2, _) = exp_term (prod_at x s k) m e bigB PF MF PB MB BB (all k kn) ea in
+    (eF, e0, e2)
+
+-- ---- the maximum loop
+
+pub cpu-softmax_row-loop-c-preserved {𝓁} : cpu-softmax_row-loop-c-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-preserved known Z hyp =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let c = known.loop-c.c in
+    let P = prod_at row s in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let (z, mx) = known.loop-c.invariant Z hyp in
+    let cn : c < length row = omega only (known.loop-c-test.is, known.requires.0) in
+    let PF : (j : ℕ) → j < c + 1 → IsFinite (P j) = λ j l. (prod_fin row s Z hyp j (omega only (l, cn))).0 in
+    let (_, xv) = entry_of row c known.element-row.value known.element-row.is in
+    let (xF, _) = row_x row s Z hyp c cn in
+    let xF' : IsFinite known.element-row.value = subst IsFinite (sym xv) xF in
+    let s_is : known.mul-s.result ≡ P c =
+      result_of _ _
+        (known.mul-s.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-row.value.0 xF') (operand_of _ known.ranges.scale.0 hyp.1)
+          ∙ ap (λ w. F.mul binary32 w s) xv)
+        (PF c omega) in
+    let res : MaxV P (c + 1) known.if-s-m.m =
+      elim known.if-s-m.branch [
+      | inl way ↦ subst (λ w. MaxV P (c + 1) w) (sym way.m-is) (max_take P c known.loop-c.m known.mul-s.result PF s_is z mx way.if-s-m.is)
+      | inr way ↦ subst (λ w. MaxV P (c + 1) w) (sym way.m-is) (max_keep P c known.loop-c.m known.mul-s.result PF s_is z mx way.if-s-m.is)
+      ] in
+    (λ z0. absurd (omega only (cc, z0)), λ p0. subst (λ k. MaxV P k known.if-s-m.m) (sym cc) res)
+
+-- ---- the exponential loop
+
+-- 0.0 once rounded is +0, the fold's start; no exponential is written yet
+pub cpu-softmax_row-loop-c-2-init {𝓁} : cpu-softmax_row-loop-c-2-init-goal {𝓁}
+unfolding fsum
+cpu-softmax_row-loop-c-2-init known Z hyp mx = (refl, λ k l. absurd (omega only (l)))
+
+-- one step: the exponential of the rounded shifted product is `ExpAt`, finite and in [0, 2], so the new sum
+-- is the IEEE sum of finite values, the fold of the written exponentials one further
+pub cpu-softmax_row-loop-c-2-preserved {𝓁} : cpu-softmax_row-loop-c-2-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-2-preserved known Z hyp mx =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let m = known.loop-c.m in
+    let c = known.loop-c-2.c in
+    let orow = known.loop-c-2.orow in
+    let e = known.exp-e.result in
+    let P = prod_at row s in
+    let n = length row in
+    let (sum_eq, before) = known.loop-c-2.invariant Z hyp mx in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-2-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let cn : c < n = omega only (known.loop-c-2-test.is, known.requires.0) in
+    let co : c < length orow = omega only (known.loop-c-2-test.is, known.loop-c-2.orow-keeps_length, known.requires.1) in
+    let (_, xv) = entry_of row c known.element-row.value known.element-row.is in
+    let (xF, _) = row_x row s Z hyp c cn in
+    let xF' : IsFinite known.element-row.value = subst IsFinite (sym xv) xF in
+    let (PFc, PBc) = prod_fin row s Z hyp c cn in
+    let mul_is : known.mul.result ≡ P c =
+      result_of _ _
+        (known.mul.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-row.value.0 xF') (operand_of _ known.ranges.scale.0 hyp.1)
+          ∙ ap (λ w. F.mul binary32 w s) xv)
+        PFc in
+    let (MF, MB) = max_fin row s Z m hyp mx in
+    let (_, _, _, all) = mx in
+    let BB : Q.◌≤◌ bigB bigB = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let (dh, _, _) = diff_facts (P c) m bigB PFc MF PBc MB BB (all c cn) in
+    let mF' : IsFinite known.mul.result = subst IsFinite (sym mul_is) PFc in
+    let sub_is : known.sub.result ≡ F.sub binary32 (P c) m =
+      result_of _ _
+        (known.sub.ensures.value
+          ∙ ap₂ (F.sub binary32) (operand_of _ known.mul.range.0 mF' ∙ mul_is) (operand_of _ known.ranges-loop-c.m.0 MF))
+        dh.0 in
+    let subF : IsFinite known.sub.result = subst IsFinite (sym sub_is) dh.0 in
+    let ea : ExpAt P m c e =
+      subst (λ w. RoundsWithin binary32 52 (exp (real w)) e) sub_is (exp_case known.sub.result e known.exp-e.ensures.near subF) in
+    let (eF, _, _) = exp_fin row s Z m e c hyp mx cn ea in
+    let orow' = set orow c e in
+    let z = fin false 0 (pos 0) in
+    let ent_lt : (j : ℕ) → j < c → entry orow' j ≡ entry orow j =
+      λ j l. get_or-set-ne orow c j e z (λ q. omega only (q, l)) in
+    let ent_c : entry orow' c ≡ e = get_or-set_same orow c e z co in
+    let EXP : (j : ℕ) → j < c + 1 → ExpAt P m j (entry orow' j) =
+      λ j l. elim (dec_lt j c) [
+      | yes jc ↦ subst (λ w. ExpAt P m j w) (sym (ent_lt j jc)) (before j jc)
+      | no cj ↦
+          let jc : j ≡ c = omega only (l, cj) in
+          subst (λ k. ExpAt P m k (entry orow' k)) (sym jc) (subst (λ w. ExpAt P m c w) (sym ent_c) ea)
+      ] in
+    let EB : (j : ℕ) → j < c + 1 → IsFinite (entry orow' j) × Q.◌≤◌ Q.𝟘 (val (entry orow' j)) × Q.◌≤◌ (val (entry orow' j)) (Q.nat 2) =
+      λ j l. exp_fin row s Z m (entry orow' j) j hyp mx (omega only (l, cn)) (EXP j l) in
+    let few : c + 1 ≤ 2 ^ 20 = omega only (hyp.0, cn) in
+    let SF : IsFinite (fsum (entry orow') (c + 1)) = fsum_small (entry orow') (c + 1) few EB in
+    let fold_eq : fsum (entry orow) c ≡ fsum (entry orow') c = fsum_ext (entry orow) (entry orow') c (λ j l. sym (ent_lt j l)) in
+    let e_round : rounded binary32 e ≡ e = operand_of e known.exp-e.range.0 eF in
+    let sum_is : known.add-sum.result ≡ fsum (entry orow') (c + 1) =
+      result_of _ _
+        (known.add-sum.ensures.value ∙ ap₂ (F.add binary32) (sum_eq ∙ fold_eq) (e_round ∙ sym ent_c) ∙ sym (fsum-next (entry orow') c))
+        SF in
+    (subst (λ k. rounded binary32 known.add-sum.result ≡ fsum (entry orow') k) (sym cc)
+        (operand_of _ known.add-sum.range.0 (subst IsFinite (sym sum_is) SF) ∙ sum_is),
+      λ j l. EXP j (subst (λ k. j < k) cc l))
+
+-- ---- the scaling loop: the elements before c are the rounded products with inv, the rest untouched
+
+pub cpu-softmax_row-loop-c-3-preserved {𝓁} : cpu-softmax_row-loop-c-3-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-3-preserved known =
+    let orow = known.loop-c-3.orow in
+    let init = known.loop-c-2.orow in
+    let c = known.loop-c-3.c in
+    let r = known.mul-orow.result in
+    let inv = known.div-inv.result in
+    let z = fin false 0 (pos 0) in
+    let (done, rest) = known.loop-c-3.invariant in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-3-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let co : c < length orow =
+      omega only (known.loop-c-3-test.is, known.loop-c-3.orow-keeps_length, known.loop-c-2.orow-keeps_length, known.requires.1) in
+    let (_, ev) = entry_of orow c known.element-orow.value known.element-orow.is in
+    let el_is : known.element-orow.value ≡ entry init c = ev ∙ rest c (omega) in
+    let ent_c : entry (set orow c r) c ≡ r = get_or-set_same orow c r z co in
+    (λ k l. elim (dec_lt k c) [
+      | yes kc ↦
+          subst (λ w. canonicalize w ≡ F.mul binary32 (rounded binary32 (entry init k)) (rounded binary32 inv))
+            (sym (get_or-set-ne orow c k r z (λ q. omega only (q, kc)))) (done k kc)
+      | no ck ↦
+          let kc : k ≡ c = omega only (ck, cc, l) in
+          subst (λ j. canonicalize (entry (set orow c r) j) ≡ F.mul binary32 (rounded binary32 (entry init j)) (rounded binary32 inv))
+            (sym kc)
+            (subst (λ w. canonicalize w ≡ F.mul binary32 (rounded binary32 (entry init c)) (rounded binary32 inv)) (sym ent_c)
+              (known.mul-orow.ensures.value ∙ ap (λ w. F.mul binary32 (rounded binary32 w) (rounded binary32 inv)) el_is))
+      ],
+      λ k l. get_or-set-ne orow c k r z (λ q. omega only (q, cc, l)) ∙ rest k (omega only (cc, l)))
+
+-- ---- the result
+
+-- the literal 1.0 of `1.0 / sum`
+lit1_fin : IsFinite (of_bits binary32 1065353216)
+lit1_fin = tt
+
+lit1_fits : T (fits binary32 (of_bits binary32 1065353216))
+unfolding fits
+lit1_fits = tt
+
+lit1_val : val (of_bits binary32 1065353216) ≡ Q.𝟙
+unfolding val
+lit1_val = refl
+
+-- after the three loops: the maximum is the largest product, the exponentials are `ExpAt` and folded into the
+-- sum, inv is 1 / sum rounded, and each element is the rounded product of its exponential with inv
+pub cpu-softmax_row-returns {𝓁} : cpu-softmax_row-returns-goal {𝓁}
+cpu-softmax_row-returns known Z hyp c r r_is cl =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let n = length row in
+    let m = known.loop-c.m in
+    let orow2 = known.loop-c-2.orow in
+    let orow3 = known.loop-c-3.orow in
+    let inv = known.div-inv.result in
+    let P = prod_at row s in
+    let c1 : known.loop-c.c ≡ n = omega only (known.loop-c.is-between, known.loop-c-test.is, known.requires.0) in
+    let c2 : known.loop-c-2.c ≡ n = omega only (known.loop-c-2.is-between, known.loop-c-2-test.is, known.requires.0) in
+    let c3 : known.loop-c-3.c ≡ n = omega only (known.loop-c-3.is-between, known.loop-c-3-test.is, known.requires.0) in
+    let (_, mxc) = known.loop-c.invariant Z hyp in
+    let mx : MaxV P n m = subst (λ k. MaxV P k m) c1 (mxc (omega only (c1, cl))) in
+    let (sum_eq, exps) = known.loop-c-2.invariant Z hyp mx in
+    let sum_eq' : rounded binary32 known.loop-c-2.sum ≡ fsum (entry orow2) n =
+      subst (λ k. rounded binary32 known.loop-c-2.sum ≡ fsum (entry orow2) k) c2 sum_eq in
+    let exps' : (k : ℕ) → k < n → ExpAt P m k (entry orow2 k) = λ k l. exps k (omega only (l, c2)) in
+    let (done, _) = known.loop-c-3.invariant in
+    let r_at : get_elem? orow3 c ≡ Some r = sym (ap (λ l. get_elem? l c) known.end-orow) ∙ r_is in
+    let (_, rv) = entry_of orow3 c r r_at in
+    let yE : canonicalize r ≡ F.mul binary32 (rounded binary32 (entry orow2 c)) (rounded binary32 inv) =
+      ap canonicalize rv ∙ done c (omega only (cl, c3)) in
+    let (k, kn, mk, all) = mx in
+    let invE : canonicalize inv ≡ F.div binary32 (rounded binary32 (of_bits binary32 1065353216)) (fsum (entry orow2) n) =
+      known.div-inv.ensures.value ∙ ap (F.div binary32 (rounded binary32 (of_bits binary32 1065353216))) sum_eq' in
+    let xf : (j : ℕ) → j < n → T (fits binary32 (entry row j)) =
+      λ j l. (known.ranges.row-items j (entry row j) (get_elem?-eq-get_or row (fin false 0 (pos 0)) l)).0 in
+    (softmax_core (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+      hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
+      lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE,
+      λ s1. softmax_exact (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+        hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
+        lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE xf s1)
+
+-- ---- the rows: the call on row r writes the slice r * cols .. r * cols + cols of out and leaves the rest;
+-- the row of x it reads is `row_of`
+
+pub cpu-softmax_rows-loop-r-preserved {𝓁} : cpu-softmax_rows-loop-r-preserved-goal {𝓁}
+cpu-softmax_rows-loop-r-preserved known Z hyp r' c v r_lt c_lt v_is =
+    let z = fin false 0 (pos 0) in
+    let r = known.loop-r.r in
+    let cols = known.args.cols in
+    let s = known.args.scale in
+    let old = known.loop-r.out in
+    let st = known.start.result in
+    let bn = known.borrow.new in
+    let new = known.borrow-checked_subslice.new in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let r_le : r' < r + 1 = subst (λ k. r' < k) (mod-eq_of_lt small) r_lt in
+    let st_is : st ≡ r * cols = known.start.is in
+    let len_old : length old ≡ known.args.rows * cols = known.loop-r.out-keeps_length ∙ known.requires.1 in
+    let fit : r * cols + cols ≤ known.args.rows * cols = mul-suc-le r known.args.rows cols known.loop-r-test.is in
+    let (part_old, whole_new) = known.checked_subslice.ensures.picks in
+    let front = take st (take (st + cols) old) in
+    let len_front_end : length (take (st + cols) old) ≡ st + cols =
+      length-take_of_le (st + cols) old (omega only (st_is, fit, len_old)) in
+    let len_front : length front ≡ st = length-take_of_le st (take (st + cols) old) (omega only (len_front_end)) in
+    let len_bn : length bn ≡ cols =
+      known.borrow.length ∙ ap length part_old ∙ length-drop st (take (st + cols) old) ∙ ap (λ k. k - st) len_front_end
+      ∙ omega in
+    let new_is : new ≡ (front ++ bn) ++ drop (st + cols) old =
+      whole_new ∙ ap (λ w. (front ++ w) ++ drop (st + cols) old) known.end-value in
+    let i = r' * cols + c in
+    let (i_in, v_or) = entry_of new i v v_is in
+    let len_mid : length (front ++ bn) ≡ st + cols = length-append front bn ∙ ap₂ (λ a b. a + b) len_front len_bn in
+    elim (dec_lt r' r) [
+    | yes earlier ↦
+        let i_lt : i < r * cols = index2-lt r' c r cols earlier c_lt in
+        let a : get_or new i z ≡ get_or old i z =
+          ap (λ l. get_or l i z) new_is
+          ∙ get_or-append (front ++ bn) (drop (st + cols) old) z i (omega only (len_mid, st_is, i_lt))
+          ∙ get_or-append front bn z i (omega only (len_front, st_is, i_lt))
+          ∙ get_or-take st (take (st + cols) old) i z (omega only (st_is, i_lt))
+          ∙ get_or-take (st + cols) old i z (omega only (st_is, i_lt)) in
+        let i_old : i < length old = omega only (i_lt, fit, len_old) in
+        let got : get_elem? old i ≡ Some v = get_elem?-eq-get_or old z i_old ∙ ap Some (sym a ∙ sym v_or) in
+        known.loop-r.invariant Z hyp r' c v earlier c_lt got
+    | no last ↦
+        let at_r : r' ≡ r = omega only (r_le, last) in
+        let i_is : i ≡ st + c = ap (λ k. k * cols + c) at_r ∙ ap (λ k. k + c) (sym st_is) in
+        let b : get_or new i z ≡ get_or bn c z =
+          ap (λ l. get_or l i z) new_is
+          ∙ get_or-append (front ++ bn) (drop (st + cols) old) z i (omega only (len_mid, i_is, c_lt))
+          ∙ get_or-append_right front bn z i (omega only (len_front, i_is))
+          ∙ ap (λ k. get_or bn k z) (omega only (len_front, i_is)) in
+        let got : get_elem? bn c ≡ Some v = get_elem?-eq-get_or bn z (omega only (len_bn, c_lt)) ∙ ap Some (sym b ∙ sym v_or) in
+        let row_is : known.checked_subslice-2.result.now ≡ row_of cols known.args.x.now r =
+          known.checked_subslice-2.ensures.picks ∙ ap (λ k. drop k (take (k + cols) known.args.x.now)) st_is in
+        let hr : SoftmaxFwdHyp (row_of cols known.args.x.now r) s Z = hyp r known.loop-r-test.is in
+        let hr' : SoftmaxFwdHyp known.checked_subslice-2.result.now s Z =
+          subst (λ a. SoftmaxFwdHyp a s Z) (sym row_is) hr in
+        let el : SoftmaxFwdElement known.checked_subslice-2.result.now s Z c v =
+          known.softmax_row.ensures.value Z hr' c v got in
+        let el' : SoftmaxFwdElement (row_of cols known.args.x.now r) s Z c v =
+          subst (λ a. SoftmaxFwdElement a s Z c v) row_is el in
+        subst (λ k. SoftmaxFwdElement (row_of cols known.args.x.now k) s Z c v) (sym at_r) el'
+    ]
+
+-- ---- a causal row: the softmax of the prefix through one subslice, the zeros through another
+
+-- the hypotheses of a row hold of its prefix
+hyp_take : (x : List Float) (s : Float) (Z : ℚ) (lim : ℕ) → lim ≤ length x → SoftmaxFwdHyp x s Z → SoftmaxFwdHyp (take lim x) s Z
+hyp_take x s Z lim le hyp =
+    let z = fin false 0 (pos 0) in
+    let len : length (take lim x) ≡ lim = length-take_of_le lim x le in
+    (omega only (len, le, hyp.0), hyp.1, hyp.2, hyp.3,
+      λ j v is.
+        let (jl, vv) = entry_of (take lim x) j v is in
+        let jx : j < length x = omega only (jl, len, le) in
+        hyp.4 j v (get_elem?-eq-get_or x z jx ∙ ap Some (sym (get_or-take lim x j z (omega only (jl, len))) ∙ sym vv)))
+
+pub cpu-softmax_causal_row-returns {𝓁} : cpu-softmax_causal_row-returns-goal {𝓁}
+cpu-softmax_causal_row-returns known =
+    let z = fin false 0 (pos 0) in
+    let lim = known.args.limit in
+    let cols = known.args.cols in
+    let old = known.args.orow.old in
+    let W1 = known.borrow-checked_subslice.new in
+    let B1 = known.borrow.new in
+    let B2 = known.borrow-2.new in
+    let W2 = known.borrow-checked_subslice-2.new in
+    let len_old : length old ≡ cols = known.requires.3 in
+    let le : lim ≤ cols = known.requires.1 in
+    let (p1_old, w1_new) = known.checked_subslice.ensures.picks in
+    let (p3_old, w2_new) = known.checked_subslice-3.ensures.picks in
+    let len_W1 : length W1 ≡ cols = known.borrow-checked_subslice.length ∙ len_old in
+    let len_B1 : length B1 ≡ lim =
+      known.borrow.length ∙ ap length p1_old ∙ length-drop 0 (take lim old)
+      ∙ ap (λ k. k - 0) (length-take_of_le lim old (omega only (le, len_old))) ∙ omega in
+    let len_B2 : length B2 ≡ cols - lim =
+      known.borrow-2.length ∙ ap length p3_old ∙ length-drop lim (take cols W1) ∙ ap (λ k. k - lim) (length-take_of_le cols W1 (omega only (len_W1))) in
+    let W1_is : W1 ≡ (take 0 (take lim old) ++ B1) ++ drop lim old = w1_new ∙ ap (λ w. (take 0 (take lim old) ++ w) ++ drop lim old) known.end-value in
+    let W2_is : W2 ≡ (take lim (take cols W1) ++ B2) ++ drop cols W1 =
+      w2_new ∙ ap (λ w. (take lim (take cols W1) ++ w) ++ drop cols W1) known.end-value-2 in
+    let new_is : known.args.orow.new ≡ W2 = known.end-orow in
+    let front = take lim (take cols W1) in
+    let len_front : length front ≡ lim = length-take_of_le lim (take cols W1) (omega only (le, length-take_of_le cols W1 (omega only (len_W1)))) in
+    let len_mid : length (front ++ B2) ≡ cols = length-append front B2 ∙ ap₂ (λ a b. a + b) len_front len_B2 ∙ omega only (le) in
+    let len_t0 : length (take 0 (take lim old)) ≡ 0 = length-take_of_le 0 (take lim old) (omega) in
+    -- the zeros
+    let zeros : (c : ℕ) (v : Float) → lim ≤ c → get_elem? known.args.orow.new c ≡ Some v → v ≡ fin false 0 (pos 0) =
+      λ c v lc v_is.
+        let (c_in, v_or) = entry_of known.args.orow.new c v v_is in
+        let len_new : length known.args.orow.new ≡ cols =
+          ap length new_is ∙ known.borrow-checked_subslice-2.length ∙ len_W1 in
+        let cc : c < cols = omega only (c_in, len_new) in
+        let b : get_or known.args.orow.new c z ≡ get_or B2 (c - lim) z =
+          ap (λ l. get_or l c z) (new_is ∙ W2_is)
+          ∙ get_or-append (front ++ B2) (drop cols W1) z c (omega only (len_mid, cc))
+          ∙ get_or-append_right front B2 z c (omega only (len_front, lc))
+          ∙ ap (λ k. get_or B2 k z) (omega only (len_front)) in
+        let got : get_elem? B2 (c - lim) ≡ Some v =
+          get_elem?-eq-get_or B2 z (omega only (len_B2, cc, lc)) ∙ ap Some (sym b ∙ sym v_or) in
+        known.fill.ensures.value.1 (c - lim) v got in
+    -- the prefix
+    let vals : (Z : ℚ) → SoftmaxFwdHyp known.args.row.now known.args.scale Z → (c : ℕ) (v : Float) → c < lim
+        → get_elem? known.args.orow.new c ≡ Some v → SoftmaxFwdElement (take lim known.args.row.now) known.args.scale Z c v =
+      λ Z hyp c v cl v_is.
+        let (c_in, v_or) = entry_of known.args.orow.new c v v_is in
+        let a : get_or known.args.orow.new c z ≡ get_or B1 c z =
+          ap (λ l. get_or l c z) (new_is ∙ W2_is)
+          ∙ get_or-append (front ++ B2) (drop cols W1) z c (omega only (len_mid, cl, le))
+          ∙ get_or-append front B2 z c (omega only (len_front, cl))
+          ∙ get_or-take lim (take cols W1) c z cl
+          ∙ get_or-take cols W1 c z (omega only (cl, le))
+          ∙ ap (λ l. get_or l c z) W1_is
+          ∙ get_or-append (take 0 (take lim old) ++ B1) (drop lim old) z c (omega only (length-append (take 0 (take lim old)) B1, len_t0, len_B1, cl))
+          ∙ get_or-append_right (take 0 (take lim old)) B1 z c (omega only (len_t0))
+          ∙ ap (λ k. get_or B1 k z) (omega only (len_t0)) in
+        let got : get_elem? B1 c ≡ Some v = get_elem?-eq-get_or B1 z (omega only (len_B1, cl)) ∙ ap Some (sym a ∙ sym v_or) in
+        let row_is : known.checked_subslice-2.result.now ≡ take lim known.args.row.now = known.checked_subslice-2.ensures.picks in
+        let hr : SoftmaxFwdHyp (take lim known.args.row.now) known.args.scale Z =
+          hyp_take known.args.row.now known.args.scale Z lim (omega only (le, known.requires.2)) hyp in
+        let el : SoftmaxFwdElement known.checked_subslice-2.result.now known.args.scale Z c v =
+          known.softmax_row.ensures.value Z (subst (λ a. SoftmaxFwdHyp a known.args.scale Z) (sym row_is) hr) c v got in
+        subst (λ a. SoftmaxFwdElement a known.args.scale Z c v) row_is el in
+    (zeros, vals)
+
+-- ---- the causal rows: as `softmax_rows`, with the row helper's two parts
+
+pub cpu-softmax_causal-loop-r-preserved {𝓁} : cpu-softmax_causal-loop-r-preserved-goal {𝓁}
+cpu-softmax_causal-loop-r-preserved known =
+    let z = fin false 0 (pos 0) in
+    let r = known.loop-r.r in
+    let cols = known.args.cols in
+    let s = known.args.scale in
+    let old = known.loop-r.out in
+    let st = known.start.result in
+    let bn = known.borrow.new in
+    let new = known.borrow-checked_subslice.new in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let rr : (r + 1) % address_space known.target ≡ r + 1 = mod-eq_of_lt small in
+    let st_is : st ≡ r * cols = known.start.is in
+    let len_old : length old ≡ known.args.rows * cols = known.loop-r.out-keeps_length ∙ known.requires.2 in
+    let fit : r * cols + cols ≤ known.args.rows * cols = mul-suc-le r known.args.rows cols known.loop-r-test.is in
+    let (part_old, whole_new) = known.checked_subslice.ensures.picks in
+    let front = take st (take (st + cols) old) in
+    let len_front_end : length (take (st + cols) old) ≡ st + cols =
+      length-take_of_le (st + cols) old (omega only (st_is, fit, len_old)) in
+    let len_front : length front ≡ st = length-take_of_le st (take (st + cols) old) (omega only (len_front_end)) in
+    let len_bn : length bn ≡ cols =
+      known.borrow.length ∙ ap length part_old ∙ length-drop st (take (st + cols) old) ∙ ap (λ k. k - st) len_front_end
+      ∙ omega in
+    let new_is : new ≡ (front ++ bn) ++ drop (st + cols) old =
+      whole_new ∙ ap (λ w. (front ++ w) ++ drop (st + cols) old) known.end-value in
+    let len_mid : length (front ++ bn) ≡ st + cols = length-append front bn ∙ ap₂ (λ a b. a + b) len_front len_bn in
+    -- where an element of the rows so far comes from
+    let where_at : (q c : ℕ) (v : Float) → q < r + 1 → c < cols → get_elem? new (q * cols + c) ≡ Some v
+        → ((q < r) × (get_elem? old (q * cols + c) ≡ Some v)) ⊎ ((q ≡ r) × (get_elem? bn c ≡ Some v)) =
+      λ q c v q_le c_lt v_is.
+        let i = q * cols + c in
+        let (i_in, v_or) = entry_of new i v v_is in
+        elim (dec_lt q r) [
+        | yes earlier ↦
+            let i_lt : i < r * cols = index2-lt q c r cols earlier c_lt in
+            let a : get_or new i z ≡ get_or old i z =
+              ap (λ l. get_or l i z) new_is
+              ∙ get_or-append (front ++ bn) (drop (st + cols) old) z i (omega only (len_mid, st_is, i_lt))
+              ∙ get_or-append front bn z i (omega only (len_front, st_is, i_lt))
+              ∙ get_or-take st (take (st + cols) old) i z (omega only (st_is, i_lt))
+              ∙ get_or-take (st + cols) old i z (omega only (st_is, i_lt)) in
+            let i_old : i < length old = omega only (i_lt, fit, len_old) in
+            inl (earlier, get_elem?-eq-get_or old z i_old ∙ ap Some (sym a ∙ sym v_or))
+        | no last ↦
+            let at_r : q ≡ r = omega only (q_le, last) in
+            let i_is : i ≡ st + c = ap (λ k. k * cols + c) at_r ∙ ap (λ k. k + c) (sym st_is) in
+            let b : get_or new i z ≡ get_or bn c z =
+              ap (λ l. get_or l i z) new_is
+              ∙ get_or-append (front ++ bn) (drop (st + cols) old) z i (omega only (len_mid, i_is, c_lt))
+              ∙ get_or-append_right front bn z i (omega only (len_front, i_is))
+              ∙ ap (λ k. get_or bn k z) (omega only (len_front, i_is)) in
+            inr (at_r, get_elem?-eq-get_or bn z (omega only (len_bn, c_lt)) ∙ ap Some (sym b ∙ sym v_or))
+        ] in
+    let (inv0, inv1) = known.loop-r.invariant in
+    let (rz, rv) = known.softmax_causal_row.ensures.value in
+    let row_is : known.checked_subslice-2.result.now ≡ row_of cols known.args.x.now r =
+      known.checked_subslice-2.ensures.picks ∙ ap (λ k. drop k (take (k + cols) known.args.x.now)) st_is in
+    let mlt : (q : ℕ) → q % cols < cols = λ q. mod-lt q known.requires.0 in
+    (λ q c v q_lt c_lt qc v_is.
+        elim (where_at q c v (subst (λ k. q < k) rr q_lt) c_lt v_is) [
+        | inl (e, got) ↦ inv0 q c v e c_lt qc got
+        | inr (e, got) ↦ rz c v (omega only (qc, ap (λ k. k % cols) e)) got
+        ],
+      λ Z hyp q c v q_lt cq v_is.
+        let c_lt : c < cols = omega only (cq, mlt q) in
+        elim (where_at q c v (subst (λ k. q < k) rr q_lt) c_lt v_is) [
+        | inl (e, got) ↦ inv1 Z hyp q c v e cq got
+        | inr (e, got) ↦
+            let hr : SoftmaxFwdHyp (row_of cols known.args.x.now r) s Z = hyp r known.loop-r-test.is in
+            let hr' : SoftmaxFwdHyp known.checked_subslice-2.result.now s Z = subst (λ a. SoftmaxFwdHyp a s Z) (sym row_is) hr in
+            let el : SoftmaxFwdElement (take ((r % cols) + 1) known.checked_subslice-2.result.now) s Z c v =
+              rv Z hr' c v (omega only (cq, ap (λ k. k % cols) e)) got in
+            let el' : SoftmaxFwdElement (take ((r % cols) + 1) (row_of cols known.args.x.now r)) s Z c v =
+              subst (λ a. SoftmaxFwdElement (take ((r % cols) + 1) a) s Z c v) row_is el in
+            subst (λ k. SoftmaxFwdElement (take ((k % cols) + 1) (row_of cols known.args.x.now k)) s Z c v) (sym e) el'
+        ])

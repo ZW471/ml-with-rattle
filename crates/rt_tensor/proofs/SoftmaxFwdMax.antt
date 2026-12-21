@@ -1,0 +1,63 @@
+-- The maximum loops of `softmax_row` and `row_loss`: the running maximum takes the new value when it is
+-- above it (`max_take`) and keeps its own otherwise (`max_keep`).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌+◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use MaxV
+from Rattle.rt_tensor.crate.proofs.Loss use below_minus_inf
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Value use IsFinite, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use ◌&◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from native.Decide use dec_lt
+from native.Rat use stable
+from std.Bool use false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- the maximum loop takes s = v c when it is above m
+pub max_take : (v : ℕ → Float) (c : ℕ) (m s : Float)
+    → ((j : ℕ) → j <ℕ c + 1 → IsFinite (v j)) → s ≡ v c
+    → (c ≡ 0 → m ≡ inf true) → (0 <ℕ c → MaxV v c m)
+    → F.lt m s ≡ true → MaxV v (c + 1) s
+max_take v c m s vF sv z mx lt =
+    let sF : IsFinite s = subst IsFinite (sym sv) (vF c omega) in
+    (c, omega, sv, λ j l. elim (dec_lt j c) [
+      | yes jc ↦
+          let (k, kc, mk, all) = mx omega in
+          let mF : IsFinite m = subst IsFinite (sym mk) (vF k omega) in
+          let mlt : Q.◌<◌ (val m) (val s) = (lt_iff m s mF sF).0 (T_of_true _ lt) in
+          SR.lin (all j jc & mlt) (reify SR.atom) unfold SR.follows in tt
+      | no cj ↦
+          let jc : j ≡ c = omega in
+          subst (λ w. Q.◌≤◌ (val (v w)) (val s)) (sym jc) (subst (λ w. Q.◌≤◌ (val w) (val s)) sv (SR.lin tt (reify SR.atom) unfold SR.follows in tt))
+    ])
+
+-- and keeps m when s = v c is not above it
+pub max_keep : (v : ℕ → Float) (c : ℕ) (m s : Float)
+    → ((j : ℕ) → j <ℕ c + 1 → IsFinite (v j)) → s ≡ v c
+    → (c ≡ 0 → m ≡ inf true) → (0 <ℕ c → MaxV v c m)
+    → F.lt m s ≡ false → MaxV v (c + 1) m
+max_keep v c m s vF sv z mx nlt =
+    let sF : IsFinite s = subst IsFinite (sym sv) (vF c omega) in
+    elim (dec_lt 0 c) [
+    | yes pos ↦
+        let (k, kc, mk, all) = mx pos in
+        let mF : IsFinite m = subst IsFinite (sym mk) (vF k omega) in
+        let le : Q.◌≤◌ (val s) (val m) =
+          stable _ _ λ never. absurd (subst T nlt ((lt_iff m s mF sF).1 never)) in
+        (k, omega, mk, λ j l. elim (dec_lt j c) [
+          | yes jc ↦ all j jc
+          | no cj ↦
+              let jc : j ≡ c = omega in
+              subst (λ w. Q.◌≤◌ (val (v w)) (val m)) (sym jc) (subst (λ w. Q.◌≤◌ (val w) (val m)) sv le)
+        ])
+    | no nz ↦
+        let mi : m ≡ inf true = z omega in
+        let t : F.lt m s ≡ true = subst (λ w. F.lt w s ≡ true) (sym mi) (below_minus_inf s sF) in
+        absurd (grind_qf only (sym t ∙ nlt))
+    ]

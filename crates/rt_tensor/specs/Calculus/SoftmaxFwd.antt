@@ -1,0 +1,147 @@
+-- What the forward softmax and cross-entropy kernels compute, against the exact real formulas on the
+-- real values of their inputs. A row of n floats x with a scale s: `softmax_row` computes the products
+-- x_c s, their maximum m, the exponentials of the rounded differences x_c s - m, their sum from +0 in
+-- column order, its rounded inverse and the rounded products of the exponentials with it. The maximum
+-- cancels over the reals, so the formula is `Rows.softmax`, exp (s x_c) / Σ_k exp (s x_k). A softmax
+-- output lies in [0, 1], so its error is stated absolutely (the size of the terms is 1). `row_loss`
+-- computes ln (Σ_k exp (x_k - m)) + m - x_label the same way; its formula is ln (Σ_k exp x_k) - x_label.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some, ℤ
+from native.List use get_elem?, get_or, length, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use RoundsWithin, bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos, positive_part
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use false
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
+from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, pos_of, softmax
+from Rattle.rt_tensor.specs.Calculus.NodesRows use ce_loss
+
+-- the real values of a row's floats
+abbrev pub reals_of : List Float → ℕ → ℝ
+reals_of xs k = real (entry xs k)
+
+-- r is finite, and its value is y to within ε c + τ: the shape of `Nearly` in `Calculus.antt`
+abbrev pub NearlyF : ℚ → ℚ → ℝ → ℝ → Float → Type 0
+NearlyF ε τ c y r = IsFinite r × (abs (real r - y) ≤ rat ε * c + rat τ)
+
+-- ---- 0. what the loops carry
+
+-- the products of the row with the scale, as the kernel rounds them
+abbrev pub prod_at : List Float → Float → ℕ → Float
+prod_at x s k = F.mul binary32 (entry x k) s
+
+-- m is one of the first c values of v and at least each of them
+abbrev pub MaxV : (ℕ → Float) → ℕ → Float → Type 0
+MaxV v c m = (k : ℕ) × N.◌<◌ k c × (m ≡ v k) × ((j : ℕ) → N.◌<◌ j c → Q.◌≤◌ (val (v j)) (val m))
+
+-- e is the exponential of v k - m, rounded once before `exp` and within a part in 2 ^ 52 after it
+abbrev pub ExpAt : (ℕ → Float) → Float → ℕ → Float → Type 0
+ExpAt v m k e = RoundsWithin binary32 52 (exp (real (F.sub binary32 (v k) m))) e
+
+-- ---- 1. a softmax row
+
+-- The inputs of a row: at most 2 ^ 20 columns, a finite scale, and finite inputs whose exact products
+-- with the scale are at most Z in magnitude, for a Z of at most 2 ^ 20.
+abbrev pub SoftmaxFwdHyp : List Float → Float → ℚ → Type 0
+SoftmaxFwdHyp x s Z =
+    N.◌≤◌ (length x) (2 ^ 20) × IsFinite s × Q.◌≤◌ Q.𝟘 Z × Q.◌≤◌ Z (Q.nat (2 ^ 20))
+    × ((j : ℕ) (v : Float) → get_elem? x j ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (Q.◌*◌ (val v) (val s))) Z)
+
+-- the error of an element: (5 n + 16 + 3 Z) 2 ^ -24. The part in n is the sum's and the exponentials'
+-- (each exponent is rounded once before `exp`), the part in Z the rounding of the products with the scale.
+abbrev pub sm_eps : ℕ → ℚ → ℚ
+sm_eps n Z = Q.◌*◌ (Q.◌+◌ (Q.nat (N.◌+◌ (N.◌*◌ 5 n) 16)) (Q.◌*◌ (Q.nat 3) Z)) (bit 24)
+
+-- the element c of the row's result: finite, and within the error of the softmax of the scaled row; with a
+-- scale of value 1 (as `cross_entropy` passes) the products are the inputs and the part in Z goes
+abbrev pub SoftmaxFwdElement : List Float → Float → ℚ → ℕ → Float → Type 0
+SoftmaxFwdElement x s Z c r =
+    (l : N.◌<◌ c (length x))
+    → NearlyF (sm_eps (length x) Z) Q.𝟘 𝟙 (softmax (real s) (reals_of x) (length x) (pos_of l) c) r
+      × (val s ≡ Q.𝟙 → NearlyF (sm_eps (length x) Q.𝟘) Q.𝟘 𝟙 (softmax (real s) (reals_of x) (length x) (pos_of l) c) r)
+
+-- every element of the result row out is such an element
+abbrev pub SoftmaxRowFwd : List Float → Float → List Float → Type 0
+SoftmaxRowFwd x s out =
+    (Z : ℚ) → SoftmaxFwdHyp x s Z → (c : ℕ) (r : Float) → get_elem? out c ≡ Some r → SoftmaxFwdElement x s Z c r
+
+-- every element of the rows of out, for rows that all satisfy the hypotheses
+abbrev pub SoftmaxRowsFwd : ℕ → ℕ → List Float → Float → List Float → Type 0
+SoftmaxRowsFwd rows cols x s out =
+    (Z : ℚ) → ((r : ℕ) → N.◌<◌ r rows → SoftmaxFwdHyp (row_of cols x r) s Z)
+    → (r c : ℕ) (v : Float) → N.◌<◌ r rows → N.◌<◌ c cols → get_elem? out (N.◌+◌ (N.◌*◌ r cols) c) ≡ Some v
+    → SoftmaxFwdElement (row_of cols x r) s Z c v
+
+-- ---- 2. a causal softmax row: the softmax of the first `limit` columns, +0 in the rest
+
+abbrev pub SoftmaxCausalRowFwd : ℕ → List Float → Float → List Float → Type 0
+SoftmaxCausalRowFwd limit x s out =
+    ((c : ℕ) (v : Float) → N.◌≤◌ limit c → get_elem? out c ≡ Some v → v ≡ fin false 0 (pos 0))
+    × ((Z : ℚ) → SoftmaxFwdHyp x s Z → (c : ℕ) (v : Float) → N.◌<◌ c limit → get_elem? out c ≡ Some v
+        → SoftmaxFwdElement (take limit x) s Z c v)
+
+-- row r of each square block sees its columns 0 ..= r % cols
+abbrev pub SoftmaxCausalFwd : ℕ → ℕ → List Float → Float → List Float → Type 0
+SoftmaxCausalFwd rows cols x s out =
+    ((r c : ℕ) (v : Float) → N.◌<◌ r rows → N.◌<◌ c cols → N.◌<◌ (N.◌%◌ r cols) c
+        → get_elem? out (N.◌+◌ (N.◌*◌ r cols) c) ≡ Some v → v ≡ fin false 0 (pos 0))
+    × ((Z : ℚ) → ((r : ℕ) → N.◌<◌ r rows → SoftmaxFwdHyp (row_of cols x r) s Z)
+        → (r c : ℕ) (v : Float) → N.◌<◌ r rows → N.◌≤◌ c (N.◌%◌ r cols)
+        → get_elem? out (N.◌+◌ (N.◌*◌ r cols) c) ≡ Some v
+        → SoftmaxFwdElement (take (N.◌+◌ (N.◌%◌ r cols) 1) (row_of cols x r)) s Z c v)
+
+-- ---- 3. a row's cross-entropy loss
+
+-- at most 2 ^ 20 logits, finite and at most X in magnitude, for an X of at most 2 ^ 20
+abbrev pub LossHyp : List Float → ℚ → Type 0
+LossHyp x X =
+    N.◌≤◌ (length x) (2 ^ 20) × Q.◌≤◌ Q.𝟘 X × Q.◌≤◌ X (Q.nat (2 ^ 20))
+    × ((j : ℕ) (v : Float) → get_elem? x j ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) X)
+
+-- the error of the loss: (5 n + 80 + 4 X) 2 ^ -24; the constant is the rounding of `ln` (whose value is at
+-- most 21 for n ≤ 2 ^ 20) and of the two last steps, the part in X that of adding m and subtracting x_label
+abbrev pub ce_eps : ℕ → ℚ → ℚ
+ce_eps n X = Q.◌*◌ (Q.◌+◌ (Q.nat (N.◌+◌ (N.◌*◌ 5 n) 80)) (Q.◌*◌ (Q.nat 4) X)) (bit 24)
+
+-- for a label l = k inside the row: the loss L is finite and within the error of ln (Σ_j exp x_j) - x_k
+abbrev pub RowLossValue : List Float → ℤ → Float → Type 0
+RowLossValue x l L =
+    (X : ℚ) (k : ℕ) → LossHyp x X → l ≡ pos k → (lt : N.◌<◌ k (length x))
+    → NearlyF (ce_eps (length x) X) Q.𝟘 𝟙
+        (log (sum (λ j. exp (reals_of x j)) (length x)) (lse-pos (reals_of x) (length x) (pos_of lt)) - reals_of x k) L
+
+-- ---- 4. the mean of the rows' losses that `cross_entropy` returns
+
+-- the label of row q, as a position
+abbrev pub lab_of : List ℤ → ℕ → ℕ
+lab_of labels q = positive_part (get_or labels q (pos 0))
+
+-- at most 2 ^ 20 rows, every row in range, and every label a position inside its row
+abbrev pub MeanHyp : ℕ → ℕ → List Float → List ℤ → ℚ → Type 0
+MeanHyp rows cols x labels X =
+    N.◌≤◌ rows (2 ^ 20) × ((q : ℕ) → N.◌<◌ q rows → LossHyp (row_of cols x q) X)
+    × ((q : ℕ) → N.◌<◌ q rows → (get_elem? labels q ≡ Some (pos (lab_of labels q))) × N.◌<◌ (lab_of labels q) cols)
+
+-- the error of the mean: a row's, (5 cols + 80 + 4 X) 2 ^ -24, plus (2 rows + 2) 2 ^ -24 of 2 X + 23, which
+-- bounds the size of each row's loss
+abbrev pub mean_eps : ℕ → ℕ → ℚ → ℚ
+mean_eps rows cols X =
+    Q.◌+◌ (ce_eps cols X) (Q.◌*◌ (Q.◌*◌ (Q.nat (N.◌+◌ (N.◌*◌ 2 rows) 2)) (bit 24)) (Q.◌+◌ (Q.◌*◌ (Q.nat 2) X) (Q.nat 23)))
+
+-- the loss `cross_entropy` returns against the mean of the rows' cross-entropies (`NodesRows.ce_loss`)
+abbrev pub CrossEntropyMean : ℕ → ℕ → List Float → List ℤ → Float → Type 0
+CrossEntropyMean rows cols x labels L =
+    (X : ℚ) (pr : N.◌<◌ 0 rows) (pc : N.◌<◌ 0 cols) → MeanHyp rows cols x labels X
+    → NearlyF (mean_eps rows cols X) Q.𝟘 𝟙 (ce_loss (reals_of x) rows cols (lab_of labels) pr pc) L

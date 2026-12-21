@@ -1,25 +1,174 @@
--- The numerics of a row's cross-entropy: with finite logits and a non-empty row, the loss
--- `ln s + m - picked` is not NaN.
-from RattleGenerated.Prelude use ThisTarget, length
+-- The numerics of a row's cross-entropy. With finite logits and a non-empty row, the loss
+-- `ln s + m - picked` is not NaN; with the logits in range (`LossHyp`) and a label inside the row, it is
+-- finite and within (5 n + 80 + 4 X) 2 ^ -24 of ln Σ exp x - x_label (`CrossEntropyFwdMath.loss_core`).
+-- The maximum loop keeps the largest logit so far (`max_take`, `max_keep`); the sum loop folds the
+-- exponentials, which it does not keep, so its invariant names them (`E`, extended by `updF`).
+from RattleGenerated.Prelude use ThisTarget, length, Some, None
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
 mod CrossEntropy ⦃this_target : ThisTarget⦄ where
 
-from Rattle.rt_tensor.crate.needs use cpu-row_loss-loop-c-2-preserved-goal, cpu-row_loss-returns-goal
+from Rattle.rt_tensor.crate.needs use
+    cpu-row_loss-loop-c-preserved-goal, cpu-row_loss-loop-c-2-init-goal, cpu-row_loss-loop-c-2-preserved-goal,
+    cpu-row_loss-returns-goal
 from Rattle.rt_tensor.crate.proofs.Loss use
     add_no_nan, add_plus, exp_plus, finite_no_nan, ln_plus_no_nan, operand_of_number, result_of_number, sub_no_nan
-from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
-from Rattle.rt_tensor.specs use Plus
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.Steps use exp_case
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMax use max_keep, max_take
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use bigB, diff_facts, exp_term
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
+from Rattle.rt_tensor.crate.proofs.CrossEntropyFwdMath use loss_core
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
+from Rattle.rt_tensor.specs use AllFinite, Plus
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.core.specs.Lemmas.Numbers.Elementary.OfResults use of32
-from RattleFloats.Ieee use Float, add, binary32, sub
+use Rattle.core.specs.Numbers.Elementary as E
+from Rattle.core.specs.Numbers.Elementary.Functions use ln-log
+from RattleLanguage.Target use address_space
+from RattleLanguage.Proofs.Value use fits_iff, from_bits-to_bits
+from RattleLanguage.Syntax use IntTy
+from RattleLanguage.Value use from_bits, to_bits
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, add, binary32, canonicalize, fin, fits, inf, nan, rounded, sub
 from RattleFloats.Proofs.Bounds use NotNan
-from RattleFloats.Value use IsFinite
-from std.Logic use inl, inr
-from std.Path use ap₂, subst, sym, ◌∙◌, ◌≡◌
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Rounds use RoundsWithin, real
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos, positive_part, ℤ
+from RattleGenerated.Prelude use List
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use //_nonneg
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌<◌ as ◌<ℝ◌
+from reals.Field.FieldLaws use rat-lt
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none
+from native.Nat use mod-eq_of_lt
+from native.Rat use <_irrefl, <_of_<_of_≤
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- The sum loop: v - m is a number, its exponential is not negative, so the sum stays so; the picked
--- logit is finite either way.
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k + 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k + 1 ≡ suc k = omega in ap (fsum x) e
+
+-- a function of the positions with its value at i replaced
+abbrev updF : (ℕ → Float) → ℕ → Float → ℕ → Float
+updF E i e j = cond (eqb j i) e (E j)
+
+updF-same : (E : ℕ → Float) (i : ℕ) (e : Float) → updF E i e i ≡ e
+updF-same E i e = rw ((eqb-eq-true_iff i i).1 refl) refl
+
+updF-other : (E : ℕ → Float) (i j : ℕ) (e : Float) → j ≢ i → updF E i e j ≡ E j
+updF-other E i j e ne = rw ((eqb-eq-false_iff j i).1 ne) refl
+
+-- the logits that the hypotheses bound, and their exponentials once shifted
+loss_x : (x : List Float) (X : ℚ) → LossHyp x X → (k : ℕ) → k < length x
+    → IsFinite (entry x k) × Q.◌≤◌ (Q.abs (val (entry x k))) X
+loss_x x X hyp k inside = hyp.3 k (entry x k) (get_elem?-eq-get_or x (fin false 0 (pos 0)) inside)
+
+loss_all : (x : List Float) (X : ℚ) → LossHyp x X → AllFinite x
+loss_all x X hyp i v il is = (hyp.3 i v is).0
+
+loss_exp : (x : List Float) (X : ℚ) (m e : Float) (k : ℕ) → LossHyp x X → MaxV (entry x) (length x) m → k < length x
+    → ExpAt (entry x) m k e → IsFinite e × Q.◌≤◌ Q.𝟘 (val e) × Q.◌≤◌ (val e) (Q.nat 2)
+loss_exp x X m e k hyp mx kn ea =
+    let (j, jn, mj, all) = mx in
+    let (xF, xB) = loss_x x X hyp k kn in
+    let (mF, mB) = loss_x x X hyp j jn in
+    let MF : IsFinite m = subst IsFinite (sym mj) mF in
+    let MB : Q.◌≤◌ (Q.abs (val m)) X = subst (λ w. Q.◌≤◌ (Q.abs (val w)) X) (sym mj) mB in
+    let XB : Q.◌≤◌ X bigB = SR.lin hyp.2 (reify atom) unfold follows in tt in
+    let (eF, e0, e2, _) = exp_term (entry x k) m e X xF MF xB MB XB (all k kn) ea in
+    (eF, e0, e2)
+
+-- the cast `c as i32` of a position below 2 ^ 20 is exact
+cast_pos : (c : ℕ) → c < 2 ^ 20 → from_bits IntTy.i32 (to_bits IntTy.i32 (pos c)) ≡ pos c
+cast_pos c small = from_bits-to_bits IntTy.i32 (pos c) ((fits_iff IntTy.i32 (pos c)).1 (omega, omega))
+
+-- ln of a positive finite float (as `ForwardRounded.log_case`)
+nonpos_neg : (a b : ℕ) → Q.◌≤◌ (Q.neg (Q.◌//◌ a b)) Q.𝟘
+nonpos_neg a b = lin (//_nonneg a b) (reify atom) unfold follows in tt
+
+val_minus_nonpos : (m : ℕ) (e : ℤ) → Q.◌≤◌ (val (fin true m e)) Q.𝟘
+unfolding val
+val_minus_nonpos m e = nonpos_neg _ _
+
+log_case : (x r : Float) → E.Near32 (E.ln x) r
+    → IsFinite x → (h : 𝟘 <ℝ real x) → RoundsWithin binary32 52 (log (real x) h) r
+log_case (fin false (suc m) e) r near _ h =
+    subst (λ y. RoundsWithin binary32 52 y r) (ln-log (val (fin false (suc m) e)) h) near
+log_case (fin true (suc m) e) _ _ _ h =
+    absurd (<_irrefl Q.𝟘
+      (<_of_<_of_≤ Q.𝟘 _ Q.𝟘 ((rat-lt ℝ Q.𝟘 (val (fin true (suc m) e))).1 h) (val_minus_nonpos (suc m) e)))
+log_case (fin s zero e) _ _ _ h =
+    absurd (<_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) (val-zero s e) ((rat-lt ℝ Q.𝟘 (val (fin s zero e))).1 h)))
+log_case (inf _) _ _ never _ = absurd never
+log_case (nan _ _ _) _ _ never _ = absurd never
+
+-- ---- the maximum loop: the largest logit so far, -inf before the first, finite after it
+
+pub cpu-row_loss-loop-c-preserved {𝓁} : cpu-row_loss-loop-c-preserved-goal {𝓁}
+cpu-row_loss-loop-c-preserved known all =
+    let row = known.args.row.now in
+    let c = known.loop-c.c in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-test.is, known.len.range) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let (z, _, mx) = known.loop-c.invariant all in
+    let cn : c < length row = omega only (known.loop-c-test.is, known.len.ensures.value) in
+    let vF : (j : ℕ) → j < c + 1 → IsFinite (entry row j) =
+      λ j l. all j (entry row j) (omega only (l, cn)) (get_elem?-eq-get_or row (fin false 0 (pos 0)) (omega only (l, cn))) in
+    let (_, ev) = entry_of row c known.element-row.value known.element-row.is in
+    let res : MaxV (entry row) (c + 1) known.if-v-m.m =
+      elim known.if-v-m.branch [
+      | inl way ↦
+          subst (λ w. MaxV (entry row) (c + 1) w) (sym way.m-is)
+            (max_take (entry row) c known.loop-c.m known.element-row.value vF ev z mx way.if-v-m.is)
+      | inr way ↦
+          subst (λ w. MaxV (entry row) (c + 1) w) (sym way.m-is)
+            (max_keep (entry row) c known.loop-c.m known.element-row.value vF ev z mx way.if-v-m.is)
+      ] in
+    let (k, kl, mk, _) = res in
+    (λ z0. absurd (omega only (cc, z0)),
+      λ p0. subst IsFinite (sym mk) (vF k kl),
+      λ p0. subst (λ i. MaxV (entry row) i known.if-v-m.m) (sym cc) res)
+
+-- ---- the sum loop
+
+pub cpu-row_loss-loop-c-2-init {𝓁} : cpu-row_loss-loop-c-2-init-goal {𝓁}
+unfolding fsum
+cpu-row_loss-loop-c-2-init known all m_finite =
+    ((refl, refl), tt,
+      λ X hyp mx. ((λ k. fin false 0 (pos 0), λ k l. absurd (omega only (l)), refl), λ k e l. absurd (omega only (l))))
+
+-- v - m is a number, its exponential is not negative, so the sum stays so; the picked logit is finite either
+-- way. In range, the exponential is `ExpAt` and the sum the fold one further; the picked logit is the label's.
 pub cpu-row_loss-loop-c-2-preserved {𝓁} : cpu-row_loss-loop-c-2-preserved-goal {𝓁}
 cpu-row_loss-loop-c-2-preserved known all m_finite =
-    let (s_plus, picked_finite) = known.loop-c-2.invariant all m_finite in
+    let (s_plus, picked_finite, rest) = known.loop-c-2.invariant all m_finite in
     let v_finite : IsFinite known.element-row.value =
       all known.loop-c-2.c known.element-row.value known.check_bound-2.ensures.value known.element-row.is in
     let difference_number : NotNan (sub binary32 known.element-row.value known.loop-c.m) =
@@ -39,33 +188,133 @@ cpu-row_loss-loop-c-2-preserved known all m_finite =
           ∙ ap₂ (add binary32) (operand_of_number _ known.ranges-loop-c-2.s.0 s_plus.0)
               (operand_of_number _ known.exp.range.0 exponent_plus.0))
         sum_plus.0 in
-    (subst Plus (sym sum_is) sum_plus,
+    let picked' : IsFinite known.if-truncating_cast-label.picked =
       elim known.if-truncating_cast-label.branch [
         | inl way ↦ subst IsFinite (sym way.picked-is) v_finite
         | inr way ↦ subst IsFinite (sym way.picked-is) picked_finite
-      ])
+      ] in
+    (subst Plus (sym sum_is) sum_plus, picked',
+      λ X hyp mx.
+        let ((Es, Eok, sum_eq), pk) = rest X hyp mx in
+        let row = known.args.row.now in
+        let m = known.loop-c.m in
+        let c = known.loop-c-2.c in
+        let n = length row in
+        let cn : c < n = omega only (known.loop-c-2-test.is, known.len-2.ensures.value) in
+        let small : c + 1 < address_space known.target = omega only (known.loop-c-2-test.is, known.len-2.range) in
+        let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+        let (_, ev) = entry_of row c known.element-row.value known.element-row.is in
+        let (xF, xB) = loss_x row X hyp c cn in
+        let (j, jn, mj, allm) = mx in
+        let (mF0, mB0) = loss_x row X hyp j jn in
+        let MF : IsFinite m = subst IsFinite (sym mj) mF0 in
+        let MB : Q.◌≤◌ (Q.abs (val m)) X = subst (λ w. Q.◌≤◌ (Q.abs (val w)) X) (sym mj) mB0 in
+        let XB : Q.◌≤◌ X bigB = SR.lin hyp.2 (reify atom) unfold follows in tt in
+        let (dh, _, _) = diff_facts (entry row c) m X xF MF xB MB XB (allm c cn) in
+        let sub_is : known.sub.result ≡ F.sub binary32 (entry row c) m =
+          result_of _ _
+            (known.sub.ensures.value
+              ∙ ap₂ (F.sub binary32) (operand_of _ known.ranges-v.v.0 v_finite ∙ ev) (operand_of _ known.ranges-loop-c.m.0 MF))
+            dh.0 in
+        let subF : IsFinite known.sub.result = subst IsFinite (sym sub_is) dh.0 in
+        let e = known.exp.result in
+        let ea : ExpAt (entry row) m c e =
+          subst (λ w. RoundsWithin binary32 52 (exp (real w)) e) sub_is (exp_case known.sub.result e known.exp.ensures.near subF) in
+        let E' = updF Es c e in
+        let EXP : (k : ℕ) → k < c + 1 → ExpAt (entry row) m k (E' k) =
+          λ k l. elim (dec_lt k c) [
+          | yes kc ↦ subst (λ w. ExpAt (entry row) m k w) (sym (updF-other Es c k e (λ q. omega only (q, kc)))) (Eok k kc)
+          | no ck ↦
+              let kc : k ≡ c = omega only (l, ck) in
+              subst (λ i. ExpAt (entry row) m i (E' i)) (sym kc) (subst (λ w. ExpAt (entry row) m c w) (sym (updF-same Es c e)) ea)
+          ] in
+        let EB : (k : ℕ) → k < c + 1 → IsFinite (E' k) × Q.◌≤◌ Q.𝟘 (val (E' k)) × Q.◌≤◌ (val (E' k)) (Q.nat 2) =
+          λ k l. loss_exp row X m (E' k) k hyp mx (omega only (l, cn)) (EXP k l) in
+        let few : c + 1 ≤ 2 ^ 20 = omega only (hyp.0, cn) in
+        let SF : IsFinite (fsum E' (c + 1)) = fsum_small E' (c + 1) few EB in
+        let fold_eq : fsum Es c ≡ fsum E' c = fsum_ext Es E' c (λ k l. sym (updF-other Es c k e (λ q. omega only (q, l)))) in
+        let (eF, _, _) = loss_exp row X m e c hyp mx cn ea in
+        let e_round : rounded binary32 e ≡ e = operand_of e known.exp.range.0 eF in
+        let sum_is' : known.add-s.result ≡ fsum E' (c + 1) =
+          result_of _ _
+            (known.add-s.ensures.value ∙ ap₂ (F.add binary32) (sum_eq ∙ fold_eq) (e_round ∙ sym (updF-same Es c e))
+              ∙ sym (fsum-next E' c))
+            SF in
+        let cast : from_bits IntTy.i32 (to_bits IntTy.i32 (pos c)) ≡ pos c = cast_pos c (omega only (cn, hyp.0)) in
+        ((E', λ k l. EXP k (subst (λ i. k < i) cc l),
+            subst (λ i. rounded binary32 known.add-s.result ≡ fsum E' i) (sym cc)
+              (operand_of _ known.add-s.range.0 (subst IsFinite (sym sum_is') SF) ∙ sum_is')),
+          λ k lk l.
+            let l' : k < c + 1 = subst (λ i. k < i) cc l in
+            elim known.if-truncating_cast-label.branch [
+            | inl way ↦
+                let pc : pos c ≡ pos k = sym cast ∙ way.if-truncating_cast-label.is ∙ lk in
+                let ck : c ≡ k = ap positive_part pc in
+                way.picked-is ∙ ev ∙ ap (entry row) ck
+            | inr way ↦
+                elim (dec_lt k c) [
+                | yes kc ↦ way.picked-is ∙ pk k lk kc
+                | no ck ↦
+                    let kc : k ≡ c = omega only (l', ck) in
+                    absurd (way.if-truncating_cast-label.is (cast ∙ ap pos (sym kc) ∙ sym lk))
+                ]
+            ]))
+
+-- ---- the result
 
 pub cpu-row_loss-returns {𝓁} : cpu-row_loss-returns-goal {𝓁}
-cpu-row_loss-returns known all positive =
-    let count : known.loop-c.c ≡ length known.args.row.now =
+cpu-row_loss-returns known =
+    let row = known.args.row.now in
+    let n = length row in
+    let count : known.loop-c.c ≡ n =
       omega only (known.loop-c.is-between, known.loop-c-test.is, known.len.ensures.value) in
-    let m_finite : IsFinite known.loop-c.m = (known.loop-c.invariant all).1 (omega only (count, positive)) in
-    let (s_plus, picked_finite) = known.loop-c-2.invariant all m_finite in
-    let ln_number : NotNan known.ln.result =
-      ln_plus_no_nan known.loop-c-2.s known.ln.result s_plus (of32 _ _ known.ln.ensures.near) in
-    let sum_number : NotNan (add binary32 known.ln.result known.loop-c.m) = add_no_nan _ _ ln_number m_finite in
-    let sum_is : known.add.result ≡ add binary32 known.ln.result known.loop-c.m =
-      result_of_number _ _
-        (known.add.ensures.value
-          ∙ ap₂ (add binary32) (operand_of_number _ known.ln.range.0 ln_number) (operand_of _ known.ranges-loop-c.m.0 m_finite))
-        sum_number in
-    let sum_number' : NotNan known.add.result = subst NotNan (sym sum_is) sum_number in
-    let difference_number : NotNan (sub binary32 known.add.result known.loop-c-2.picked) =
-      sub_no_nan _ _ sum_number' picked_finite in
-    let difference_is : known.sub-2.result ≡ sub binary32 known.add.result known.loop-c-2.picked =
-      result_of_number _ _
-        (known.sub-2.ensures.value
-          ∙ ap₂ (sub binary32) (operand_of_number _ known.add.range.0 sum_number')
-              (operand_of _ known.ranges-loop-c-2.picked.0 picked_finite))
-        difference_number in
-    subst NotNan (sym difference_is) difference_number
+    (λ all positive.
+        let m_finite : IsFinite known.loop-c.m = (known.loop-c.invariant all).1 (omega only (count, positive)) in
+        let (s_plus, picked_finite, _) = known.loop-c-2.invariant all m_finite in
+        let ln_number : NotNan known.ln.result =
+          ln_plus_no_nan known.loop-c-2.s known.ln.result s_plus (of32 _ _ known.ln.ensures.near) in
+        let sum_number : NotNan (add binary32 known.ln.result known.loop-c.m) = add_no_nan _ _ ln_number m_finite in
+        let sum_is : known.add.result ≡ add binary32 known.ln.result known.loop-c.m =
+          result_of_number _ _
+            (known.add.ensures.value
+              ∙ ap₂ (add binary32) (operand_of_number _ known.ln.range.0 ln_number) (operand_of _ known.ranges-loop-c.m.0 m_finite))
+            sum_number in
+        let sum_number' : NotNan known.add.result = subst NotNan (sym sum_is) sum_number in
+        let difference_number : NotNan (sub binary32 known.add.result known.loop-c-2.picked) =
+          sub_no_nan _ _ sum_number' picked_finite in
+        let difference_is : known.sub-2.result ≡ sub binary32 known.add.result known.loop-c-2.picked =
+          result_of_number _ _
+            (known.sub-2.ensures.value
+              ∙ ap₂ (sub binary32) (operand_of_number _ known.add.range.0 sum_number')
+                  (operand_of _ known.ranges-loop-c-2.picked.0 picked_finite))
+            difference_number in
+        subst NotNan (sym difference_is) difference_number,
+      λ X k hyp lk kl.
+        let all = loss_all row X hyp in
+        let (_, m_fin, mxf) = known.loop-c.invariant all in
+        let mx : MaxV (entry row) n known.loop-c.m =
+          subst (λ i. MaxV (entry row) i known.loop-c.m) count (mxf (omega only (count, kl))) in
+        let m_finite : IsFinite known.loop-c.m = m_fin (omega only (count, kl)) in
+        let (s_plus, _, rest) = known.loop-c-2.invariant all m_finite in
+        let ((Es, Eok, sum_eq), pk) = rest X hyp mx in
+        let c2 : known.loop-c-2.c ≡ n =
+          omega only (known.loop-c-2.is-between, known.loop-c-2-test.is, known.len-2.ensures.value) in
+        let Eok' : (j : ℕ) → j < n → ExpAt (entry row) known.loop-c.m j (Es j) = λ j l. Eok j (omega only (l, c2)) in
+        let sum_eq' : rounded binary32 known.loop-c-2.s ≡ fsum Es n =
+          subst (λ i. rounded binary32 known.loop-c-2.s ≡ fsum Es i) c2 sum_eq in
+        let picked_is : known.loop-c-2.picked ≡ entry row k = pk k lk (omega only (kl, c2)) in
+        let s_is : known.loop-c-2.s ≡ fsum Es n = sym (operand_of_number _ known.ranges-loop-c-2.s.0 s_plus.0) ∙ sum_eq' in
+        let EB : (j : ℕ) → j < n → IsFinite (Es j) × Q.◌≤◌ Q.𝟘 (val (Es j)) × Q.◌≤◌ (val (Es j)) (Q.nat 2) =
+          λ j l. loss_exp row X known.loop-c.m (Es j) j hyp mx l (Eok' j l) in
+        let SF : IsFinite (fsum Es n) = fsum_small Es n hyp.0 EB in
+        let sF : IsFinite known.loop-c-2.s = subst IsFinite (sym s_is) SF in
+        let L1R : (h : 𝟘 <ℝ real (fsum Es n)) → RoundsWithin binary32 52 (log (real (fsum Es n)) h) known.ln.result =
+          subst (λ w. (h' : 𝟘 <ℝ real w) → RoundsWithin binary32 52 (log (real w) h') known.ln.result) s_is
+            (log_case known.loop-c-2.s known.ln.result known.ln.ensures.near sF) in
+        let (j, jn, mj, allm) = mx in
+        let xlf : T (fits binary32 (entry row k)) = subst (λ w. T (fits binary32 w)) picked_is known.ranges-loop-c-2.picked.0 in
+        let LE : canonicalize known.sub-2.result ≡ F.sub binary32 (rounded binary32 known.add.result) (rounded binary32 (entry row k)) =
+          known.sub-2.ensures.value ∙ ap (λ w. F.sub binary32 (rounded binary32 known.add.result) (rounded binary32 w)) picked_is in
+        loss_core (entry row) n X known.loop-c.m j Es known.ln.result known.add.result known.sub-2.result k kl
+          hyp.0 hyp.1 hyp.2 (λ i l. loss_x row X hyp i l) jn mj allm Eok' L1R known.ln.range.0 known.ranges-loop-c.m.0
+          known.add.ensures.value known.add.range.0 xlf LE)

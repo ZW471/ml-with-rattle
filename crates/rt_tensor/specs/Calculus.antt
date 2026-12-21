@@ -69,6 +69,7 @@ pub mod Movement
 pub mod Elementwise
 pub mod Reductions
 pub mod Gemm
+pub mod SoftmaxFwd
 
 -- -1.0
 abbrev pub minus_one : Float

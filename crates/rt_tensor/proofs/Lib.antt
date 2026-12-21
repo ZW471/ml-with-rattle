@@ -11,7 +11,8 @@ pub mod Reals
 pub mod Steps
 pub mod Chains
 pub from Rattle.rt_tensor.crate.proofs.Adam use cpu-adam_step-returns
-pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use
+    cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns, cpu-row_loss-loop-c-preserved, cpu-row_loss-loop-c-2-init
 pub mod ForwardExact
 pub from Rattle.rt_tensor.crate.proofs.ForwardExact use
     cpu-un_scalar-returns-in-Abs, cpu-un_scalar-returns-in-Clamp, cpu-un_scalar-returns-in-Neg, cpu-un_scalar-returns-in-Relu
@@ -139,6 +140,21 @@ pub from Rattle.rt_tensor.crate.proofs.Reductions use
     cpu-reduce_mid_sum-loop-o-preserved, cpu-add_in_place-loop-i-preserved, cpu-add_in_place-loop-i-2-preserved,
     cpu-add_in_place-returns, cpu-sum_all-loop-i-init, cpu-sum_all-loop-i-preserved, cpu-sum_all-loop-i-2-init,
     cpu-sum_all-loop-i-2-preserved, cpu-sum_all-returns
+pub mod SoftmaxFwdReal
+pub mod SoftmaxFwdTerm
+pub mod SoftmaxFwdSum
+pub mod SoftmaxFwdMath
+pub mod CrossEntropyFwdMath
+pub mod SoftmaxFwdMax
+pub mod CrossEntropyMeanMath
+pub mod CrossEntropyFwd
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropyFwd use
+    cpu-cross_entropy-loop-r-init, cpu-cross_entropy-loop-r-preserved, cpu-cross_entropy-returns
+pub mod SoftmaxFwd
+pub from Rattle.rt_tensor.crate.proofs.SoftmaxFwd use
+    cpu-softmax_row-loop-c-preserved, cpu-softmax_row-loop-c-2-init, cpu-softmax_row-loop-c-2-preserved,
+    cpu-softmax_row-loop-c-3-preserved, cpu-softmax_row-returns, cpu-softmax_rows-loop-r-preserved,
+    cpu-softmax_causal_row-returns, cpu-softmax_causal-loop-r-preserved
 
 pub mod GemmFloats
 pub mod GemmLists
