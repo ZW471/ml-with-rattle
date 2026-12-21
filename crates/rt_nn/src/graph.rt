@@ -101,7 +101,7 @@ impl Graph {
     }
 
     /// Checks that a new node's sizes agree with its operation and with its inputs' recorded shapes, as
-    /// the chain rule's semantics counts them (`size_rule` in `specs/Chain.antt`). The ops of `ops.rs`
+    /// the chain rule's semantics counts them (`size_rule` in `specs/Chain.antt`). The ops of `ops.rt`
     /// have checked the same while computing the value, so this fails only for an input whose value
     /// `backward` has freed.
     fn check_sizes(&self, op: &Op, s: Shape)
@@ -810,7 +810,9 @@ impl Graph {
     /// The loop carries, beside the arena's invariant, the chain rule's (`ChainAt` in `specs/Chain.antt`):
     /// over the reals, the gradients this walk leaves on the parameters are the derivative of the loss
     /// along any differentiable curve of the parameters (`graph_chain_rule`). The level `l` is the
-    /// universe of that invariant, which speaks of real numbers.
+    /// universe of that invariant, which speaks of real numbers. The `ensures` also says what the walk did
+    /// (`BackwardRan`) and that, on the CPU, every f32 gradient it leaves is within an explicit bound of
+    /// the real one (`FloatBoundConcrete` in `specs/FloatFinal.antt`, under its hypotheses).
     pub fn backward<level l>(&mut self, loss: Var)
     where
         l >= 2,

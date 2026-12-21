@@ -472,3 +472,5 @@ layernorm_curve c eps x g v n t0 pos dx =
 --       id of u_m · grad_m plus the finished parameters' dot products; processing node id replaces its
 --       term by its inputs' (equal by (b) and the uniqueness of a derivative), so at the end only the
 --       parameters remain.
+-- On the CPU the f32 gradients `backward` computes are proved, too, to be within an explicit bound of this
+-- derivative (`graph_float_bound_concrete` in crates/rt_nn/specs/FloatFinal.antt, under its hypotheses).

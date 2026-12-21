@@ -3,6 +3,8 @@
 //! CPU kernels or the CUDA shim. An operation with a clause states the result's shape, that the result is on
 //! its inputs' device (`on_cpu` in `specs/Lib.antt`), and, for the values its tensors hold on the CPU
 //! (`cpu_values`), its kernel's clause, quantified over those values so that a caller owes nothing.
+//! Every operation the graph calls has such a clause, and the clauses are what the proved float bound on
+//! `Graph::backward` (`graph_float_bound_concrete`, `crates/rt_nn/specs/FloatFinal.antt`) is built from.
 
 use crate::cpu;
 use crate::cuda;

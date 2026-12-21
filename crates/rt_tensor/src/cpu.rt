@@ -4,21 +4,14 @@
 //! every function here has the same meaning as the shim function of the same name.
 //!
 //! The contracts say what each kernel needs of its slices; with them, the kernels marked
-//! `#[never_panics]` are proved never to index out of bounds or overflow (in this dialect every such
-//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims beyond
-//! the two numeric clauses of `adam_step` and `row_loss`, the clauses of the unary and backward kernels
-//! (`un_scalar`, `un_deriv`, `unary_bwd`, `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`,
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers), which `docs/PROVING.md` describes.
-//! The elementwise kernels (`binary`, `binary_scalar`, the broadcasts, `unary`, `axpy`, `add_in_place`) also
-//! state, element by element and through their SIMD lanes, the IEEE operation they compute, and `glu` a
-//! bound against the real `a * sigmoid(b)` (`specs/Calculus/Elementwise.antt`).
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers) and those of the GEMM family (`gemm`,
-//! `gemm_batched`, `transpose2d`, `axpy` and their helpers), which `docs/PROVING.md` describes.
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers) and those of the forward softmax and
-//! cross-entropy (`softmax_rows`, `softmax_causal`, `cross_entropy`, `row_loss` and their helpers), which
-//! `docs/PROVING.md` describes.
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers) and of `sum_all`, `layernorm_rows`, `modulate`,
-//! `modulate_bwd_cond` and their helpers, which `docs/PROVING.md` describes.
+//! `#[never_panics]` (all but `permute4`, whose index bound stays a run-time check) are proved never to
+//! index out of bounds or overflow (in this dialect every such fault would panic, so the proof is that no
+//! check can ever fire). Every kernel of the forward and the backward pass also states, element by
+//! element, what it computes on the floats: the IEEE operation itself, the same float, a rounding of the
+//! real formula, a mixed absolute-and-relative bound, or a fold of rounded operations within a stated bound
+//! of the exact sum (the predicates are in `specs/Calculus.antt` and `specs/Calculus/`, the proofs in
+//! `proofs/`); `adam_step` and `row_loss` also state when their results are finite or not NaN, and
+//! `docs/PROVING.md` describes every clause and the theorem on `Graph::backward` that composes them.
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;

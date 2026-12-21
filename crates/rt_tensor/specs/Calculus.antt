@@ -267,7 +267,7 @@ CrossEntropyClose dout n t p r =
         (rat (Q.◌/◌ (val dout) (Q.nat n)) * (real p - rat t)) r
       × (Q.◌-◌ (val p) t ≡ Q.𝟘 → val r ≡ Q.𝟘)
 
--- The element in column c of a row whose label is l (not negative, as `ops.rs` checks): the target is 1
+-- The element in column c of a row whose label is l (not negative, as `ops.rt` checks): the target is 1
 -- where c is l and 0 elsewhere; both forms, `CrossEntropyTerm` and `CrossEntropyClose`.
 abbrev pub CrossEntropyElement : Float → ℕ → ℤ → ℕ → Float → Float → Type 0
 CrossEntropyElement dout n l c p r =

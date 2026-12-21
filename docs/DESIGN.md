@@ -32,7 +32,7 @@ pub enum Storage { Cpu(Vec<f32>), Cuda(DevBuf) }          // DevBuf: a pool bloc
 pub struct Tensor { shape: Shape, storage: Storage }
 ```
 
-Every operation is a function `fn op(args..) -> Tensor` in `ops.rs` that checks shapes, allocates the
+Every operation is a function `fn op(args..) -> Tensor` in `ops.rt` that checks shapes, allocates the
 output and dispatches to `cpu.rt` or to the shim. The two implementations have one meaning, so the CPU
 path (which may be a plain loop) is the reference for the CUDA path and `cuda_matches_cpu` compares
 them on random inputs. The op set is what the examples need:
@@ -202,7 +202,8 @@ the bias folded into the GEMM epilogue, one batched GEMM over all heads instead 
 multi-tensor Adam. Everything is proved memory-safe, the CPU kernels carry contracts and are proved in
 bounds (all but `permute4`), and the arena's discipline is a type invariant (`PROVING.md`); of the float
 numerics, two clauses are proved (one Adam element is finite on bounded inputs, one cross-entropy row is
-not NaN), and the unary and backward kernels (unary ops, GLU, cross-entropy, softmax, LayerNorm, attention)
-are proved to compute their real formulas to within stated rounding errors; nothing else is claimed about
-floats. Over the reals, every backward formula is proved to be a derivative, and `backward` is proved to
-compute the gradient of the loss, for every operation of the graph.
+not NaN), and every CPU kernel of the forward and the backward pass is proved to compute its real formula
+to within a stated rounding error. Over the reals, every backward formula is proved to be a derivative, and
+`backward` is proved to compute the gradient of the loss, for every operation of the graph; on the CPU its
+f32 gradients are proved to be within an explicit bound of that gradient, under the hypotheses
+`PROVING.md` lists.

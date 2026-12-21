@@ -17,14 +17,14 @@ read a crate in one sitting, then change it.
 |---|---|---|
 | `crates/rt_tensor/src/lib.rt` | `Tensor` (f32, row-major, up to 4 dims, with a proved invariant on its storage), `Storage::{Cpu, Cuda}`, `Device`, `Indices` | `impl Tensor` |
 | `crates/rt_tensor/src/shape.rt` | `Shape`: up to four dimensions with their element and row counts, proved by an invariant and `ensures` clauses | `Shape::new` |
-| `crates/rt_tensor/src/ops.rs` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA | the function list (`grep "pub fn"`) |
-| `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow | `gemm`, `softmax_rows`, `attention_fwd` |
-| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`); `Numerics.antt` and `Loss.antt` hold the IEEE lemmas behind the two numeric clauses, `Adam.antt` and `CrossEntropy.antt` their goal answers; `specs/Calculus.antt` states how each unary kernel's f32 result relates to its real formula (`ForwardModel`, `DerivModel`, `SigmoidModel`, `BackwardElement`, the mixed bound `Nearly`), `specs/Calculus/` proves over the reals that the backward formulas are derivatives, `proofs/Glue.antt` holds the float-to-real lemmas (relative errors and the error algebra of the mixed bounds), `proofs/Reals.antt` the bounds on exp, tanh and the sigmoid, `proofs/Steps.antt` and `Chains.antt` a step's value and the error chains, and `proofs/{ForwardExact,ForwardRounded,ForwardCompound,DerivExact,DerivRounded,DerivCompound,SigmoidKernel,Backward,PowDerivative}.antt` the goal answers of the unary kernels; `specs/Calculus/Folds.antt` defines the folds the row kernels compute (`fsum`, `qs`, `prods`), `specs/Calculus/{SoftmaxGrad,LayerNormBwd}.antt` their clause predicates, `proofs/Sums.antt` the bound on the rounded sum of n floats, and `proofs/{GluBackward,GluSlices,CrossEntropyBwd,SoftmaxMath,SoftmaxGrad,LayerNormErr,LayerNormRow,LayerNormBwd,LayerNormRows}.antt` the row kernels' goal answers; `specs/Calculus/Attention.antt` proves attention's backward is the derivative of its forward (coordinate by coordinate and along a curve, with Fubini for finite sums), `specs/Calculus/AttentionBwd.antt` states the kernel's folds, its exact formulas and error bounds (`RowOut`, `AttnGradFull`), `proofs/AttentionSums.antt` the general dot-product bound `dot_gen` and the fold steps, `proofs/Splices.antt` what a mutable subslice's splice holds at every position, through one and two levels of lending, `proofs/{AttentionRowMath,AttentionGlobal,AttentionKernelMath,AttentionErr}.antt` the row's and the kernel's sizes, the slice-to-list correspondence and the error chain, and `proofs/{AttentionRow,AttentionLoops,AttentionKernel}.antt` the goal answers of `fill`, `row_dot`, `axpy_into`, `attention_row_bwd` and `attention_bwd`; `specs/Calculus/Arena.antt` proves the chain rule through an arena of nodes for any operations in dot-product form (`NodeSem`, the model `bwd` of `backward`'s walk, its invariant), `Velocity.antt` the forward pass's velocities, `Sums.antt` the sum lemmas and the uniqueness of a derivative, and `Nodes{Unary,UnaryDom,Binary,MatMul,Linear,Rows,Flow}.antt` the real semantics of every operation | `specs/Lib.antt` |
+| `crates/rt_tensor/src/ops.rt` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA; each clause states the result's shape, its device and, for the values on the CPU, the kernel's clause | the function list (`grep "pub fn"`) |
+| `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow (all but `permute4`), and states what it computes on the floats, element by element | `gemm`, `softmax_rows`, `attention_fwd` |
+| `crates/rt_tensor/specs/`, `proofs/` | AnTT, by stage. `specs/Lib.antt`: shapes, lists, `cpu_values`, `on_cpu`. `specs/Calculus.antt`: the unary kernels' float models (`ForwardModel`, `DerivModel`, the mixed bound `Nearly`) and the list of the `Calculus/` modules. `specs/Calculus/`: the mathematics over AnTT's reals (`Basic`, `Sigmoid`, `Softmax`, `Piecewise`, `Unary`, `Rows`, `LayerNorm`, `Attention`, `Curves`: every backward formula is a derivative); the predicates of the kernels' float clauses (`Elementwise`, `Folds`, `Reductions`, `Gemm`, `Movement`, `SoftmaxFwd`, `SoftmaxGrad`, `LayerNormFwd`, `LayerNormBwd`, `Modulate`, `AttentionFwd`, `AttentionBwd`); the chain rule through an arena (`Arena`, `Velocity`, `Sums`) and every operation's real semantics (`Nodes*.antt`, with the child folders `NodesFlow/`, `NodesCausal/`, `NodesPermute/` for what must unfold their constructors); the composed float bound (`Perturb*.antt`: each operation's bounds and Lipschitz constants; `Residual*.antt`: each kernel's residual from its clause; `Compose.antt`, `ComposeStep.antt`, `Accumulate.antt`). `proofs/`: the loop invariants (`Invariants.antt`), the default tactic's lemma list (`Lib.antt`) and the hand answers with their error chains over ℚ and ℝ (`Glue`, `Sums`, the `*Err`, `*Math` and `*Real` files; `Ops*.antt` for `ops.rt`). The same layout in `crates/rt_nn` | `specs/Calculus.antt`, `specs/Calculus/Arena.antt` |
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
 | `crates/rt_tensor/src/io.rs` | `Tensor::save`/`load` and `to_rtd`/`from_rtd`: one tensor to and from an RTD file | |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
-| `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed, the `needs_grad` flags as the inputs give them) is proved, and `backward`'s loop carries the chain rule's invariant | `enum Op`, `backward`, `local_gradients` |
-| `crates/rt_nn/specs/Chain.antt`, `proofs/Chain.antt` | The chain rule through a `Graph`: the arena built from the node list, each `Op`'s semantics (`sem_of`), `ChainAt` (what `backward`'s loop carries), the theorem `graph_chain_rule`, and the answers to the loop's goals | `graph_chain_rule` |
+| `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed, the `needs_grad` flags as the inputs give them, every node's sizes as its operation gives them) is proved, `backward`'s loop carries the chain rule's invariant, and `backward` ensures the float bound on its gradients | `enum Op`, `backward`, `local_gradients` |
+| `crates/rt_nn/specs/`, `proofs/` | The proofs about a `Graph`: `Chain.antt` (each `Op`'s semantics `sem_of`, `ChainAt`, the chain rule `graph_chain_rule`), `Values.antt` (the graph's float clauses `OpRel`, `GradRel`, `values_ok`), `Walk.antt` (`backward` as a relation, `BackwardRan`), `Float.antt` and `FloatBound.antt` (the composed bound along `backward`'s loop), `FloatIface.antt` and the families `FloatFwd*.antt`, `FloatBwd*.antt` (every operation's residuals, conditions and constants), `FloatFinal.antt` (the final theorem `graph_float_bound_concrete` and its hypotheses `ConcreteHyps`); `proofs/` the answers to `graph.rt`'s goals | `graph_float_bound_concrete`, `graph_chain_rule` |
 | `crates/rt_nn/src/layers.rs` | `Linear`, `LayerNorm`, `Embedding`, `Attention`, `GluMlp`, `Mlp`, `argmax_rows` | `Attention::forward` |
 | `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from an RTD bundle (one named record per parameter, with its shape; the older flat file still loads) | |
 | `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
@@ -60,33 +60,45 @@ differences. Run them before and after any change to an op.
 
 - **Rust dialect, proofs on.** Every file is in Rattle's Rust dialect: plain `.rs` files where no
   contract is needed, and `.rt` files with `#![dialect(Rust)]` where one is (`lib.rt`, `shape.rt`,
-  `cpu.rt`, `cuda.rt`, `graph.rt`). The dialect keeps every index and integer operation checked at run
-  time; a `requires`/`ensures` clause, a `ghost` invariant or `#[never_panics]` is a proof obligation
-  on top. Every crate, tool and example builds with `proved = True`: the build is the proof, and it
-  fails if a change breaks a contract or the memory safety. Binaries and test harnesses above the CUDA
-  crate list `axioms = ["rt_tensor"]` (the C imports' types are the verdict's assumptions, printed in
-  `NAME.verdict.axioms`), `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB traps at startup).
+  `cpu.rt`, `ops.rt`, `cuda.rt`, `graph.rt`). The dialect keeps every index and integer operation
+  checked at run time; a `requires`/`ensures` clause, a `ghost` invariant or `#[never_panics]` is a
+  proof obligation on top. Every crate, tool and example builds with `proved = True`: the build is the
+  proof, and it fails if a change breaks a contract or the memory safety. Binaries and test harnesses
+  above the CUDA crate list `axioms = ["rt_tensor"]` (the C imports' types are the verdict's
+  assumptions, printed in `NAME.verdict.axioms`), `cc_deps = []` and `foreign_stack = 2 << 20` (8 MiB
+  traps at startup).
   Never pass a build by setting `proved = False`, weakening an `ensures` or strengthening a `requires`.
   `docs/PROVING.md` says exactly what is proved and how to work on the proofs.
 - **Contracts, where they go.** A CPU kernel states the lengths of its slices (and any shape rule it
-  needs) in a `requires` clause and is `#[never_panics]`; `ops.rs` keeps the public API's run-time
-  asserts, and the compiler proves that after them the kernel's contract holds. A loop that walks an
-  accumulator or a SIMD stride needs an invariant in `proofs/Invariants.antt`; a loop that slices
-  `&x[k * S..(k + 1) * S]` out of a slice of length `K * S` needs nothing. A claim about float values
-  is a conditional `ensures` on a per-element helper (`adam_step`, `row_loss`), proved by hand in
-  `proofs/` from Rattle's IEEE library (`docs/rattle_notes/11_contracts_and_proofs.md`, "Floats"). A
-  claim that a formula is a derivative is a theorem over AnTT's reals in `specs/Calculus/`, and the
-  kernel's clause relates its f32 result to that formula (`docs/rattle_notes/11_contracts_and_proofs.md`,
-  "Derivatives and the reals").
-  `bazel run //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the facts
-  they may use.
-- **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its
-  declaration in `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rt` (with
-  its `requires` clause and `#[never_panics]`), the shape-checked entry point in `ops.rs`, and (if it is
-  differentiable) an `Op` variant with a forward method, a `local_gradients` arm, a case of
-  `inputs_below` in `rt_nn/specs/Lib.antt`, a `NodeSem` in a `Nodes*.antt` module of
-  `rt_tensor/specs/Calculus/`, and cases of `sem_of`, `covered`, `inp_below`, `flags_of` and `leaf_of_ar0`
-  in `rt_nn/specs/Chain.antt`. Then a line in `cuda_matches_cpu` and a gradient check in
+  needs) in a `requires` clause, is `#[never_panics]`, and states in its `ensures` what it computes on
+  the floats, element by element: the IEEE operation, a rounding of the real formula, a mixed bound, or a
+  fold within a bound of the exact sum (a predicate in `specs/Calculus/`, proved in `proofs/`, with the
+  hypotheses as implications so that callers owe nothing; a loop body that needs a clause of its own
+  becomes a helper with the same operations in the same order). `ops.rt` keeps the public API's run-time
+  asserts, the compiler proves that after them the kernel's contract holds, and each op's `ensures`
+  states the result's shape, its device (`on_cpu`) and the kernel's clause on the tensors' CPU values
+  (`cpu_values`). A loop that walks an accumulator or a SIMD stride needs an invariant in
+  `proofs/Invariants.antt`; a loop that slices `&x[k * S..(k + 1) * S]` out of a slice of length
+  `K * S` needs nothing. A claim that a formula is a derivative is a theorem over AnTT's reals in
+  `specs/Calculus/`; the graph's theorems (the chain rule, the float bound) live in
+  `crates/rt_nn/specs/` and read the op layer's clauses through `Values.antt`
+  (`docs/rattle_notes/11_contracts_and_proofs.md`, "Floats" and "Derivatives, the reals and the chain
+  rule"). `bazel run //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the
+  facts they may use.
+- **One op set, two devices.** An op lives in a kernel in `cuda/rtcuda.cu` plus its declaration in
+  `rtcuda.h`, the declaration and wrapper in `cuda.rt`, a CPU version in `cpu.rt` (with its `requires`
+  clause, `#[never_panics]` and a clause on the floats it writes), and the shape-checked entry point in
+  `ops.rt` (with its `ensures`: shape, device, the kernel's clause on the CPU values). If it is
+  differentiable it also needs an `Op` variant with a forward method, a `local_gradients` arm and a
+  `check_sizes` arm with its `size_rule` case; cases of `inputs_below` and `needs_from`
+  (`rt_nn/specs/Lib.antt`), of `Rel_<fn>`, `OpRel`, `GradRel` and `grad_plan` (`Values.antt`) and of
+  `plan_shape` (`FloatPlan.antt`); a `NodeSem` in a `Nodes*.antt` module of `rt_tensor/specs/Calculus/`
+  with its cases of `sem_of`, `inp_below`, `flags_of`, `leaf_of_ar0`, `size_rule-ext` and `sizes_of_rule`
+  (`rt_nn/specs/Chain.antt`); a `PerturbSem` and its `perturb_of` case (`FloatIface.antt`); residual
+  lemmas from its kernels' clauses (`specs/Calculus/Residual*.antt`); `FwdOp` and `BwdOp` lemmas with
+  their conditions and constants in a `FloatFwd*`/`FloatBwd*` module; and its cases in `FloatFinal.antt`
+  (`FwdCond_of`, `kappa_of`, `BwdCond_of`, `kappa'_of`, `fwd_of`, `bwd_of`). `docs/PROVING.md`
+  ("Working on the proofs") has the list. Then a line in `cuda_matches_cpu` and a gradient check in
   `rt_nn/src/tests.rs`. The CPU version is the reference and may be a plain loop.
 - **The graph is an arena.** Parameters first (`g.param`), inputs and ops append nodes, `g.backward`
   walks them in reverse and frees intermediate values as it goes (read what you need before calling

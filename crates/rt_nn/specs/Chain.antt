@@ -79,7 +79,7 @@ dims_at nodes m = dims_of? (get_elem? nodes m)
 abbrev pub numel_at : List Node → ℕ → ℕ
 numel_at nodes m = (dims_at nodes m).numel
 
--- an integer index as a natural number (a negative one, which `ops.rs` rejects, reads as 0)
+-- an integer index as a natural number (a negative one, which `ops.rt` rejects, reads as 0)
 abbrev pub to_nat : ℤ → ℕ
 to_nat (pos n) = n
 to_nat (negsuc n) = 0
@@ -539,7 +539,7 @@ leaf_of_at nodes m lm e = leaf_of_ar0 (op_at nodes m) (dims_at nodes m) (dims_at
 -- ---- 7. The sizes. A node's sizes agree with its operation when its semantics' output count is its own
 -- element count and every input position's count is that input's element count; `size_rule` states it
 -- op by op in the sizes of the node and its inputs, `Graph::push` checks it at run time (`check_sizes`,
--- after `ops.rs` has checked the same), and `sizes_ok`, part of the arena's invariant, says it of every
+-- after `ops.rt` has checked the same), and `sizes_ok`, part of the arena's invariant, says it of every
 -- node. From it comes the theorem's hypothesis that the counts agree (`shapes_of_sizes`).
 
 -- the element count of B images of C channels cut into hp * wp patches of p * p pixels

@@ -16,4 +16,4 @@ library source disagree, the source wins.
 | 08_errors_pitfalls.md | Compile errors and their fixes, aborts, limits, do and don't |
 | 09_traits_generics_closures.md | Traits, generics, operator overloading, closures, `dyn`, iterators, Rc |
 | 10_unproved_workflow.md | The `rattle` CLI, Bazel targets, tests, the interpreter |
-| 11_contracts_and_proofs.md | Contracts in the Rust dialect: `requires`, `ensures`, `#[never_panics]`, invariants, the dev loop, what the tactic proves and what it needs |
+| 11_contracts_and_proofs.md | Contracts in the Rust dialect: `requires`, `ensures`, `#[never_panics]`, invariants, the dev loop, what the tactic proves and what it needs; floats, derivatives over the reals, the chain rule and the composed float bound |
