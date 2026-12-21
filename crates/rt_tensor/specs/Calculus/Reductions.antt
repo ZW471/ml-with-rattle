@@ -1,0 +1,174 @@
+-- What the reduction kernels compute, on the values of their floats. A kernel sums n floats with one
+-- rounding per addition, so the value of each partial sum is the rounding of the previous one plus the
+-- next term: `qfold` is that fold over ℚ, from a start of value s. `sum_all` sums in its own order, eight
+-- lanes at a time: lane l collects x[l], x[8 + l], x[16 + l], ... over the k whole blocks of eight (`lane`),
+-- the eight lanes are then summed in order (`head`), and the t = n - 8 k terms past the blocks are added
+-- one by one (`tail`). The clauses relate each result to the exact real sum of the inputs: the result is
+-- finite and within ε of the sum of the magnitudes of the terms, plus τ (`SumNear`), for at most 2 ^ 20
+-- terms that are finite and at most 2 ^ 50 in magnitude.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use drop, get_elem?, length, take
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.types use ops-ReduceOp as ReduceOp
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+
+-- ---- 1. the folds
+
+-- q 0 = s and q (k + 1) = fl (q k + x k): the values of the partial sums of a kernel that adds the terms
+-- x 0, x 1, ... in order to a start of value s, rounding each sum to binary32
+unfoldable pub qfold : ℚ → (ℕ → ℚ) → ℕ → ℚ
+qfold s x zero = s
+qfold s x (suc k) = fl binary32 (Q.◌+◌ (qfold s x k) (x k))
+
+-- the value of the element k of a list (0 past its end)
+abbrev pub xv : List Float → ℕ → ℚ
+xv xs k = val (entry xs k)
+
+-- sum_all's lane l after k blocks of eight: x[l] + x[8 + l] + ... + x[8 (k - 1) + l], from 0
+abbrev pub lane : List Float → ℕ → ℕ → ℚ
+lane xs k l = qfold Q.𝟘 (λ j. xv xs (N.◌+◌ (N.◌*◌ 8 j) l)) k
+
+-- the eight lanes summed in order, from -0 (of value 0)
+abbrev pub head : List Float → ℕ → ℚ
+head xs k = qfold Q.𝟘 (lane xs k) 8
+
+-- then the t terms past the k blocks, x[8 k], ..., x[8 k + t - 1], one at a time
+abbrev pub tail : List Float → ℕ → ℕ → ℚ
+tail xs k t = qfold (head xs k) (λ j. xv xs (N.◌+◌ (N.◌*◌ 8 k) j)) t
+
+-- the accumulator of sum_all after k blocks: eight lanes, each of the value of its fold
+abbrev pub LanesAt : List Float → ℕ → List Float → Type 0
+LanesAt xs k acc = (length acc ≡ 8) × ((l : ℕ) → N.◌<◌ l 8 → HasVal (entry acc l) (lane xs k l))
+
+-- ---- 2. the hypotheses
+
+-- at most 2 ^ 20 terms, every one finite and at most 2 ^ 50 in magnitude
+abbrev pub SumHyp : List Float → Type 0
+SumHyp xs =
+    N.◌≤◌ (length xs) (2 ^ 20)
+    × ((k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 50)))
+
+-- every element of a list finite and at most 2 ^ 50 in magnitude, and at most 2 ^ 20 terms in each sum
+abbrev pub TermsHyp : ℕ → List Float → Type 0
+TermsHyp n xs =
+    N.◌≤◌ n (2 ^ 20)
+    × ((k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 50)))
+
+-- ---- 3. the bounds
+
+-- r is finite and its value is the exact sum of the n terms x 0, ..., x (n - 1) to within ε times the sum
+-- of their magnitudes, plus τ
+abbrev pub SumNear : (ℕ → Float) → ℕ → ℚ → ℚ → Float → Type 0
+SumNear x n ε τ r =
+    IsFinite r × (abs (real r - sum (λ k. real (x k)) n) ≤ rat ε * sum (λ k. abs (real (x k))) n + rat τ)
+
+-- sum_all's budget: a term meets about n / 8 + 17 roundings' worth of error, (n + 136) 2 ^ -27, and the
+-- underflow of n + 10 roundings, (n + 10) 2 ^ -149
+abbrev pub eps_all : ℕ → ℚ
+eps_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 136)) (bit 27)
+
+abbrev pub tau_all : ℕ → ℚ
+tau_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 10)) (bit 149)
+
+-- a plain fold of n terms from 0: n 2 ^ -24 and n 2 ^ -149
+abbrev pub eps_fold : ℕ → ℚ
+eps_fold n = Q.◌*◌ (Q.nat n) (bit 24)
+
+abbrev pub tau_fold : ℕ → ℚ
+tau_fold n = Q.◌*◌ (Q.nat n) (bit 149)
+
+-- what sum_all returns: the sum of the list, within (n + 136) 2 ^ -27 Σ |x_k| + (n + 10) 2 ^ -149
+abbrev pub SumAllNear : List Float → Float → Type 0
+SumAllNear xs r = SumNear (entry xs) (length xs) (eps_all (length xs)) (tau_all (length xs)) r
+
+-- and how: for the n = 8 k + t terms, t < 8, the value of the fold in sum_all's order
+abbrev pub SumAllValue : List Float → Float → Type 0
+SumAllValue xs r = (k : ℕ) × (t : ℕ) × (length xs ≡ N.◌+◌ (N.◌*◌ 8 k) t) × N.◌<◌ t 8 × HasVal r (tail xs k t)
+
+-- the mean of n ≥ 1 terms, sum_all's result divided by n: within (n + 152) 2 ^ -27 of the mean of the
+-- magnitudes, plus 2 ^ -145
+abbrev pub MeanNear : List Float → Float → Type 0
+MeanNear xs r =
+    IsFinite r
+    × (abs (real r - rat (Q.inv (Q.nat (length xs))) * sum (λ k. real (entry xs k)) (length xs))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 152)) (bit 27)) * (rat (Q.inv (Q.nat (length xs))) * sum (λ k. abs (real (entry xs k))) (length xs))
+          + rat (bit 145))
+
+-- the sum of the squares, s += v * v from 0: within (n + 2) 2 ^ -24 of itself, plus n 2 ^ -148
+abbrev pub SumSqNear : List Float → Float → Type 0
+SumSqNear xs r =
+    IsFinite r
+    × (abs (real r - sum (λ k. real (entry xs k) * real (entry xs k)) (length xs))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 2)) (bit 24)) * sum (λ k. real (entry xs k) * real (entry xs k)) (length xs)
+          + rat (Q.◌*◌ (Q.nat (length xs)) (bit 148)))
+
+-- the maximum of the first c elements of a list: finite, one of them, and none of them is above it
+abbrev pub MaxUpTo : List Float → ℕ → Float → Type 0
+MaxUpTo xs c r =
+    IsFinite r
+    × ((k : ℕ) (v : Float) → N.◌<◌ k c → get_elem? xs k ≡ Some v → Q.◌≤◌ (val v) (val r))
+    × ((k : ℕ) × N.◌<◌ k c × (get_elem? xs k ≡ Some r))
+
+-- the maximum of the list
+abbrev pub MaxOf : List Float → Float → Type 0
+MaxOf xs r = MaxUpTo xs (length xs) r
+
+-- What one row's reduction returns, op by op, for a row in range: a sum or a sum of squares of at most
+-- 2 ^ 20 finite terms of magnitude at most 2 ^ 50 as above; a mean of such a row that is not empty; and
+-- the maximum of a row of finite values that is not empty.
+abbrev pub ReduceModel : ReduceOp → List Float → Float → Type 0
+ReduceModel ReduceOp.Sum xs r = SumHyp xs → SumAllValue xs r × SumAllNear xs r
+ReduceModel ReduceOp.Max xs r =
+    N.◌<◌ 0 (length xs) → ((k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v) → MaxOf xs r
+ReduceModel ReduceOp.Mean xs r = SumHyp xs → N.◌<◌ 0 (length xs) → MeanNear xs r
+ReduceModel ReduceOp.SumSq xs r = SumHyp xs → SumSqNear xs r
+
+-- the row r of a rows x cols row-major list, as the slice `&x[r * cols..(r + 1) * cols]` gives it
+abbrev pub row_at : ℕ → List Float → ℕ → List Float
+row_at cols xs r = drop (N.◌*◌ r cols) (take (N.◌*◌ (N.◌+◌ r 1) cols) xs)
+
+-- ---- 4. the column and middle sums
+
+-- the element c of row r of a rows x cols list: the column c is the terms r = 0, 1, ...
+abbrev pub colv : List Float → ℕ → ℕ → ℕ → Float
+colv xs cols c r = entry xs (N.◌+◌ (N.◌*◌ r cols) c)
+
+-- reduce_cols_sum's out[c] for c < cols: the sum of the column, a fold from 0 over the rows
+abbrev pub ColsSum : ℕ → ℕ → List Float → List Float → Type 0
+ColsSum rows cols xs out =
+    (c : ℕ) (v : Float) → N.◌<◌ c cols → get_elem? out c ≡ Some v
+    → SumNear (colv xs cols c) rows (eps_fold rows) (tau_fold rows) v
+
+-- the element x[o, m, i] of an outer x mid x inner list
+abbrev pub midv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+midv xs mid inner o i m = entry xs (N.◌+◌ (N.◌*◌ (N.◌+◌ (N.◌*◌ o mid) m) inner) i)
+
+-- reduce_mid_sum's out[o, i]: the sum over m of x[o, m, i], a fold from 0 over m
+abbrev pub MidSum : ℕ → ℕ → ℕ → List Float → List Float → Type 0
+MidSum outer mid inner xs out =
+    (o i : ℕ) (v : Float) → N.◌<◌ o outer → N.◌<◌ i inner → get_elem? out (N.◌+◌ (N.◌*◌ o inner) i) ≡ Some v
+    → SumNear (midv xs mid inner o i) mid (eps_fold mid) (tau_fold mid) v
+
+-- the element e of `add_in_place`'s result: fl (y[e] + x[e]), one rounded addition, when both are finite and
+-- their sum is at most 2 ^ 127 in magnitude
+abbrev pub AddElement : Float → Float → Float → Type 0
+AddElement o v r =
+    IsFinite o → IsFinite v → Q.◌≤◌ (Q.abs (Q.◌+◌ (val o) (val v))) (Q.nat (2 ^ 127))
+    → HasVal r (fl binary32 (Q.◌+◌ (val o) (val v)))
+
+-- `add_in_place` part way: the elements before i are done, the others as they were
+abbrev pub AddDone : List Float → List Float → List Float → ℕ → Type 0
+AddDone y0 x y i =
+    ((e : ℕ) (o v r : Float) → N.◌<◌ e i → get_elem? y0 e ≡ Some o → get_elem? x e ≡ Some v → get_elem? y e ≡ Some r → AddElement o v r)
+    × ((e : ℕ) → N.◌≤◌ i e → get_elem? y e ≡ get_elem? y0 e)

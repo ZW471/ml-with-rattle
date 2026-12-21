@@ -1,0 +1,92 @@
+-- Lists for sum_all's lanes: an element of a mapped or zipped list, and a left fold of rounded
+-- additions over a list whose elements have known values.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌
+from std.List use List, [], ◌∷◌, map, zip_with, foldl, ◌++◌
+from native.List use drop, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-append, length-drop, length-take_of_le, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.FloatOps use add_val
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Reductions use qfold
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+
+pub get_or-map : {A B : Type 0} (f : A → B) (l : List A) (k : ℕ) (d : A) (e : B) → k <ℕ length l
+    → get_or (map f l) k e ≡ f (get_or l k d)
+unfolding map length
+get_or-map f [] k d e h = absurd (omega only (h))
+get_or-map f (x ∷ xs) zero d e h = refl
+get_or-map f (x ∷ xs) (suc k) d e h = get_or-map f xs k d e (omega only (h))
+
+pub get_or-zip_with : {A B C : Type 0} (f : A → B → C) (a : List A) (b : List B) (k : ℕ) (da : A) (db : B) (dc : C)
+    → k <ℕ length a → k <ℕ length b → get_or (zip_with f a b) k dc ≡ f (get_or a k da) (get_or b k db)
+unfolding zip_with length
+get_or-zip_with f [] b k da db dc ha hb = absurd (omega only (ha))
+get_or-zip_with f (x ∷ xs) [] k da db dc ha hb = absurd (omega only (hb))
+get_or-zip_with f (x ∷ xs) (y ∷ ys) zero da db dc ha hb = refl
+get_or-zip_with f (x ∷ xs) (y ∷ ys) (suc k) da db dc ha hb = get_or-zip_with f xs ys k da db dc (omega only (ha)) (omega only (hb))
+
+-- the fold from the first term on is the fold from its sum with the start
+pub qfold-shift : (q0 : ℚ) (w : ℕ → ℚ) (m : ℕ) → qfold (fl binary32 (Q.◌+◌ q0 (w 0))) (λ l. w (suc l)) m ≡ qfold q0 w (suc m)
+unfolding qfold
+qfold-shift q0 w zero = refl
+qfold-shift q0 w (suc m) = ap (λ z. fl binary32 (Q.◌+◌ z (w (suc m)))) (qfold-shift q0 w m)
+
+-- a left fold of rounded additions over a list of finite floats of values w, from a start of value q0,
+-- every step in range: its value is qfold's
+pub foldl_val : (L : List Float) (s : Float) (q0 : ℚ) (w : ℕ → ℚ) (z : Float)
+    → HasVal s q0
+    → ((l : ℕ) → l <ℕ length L → HasVal (get_or L l z) (w l))
+    → ((j : ℕ) → j <ℕ length L → Q.◌≤◌ (Q.abs (Q.◌+◌ (qfold q0 w j) (w j))) (Q.nat (2 ^ℕ 127)))
+    → HasVal (foldl (F.add binary32) s L) (qfold q0 w (length L))
+unfolding length qfold
+foldl_val [] s q0 w z hs hl hr = hs
+foldl_val (a ∷ L) s q0 w z (sF, sv) hl hr =
+    let (aF, av) = hl 0 (omega) in
+    let r0 : Q.◌≤◌ (Q.abs (Q.◌+◌ q0 (w 0))) (Q.nat (2 ^ℕ 127)) = hr 0 (omega) in
+    let r0' = subst₂ (λ p q. Q.◌≤◌ (Q.abs (Q.◌+◌ p q)) (Q.nat (2 ^ℕ 127))) (sym sv) (sym av) r0 in
+    let (AF, Av) = add_val binary32 s a sF aF (in_range _ r0') in
+    let h1 : HasVal (F.add binary32 s a) (fl binary32 (Q.◌+◌ q0 (w 0))) = (AF, Av ∙ ap₂ (λ p q. fl binary32 (Q.◌+◌ p q)) sv av) in
+    let IH = foldl_val L (F.add binary32 s a) (fl binary32 (Q.◌+◌ q0 (w 0))) (λ l. w (suc l)) z h1
+      (λ l ll. hl (suc l) (omega))
+      (λ j jl. subst (λ p. Q.◌≤◌ (Q.abs (Q.◌+◌ p (w (suc j)))) (Q.nat (2 ^ℕ 127))) (sym (qfold-shift q0 w j)) (hr (suc j) (omega))) in
+    subst (HasVal (foldl (F.add binary32) (F.add binary32 s a) L)) (qfold-shift q0 w (length L)) IH
+
+-- ---- add_in_place's SIMD store: L with the eight elements from i replaced by R
+
+pub splice_length : (L R : List Float) (i : ℕ) → length R ≡ 8 → i +ℕ 8 ≤ℕ length L
+    → length (take i L ++ (R ++ drop 8 (drop i L))) ≡ length L
+splice_length L R i lr fit =
+    let lt : length (take i L) ≡ i = length-take_of_le i L (omega only (fit)) in
+    let ld : length (drop 8 (drop i L)) ≡ (length L -ℕ i) -ℕ 8 = length-drop 8 (drop i L) ∙ ap (λ k. k -ℕ 8) (length-drop i L) in
+    length-append (take i L) (R ++ drop 8 (drop i L))
+    ∙ ap₂ (λ a b. a +ℕ b) lt (length-append R (drop 8 (drop i L)) ∙ ap₂ (λ a b. a +ℕ b) lr ld)
+    ∙ omega
+
+pub splice_front : (L R : List Float) (i e : ℕ) (z : Float) → i +ℕ 8 ≤ℕ length L → e <ℕ i
+    → get_or (take i L ++ (R ++ drop 8 (drop i L))) e z ≡ get_or L e z
+splice_front L R i e z fit lt =
+    let len : length (take i L) ≡ i = length-take_of_le i L (omega only (fit)) in
+    get_or-append (take i L) (R ++ drop 8 (drop i L)) z e (omega only (len, lt)) ∙ get_or-take i L e z lt
+
+pub splice_mid : (L R : List Float) (i e : ℕ) (z : Float) → length R ≡ 8 → i +ℕ 8 ≤ℕ length L → i ≤ℕ e → e <ℕ i +ℕ 8
+    → get_or (take i L ++ (R ++ drop 8 (drop i L))) e z ≡ get_or R (e -ℕ i) z
+splice_mid L R i e z lr fit le lt =
+    let len : length (take i L) ≡ i = length-take_of_le i L (omega only (fit)) in
+    get_or-append_right (take i L) (R ++ drop 8 (drop i L)) z e (omega only (len, le))
+    ∙ ap (λ k. get_or (R ++ drop 8 (drop i L)) (e -ℕ k) z) len
+    ∙ get_or-append R (drop 8 (drop i L)) z (e -ℕ i) (omega only (lr, le, lt))
+
+pub splice_back : (L R : List Float) (i e : ℕ) (z : Float) → length R ≡ 8 → i +ℕ 8 ≤ℕ length L → i +ℕ 8 ≤ℕ e
+    → get_or (take i L ++ (R ++ drop 8 (drop i L))) e z ≡ get_or L e z
+splice_back L R i e z lr fit le =
+    let len : length (take i L) ≡ i = length-take_of_le i L (omega only (fit)) in
+    get_or-append_right (take i L) (R ++ drop 8 (drop i L)) z e (omega only (len, le))
+    ∙ ap (λ k. get_or (R ++ drop 8 (drop i L)) (e -ℕ k) z) len
+    ∙ get_or-append_right R (drop 8 (drop i L)) z (e -ℕ i) (omega only (lr, le))
+    ∙ ap (λ k. get_or (drop 8 (drop i L)) (e -ℕ i -ℕ k) z) lr
+    ∙ get_or-drop 8 (drop i L) (e -ℕ i -ℕ 8) z
+    ∙ get_or-drop i L (8 +ℕ (e -ℕ i -ℕ 8)) z
+    ∙ ap (λ k. get_or L k z) (omega only (le))

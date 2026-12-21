@@ -123,6 +123,22 @@ pub mod GluForward
 pub from Rattle.rt_tensor.crate.proofs.GluForward use cpu-glu_elem-returns
 pub mod GluForwardRows
 pub from Rattle.rt_tensor.crate.proofs.GluForwardRows use cpu-glu-loop-c-preserved, cpu-glu-loop-r-preserved, cpu-glu-returns
+pub mod ReductionSums
+pub mod ReductionReal
+pub mod ReductionLists
+pub mod ReductionTight
+pub mod ReductionGlue
+pub mod ReductionAdd
+pub mod ReductionLanes
+pub mod ReductionMid
+pub mod Reductions
+pub from Rattle.rt_tensor.crate.proofs.Reductions use
+    cpu-reduce_rows-loop-r-preserved, cpu-reduce_row-returns-in-Mean, cpu-row_max-loop-c-preserved,
+    cpu-row_sumsq-loop-c-init, cpu-row_sumsq-loop-c-preserved, cpu-row_sumsq-returns,
+    cpu-reduce_cols_sum-loop-r-init, cpu-reduce_cols_sum-loop-r-preserved, cpu-reduce_cols_sum-returns,
+    cpu-reduce_mid_sum-loop-o-preserved, cpu-add_in_place-loop-i-preserved, cpu-add_in_place-loop-i-2-preserved,
+    cpu-add_in_place-returns, cpu-sum_all-loop-i-init, cpu-sum_all-loop-i-preserved, cpu-sum_all-loop-i-2-init,
+    cpu-sum_all-loop-i-2-preserved, cpu-sum_all-returns
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

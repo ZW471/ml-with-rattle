@@ -1,0 +1,101 @@
+-- reduce_mid_sum: the column sums of the block x[o] land in the window of o, and are the sums over mid.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌
+from std.List use List, ◌++◌
+from std.Option use some as Some, none as None
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, take
+from native.Nat use add-mul, mul_assoc, one-mul
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs use index2-lt, prefix-le
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use entry_between
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, MidSum, SumNear, TermsHyp, colv, eps_fold, midv, tau_fold
+from Rattle.rt_tensor.crate.proofs.ReductionReal use near_agree
+
+-- x[o, q, i] in the block of o
+pub mid_index : (o mid inner q i : ℕ) → (o *ℕ mid +ℕ q) *ℕ inner +ℕ i ≡ o *ℕ (mid *ℕ inner) +ℕ (q *ℕ inner +ℕ i)
+mid_index o mid inner q i =
+    ap (λ t. t +ℕ i) (add-mul (o *ℕ mid) q inner)
+    ∙ ap (λ t. t +ℕ q *ℕ inner +ℕ i) (mul_assoc o mid inner)
+    ∙ omega
+
+-- the block of o ends within the list
+pub block_fit : (outer mid inner o : ℕ) → o <ℕ outer → (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ outer *ℕ mid *ℕ inner
+block_fit outer mid inner o lt = subst (λ m. (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ m) (sym (mul_assoc outer mid inner)) (prefix-le o outer (mid *ℕ inner) lt)
+
+-- the block's terms are the list's
+pub mid_terms : (xs : List Float) (mid inner o : ℕ) → (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ length xs → TermsHyp mid xs
+    → TermsHyp mid (drop (o *ℕ (mid *ℕ inner)) (take ((o +ℕ 1) *ℕ (mid *ℕ inner)) xs))
+mid_terms xs mid inner o fit (small, bd) =
+    let B = mid *ℕ inner in
+    let S = o *ℕ B in
+    let E = (o +ℕ 1) *ℕ B in
+    let SE : E ≡ S +ℕ B = add-mul o 1 B ∙ ap (λ t. S +ℕ t) (one-mul B) in
+    (small, λ k v is.
+      elim (dec_lt k B) [
+      | yes inside ↦ bd (S +ℕ k) v (sym (at_between xs S E k (omega only (inside, SE)) fit) ∙ is)
+      | no outside ↦
+          let lb : length (drop S (take E xs)) ≡ E -ℕ S = length_between xs S E (omega only (SE)) fit in
+          let never : None ≡ Some v = sym (get_elem?-eq-none (drop S (take E xs)) (omega only (outside, lb, SE))) ∙ is in
+          absurd (grind_qf only (never))
+      ])
+
+-- a column of the block is the sum over mid of x[o, ·, i]
+pub mid_near : (xs : List Float) (mid inner o i : ℕ) (v : Float) (ε τ : ℚ) → i <ℕ inner → (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ length xs
+    → SumNear (colv (drop (o *ℕ (mid *ℕ inner)) (take ((o +ℕ 1) *ℕ (mid *ℕ inner)) xs)) inner i) mid ε τ v
+    → SumNear (midv xs mid inner o i) mid ε τ v
+mid_near xs mid inner o i v ε τ il fit h =
+    let B = mid *ℕ inner in
+    let S = o *ℕ B in
+    let E = (o +ℕ 1) *ℕ B in
+    let SE : E ≡ S +ℕ B = add-mul o 1 B ∙ ap (λ t. S +ℕ t) (one-mul B) in
+    near_agree _ _ mid ε τ v
+      (λ q ql.
+        let lt : q *ℕ inner +ℕ i <ℕ B = index2-lt q i mid inner ql il in
+        entry_between xs S E (q *ℕ inner +ℕ i) (omega only (lt, SE)) ∙ ap (entry xs) (sym (mid_index o mid inner q i)))
+      h
+
+-- one block done: the windows before o keep their sums, the window of o gets the block's column sums
+pub mid_step : (x old new bo bn : List Float) (outer mid inner o : ℕ)
+    → length x ≡ outer *ℕ mid *ℕ inner → length old ≡ outer *ℕ inner → o <ℕ outer
+    → bo ≡ drop (o *ℕ inner) (take ((o +ℕ 1) *ℕ inner) old)
+    → new ≡ (take (o *ℕ inner) (take ((o +ℕ 1) *ℕ inner) old) ++ bn) ++ drop ((o +ℕ 1) *ℕ inner) old
+    → length bn ≡ length bo
+    → (TermsHyp mid x → MidSum o mid inner x old)
+    → (TermsHyp mid (drop (o *ℕ (mid *ℕ inner)) (take ((o +ℕ 1) *ℕ (mid *ℕ inner)) x))
+        → ColsSum mid inner (drop (o *ℕ (mid *ℕ inner)) (take ((o +ℕ 1) *ℕ (mid *ℕ inner)) x)) bn)
+    → TermsHyp mid x → MidSum (o +ℕ 1) mid inner x new
+mid_step x old new bo bn outer mid inner o lenx lenold lt bo_is new_is lenbn before cols hyp q i v ql il v_is =
+    let S = o *ℕ inner in
+    let E = (o +ℕ 1) *ℕ inner in
+    let SE : E ≡ S +ℕ inner = add-mul o 1 inner ∙ ap (λ t. S +ℕ t) (one-mul inner) in
+    let el : E ≤ℕ length old = subst (λ m. E ≤ℕ m) (sym lenold) (prefix-le o outer inner lt) in
+    let lbo : length bo ≡ E -ℕ S = ap length bo_is ∙ length_between old S E (omega only (SE)) el in
+    let lbn : length bn ≡ E -ℕ S = lenbn ∙ lbo in
+    let fit : (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ length x = subst (λ m. (o +ℕ 1) *ℕ (mid *ℕ inner) ≤ℕ m) (sym lenx) (block_fit outer mid inner o lt) in
+    let new_at : get_elem? new (q *ℕ inner +ℕ i) ≡ Some v = v_is in
+    let new_at' = subst (λ l. get_elem? l (q *ℕ inner +ℕ i) ≡ Some v) new_is new_at in
+    elim (dec_lt q o) [
+    | yes earlier ↦
+        let idx : q *ℕ inner +ℕ i <ℕ S = index2-lt q i o inner earlier il in
+        let old_at : get_elem? old (q *ℕ inner +ℕ i) ≡ Some v =
+          sym (splice_left old bn S E (q *ℕ inner +ℕ i) (omega only (SE)) el lbn idx) ∙ new_at' in
+        before hyp q i v earlier il old_at
+    | no last ↦
+        let qo : q ≡ o = omega only (ql, last) in
+        let idx_is : q *ℕ inner +ℕ i ≡ S +ℕ i = ap (λ t. t *ℕ inner +ℕ i) qo in
+        let mid_at : get_elem? ((take S (take E old) ++ bn) ++ drop E old) (q *ℕ inner +ℕ i) ≡ get_elem? bn ((q *ℕ inner +ℕ i) -ℕ S) =
+          splice_mid old bn S E (q *ℕ inner +ℕ i) (omega only (SE)) el lbn (omega only (idx_is)) (omega only (idx_is, SE, il)) in
+        let back : (q *ℕ inner +ℕ i) -ℕ S ≡ i = omega only (idx_is) in
+        let bn_at : get_elem? bn i ≡ Some v = sym (ap (get_elem? bn) back) ∙ sym mid_at ∙ new_at' in
+        let near = cols (mid_terms x mid inner o fit hyp) i v il bn_at in
+        subst (λ k. SumNear (midv x mid inner k i) mid (eps_fold mid) (tau_fold mid) v) (sym qo)
+          (mid_near x mid inner o i v _ _ il fit near)
+    ]

@@ -14,6 +14,9 @@ from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
+from Rattle.rt_tensor.crate.given use cpu-reduce_rows-given, cpu-row_max-given, cpu-row_sumsq-given, cpu-reduce_cols_sum-given, cpu-reduce_mid_sum-given
+from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, LanesAt, MaxUpTo, ReduceModel, SumHyp, TermsHyp, MidSum, colv, qfold, row_at, tail
+from RattleFloats.Value use fl
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
 from std.Bool use false, true
@@ -145,6 +148,7 @@ cpu-axpy = record {
       × KeptFrom now.args.y.old now.y.old now.i;
 }
 
+-- add_in_place adds x[e] into y[e]: the elements before i are done, the rest are as they were.
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
 cpu-add_in_place = record {
   loop-i = λ now. (now.i ≤ now.n)
@@ -153,10 +157,18 @@ cpu-add_in_place = record {
   loop-i-2 = λ now. (now.i ≤ now.n)
       × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
       × KeptFrom now.args.y.old now.y.old now.i;
+  loop-i = λ now. (now.i ≤ now.n) × AddDone now.args.y.old now.x.now now.y.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n) × AddDone now.args.y.old now.x.now now.y.old now.i;
 }
 
+-- sum_all: after k blocks of eight, i is 8 k and the accumulator's lanes have the values of the folds `lane`;
+-- in the tail loop, past the blocks (n < 8 k + 8), the total has the value of the fold `tail` so far.
 abbrev pub cpu-sum_all {𝓁} : cpu-sum_all-given {𝓁, _}
-cpu-sum_all = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-sum_all = record {
+  loop-i = λ now. (now.i ≤ now.n) × (SumHyp now.x.now → (k : ℕ) × (now.i ≡ 8 * k) × LanesAt now.x.now k now.acc);
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × (SumHyp now.x.now → (k : ℕ) × (8 * k ≤ now.i) × (now.n < 8 * k + 8) × HasVal now.total (tail now.x.now k (now.i - 8 * k)));
+}
 
 -- same() compares the first ndim dimensions one by one; up to i they agree.
 abbrev pub shape-impl-Shape-same {𝓁} : shape-impl-Shape-same-given {𝓁, _}
@@ -421,4 +433,29 @@ cpu-glu = record {
   loop-c = λ now. (c : ℕ) (a b g : Float) → c < now.c
       → get_elem? now.row.now c ≡ Some a → get_elem? now.row.now (now.cols + c) ≡ Some b
       → get_elem? now.orow.old c ≡ Some g → GluForward a b g;
+-- ---- the reductions
+-- reduce_rows: the rows before r hold their reductions.
+abbrev pub cpu-reduce_rows {𝓁} : cpu-reduce_rows-given {𝓁, _}
+cpu-reduce_rows = record {
+  loop-r = λ now. (q : ℕ) (v : Float) → q < now.r → get_elem? now.out.old q ≡ Some v → ReduceModel now.op (row_at now.cols now.x.now q) v;
+-- row_max: -inf before the first value, then the largest of the values so far, one of them.
+abbrev pub cpu-row_max {𝓁} : cpu-row_max-given {𝓁, _}
+cpu-row_max = record {
+  loop-c = λ now. ((k : ℕ) (v : Float) → get_elem? now.row.now k ≡ Some v → IsFinite v)
+      → (now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → MaxUpTo now.row.now now.c now.m);
+-- row_sumsq: s has the value of the fold of the rounded squares so far.
+abbrev pub cpu-row_sumsq {𝓁} : cpu-row_sumsq-given {𝓁, _}
+cpu-row_sumsq = record {
+  loop-c = λ now. SumHyp now.row.now
+      → HasVal now.s (qfold Q.𝟘 (λ k. fl binary32 (Q.◌*◌ (val (entry now.row.now k)) (val (entry now.row.now k)))) now.c);
+-- reduce_cols_sum: after r rows, every element has the value of its column's fold so far.
+abbrev pub cpu-reduce_cols_sum {𝓁} : cpu-reduce_cols_sum-given {𝓁, _}
+cpu-reduce_cols_sum = record {
+  loop-r = λ now. TermsHyp now.rows now.x.now
+      → (c : ℕ) (v : Float) → c < now.cols → get_elem? now.out.old c ≡ Some v
+      → HasVal v (qfold Q.𝟘 (λ q. val (colv now.x.now now.cols c q)) now.r);
+-- reduce_mid_sum: the blocks before o are done.
+abbrev pub cpu-reduce_mid_sum {𝓁} : cpu-reduce_mid_sum-given {𝓁, _}
+cpu-reduce_mid_sum = record {
+  loop-o = λ now. TermsHyp now.mid now.x.now → MidSum now.o now.mid now.inner now.x.now now.out.old;
 }

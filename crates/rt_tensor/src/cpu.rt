@@ -29,6 +29,7 @@ ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, Soft
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, simd_op, AxpyFma, GluForward };
+ghost { from Rattle.rt_tensor.specs.Calculus.Reductions use SumHyp, TermsHyp, SumAllValue, SumAllNear, SumSqNear, MaxOf, ReduceModel, row_at, ColsSum, MidSum, AddElement };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -449,6 +450,12 @@ pub fn axpy(a: f32, x: &[f32], y: &mut [f32])
 fn add_in_place(y: &mut [f32], x: &[f32])
     requires { length x.now ≡ length y.old }
     ensures { (i : ℕ) (o v r : Float) → item_at y.old i ≡ Some o → item_at x.now i ≡ Some v → item_at y.new i ≡ Some r → AddElement o v r }
+/// y[i] += x[i]: one rounded addition per element, eight lanes at a time and then one at a time
+/// (`AddElement` in `specs/Calculus/Reductions.antt`).
+    ensures {
+        (length y.new ≡ length y.old)
+        × ((e : ℕ) (o v r : Float) → item_at y.old e ≡ Some o → item_at x.now e ≡ Some v → item_at y.new e ≡ Some r → AddElement o v r)
+    }
 {
     let n = y.len();
     let mut i = 0;
@@ -633,68 +640,108 @@ fn gemm_batched_range(
 
 // ---------------------------------------------------------------- reductions
 
-/// out[r] = reduce over x[r, :]
+/// out[r] = reduce over x[r, :]. The clause: every element is what `reduce_row` returns for its row
+/// (`ReduceModel` in `specs/Calculus/Reductions.antt`).
 #[never_panics]
 pub fn reduce_rows(op: ReduceOp, out: &mut [f32], x: &[f32], rows: usize, cols: usize)
     requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows) }
+    ensures { (r : ℕ) (v : Float) → r < rows → item_at out.new r ≡ Some v → ReduceModel op (row_at cols x.now r) v }
 {
     for r in 0..rows {
         let row = &x[r * cols..(r + 1) * cols];
-        out[r] = match op {
-            ReduceOp::Sum => sum_all(row),
-            ReduceOp::Mean => sum_all(row) / cols as f32,
-            ReduceOp::Max => {
-                let mut m = f32::NEG_INFINITY;
-                for &v in row {
-                    if v > m {
-                        m = v;
-                    }
-                }
-                m
-            }
-            ReduceOp::SumSq => {
-                let mut s = 0.0f32;
-                for &v in row {
-                    s += v * v;
-                }
-                s
-            }
-        };
+        out[r] = reduce_row(op, row, cols);
     }
 }
 
-/// out[c] = sum over r of x[r, c]
+/// One row of `reduce_rows`. The clause (`ReduceModel`): for a row of at most 2^20 finite values of
+/// magnitude at most 2^50, the sum is finite and within (n + 136) 2^-27 of the sum of the magnitudes, plus
+/// (n + 10) 2^-149, of the exact sum (`sum_all`'s clause); the mean of such a row, not empty, is within
+/// (n + 152) 2^-27 of the mean of the magnitudes, plus 2^-145, of the exact mean; the sum of squares is
+/// within (n + 2) 2^-24 of itself, plus n 2^-148; and the maximum of a row of finite values, not empty, is
+/// one of its values and no value is above it.
+#[never_panics]
+fn reduce_row(op: ReduceOp, row: &[f32], cols: usize) -> f32
+    requires { length row.now ≡ cols }
+    ensures { ReduceModel op row.now result }
+{
+    match op {
+        ReduceOp::Sum => return sum_all(row),
+        ReduceOp::Mean => return sum_all(row) / cols as f32,
+        ReduceOp::Max => return row_max(row),
+        ReduceOp::SumSq => return row_sumsq(row),
+    }
+}
+
+/// The largest value of a row, from -inf, keeping the first of equal values.
+#[never_panics]
+fn row_max(row: &[f32]) -> f32
+    ensures { 0 < length row.now → ((k : ℕ) (v : Float) → item_at row.now k ≡ Some v → IsFinite v) → MaxOf row.now result }
+{
+    let mut m = f32::NEG_INFINITY;
+    for c in 0..row.len() {
+        let v = row[c];
+        if v > m {
+            m = v;
+        }
+    }
+    m
+}
+
+/// The sum of the squares of a row, s += v * v from 0.0 in order.
+#[never_panics]
+fn row_sumsq(row: &[f32]) -> f32
+    ensures { SumHyp row.now → SumSqNear row.now result }
+{
+    let mut s = 0.0f32;
+    for c in 0..row.len() {
+        let v = row[c];
+        s += v * v;
+    }
+    s
+}
+
+/// out[c] = sum over r of x[r, c], added row by row from 0.0. The clause (`ColsSum` in
+/// `specs/Calculus/Reductions.antt`): for at most 2^20 rows of finite values of magnitude at most 2^50,
+/// every element is finite and within rows 2^-24 of the sum of the magnitudes, plus rows 2^-149, of the
+/// exact sum of its column.
 #[never_panics]
 pub fn reduce_cols_sum(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
     requires { (length x.now ≡ rows * cols) × (length out.old ≡ cols) }
+    ensures { TermsHyp rows x.now → ColsSum rows cols x.now out.new }
 {
-    out.fill(0.0);
+    fill(out, 0.0);
     for r in 0..rows {
         add_in_place(out, &x[r * cols..(r + 1) * cols]);
     }
 }
 
-/// x is [outer, mid, inner]: out[o, i] = sum over mid
+/// x is [outer, mid, inner]: out[o, i] = sum over mid, added in order from 0.0: for each o, the column
+/// sums of the mid x inner block x[o]. The clause (`MidSum`): for mid at most 2^20 and finite values of
+/// magnitude at most 2^50, every element is finite and within mid 2^-24 of the sum of the magnitudes, plus
+/// mid 2^-149, of the exact sum over mid.
 #[never_panics]
 pub fn reduce_mid_sum(out: &mut [f32], x: &[f32], outer: usize, mid: usize, inner: usize)
     requires { (length x.now ≡ outer * mid * inner) × (length out.old ≡ outer * inner) }
+    ensures { TermsHyp mid x.now → MidSum outer mid inner x.now out.new }
 {
-    out.fill(0.0);
     if inner == 0 {
         return;
     }
     for o in 0..outer {
-        let orow = &mut out[o * inner..(o + 1) * inner];
-        for m in 0..mid {
-            let start = (o * mid + m) * inner;
-            add_in_place(orow, &x[start..start + inner]);
-        }
+        let block = mid * inner;
+        reduce_cols_sum(&mut out[o * inner..(o + 1) * inner], &x[o * block..(o + 1) * block], mid, inner);
     }
 }
 
-/// The sum of every value.
+/// The sum of every value: eight lanes over the whole blocks of eight, the lanes summed in order, then
+/// the rest one at a time. The clause (`SumAllValue`, `SumAllNear` in `specs/Calculus/Reductions.antt`):
+/// for at most 2^20 finite values of magnitude at most 2^50, the result has the value of that fold, and it
+/// is finite and within (n + 136) 2^-27 of the sum of the magnitudes, plus (n + 10) 2^-149, of the exact
+/// sum (a value meets the error of about n / 8 + 17 roundings, each at most 2^-24 of what it adds to).
 #[never_panics]
-pub fn sum_all(x: &[f32]) -> f32 {
+pub fn sum_all(x: &[f32]) -> f32
+    ensures { SumHyp x.now → SumAllValue x.now result × SumAllNear x.now result }
+{
     let n = x.len();
     let mut acc = F8::splat(0.0);
     let mut i = 0;
