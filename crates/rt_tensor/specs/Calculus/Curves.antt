@@ -1,0 +1,485 @@
+-- The ops along a curve: groundwork for the chain rule through a whole graph, over AnTT's reals.
+-- The theorems of `Basic`, `Sigmoid`, `Unary`, `Piecewise` and `Rows` vary one input coordinate and
+-- keep the others fixed. A graph moves every input at once, so here each input is a curve t ↦ x t with
+-- a velocity v at t0 (DerivAt (λ t k. x t) t0 tt v), and each op's output is shown to have, at t0, the
+-- derivative that its backward formula dotted with the velocities gives: for a unary op f' (x t0) * v,
+-- for GLU ga * va + gb * vb, for a softmax, cross-entropy or LayerNorm row sum_i dx_i * v_i with the
+-- kernel's dx. Since the output is again a curve with a known velocity, the next op applies to it:
+-- `unary_softmax_curve` composes two layers. The plan for the arena-level theorem is the comment at
+-- the end of the file.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from native.Bool use eqb, eqb-eq-true_iff
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Exp use exp, exp_deriv
+from reals.Analysis.Log use log
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.PartialReal use log_deriv, sqrt_deriv
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Analysis.Trig use cos, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, neg, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Strict use square-pos
+from reals.Field.Sum use sum, sum-add, sum-const, sum-scale
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Basic use add_scalar_deriv, neg_deriv, scale_deriv, square_deriv
+from Rattle.rt_tensor.specs.Calculus.Piecewise use relu_deriv_neg, relu_deriv_pos
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, lse-pos, pos_of, softmax, sum-mul-assoc, sum-rest, sum_exp, sum_exp-pos
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum, recip_deriv, sigmoid, sigmoid_deriv, silu_deriv
+from Rattle.rt_tensor.specs.Calculus.Softmax use exp_scaled_deriv
+from Rattle.rt_tensor.specs.Calculus.Unary use abs_deriv_neg, abs_deriv_pos, cos_at, pow_at, rsqrt_deriv, sin_at, tanh, tanh_deriv
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. a unary op along a curve: the chain rule with the curve's velocity
+
+-- f has the derivative d at x t0 and the curve x the velocity v at t0: f ∘ x has the derivative d * v
+pub curve_after : (f : ℝ → ℝ) (x : ℝ → ℝ) (t0 v d : ℝ)
+    → DerivAt (λ y (k : Unit {0}). f y) (x t0) tt d
+    → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). f (x t)) t0 tt (d * v)
+curve_after f x t0 v d df dx = DerivAt-after (λ y (k : Unit {0}). f y) (λ t k. x t) (λ t k. tt) t0 tt v d df dx
+
+-- the same for an f defined on a domain D, along a curve that stays in D (inside t is the proof at t)
+pub curve_after_on {κ} : {D : ℝ → Type κ} (f : (y : ℝ) → D y → ℝ) (x : ℝ → ℝ) (inside : (t : ℝ) → D (x t))
+    (t0 v d : ℝ)
+    → DerivAt f (x t0) (inside t0) d
+    → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). f (x t) (inside t)) t0 tt (d * v)
+curve_after_on f x inside t0 v d df dx = DerivAt-after f (λ t k. x t) (λ t k. inside t) t0 tt v d df dx
+
+-- the smooth unary ops: each kernel's derivative formula, times the velocity
+pub curve_exp : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). exp (x t)) t0 tt (exp (x t0) * v)
+curve_exp x t0 v dx = curve_after exp x t0 v _ (DerivAt-of_DerivEverywhere exp exp exp_deriv (x t0) tt) dx
+
+pub curve_neg : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). neg (x t)) t0 tt (neg 𝟙 * v)
+curve_neg x t0 v dx = curve_after (λ y. neg y) x t0 v _ (DerivAt-of_DerivEverywhere _ _ neg_deriv (x t0) tt) dx
+
+pub curve_square : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). x t * x t) t0 tt (whole 2 * x t0 * v)
+curve_square x t0 v dx = curve_after (λ y. y * y) x t0 v _ (DerivAt-of_DerivEverywhere _ _ square_deriv (x t0) tt) dx
+
+pub curve_scale : (c : ℝ) (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). x t * c) t0 tt (c * v)
+curve_scale c x t0 v dx =
+    curve_after (λ y. y * c) x t0 v _ (DerivAt-of_DerivEverywhere _ _ (λ a b. scale_deriv a b c) (x t0) tt) dx
+
+pub curve_add_scalar : (c : ℝ) (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). x t + c) t0 tt (𝟙 * v)
+curve_add_scalar c x t0 v dx =
+    curve_after (λ y. y + c) x t0 v _ (DerivAt-of_DerivEverywhere _ _ (λ a b. add_scalar_deriv a b c) (x t0) tt) dx
+
+pub curve_sigmoid : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). sigmoid (x t)) t0 tt (sigmoid (x t0) * (𝟙 - sigmoid (x t0)) * v)
+curve_sigmoid x t0 v dx = curve_after sigmoid x t0 v _ (sigmoid_deriv (x t0)) dx
+
+pub curve_silu : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). x t * sigmoid (x t)) t0 tt
+        (sigmoid (x t0) * (𝟙 + x t0 * (𝟙 - sigmoid (x t0))) * v)
+curve_silu x t0 v dx = curve_after (λ y. y * sigmoid y) x t0 v _ (silu_deriv (x t0)) dx
+
+pub curve_tanh : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). tanh (x t)) t0 tt ((𝟙 - tanh (x t0) * tanh (x t0)) * v)
+curve_tanh x t0 v dx = curve_after tanh x t0 v _ (tanh_deriv (x t0)) dx
+
+pub curve_sin : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). sin (x t)) t0 tt (cos (x t0) * v)
+curve_sin x t0 v dx = curve_after sin x t0 v _ (sin_at (x t0)) dx
+
+pub curve_cos : (x : ℝ → ℝ) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). cos (x t)) t0 tt (neg (sin (x t0)) * v)
+curve_cos x t0 v dx = curve_after cos x t0 v _ (cos_at (x t0)) dx
+
+-- the piecewise ops, at a point of the curve away from the kink
+pub curve_relu_pos : (x : ℝ → ℝ) (t0 v : ℝ) → 𝟘 < x t0 → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). max (x t) 𝟘) t0 tt (𝟙 * v)
+curve_relu_pos x t0 v h dx = curve_after (λ y. max y 𝟘) x t0 v _ (relu_deriv_pos (x t0) h) dx
+
+pub curve_relu_neg : (x : ℝ → ℝ) (t0 v : ℝ) → x t0 < 𝟘 → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). max (x t) 𝟘) t0 tt (𝟘 * v)
+curve_relu_neg x t0 v h dx = curve_after (λ y. max y 𝟘) x t0 v _ (relu_deriv_neg (x t0) h) dx
+
+pub curve_abs_pos : (x : ℝ → ℝ) (t0 v : ℝ) → 𝟘 < x t0 → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). abs (x t)) t0 tt (𝟙 * v)
+curve_abs_pos x t0 v h dx = curve_after abs x t0 v _ (abs_deriv_pos (x t0) h) dx
+
+pub curve_abs_neg : (x : ℝ → ℝ) (t0 v : ℝ) → x t0 < 𝟘 → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). abs (x t)) t0 tt (neg 𝟙 * v)
+curve_abs_neg x t0 v h dx = curve_after abs x t0 v _ (abs_deriv_neg (x t0) h) dx
+
+-- the ops with a domain, along a curve that stays in it: pos t (or nz t) is the proof at the time t
+pub curve_log : (x : ℝ → ℝ) (pos : (t : ℝ) → 𝟘 < x t) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). log (x t) (pos t)) t0 tt (inv (x t0) (inr (pos t0)) * v)
+curve_log x pos t0 v dx = curve_after_on log x pos t0 v _ (log_deriv (x t0) (pos t0)) dx
+
+pub curve_sqrt : (x : ℝ → ℝ) (pos : (t : ℝ) → 𝟘 < x t) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). sqrt (x t)) t0 tt (½ * inv (sqrt (x t0)) (inr (sqrt-pos (x t0) (pos t0))) * v)
+curve_sqrt x pos t0 v dx = curve_after_on (λ y (k : 𝟘 < y). sqrt y) x pos t0 v _ (sqrt_deriv (x t0) (pos t0)) dx
+
+pub curve_rsqrt : (x : ℝ → ℝ) (pos : (t : ℝ) → 𝟘 < x t) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). inv (sqrt (x t)) (inr (sqrt-pos (x t) (pos t)))) t0 tt
+        (neg ½ * inv (sqrt (x t0)) (inr (sqrt-pos (x t0) (pos t0))) * inv (sqrt (x t0)) (inr (sqrt-pos (x t0) (pos t0)))
+          * inv (sqrt (x t0)) (inr (sqrt-pos (x t0) (pos t0))) * v)
+curve_rsqrt x pos t0 v dx =
+    curve_after_on (λ y (k : 𝟘 < y). inv (sqrt y) (inr (sqrt-pos y k))) x pos t0 v _ (rsqrt_deriv (x t0) (pos t0)) dx
+
+pub curve_recip : (x : ℝ → ℝ) (nz : (t : ℝ) → x t # 𝟘) (t0 v : ℝ) → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). inv (x t) (nz t)) t0 tt
+        (neg (inv (x t0 * x t0) (inr (square-pos (x t0) (nz t0)))) * v)
+curve_recip x nz t0 v dx = curve_after_on inv x nz t0 v _ (recip_deriv (x t0) (nz t0)) dx
+
+pub curve_pow : (p0 : ℝ) (x : ℝ → ℝ) (pos : (t : ℝ) → 𝟘 < x t) (t0 v : ℝ)
+    → DerivAt (λ t (k : Unit {0}). x t) t0 tt v
+    → DerivAt (λ t (k : Unit {0}). pow (x t) (pos t) p0) t0 tt (p0 * pow (x t0) (pos t0) (p0 - 𝟙) * v)
+curve_pow p0 x pos t0 v dx = curve_after_on (λ y (k : 𝟘 < y). pow y k p0) x pos t0 v _ (pow_at p0 (x t0) (pos t0)) dx
+
+-- ---- 2. GLU a * sigmoid b along a curve of both inputs: ga * va + gb * vb with the kernel's partials
+
+pub curve_glu : (a b : ℝ → ℝ) (t0 va vb : ℝ)
+    → DerivAt (λ t (k : Unit {0}). a t) t0 tt va
+    → DerivAt (λ t (k : Unit {0}). b t) t0 tt vb
+    → DerivAt (λ t (k : Unit {0}). a t * sigmoid (b t)) t0 tt
+        (sigmoid (b t0) * va + a t0 * (sigmoid (b t0) * (𝟙 - sigmoid (b t0))) * vb)
+curve_glu a b t0 va vb da db =
+    DerivAt-same _ t0 tt _ _ (value va (sigmoid (b t0)) (a t0) (sigmoid (b t0) * (𝟙 - sigmoid (b t0))) vb)
+      (DerivAt-mul (λ t k. a t) (λ t k. sigmoid (b t)) t0 tt va _ da (curve_sigmoid b t0 vb db))
+  where
+    value : (va s a d vb : ℝ) → va * s + a * (d * vb) ≡ s * va + a * d * vb
+    value = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. tools: a constant factor, sums at equal terms, a sum of zeros, a sum that picks one term
+
+pub DerivAt-scale_left : (c : ℝ) (f : ℝ → ℝ) (t0 d : ℝ)
+    → DerivAt (λ t (k : Unit {0}). f t) t0 tt d
+    → DerivAt (λ t (k : Unit {0}). c * f t) t0 tt (c * d)
+DerivAt-scale_left c f t0 d h =
+    DerivAt-same _ t0 tt _ _ (value c d (f t0))
+      (DerivAt-mul (λ t k. c) (λ t k. f t) t0 tt 𝟘 d (DerivAt-of_DerivEverywhere _ _ (λ a b. constant c) t0 tt) h)
+  where
+    value : (c d e : ℝ) → 𝟘 * e + c * d ≡ c * d
+    value = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub sum-ext : (f g : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → f k ≡ g k) → sum f n ≡ sum g n
+sum-ext f g n p = ap (λ h. sum h n) (fun_ext p)
+
+pub sum-zero : (n : ℕ) → sum (λ k. 𝟘 {R = ℝ}) n ≡ 𝟘
+sum-zero n = sum-const 𝟘 n ∙ times_zero (whole n)
+  where
+    times_zero : (w : ℝ) → w * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the one-hot sum: sum_i [i = l] v_i is v_l
+pub sum-onehot : (v : ℕ → ℝ) (l n : ℕ) → l <ℕ n → sum (λ i. cond (eqb i l) 𝟙 𝟘 * v i) n ≡ v l
+sum-onehot v l n lt =
+    sum-rest (λ i. cond (eqb i l) 𝟙 𝟘 * v i) l n lt
+      ∙ ap (λ r. r + cond (eqb l l) 𝟙 𝟘 * v l)
+          (sum-ext _ _ n (λ j. off (eqb j l) (v j)) ∙ sum-zero n)
+      ∙ rw ((eqb-eq-true_iff l l).1 refl) (one (v l))
+  where
+    off : (b : Bool) (y : ℝ) → cond b 𝟘 (cond b 𝟙 𝟘 * y) ≡ 𝟘
+    off true y = refl
+    off false y = zero_mul y
+      where
+        zero_mul : (y : ℝ) → 𝟘 * y ≡ 𝟘
+        zero_mul = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    one : (y : ℝ) → 𝟘 + 𝟙 * y ≡ y
+    one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 4. softmax along a curve: the weighted output's derivative is the kernel's dx dotted with v
+
+-- the quotient rule's value N' I + N (-(I I) S') against sum_i s (e_i I) (g_i - W) v_i, W = sum_j g_j e_j I
+pub softmax-dot : (s I : ℝ) (e g v : ℕ → ℝ) (n : ℕ)
+    → sum (λ j. g j * (s * e j * v j)) n * I + sum (λ j. g j * e j) n * (neg (I * I) * sum (λ j. s * e j * v j) n)
+      ≡ sum (λ i. s * (e i * I) * (g i - sum (λ j. g j * (e j * I)) n) * v i) n
+softmax-dot s I e g v n =
+    outer (sum (λ j. g j * (s * e j * v j)) n) (sum (λ j. g j * e j) n) (sum (λ j. s * e j * v j) n) I
+      ∙ ap (λ w. I * sum (λ j. g j * (s * e j * v j)) n + neg (I * w) * sum (λ j. s * e j * v j) n)
+          (sym (sum-mul-assoc g e I n))
+      ∙ ap (λ u. u + neg (I * sum (λ j. g j * (e j * I)) n) * sum (λ j. s * e j * v j) n)
+          (sym (sum-scale I (λ j. g j * (s * e j * v j)) n))
+      ∙ ap (λ u. sum (λ j. I * (g j * (s * e j * v j))) n + u)
+          (sym (sum-scale (neg (I * sum (λ j. g j * (e j * I)) n)) (λ j. s * e j * v j) n))
+      ∙ sym (sum-add (λ j. I * (g j * (s * e j * v j))) (λ j. neg (I * sum (λ j. g j * (e j * I)) n) * (s * e j * v j)) n)
+      ∙ sum-ext _ _ n (λ i. point s I (e i) (g i) (v i) (sum (λ j. g j * (e j * I)) n))
+  where
+    outer : (A N B I : ℝ) → A * I + N * (neg (I * I) * B) ≡ I * A + neg (I * (N * I)) * B
+    outer = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    point : (s I e g v W : ℝ) → I * (g * (s * e * v)) + neg (I * W) * (s * e * v) ≡ s * (e * I) * (g - W) * v
+    point = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- every logit x j moves along a curve with the velocity v j (j < n); the upstream weights g are fixed
+pub softmax_curve : (s : ℝ) (x : ℕ → ℝ → ℝ) (g v : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (t0 : ℝ)
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). x j t) t0 tt (v j))
+    → DerivAt (λ t (k : Unit {0}). sum (λ j. g j * softmax s (λ i. x i t) n pos j) n) t0 tt
+        (sum (λ i. s * softmax s (λ j. x j t0) n pos i * (g i - sum (λ j. g j * softmax s (λ j. x j t0) n pos j) n) * v i) n)
+softmax_curve s x g v n pos t0 dx =
+    DerivAt-same _ t0 tt _ _
+      (softmax-dot s (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+        (λ j. exp (s * x j t0)) g v n)
+      (DerivAt-fun
+        (λ t. sum (λ j. g j * softmax s (λ i. x i t) n pos j) n)
+        (λ t. sum (λ j. g j * exp (s * x j t)) n * inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos)))
+        t0 _
+        (λ t. sum-mul-assoc g (λ j. exp (s * x j t)) (inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos))) n)
+        (DerivAt-mul
+          (λ t k. sum (λ j. g j * exp (s * x j t)) n)
+          (λ t k. inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos)))
+          t0 tt _ _ numer denom))
+  where
+    each : (j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). exp (s * x j t)) t0 tt (s * exp (s * x j t0) * v j)
+    each j l = curve_after (λ y. exp (s * y)) (x j) t0 (v j) _ (exp_scaled_deriv s (x j t0)) (dx j l)
+
+    numer : DerivAt (λ t (k : Unit {0}). sum (λ j. g j * exp (s * x j t)) n) t0 tt
+        (sum (λ j. g j * (s * exp (s * x j t0) * v j)) n)
+    numer = DerivAt-sum (λ j t. g j * exp (s * x j t)) (λ j. g j * (s * exp (s * x j t0) * v j)) t0 n
+        (λ j l. DerivAt-scale_left (g j) (λ t. exp (s * x j t)) t0 _ (each j l))
+
+    denom : DerivAt (λ t (k : Unit {0}). inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos))) t0 tt
+        (neg (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos))
+               * inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+          * sum (λ j. s * exp (s * x j t0) * v j) n)
+    denom = DerivAt-after inv (λ t k. sum_exp s (λ j. x j t) n) (λ t k. inr (sum_exp-pos s (λ j. x j t) n pos)) t0 tt _ _
+        (inv_deriv _ (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+        (DerivAt-sum (λ j t. exp (s * x j t)) (λ j. s * exp (s * x j t0) * v j) t0 n each)
+
+-- ---- 5. cross-entropy along a curve: ln (sum_j exp x_j) - x_l, derivative sum_i (p_i - [i = l]) v_i
+
+pub ce-dot : (I : ℝ) (e v : ℕ → ℝ) (n l : ℕ) → l <ℕ n
+    → I * sum (λ j. e j * v j) n + neg 𝟙 * v l ≡ sum (λ i. (e i * I - cond (eqb i l) 𝟙 𝟘) * v i) n
+ce-dot I e v n l lt =
+    ap (λ u. I * sum (λ j. e j * v j) n + neg 𝟙 * u) (sym (sum-onehot v l n lt))
+      ∙ ap (λ u. u + neg 𝟙 * sum (λ i. cond (eqb i l) 𝟙 𝟘 * v i) n) (sym (sum-scale I (λ j. e j * v j) n))
+      ∙ ap (λ u. sum (λ j. I * (e j * v j)) n + u) (sym (sum-scale (neg 𝟙) (λ i. cond (eqb i l) 𝟙 𝟘 * v i) n))
+      ∙ sym (sum-add (λ j. I * (e j * v j)) (λ i. neg 𝟙 * (cond (eqb i l) 𝟙 𝟘 * v i)) n)
+      ∙ sum-ext _ _ n (λ i. point I (e i) (cond (eqb i l) 𝟙 𝟘) (v i))
+  where
+    point : (I e c v : ℝ) → I * (e * v) + neg 𝟙 * (c * v) ≡ (e * I - c) * v
+    point = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub ce_curve : (x : ℕ → ℝ → ℝ) (v : ℕ → ℝ) (n l : ℕ) (ll : l <ℕ n) (t0 : ℝ)
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). x j t) t0 tt (v j))
+    → DerivAt (λ t (k : Unit {0}). log (sum (λ j. exp (x j t)) n) (lse-pos (λ j. x j t) n (pos_of ll)) - x l t) t0 tt
+        (sum (λ i. (exp (x i t0) * inv (sum (λ j. exp (x j t0)) n) (inr (lse-pos (λ j. x j t0) n (pos_of ll)))
+                    - cond (eqb i l) 𝟙 𝟘) * v i) n)
+ce_curve x v n l ll t0 dx =
+    DerivAt-same _ t0 tt _ _
+      (ce-dot (inv (sum (λ j. exp (x j t0)) n) (inr (lse-pos (λ j. x j t0) n (pos_of ll)))) (λ j. exp (x j t0)) v n l ll)
+      (DerivAt-add
+        (λ t k. log (sum (λ j. exp (x j t)) n) (lse-pos (λ j. x j t) n (pos_of ll)))
+        (λ t k. neg (x l t)) t0 tt _ _
+        (DerivAt-after log (λ t k. sum (λ j. exp (x j t)) n) (λ t k. lse-pos (λ j. x j t) n (pos_of ll)) t0 tt _ _
+          (log_deriv _ (lse-pos (λ j. x j t0) n (pos_of ll)))
+          (DerivAt-sum (λ j t. exp (x j t)) (λ j. exp (x j t0) * v j) t0 n (λ j l. curve_exp (x j) t0 (v j) (dx j l))))
+        (curve_neg (x l) t0 (v l) (dx l ll)))
+
+-- ---- 6. two layers: a unary op on every coordinate, then the softmax row
+
+-- The curve of the first layer's outputs f (x j t) has the velocities f' (x j t0) * v j (lemma 1), and
+-- the softmax lemma applies to it: the derivative of the composite is sum_i dx_i v_i with
+-- dx_i = dy_i * f' (x_i), dy_i the softmax kernel's output: backward through both kernels, in order.
+pub unary_softmax_curve : (f f' : ℝ → ℝ) (s : ℝ) (x : ℕ → ℝ → ℝ) (g v : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (t0 : ℝ)
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ y (k : Unit {0}). f y) (x j t0) tt (f' (x j t0)))
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). x j t) t0 tt (v j))
+    → DerivAt (λ t (k : Unit {0}). sum (λ j. g j * softmax s (λ i. f (x i t)) n pos j) n) t0 tt
+        (sum (λ i. s * softmax s (λ j. f (x j t0)) n pos i
+                     * (g i - sum (λ j. g j * softmax s (λ j. f (x j t0)) n pos j) n) * f' (x i t0) * v i) n)
+unary_softmax_curve f f' s x g v n pos t0 df dx =
+    DerivAt-same _ t0 tt _ _
+      (sum-ext _ _ n (λ i. regroup (s * softmax s (λ j. f (x j t0)) n pos i
+                                      * (g i - sum (λ j. g j * softmax s (λ j. f (x j t0)) n pos j) n))
+                                   (f' (x i t0)) (v i)))
+      (softmax_curve s (λ j t. f (x j t)) g (λ j. f' (x j t0) * v j) n pos t0
+        (λ j l. curve_after f (x j) t0 (v j) _ (df j l) (dx j l)))
+  where
+    regroup : (a d v : ℝ) → a * (d * v) ≡ a * d * v
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 7. LayerNorm along a curve: a whole row moves, the weighted output's derivative is sum_i dx_i v_i
+
+-- the row's statistics, with c for 1 / n (any real here) and the hypothesis that var + eps is positive
+abbrev pub ln_mean : ℝ → (ℕ → ℝ) → ℕ → ℝ
+ln_mean c y n = sum y n * c
+
+abbrev pub ln_var : ℝ → (ℕ → ℝ) → ℕ → ℝ
+ln_var c y n = sum (λ j. y j * y j) n * c - ln_mean c y n * ln_mean c y n
+
+abbrev pub ln_rs : (c eps : ℝ) (y : ℕ → ℝ) (n : ℕ) → 𝟘 < ln_var c y n + eps → ℝ
+ln_rs c eps y n h = inv (sqrt (ln_var c y n + eps)) (inr (sqrt-pos _ h))
+
+pub DerivAt-scale_right : (c : ℝ) (f : ℝ → ℝ) (t0 d : ℝ)
+    → DerivAt (λ t (k : Unit {0}). f t) t0 tt d
+    → DerivAt (λ t (k : Unit {0}). f t * c) t0 tt (d * c)
+DerivAt-scale_right c f t0 d h =
+    DerivAt-same _ t0 tt _ _ (value c d (f t0))
+      (DerivAt-mul (λ t k. f t) (λ t k. c) t0 tt d 𝟘 h (DerivAt-of_DerivEverywhere _ _ (λ a b. constant c) t0 tt))
+  where
+    value : (c d e : ℝ) → d * c + e * 𝟘 ≡ d * c
+    value = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- three constant factors out of a sum
+pub sum-lin3 : (a b d : ℝ) (p q w : ℕ → ℝ) (n : ℕ)
+    → sum (λ i. a * p i + b * q i + d * w i) n ≡ a * sum p n + b * sum q n + d * sum w n
+sum-lin3 a b d p q w n =
+    sum-add (λ i. a * p i + b * q i) (λ i. d * w i) n
+      ∙ ap (λ u. u + sum (λ i. d * w i) n) (sum-add (λ i. a * p i) (λ i. b * q i) n)
+      ∙ ap (λ u. u + sum (λ i. b * q i) n + sum (λ i. d * w i) n) (sum-scale a p n)
+      ∙ ap (λ u. a * sum p n + u + sum (λ i. d * w i) n) (sum-scale b q n)
+      ∙ ap (λ u. a * sum p n + b * sum q n + u) (sum-scale d w n)
+
+-- the weighted output sum_j g_j (y_j - M) R is (sum_j g_j y_j - M sum_j g_j) R
+pub ln-num : (M R : ℝ) (g y : ℕ → ℝ) (n : ℕ)
+    → sum (λ j. g j * ((y j - M) * R)) n ≡ (sum (λ j. g j * y j) n - M * sum g n) * R
+ln-num M R g y n =
+    sum-mul-assoc g (λ j. y j - M) R n
+      ∙ ap (λ u. u * R)
+          (sum-ext _ _ n (λ j. pt (g j) (y j) M)
+            ∙ sum-add (λ j. g j * y j) (λ j. neg M * g j) n
+            ∙ ap (λ u. sum (λ j. g j * y j) n + u) (sum-scale (neg M) g n)
+            ∙ fin (sum (λ j. g j * y j) n) (sum g n) M)
+  where
+    pt : (g y M : ℝ) → g * (y - M) ≡ g * y + neg M * g
+    pt = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    fin : (A B M : ℝ) → A + neg M * B ≡ A - M * B
+    fin = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the product rule's value against sum_i r (g_i - G c - xhat_i (H c)) v_i, H = sum_j g_j xhat_j
+pub ln-dot : (c M r : ℝ) (g y v : ℕ → ℝ) (n : ℕ)
+    → (sum (λ j. g j * v j) n + neg 𝟙 * (sum v n * c * sum g n)) * r
+      + (sum (λ j. g j * y j) n - M * sum g n)
+        * (neg ½ * r * r * r * (sum (λ j. whole 2 * y j * v j) n * c + neg 𝟙 * (sum v n * c * M + M * (sum v n * c)) + 𝟘))
+      ≡ sum (λ i. r * (g i - sum g n * c - ((y i - M) * r) * (sum (λ j. g j * ((y j - M) * r)) n * c)) * v i) n
+ln-dot c M r g y v n =
+    ap (λ u. (sum (λ j. g j * v j) n + neg 𝟙 * (sum v n * c * sum g n)) * r
+             + (sum (λ j. g j * y j) n - M * sum g n)
+               * (neg ½ * r * r * r * (u * c + neg 𝟙 * (sum v n * c * M + M * (sum v n * c)) + 𝟘)))
+       (sum-ext _ _ n (λ j. two (y j) (v j)) ∙ sum-scale (whole 2) (λ j. y j * v j) n)
+      ∙ outer (sum (λ j. g j * v j) n) (sum (λ j. y j * v j) n) (sum v n) (sum g n) c M r (sum (λ j. g j * y j) n)
+      ∙ ap (λ h. r * sum (λ j. g j * v j) n + neg (r * r * (h * c)) * sum (λ j. y j * v j) n
+                 + (r * r * (h * c) * M - r * (sum g n * c)) * sum v n)
+          (sym (ln-num M r g y n))
+      ∙ sym (sum-lin3 r (neg (r * r * (sum (λ j. g j * ((y j - M) * r)) n * c)))
+               (r * r * (sum (λ j. g j * ((y j - M) * r)) n * c) * M - r * (sum g n * c))
+               (λ i. g i * v i) (λ i. y i * v i) v n)
+      ∙ sum-ext _ _ n (λ i. point r (g i) (sum g n) c (y i) M (sum (λ j. g j * ((y j - M) * r)) n) (v i))
+  where
+    two : (y v : ℝ) → whole 2 * y * v ≡ whole 2 * (y * v)
+    two = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    outer : (P Q V G c M r GX : ℝ)
+        → (P + neg 𝟙 * (V * c * G)) * r
+          + (GX - M * G) * (neg ½ * r * r * r * (whole 2 * Q * c + neg 𝟙 * (V * c * M + M * (V * c)) + 𝟘))
+          ≡ r * P + neg (r * r * ((GX - M * G) * r * c)) * Q + (r * r * ((GX - M * G) * r * c) * M - r * (G * c)) * V
+    outer = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    point : (r g G c y M H v : ℝ)
+        → r * (g * v) + neg (r * r * (H * c)) * (y * v) + (r * r * (H * c) * M - r * (G * c)) * v
+          ≡ r * (g - G * c - ((y - M) * r) * (H * c)) * v
+    point = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- every coordinate x j moves with the velocity v j (j < n), the upstream weights g are fixed, and
+-- var + eps stays positive along the curve (pos): the derivative of sum_j g_j xhat_j is
+-- sum_i dx_i v_i with the kernel's dx_i = rs (g_i - m1 - xhat_i m2), m1 = (sum g) c, m2 = (sum g xhat) c
+pub layernorm_curve : (c eps : ℝ) (x : ℕ → ℝ → ℝ) (g v : ℕ → ℝ) (n : ℕ) (t0 : ℝ)
+    (pos : (t : ℝ) → 𝟘 < ln_var c (λ j. x j t) n + eps)
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). x j t) t0 tt (v j))
+    → DerivAt (λ t (k : Unit {0}).
+          sum (λ j. g j * ((x j t - ln_mean c (λ i. x i t) n) * ln_rs c eps (λ i. x i t) n (pos t))) n) t0 tt
+        (sum (λ i. ln_rs c eps (λ j. x j t0) n (pos t0)
+                    * (g i - sum g n * c
+                       - ((x i t0 - ln_mean c (λ j. x j t0) n) * ln_rs c eps (λ j. x j t0) n (pos t0))
+                         * (sum (λ j. g j * ((x j t0 - ln_mean c (λ i. x i t0) n) * ln_rs c eps (λ i. x i t0) n (pos t0))) n
+                            * c))
+                    * v i) n)
+layernorm_curve c eps x g v n t0 pos dx =
+    DerivAt-same _ t0 tt _ _
+      (ln-dot c (ln_mean c (λ j. x j t0) n) (ln_rs c eps (λ j. x j t0) n (pos t0)) g (λ j. x j t0) v n)
+      (DerivAt-fun
+        (λ t. sum (λ j. g j * ((x j t - ln_mean c (λ i. x i t) n) * ln_rs c eps (λ i. x i t) n (pos t))) n)
+        (λ t. (sum (λ j. g j * x j t) n - ln_mean c (λ i. x i t) n * sum g n) * ln_rs c eps (λ i. x i t) n (pos t))
+        t0 _
+        (λ t. ln-num (ln_mean c (λ i. x i t) n) (ln_rs c eps (λ i. x i t) n (pos t)) g (λ j. x j t) n)
+        (DerivAt-mul
+          (λ t k. sum (λ j. g j * x j t) n - ln_mean c (λ i. x i t) n * sum g n)
+          (λ t k. ln_rs c eps (λ i. x i t) n (pos t))
+          t0 tt _ _ numer rsd))
+  where
+    mean : DerivAt (λ t (k : Unit {0}). ln_mean c (λ i. x i t) n) t0 tt (sum v n * c)
+    mean = DerivAt-scale_right c (λ t. sum (λ i. x i t) n) t0 _ (DerivAt-sum (λ j t. x j t) v t0 n dx)
+
+    numer : DerivAt (λ t (k : Unit {0}). sum (λ j. g j * x j t) n - ln_mean c (λ i. x i t) n * sum g n) t0 tt
+        (sum (λ j. g j * v j) n + neg 𝟙 * (sum v n * c * sum g n))
+    numer = DerivAt-add (λ t k. sum (λ j. g j * x j t) n) (λ t k. neg (ln_mean c (λ i. x i t) n * sum g n)) t0 tt _ _
+        (DerivAt-sum (λ j t. g j * x j t) (λ j. g j * v j) t0 n
+          (λ j l. DerivAt-scale_left (g j) (x j) t0 _ (dx j l)))
+        (curve_neg (λ t. ln_mean c (λ i. x i t) n * sum g n) t0 _
+          (DerivAt-scale_right (sum g n) (λ t. ln_mean c (λ i. x i t) n) t0 _ mean))
+
+    vare : DerivAt (λ t (k : Unit {0}). ln_var c (λ i. x i t) n + eps) t0 tt
+        (sum (λ j. whole 2 * x j t0 * v j) n * c
+          + neg 𝟙 * (sum v n * c * ln_mean c (λ i. x i t0) n + ln_mean c (λ i. x i t0) n * (sum v n * c)) + 𝟘)
+    vare = DerivAt-add (λ t k. ln_var c (λ i. x i t) n) (λ t k. eps) t0 tt _ 𝟘
+        (DerivAt-add (λ t k. sum (λ j. x j t * x j t) n * c)
+          (λ t k. neg (ln_mean c (λ i. x i t) n * ln_mean c (λ i. x i t) n)) t0 tt _ _
+          (DerivAt-scale_right c (λ t. sum (λ j. x j t * x j t) n) t0 _
+            (DerivAt-sum (λ j t. x j t * x j t) (λ j. whole 2 * x j t0 * v j) t0 n
+              (λ j l. curve_square (x j) t0 (v j) (dx j l))))
+          (curve_neg (λ t. ln_mean c (λ i. x i t) n * ln_mean c (λ i. x i t) n) t0 _
+            (DerivAt-mul (λ t k. ln_mean c (λ i. x i t) n) (λ t k. ln_mean c (λ i. x i t) n) t0 tt _ _ mean mean)))
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. constant eps) t0 tt)
+
+    rsd : DerivAt (λ t (k : Unit {0}). ln_rs c eps (λ i. x i t) n (pos t)) t0 tt
+        (neg ½ * ln_rs c eps (λ i. x i t0) n (pos t0) * ln_rs c eps (λ i. x i t0) n (pos t0)
+          * ln_rs c eps (λ i. x i t0) n (pos t0)
+          * (sum (λ j. whole 2 * x j t0 * v j) n * c
+             + neg 𝟙 * (sum v n * c * ln_mean c (λ i. x i t0) n + ln_mean c (λ i. x i t0) n * (sum v n * c)) + 𝟘))
+    rsd = curve_rsqrt (λ t. ln_var c (λ i. x i t) n + eps) pos t0 _ vare
+
+-- ---- 8. the plan for the arena-level theorem (not proved here)
+--
+-- The statement. Take a graph g built by the forward ops and a loss node L (one element), and let
+-- every parameter coordinate p_(a,i) move along a curve θ_(a,i) t with the velocity w_(a,i) at t0
+-- (inputs fixed). Read the forward pass as a function of t: node m's value coordinates y_(m,r) t,
+-- defined from the op of node m and the values of its inputs. Then, writing G_(a,i) for the gradient
+-- that `Graph::backward` leaves on parameter a, coordinate i (exact real arithmetic, i.e. stated for
+-- `local_gradients` of each op through the real formulas of `Calculus/`):
+--   DerivAt (λ t k. y_(L,0) t) t0 tt (sum_(a, i) G_(a,i) * w_(a,i)).
+--
+-- Why a curve and not partial derivatives: `reals.Analysis.Partial` has DerivAt in one variable only,
+-- and a sum of partials is the total derivative only under a joint differentiability that the library
+-- does not define. Along a curve everything is one-variable: each op's lemma here takes curves of all
+-- its inputs at once, so no joint notion is needed.
+--
+-- The proof, by the arena invariant `ordered` (every node's inputs lie below it; parameters first):
+--   (a) forward, by induction on m: every coordinate y_(m,r) is differentiable at t0 with a velocity
+--       u_(m,r), given by the op's curve lemma (sections 1-7) from the velocities of its inputs, all
+--       below m. Parameters have u = w, inputs u = 0. This is the `ordered_from` induction of
+--       crates/rt_nn/specs/Lib.antt, with a ghost list of velocities beside the list of nodes.
+--   (b) every op's curve lemma has the shape  u_out · dout = sum over its inputs of u_in · local_in
+--       (dot products), where local_in is what `local_gradients` returns for the upstream dout:
+--       sections 1-7 give exactly this for the unary ops, GLU, softmax, cross-entropy and LayerNorm
+--       (with dout the upstream g); the linear ops (add, matmul, sums, reshapes, gather/scatter) are the same
+--       with ring identities and `sum-add`/`sum-scale` (a sum over the matrix's indices).
+--   (c) backward, a loop invariant of `backward` read from the top: when the loop is at id,
+--         u_L · 1  =  sum over the nodes m below id of u_m · grad_m  +  sum over the parameters of u · grad
+--       where grad_m is the gradient accumulated so far (zero if none) and the second sum is over the
+--       parameters at or above id (whose gradients are final). Initially (id = L + 1) it is
+--       u_L · 1 = u_L · seed. Processing node id replaces u_id · grad_id by the sum over its inputs
+--       of u_in · local_in (equal by (b)), and `accumulate` adds local_in into grad_in (dot products are linear:
+--       `sum-add`); nodes without `needs_grad` have u = 0. Because inputs lie below id (`ordered`),
+--       every term lands on a node not yet processed, so at id = 0 only parameters remain:
+--         u_L = sum_(a, i) G_(a,i) * w_(a,i),
+--       and (a) at m = L gives the DerivAt above.
+--   What is missing: the curve lemmas of the remaining ops (attention, modulate, the linear ops over
+--   index sets), a ghost real-valued semantics of each node (the float tensors
+--   are related to it only within rounding, see `Nearly`; the theorem is about the real formulas),
+--   and the loop invariant (c) on `Graph::backward` in graph.rt.

@@ -211,7 +211,7 @@ cpu-un_deriv-returns-in-Tanh known =
 -- u = 1.0 - s a value within [0, 1] too
 
 mod _ (x s : Float) (sh : T (fits binary32 s)) (model : SigmoidModel x s) (tame : Tame x) where
-  sigma_facts :
+  pub sigma_facts :
       Close (budget binary32 22) (sigmoid (real x)) (val s) × IsFinite s × Q.◌≤◌ Q.𝟘 (val s) × Q.◌≤◌ (val s) Q.𝟙
   sigma_facts =
       let (w, S, spos, sle) = model tame in
@@ -223,7 +223,7 @@ mod _ (x s : Float) (sh : T (fits binary32 s)) (model : SigmoidModel x s) (tame 
         S, QL.total _ _ spos, sle)
 
   -- 1.0 - s: a value between 0 and 1
-  one_minus : (u : Float) → T (fits binary32 u)
+  pub one_minus : (u : Float) → T (fits binary32 u)
       → canonicalize u ≡ F.sub binary32 lit_one (rounded binary32 s)
       → HasVal u (fl binary32 (Q.◌-◌ Q.𝟙 (val s))) × Q.◌≤◌ Q.𝟘 (val u) × Q.◌≤◌ (val u) Q.𝟙
   one_minus u uh same_u =

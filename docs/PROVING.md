@@ -47,8 +47,9 @@ to return valid values of its types, and not to exit.
 | The CPU reference kernels never index out of bounds or overflow | **Proved**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
 | The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
 | No NaN out of finite inputs for cross-entropy and Adam | **Proved** for one element of Adam and one row of the loss, under stated ranges for Adam | `cpu::adam_step`, one element of Adam: with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], a second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss`, one row of the cross-entropy: with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Both are hand-written proofs in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
-| The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; the build checks these theorems |
-| The unary kernels compute those formulas | **Proved** for 11 of the 18 unary ops, both ways; the compound formulas are open | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, or as the library's own "within 2^-52" for `exp`, `sin`, `cos` and `ln`; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
+| The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; the build checks these theorems |
+| The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
+| The GLU and cross-entropy backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd` and `cross_entropy_bwd` carry clauses (`GluElement`, `CrossEntropyElement`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; proved through loop invariants over the rows and columns |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -58,8 +59,8 @@ rule is a compile-time obligation on every call the compiler sees, the autograd 
 proved invariant, two numeric facts hold of the reference kernels (an Adam step on inputs in stated
 ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN), the backward
 formulas of the unary ops, GLU, softmax, cross-entropy and LayerNorm are proved to be the derivatives of
-their forward formulas over the reals, and the unary kernels are proved to compute those formulas
-exactly or to within a stated rounding error (every forward, and every derivative but `powf`'s).*
+their forward formulas over the reals, and the unary, GLU and cross-entropy backward kernels are proved
+to compute those formulas to within a stated rounding error, element by element.*
 
 ## What is proved, in detail
 
@@ -227,46 +228,64 @@ relation between each kernel's f32 result and its real formula. Both are checked
   overflow (the kernel is right well below that, but a bound on `exp` over the reals is what the proof
   has); for the Rsqrt derivative that `x` is normal and at most `2^124`, and for `-1 / (x * x)` that
   `2^-63 ≤ |x| ≤ 2^63`, so that no intermediate product leaves the normal range, where a rounding's error
-  is relative. `unary_bwd`'s clause (`BackwardElement`) says that every element of `dx` is the IEEE
-  product of the upstream gradient and a value `d` that `DerivModel` describes. Every one of the eighteen
-  unary ops has a forward clause and seventeen have a derivative clause; `powf`'s derivative
-  `p0 * x.powf(p0 - 1.0)` is the one without (see below). The error analyses are in
+  is relative. `powf`'s derivative `p0 * x.powf(p0 - 1.0)` rounds its exponent before `powf` sees it,
+  which moves the result by the factor `x^(fl(p0 - 1) - (p0 - 1))`, so its clause is a `Nearly` with a
+  coarse budget: for `x > 0`, `|p0| ≤ 2^10` and a finite result, within `2^-5 |D| + 2^-139` of the real
+  derivative `D = p0 x^(p0 - 1)` (`proofs/PowDerivative.antt`; the bound the proof reaches is about 0.018
+  relative, from `2^-24 |p0 - 1| |ln x|` with `|ln x| ≤ 150 ln 2`). `unary_bwd`'s clause
+  (`BackwardElement`) says that every element of `dx` is the IEEE product of the upstream gradient and
+  a value `d` that `DerivModel` describes. Every one of the eighteen unary ops has both clauses. The
+  error analyses are in
   `proofs/Glue.antt` (the relative-error algebra and the error algebra of the mixed bounds),
   `proofs/Reals.antt` (bounds on `exp`, `tanh` and the sigmoid over the reals), `proofs/Chains.antt`
   (the sqrt step and the three cancellation chains), `proofs/Steps.antt` (a step's value), and the goal
   answers in `proofs/SigmoidKernel.antt`, `ForwardCompound.antt` and `DerivCompound.antt`.
+- **Two row kernels, element by element.** `glu_bwd`'s loop body is the helper `glu_elem_bwd(a, b, d)
+  -> (d * s, d * a * s * (1.0 - s))` with `s = sigmoid(b)`, the same operations in the same order; its
+  clause `GluElement` says that for a tame `b` and a finite nonzero `d` the first gradient is within a
+  part in `2^21` of `d σ(b)`, and for finite `a`, `d` with `|d a| ≤ 2^127` the second is within
+  `2^-20 |d a| σ(b) + 2^-148` of `d a σ(b) (1 - σ(b))`, the cancellation of `1.0 - s` measured against
+  `|d a| σ(b)`; `glu_bwd` itself is proved, with invariants over both loops and the row's mutable
+  subslices, to write such a pair at every position (`proofs/GluBackward.antt`, `GluSlices.antt`).
+  `cross_entropy_bwd` writes `f * (probs[i] - target)` with `f = dout / rows as f32`; its clause
+  `CrossEntropyElement` says that for `rows ≤ 2^24` (so the cast is exact), a finite `dout` with a
+  normal quotient `dout / rows`, a finite non-negative `p` and a nonzero exact difference, every element
+  is the rounding of a rational within a part in `2^22` of `dout / rows * (p - t)`, with `t = 1` in the
+  label's column and `0` elsewhere, for a label that is not negative (`proofs/CrossEntropyBwd.antt`,
+  invariants over both loops).
+- **Along a curve.** `specs/Calculus/Curves.antt` restates every op's theorem for inputs that all move
+  at once: each input is a curve `t ↦ x t` with a velocity `v` at `t0`, and the op's output has, at
+  `t0`, the derivative that the backward formula dotted with the velocities gives (`curve_exp`,
+  `curve_sigmoid`, ..., `curve_glu`, `softmax_curve`, `ce_curve`, `layernorm_curve`); the ops with a
+  domain need the curve to stay in it, and the kinks are excluded as before. Since the output is again a
+  curve with a known velocity, the next op applies to it: `unary_softmax_curve` composes a unary op on
+  every coordinate with a softmax row. This is the form the chain rule through the whole graph needs;
+  the arena-level theorem itself is planned at the end of that file and not proved.
 - **What the kinks say.** At `x = 0` the kernel returns 0 for ReLU's and `abs`'s derivative, and at a
   bound it returns 1 for clamp's; no derivative exists there, and the clauses say nothing about those
   points. With `p0 == p1` clamp is constant, so its derivative is 0, but the kernel returns 1 at `x ==
   p0`: a one-point discrepancy the clauses do not cover. `powf`'s derivative at `x = 0` with `p0 = 0` is
-  `0 * inf`, a NaN, where the function is constant; the theorem needs `x > 0`.
+  `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
 
 ## What is not proved yet, and how it is covered instead
 
-- **`powf`'s derivative.** The kernel computes `p0 * x.powf(p0 - 1.0)`, and the exponent `p0 - 1.0` is
-  rounded before `powf` sees it: the result is near `p0 * x^(fl(p0 - 1))`, which differs from the real
-  derivative `p0 * x^(p0 - 1)` by the factor `x^(fl(p0 - 1) - (p0 - 1))`, as large as `exp(2^-24 * 88)` at
-  the edges of the format. No relation of the result to the derivative alone is true, so the clause
-  stays `⊤`; an honest clause would name the rounded exponent, which `DerivModel`'s shape (the result
-  against the derivative at `x`) does not allow. The finite-difference test covers it.
-- **The row kernels and attention's floats.** `softmax_rows_bwd`, `layernorm_rows_bwd`,
-  `cross_entropy_bwd`, `glu_bwd` and `attention_bwd` sum and multiply many rounded values. Their real
-  formulas are proved to be derivatives (above), but no clause yet relates their f32 results to those
-  formulas: that is a rounding-error analysis per kernel, with a loop invariant over the row for each
-  sum. The tools are there (`RattleFloats` has `fl_error`, `Rounds`, `RoundsWithin`, and
-  `proofs/Glue.antt` adds the relative-error algebra `Close-mul`, `Close-inv`, `rounded_product` and the
-  mixed bounds `err_mul`, `err_add`, `err_fl` that the unary chains use); what the library lacks is any
-  bound on the error of an n-term float sum (its one loop-carried bound, `NearPower`, is
-  multiplicative). The finite-difference tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU
-  parity test cover these kernels in the meantime.
+- **The softmax, LayerNorm and attention backward kernels' floats.** `softmax_rows_bwd`,
+  `layernorm_rows_bwd` and `attention_bwd` sum many rounded terms before the per-element formula. Their
+  real formulas are proved to be derivatives (above), and the per-element pieces have the same shape as
+  the clauses already proved, but a clause on them needs a bound on an n-term float sum carried through
+  the row's loop as an invariant; that is in progress and not in this build. The finite-difference
+  tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU parity test cover these kernels in the
+  meantime. `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's rounded
+  exponent, not the proof, is what limits it.
 - **Attention.** Its backward is the softmax theorem composed with two bilinear maps; the composition is
   not written out. Tests cover it.
-- **The whole graph.** That `backward` computes the gradient of the loss needs the chain rule through
-  functions of many variables, which `reals` does not have (Mathlib does, as `HasFDerivAt.comp`, at the
-  price of the axioms `lem` and `eps` in every verdict above the crate). The per-op theorems are stated
-  per coordinate; a curve form that composes is the natural next step.
+- **The whole graph.** That `backward` computes the gradient of the loss along any curve of the
+  parameters needs each op in curve form (now proved, `specs/Calculus/Curves.antt`) plus curve lemmas
+  for the linear ops, attention and the modulation, a real-valued model of every node, and an
+  invariant on `Graph::backward`'s loop in `crates/rt_nn/src/graph.rt` that uses the arena's order
+  (inputs before their users). The plan is written at the end of `Curves.antt`; none of it is proved.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.

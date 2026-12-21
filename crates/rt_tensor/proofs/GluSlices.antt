@@ -1,0 +1,248 @@
+-- The slice-level clause of `glu_bwd`: the rows before r hold their element pairs, and within row r the
+-- columns before c do. A turn of the inner loop writes dxrow[c] and dxrow[cols + c], which no earlier turn
+-- wrote; at the end of a row the subslice dxrow goes back into dx between r * width and (r + 1) * width,
+-- where the rows before it stay as they were.
+from RattleGenerated.Prelude use ThisTarget, Some, None
+mod GluSlices ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-glu_bwd-loop-c-preserved-goal, cpu-glu_bwd-loop-r-preserved-goal, cpu-glu_bwd-returns-goal
+from Rattle.rt_tensor.specs.Calculus use GluElement
+from RattleIeee.Float use Float
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right,
+    get_or-drop, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop, length-set,
+    length-take_of_le, set, take
+from native.Nat use add-mul, mod-eq_of_lt, mul-le-mul_right, mul_assoc, one-mul
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+mod _ {A : Type 0} where
+  -- an element of a range of a list is the list's element at the offset
+  between_at : (l : List A) (s e i : ℕ) (d : A) → s + i < e → e ≤ length l
+      → get_elem? (drop s (take e l)) i ≡ get_elem? l (s + i)
+  between_at l s e i d lt le =
+      let len_take : length (take e l) ≡ e = length-take_of_le e l le in
+      let in_drop : i < length (drop s (take e l)) = omega only (length-drop s (take e l), len_take, lt) in
+      get_elem?-eq-get_or _ d in_drop
+        ∙ ap some (get_or-drop s (take e l) i d ∙ get_or-take e l (s + i) d lt)
+        ∙ sym (get_elem?-eq-get_or l d (omega only (lt, le)))
+
+  -- the whole a part was lent from, with the part back: before the part, the old elements
+  lent_before : (whole part : List A) (s e j : ℕ) (d : A) → j < s → s ≤ e → e ≤ length whole
+      → get_elem? ((take s (take e whole) ++ part) ++ drop e whole) j ≡ get_elem? whole j
+  lent_before whole part s e j d lt se le =
+      let te : length (take e whole) ≡ e = length-take_of_le e whole le in
+      let ts : length (take s (take e whole)) ≡ s = length-take_of_le s (take e whole) (omega only (te, se)) in
+      let X = take s (take e whole) in
+      let l1 = length-append X part in
+      let l2 = length-append (X ++ part) (drop e whole) in
+      let in_new : j < length ((X ++ part) ++ drop e whole) = omega only (l1, l2, ts, lt) in
+      get_elem?-eq-get_or _ d in_new
+        ∙ ap some (get_or-append (X ++ part) (drop e whole) d j (omega only (l1, ts, lt))
+          ∙ get_or-append X part d j (omega only (ts, lt))
+          ∙ get_or-take s (take e whole) j d lt
+          ∙ get_or-take e whole j d (omega only (lt, se)))
+        ∙ sym (get_elem?-eq-get_or whole d (omega only (lt, se, le)))
+
+  -- and inside the part, the part's elements
+  lent_inside : (whole part : List A) (s e i : ℕ) (d : A) → s ≤ e → e ≤ length whole → length part ≡ e - s
+      → i < e - s
+      → get_elem? ((take s (take e whole) ++ part) ++ drop e whole) (s + i) ≡ get_elem? part i
+  lent_inside whole part s e i d se le lp lt =
+      let te : length (take e whole) ≡ e = length-take_of_le e whole le in
+      let ts : length (take s (take e whole)) ≡ s = length-take_of_le s (take e whole) (omega only (te, se)) in
+      let X = take s (take e whole) in
+      let l1 = length-append X part in
+      let l2 = length-append (X ++ part) (drop e whole) in
+      let in_new : s + i < length ((X ++ part) ++ drop e whole) = omega only (l1, l2, ts, lp, lt) in
+      get_elem?-eq-get_or _ d in_new
+        ∙ ap some (get_or-append (X ++ part) (drop e whole) d (s + i) (omega only (l1, ts, lp, lt))
+          ∙ get_or-append_right X part d (s + i) (omega only (ts))
+          ∙ ap (λ k. get_or part k d) (omega only (ts)))
+        ∙ sym (get_elem?-eq-get_or part d (omega only (lp, lt)))
+
+  -- two writes: elsewhere the old element
+  set2_other : (l : List A) (i j k : ℕ) (v u d : A) → (i ≡ k → ⊥) → (j ≡ k → ⊥) → k < length l
+      → get_elem? (set (set l i v) j u) k ≡ get_elem? l k
+  set2_other l i j k v u d ni nj lt =
+      let l1 = length-set l i v in
+      let l2 = length-set (set l i v) j u in
+      get_elem?-eq-get_or (set (set l i v) j u) d (omega only (l1, l2, lt))
+        ∙ ap some (get_or-set-ne (set l i v) j k u d nj ∙ get_or-set-ne l i k v d ni)
+        ∙ sym (get_elem?-eq-get_or l d lt)
+
+  -- the first write, where the second is elsewhere
+  set2_first : (l : List A) (i j : ℕ) (v u : A) → (j ≡ i → ⊥) → i < length l
+      → get_elem? (set (set l i v) j u) i ≡ some v
+  set2_first l i j v u nj lt =
+      let l1 = length-set l i v in
+      let l2 = length-set (set l i v) j u in
+      get_elem?-eq-get_or (set (set l i v) j u) v (omega only (l1, l2, lt))
+        ∙ ap some (get_or-set-ne (set l i v) j i u v nj ∙ get_or-set_same l i v v lt)
+
+  -- the second write
+  set2_second : (l : List A) (i j : ℕ) (v u : A) → j < length l
+      → get_elem? (set (set l i v) j u) j ≡ some u
+  set2_second l i j v u lt =
+      let l1 = length-set l i v in
+      let l2 = length-set (set l i v) j u in
+      get_elem?-eq-get_or (set (set l i v) j u) u (omega only (l1, l2, lt))
+        ∙ ap some (get_or-set_same (set l i v) j u u (omega only (l1, lt)))
+
+
+-- the rows before r end before row r begins
+row_before : (r R w c : ℕ) → r < R → c < w → r * w + c < R * w
+row_before r R w c lt c_lt =
+    let top : (r + 1) * w ≤ R * w = mul-le-mul_right w (omega only (lt)) in
+    omega only (top, add-mul r 1 w, one-mul w, c_lt)
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- the clause of an element pair, carried along equal floats
+glu_at : (a b d g1 g2 a' b' d' g1' g2' : Float) → a ≡ a' → b ≡ b' → d ≡ d' → g1 ≡ g1' → g2 ≡ g2'
+    → GluElement a' b' d' g1' g2' → GluElement a b d g1 g2
+glu_at a b d g1 g2 a' b' d' g1' g2' pa pb pd p1 p2 h =
+    subst (λ z. GluElement z b d g1 g2) (sym pa)
+      (subst (λ z. GluElement a' z d g1 g2) (sym pb)
+        (subst (λ z. GluElement a' b' z g1 g2) (sym pd)
+          (subst (λ z. GluElement a' b' d' z g2) (sym p1)
+            (subst (λ z. GluElement a' b' d' g1' z) (sym p2) h))))
+
+-- ---- The inner loop: turn c writes dxrow[c] and dxrow[cols + c]
+
+pub cpu-glu_bwd-loop-c-preserved {𝓁} : cpu-glu_bwd-loop-c-preserved-goal {𝓁}
+cpu-glu_bwd-loop-c-preserved known c a b d g1 g2 c_lt a_is b_is d_is g1_is g2_is =
+    let C = known.loop-c.c in
+    let cols = known.args.cols in
+    let L = known.loop-c.dxrow in
+    let v = known.glu_elem_bwd-ga.result.0 in
+    let u = known.glu_elem_bwd-ga.result.1 in
+    let small : C + 1 < address_space known.target = omega only (known.loop-c-test.is, known.ranges.cols) in
+    let c_le : c < C + 1 = subst (λ k. c < k) (mod-eq_of_lt small) c_lt in
+    let C_in : C < length L = known.check_bound-4.ensures.value in
+    let D_in : cols + C < length L = omega only (known.check_bound-5.ensures.value, length-set L C v) in
+    elim (dec_lt c C) [
+    | yes before ↦
+        let g1_old : get_elem? (set (set L C v) (cols + C) u) c ≡ get_elem? L c =
+          set2_other L C (cols + C) c v u g1 (λ e. omega only (e, before)) (λ e. omega only (e, before, known.loop-c-test.is))
+            (omega only (before, C_in)) in
+        let g2_old : get_elem? (set (set L C v) (cols + C) u) (cols + c) ≡ get_elem? L (cols + c) =
+          set2_other L C (cols + C) (cols + c) v u g1 (λ e. omega only (e, before, known.loop-c-test.is)) (λ e. omega only (e, before))
+            (omega only (before, D_in)) in
+        known.loop-c.invariant c a b d g1 g2 before a_is b_is d_is (sym g1_old ∙ g1_is) (sym g2_old ∙ g2_is)
+    | no last ↦
+        let at_c : c ≡ C = omega only (c_le, last) in
+        let a_same : a ≡ known.element-row.value =
+          some_same _ _ (sym a_is ∙ ap (λ k. get_elem? known.checked_subslice-row.result.now k) at_c ∙ known.element-row.is) in
+        let b_same : b ≡ known.element-row-2.value =
+          some_same _ _
+            (sym b_is ∙ ap (λ k. get_elem? known.checked_subslice-row.result.now (cols + k)) at_c ∙ known.element-row-2.is) in
+        let d_same : d ≡ known.element-drow.value =
+          some_same _ _ (sym d_is ∙ ap (λ k. get_elem? known.checked_subslice-drow.result.now k) at_c ∙ known.element-drow.is) in
+        let g1_same : g1 ≡ v =
+          some_same _ _
+            (sym g1_is ∙ ap (λ k. get_elem? (set (set L C v) (cols + C) u) k) at_c
+              ∙ set2_first L C (cols + C) v u (λ e. omega only (e, known.loop-c-test.is)) C_in) in
+        let g2_same : g2 ≡ u =
+          some_same _ _
+            (sym g2_is ∙ ap (λ k. get_elem? (set (set L C v) (cols + C) u) (cols + k)) at_c
+              ∙ set2_second L C (cols + C) v u D_in) in
+        glu_at a b d g1 g2 _ _ _ v u a_same b_same d_same g1_same g2_same known.glu_elem_bwd-ga.ensures.value
+    ]
+
+-- ---- The outer loop: row r comes back from the subslice, the rows before it are untouched
+
+pub cpu-glu_bwd-loop-r-preserved {𝓁} : cpu-glu_bwd-loop-r-preserved-goal {𝓁}
+cpu-glu_bwd-loop-r-preserved known r c a b d g1 g2 r_lt c_lt a_is b_is d_is g1_is g2_is =
+    let R = known.loop-r.r in
+    let cols = known.args.cols in
+    let w = known.width.result in
+    let L = known.loop-r.dx in
+    let P = known.loop-c.dxrow in
+    let s = R * w in
+    let e = (R + 1) * w in
+    let small : R + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let r_le : r < R + 1 = subst (λ k. r < k) (mod-eq_of_lt small) r_lt in
+    let w_is : w ≡ 2 * cols = known.width.is in
+    let fits : (s ≤ e) × (e ≤ length L) = known.checked_subslice-dxrow.ensures.fits in
+    let part_is : known.checked_subslice-dxrow.result.old ≡ drop s (take e L) = known.checked_subslice-dxrow.ensures.picks.0 in
+    let back : known.borrow-checked_subslice.new ≡ (take s (take e L) ++ known.checked_subslice-dxrow.result.new) ++ drop e L =
+      known.checked_subslice-dxrow.ensures.picks.1 in
+    let whole : known.borrow-checked_subslice.new ≡ (take s (take e L) ++ P) ++ drop e L =
+      back ∙ ap (λ p. (take s (take e L) ++ p) ++ drop e L) known.end-dxrow in
+    let rw : r * w ≡ r * (2 * cols) = ap (λ k. r * k) w_is in
+    elim (dec_lt r R) [
+    | yes before ↦
+        let i1 : r * w + c < s = row_before r R w c before (omega only (c_lt, w_is)) in
+        let i2 : r * w + (cols + c) < s = row_before r R w (cols + c) before (omega only (c_lt, w_is)) in
+        let at1 : get_elem? known.borrow-checked_subslice.new (r * (2 * cols) + c) ≡ get_elem? L (r * (2 * cols) + c) =
+          ap (λ l. get_elem? l (r * (2 * cols) + c)) whole
+            ∙ lent_before L P s e (r * (2 * cols) + c) g1 (omega only (i1, rw)) fits.0 fits.1 in
+        let at2 : get_elem? known.borrow-checked_subslice.new (r * (2 * cols) + cols + c) ≡ get_elem? L (r * (2 * cols) + cols + c) =
+          ap (λ l. get_elem? l (r * (2 * cols) + cols + c)) whole
+            ∙ lent_before L P s e (r * (2 * cols) + cols + c) g1 (omega only (i2, rw)) fits.0 fits.1 in
+        known.loop-r.invariant r c a b d g1 g2 before c_lt a_is b_is d_is (sym at1 ∙ g1_is) (sym at2 ∙ g2_is)
+    | no last ↦
+        let at_r : r ≡ R = omega only (r_le, last) in
+        let rs : r * (2 * cols) ≡ s = ap (λ k. k * (2 * cols)) at_r ∙ ap (λ k. R * k) (sym w_is) in
+        let rc : r * cols ≡ R * cols = ap (λ k. k * cols) at_r in
+        let e_is : e ≡ s + w = add-mul R 1 w ∙ ap (λ k. R * w + k) (one-mul w) in
+        let idx1 : r * (2 * cols) + c ≡ s + c = omega only (rs) in
+        let idx2 : r * (2 * cols) + cols + c ≡ s + (cols + c) = omega only (rs) in
+        -- the part dxrow, as it ends
+        let part_len : length P ≡ e - s =
+          omega only (known.loop-c.dxrow-keeps_length, ap length part_is, length-drop s (take e L), length-take_of_le e L fits.1) in
+        let g1_row : get_elem? P c ≡ Some g1 =
+          sym (lent_inside L P s e c g1 fits.0 fits.1 part_len (omega only (c_lt, e_is, w_is)))
+            ∙ sym (ap (λ l. get_elem? l (s + c)) whole)
+            ∙ ap (λ k. get_elem? known.borrow-checked_subslice.new k) (sym idx1) ∙ g1_is in
+        let g2_row : get_elem? P (cols + c) ≡ Some g2 =
+          sym (lent_inside L P s e (cols + c) g2 fits.0 fits.1 part_len (omega only (c_lt, e_is, w_is)))
+            ∙ sym (ap (λ l. get_elem? l (s + (cols + c))) whole)
+            ∙ ap (λ k. get_elem? known.borrow-checked_subslice.new k) (sym idx2) ∙ g2_is in
+        -- the rows of x and dout
+        let x = known.args.x.now in
+        let row_fits : (s ≤ e) × (e ≤ length x) = known.checked_subslice-row.ensures.fits in
+        let row_is : known.checked_subslice-row.result.now ≡ drop s (take e x) = known.checked_subslice-row.ensures.picks in
+        let a_row : get_elem? known.checked_subslice-row.result.now c ≡ Some a =
+          ap (λ l. get_elem? l c) row_is ∙ between_at x s e c a (omega only (c_lt, e_is, w_is)) row_fits.1
+            ∙ ap (λ k. get_elem? x k) (sym idx1) ∙ a_is in
+        let b_row : get_elem? known.checked_subslice-row.result.now (cols + c) ≡ Some b =
+          ap (λ l. get_elem? l (cols + c)) row_is ∙ between_at x s e (cols + c) b (omega only (c_lt, e_is, w_is)) row_fits.1
+            ∙ ap (λ k. get_elem? x k) (sym idx2) ∙ b_is in
+        let g = known.args.dout.now in
+        let sd = R * cols in
+        let ed = (R + 1) * cols in
+        let ed_is : ed ≡ sd + cols = add-mul R 1 cols ∙ ap (λ k. R * cols + k) (one-mul cols) in
+        let drow_fits : (sd ≤ ed) × (ed ≤ length g) = known.checked_subslice-drow.ensures.fits in
+        let drow_is : known.checked_subslice-drow.result.now ≡ drop sd (take ed g) = known.checked_subslice-drow.ensures.picks in
+        let d_row : get_elem? known.checked_subslice-drow.result.now c ≡ Some d =
+          ap (λ l. get_elem? l c) drow_is ∙ between_at g sd ed c d (omega only (c_lt, ed_is)) drow_fits.1
+            ∙ ap (λ k. get_elem? g k) (omega only (rc)) ∙ d_is in
+        known.loop-c.invariant c a b d g1 g2 (omega only (c_lt, known.loop-c-test.is)) a_row b_row d_row g1_row g2_row
+    ]
+
+-- ---- After the rows: an element pair that is there is in a row below rows
+
+pub cpu-glu_bwd-returns {𝓁} : cpu-glu_bwd-returns-goal {𝓁}
+cpu-glu_bwd-returns known r c a b d g1 g2 c_lt a_is b_is d_is g1_is g2_is =
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    let r_lt : r < known.loop-r.r = elim (dec_lt r rows) [
+      | yes inside ↦ omega only (inside, known.loop-r-test.is)
+      | no past ↦
+          let big : rows * (2 * cols) ≤ r * (2 * cols) = mul-le-mul_right (2 * cols) (omega only (past)) in
+          let len : length known.args.x.now ≡ rows * (2 * cols) = known.requires.0 ∙ mul_assoc rows 2 cols in
+          let never : None ≡ Some a = sym (get_elem?-eq-none known.args.x.now (omega only (big, len))) ∙ a_is in
+          absurd (grind_qf only (never))
+    ] in
+    let to_dx : (i : ℕ) → get_elem? known.args.dx.new i ≡ get_elem? known.loop-r.dx i =
+      λ i. ap (λ l. get_elem? l i) known.end-dx in
+    known.loop-r.invariant r c a b d g1 g2 r_lt c_lt a_is b_is d_is
+      (sym (to_dx (r * (2 * cols) + c)) ∙ g1_is) (sym (to_dx (r * (2 * cols) + cols + c)) ∙ g2_is)

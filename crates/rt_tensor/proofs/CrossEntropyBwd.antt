@@ -1,0 +1,358 @@
+-- The backward kernel of the cross-entropy: `dx[r * cols + c] = (dout / rows) * (probs[i] - target)`, where
+-- the target is 1 in the row's label column and 0 elsewhere. Each element is the rounding of a rational
+-- within a part in 2 ^ 22 of the exact value: `rows as f32` is exact up to 2 ^ 24, the quotient is normal
+-- (a hypothesis), the difference is within the unit error of its exact value (exact where it is not
+-- normal), and the product is one more rounding. The loops write the elements in row-major order.
+from RattleGenerated.Prelude use ThisTarget, Some, usize_bits
+mod CrossEntropyBwd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-cross_entropy_bwd-loop-c-preserved-goal
+from Rattle.rt_tensor.crate.proofs.Glue use Close-mul, Close-refl, fl_near, of_int32_val
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.Steps use has_of, inv_le_one, mul_no_nan, product_ne_zero
+from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm
+from RattleLanguage.Target use address_space
+from RattleStatements.ThisTarget use usize_bits_cases
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, inf, nan, of_bits, of_int, rounded
+from RattleFloats.Proofs.Exact use fl-val, fl_small_difference
+from RattleFloats.Proofs.FloatOps use InRange, div_val, sub_val, val-zero
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Real use rat-mul
+from RattleFloats.Proofs.Results use Close, Close-step, RoundsWithin-of_Close, mul_rounds
+from RattleFloats.Rounds use round_rat
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, least_normal, signed, unit_error, val
+from RattleIntegers.Integer use modulo, negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleSep.Proofs.Ieee.Class use fits→Proper
+from RattleSep.Proofs.Ieee.Fits use down_pos, of_int-fits
+from RattleSep.Proofs.Ieee.Numbers use pow-add, pow_mono
+use reals.Solver.Order as Ord
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra, //_nonneg
+from reals.Rational.RatFacts use zero-lt-one
+from native.Rat use inv-pos, <_irrefl, <_of_<_of_≤
+from native.Rat use ≤_refl as ≤ℚ_refl
+from native.Decide use dec_le, dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.List use List
+from native.Nat use mod-eq_of_lt, mul-le-mul_left, mul-le-mul_right, mul_assoc, suc-mul
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- A value of binary32 is at most its largest value in magnitude
+
+-- a whole number below 2 ^ 24 times 2 ^ e, below 2 ^ 128, is at most 2 ^ 128 - 2 ^ 104
+nat_largest : (a : ℕ) (e : ℤ) → N.◌<◌ a (2 ^ 24) → N.◌<◌ (N.◌*◌ a (F.up e)) (N.◌*◌ (2 ^ 128) (F.down e))
+    → N.◌≤◌ (N.◌*◌ (N.◌*◌ a (F.up e)) 1) (N.◌*◌ (N.◌-◌ (2 ^ 128) (2 ^ 104)) (F.down e))
+nat_largest a (negsuc k) small under = omega only (small, down_pos (negsuc k))
+nat_largest a (pos k) small under = elim (dec_le k 104) [
+  | yes low ↦
+      let b : N.◌≤◌ (2 ^ k) (2 ^ 104) = pow_mono low in
+      omega only (small, under, mul-le-mul_left a b)
+  | no high ↦
+      let split : 2 ^ k ≡ N.◌*◌ (2 ^ N.◌-◌ k 105) (2 ^ 105) =
+        ap (λ j. 2 ^ j) (omega only (high)) ∙ pow-add 2 (N.◌-◌ k 105) 105 in
+      let eq : N.◌*◌ a (F.up (pos k)) ≡ N.◌*◌ (N.◌*◌ a (2 ^ N.◌-◌ k 105)) (2 ^ 105) =
+        ap (λ w. N.◌*◌ a w) split ∙ sym (mul_assoc a (2 ^ N.◌-◌ k 105) (2 ^ 105)) in
+      omega only (small, under, eq)
+]
+
+abs_signed : (s : Bool) (q : ℚ) → Q.abs (signed s q) ≡ Q.abs q
+abs_signed false q = refl
+abs_signed true q = Ord.abs-neg ℚ_algebra q
+
+positive_largest : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary32 (fin s (suc m) e))
+    → Q.◌≤◌ (Q.abs (val (fin s (suc m) e))) (largest binary32)
+unfolding val
+positive_largest s m e held =
+    let (_, small, _, under) = fits→Proper binary32 s m e held in
+    let order : Q.◌≤◌ (N.◌*◌ (suc m) (F.up e) Q.// F.down e) (N.◌-◌ (2 ^ 128) (2 ^ 104) Q.// 1) =
+      (//_le_iff (N.◌*◌ (suc m) (F.up e)) (F.down e) (N.◌-◌ (2 ^ 128) (2 ^ 104)) 1 (down_pos e) omega).1
+        (nat_largest (suc m) e small under) in
+    let plain : Q.abs (N.◌*◌ (suc m) (F.up e) Q.// F.down e) ≡ N.◌*◌ (suc m) (F.up e) Q.// F.down e =
+      Ord.abs_of_nonneg ℚ_algebra (N.◌*◌ (suc m) (F.up e) Q.// F.down e) (//_nonneg _ _) in
+    SR.lin (abs_signed s (N.◌*◌ (suc m) (F.up e) Q.// F.down e) & plain & order) (reify SR.atom) unfold SR.follows in tt
+
+pub val_largest : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌≤◌ (Q.abs (val x)) (largest binary32)
+val_largest (fin s zero e) _ _ =
+    subst (λ v. Q.◌≤◌ (Q.abs v) (largest binary32)) (sym (val-zero s e))
+      (SR.lin (Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (≤ℚ_refl Q.𝟘)) (reify SR.atom) unfold SR.follows in tt)
+val_largest (fin s (suc m) e) held _ = positive_largest s m e held
+val_largest (inf _) _ never = absurd never
+val_largest (nan _ _ _) _ never = absurd never
+
+-- ---- The rationals of one element
+
+range_of : (q : ℚ) → Q.◌≤◌ (Q.abs q) (largest binary32) → InRange binary32 q
+range_of q size =
+    (SR.lin (size & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt,
+      SR.lin (size & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+
+-- a rational and its rounding within the unit error: the rounding is not 0 unless the rational is
+fl_nonzero : (q : ℚ) → ¬ (q ≡ Q.𝟘)
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (fl binary32 q) q)) (Q.◌*◌ (unit_error binary32) (Q.abs q))
+    → ¬ (fl binary32 q ≡ Q.𝟘)
+fl_nonzero q nz near vanishes =
+    let at0 : Q.◌≤◌ (Q.abs (Q.◌-◌ Q.𝟘 q)) (Q.◌*◌ (unit_error binary32) (Q.abs q)) =
+      subst (λ w. Q.◌≤◌ (Q.abs (Q.◌-◌ w q)) (Q.◌*◌ (unit_error binary32) (Q.abs q))) vanishes near in
+    let turn : Q.◌-◌ Q.𝟘 q ≡ Q.neg q = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let flip : Q.abs (Q.◌-◌ Q.𝟘 q) ≡ Q.abs q = ap Q.abs turn ∙ Ord.abs-neg ℚ_algebra q in
+    let tiny : Q.◌≤◌ (Q.abs q) Q.𝟘 =
+      SR.lin (at0 & flip & Ord.abs_nonneg ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt in
+    nz (QL.≤_antisymm _ _
+      (SR.lin (tiny & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+      (SR.lin (tiny & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt))
+
+-- the rounding of a rational within its unit error, as a closeness over the reals
+close_of : (q : ℚ) → Q.◌≤◌ (Q.abs (Q.◌-◌ (fl binary32 q) q)) (Q.◌*◌ (unit_error binary32) (Q.abs q))
+    → Close (unit_error binary32) (rat q) (fl binary32 q)
+close_of q near =
+    Close-step Q.𝟘 (unit_error binary32) (unit_error binary32) (rat q) q (fl binary32 q)
+      (Close-refl Q.𝟘 q (≤ℚ_refl _)) near (//_nonneg _ _) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+-- a quotient by a rational at least 1 is no larger than the dividend
+quotient_size : (a v : ℚ) → Q.◌≤◌ Q.𝟙 v → Q.◌≤◌ (Q.abs (Q.◌/◌ a v)) (Q.abs a)
+quotient_size a v one_le =
+    let positive : Q.◌<◌ Q.𝟘 v = <_of_<_of_≤ Q.𝟘 Q.𝟙 v zero-lt-one one_le in
+    let I : Q.◌≤◌ Q.𝟘 (Q.inv v) = QL.total _ _ (inv-pos v positive) in
+    let split : Q.abs (Q.◌/◌ a v) ≡ Q.◌*◌ (Q.abs a) (Q.abs (Q.inv v)) = Ord.abs-mul ℚ_algebra a (Q.inv v) in
+    let plain : Q.abs (Q.inv v) ≡ Q.inv v = Ord.abs_of_nonneg ℚ_algebra (Q.inv v) I in
+    SR.lin (split & SR.multiple (Q.abs a) plain & Ord.abs_nonneg ℚ_algebra a ✕ inv_le_one v one_le) (reify SR.atom)
+      unfold SR.follows in tt
+
+-- p - t for a p not negative and a target t of 0 or 1 rounds within its unit error: where the difference
+-- is not normal it is exact (p itself when t is 0, a small difference of two values when t is 1)
+difference_near : (p t : Float) → T (fits binary32 p) → T (fits binary32 t) → IsFinite p → IsFinite t
+    → Q.◌≤◌ Q.𝟘 (val p) → (val t ≡ Q.𝟘) ⊎ (val t ≡ Q.𝟙)
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (fl binary32 (Q.◌-◌ (val p) (val t))) (Q.◌-◌ (val p) (val t))))
+        (Q.◌*◌ (unit_error binary32) (Q.abs (Q.◌-◌ (val p) (val t))))
+difference_near p t ph th P Tf P0 tcase =
+    let b = Q.◌-◌ (val p) (val t) in
+    elim (QL.≤_dec (least_normal binary32) (Q.abs b)) [
+    | inl normal ↦ fl_near binary32 b normal
+    | inr below ↦
+        let small : Q.◌≤◌ (Q.abs b) (least_normal binary32) = QL.total _ _ below in
+        let exact : fl binary32 b ≡ b = elim tcase [
+          | inl t0 ↦
+              let same : b ≡ val p =
+                QL.≤_antisymm _ _ (SR.lin t0 (reify SR.atom) unfold SR.follows in tt)
+                  (SR.lin t0 (reify SR.atom) unfold SR.follows in tt) in
+              ap (fl binary32) same ∙ fl-val binary32 p ph P ∙ sym same
+          | inr t1 ↦
+              let at : Q.abs (val t) ≡ Q.𝟙 =
+                ap Q.abs t1 ∙ Ord.abs_of_nonneg ℚ_algebra Q.𝟙 (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+              let ap0 : Q.abs (val p) ≡ val p = Ord.abs_of_nonneg ℚ_algebra (val p) P0 in
+              fl_small_difference binary32 p t ph th P Tf
+                (SR.lin (small & ap0 & t1 & Ord.neg-≤-abs ℚ_algebra b) (reify SR.atom) unfold SR.follows in tt)
+                (SR.lin (small & at) (reify SR.atom) unfold SR.follows in tt)
+        ] in
+        let U : Q.◌≤◌ Q.𝟘 (unit_error binary32) = //_nonneg _ _ in
+        Ord.abs-≤ ℚ_algebra _ _
+          (SR.lin (exact & U ✕ Ord.abs_nonneg ℚ_algebra b) (reify SR.atom) unfold SR.follows in tt)
+          (SR.lin (exact & U ✕ Ord.abs_nonneg ℚ_algebra b) (reify SR.atom) unfold SR.follows in tt)
+    ]
+
+-- ---- One element: f = dout / n, d = p - t and r = f * d, as the kernel's three steps
+
+pub ce_term : (dout p t f d r : Float) (n : ℕ)
+    → N.◌<◌ 0 n
+    → canonicalize f ≡ F.div binary32 (rounded binary32 dout) (rounded binary32 (of_int binary32 (pos n)))
+    → canonicalize d ≡ F.sub binary32 (rounded binary32 p) (rounded binary32 t)
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 f) (rounded binary32 d)
+    → T (fits binary32 dout) → T (fits binary32 p) → T (fits binary32 t) → T (fits binary32 f) → T (fits binary32 d)
+    → IsFinite t → (val t ≡ Q.𝟘) ⊎ (val t ≡ Q.𝟙)
+    → CrossEntropyTerm dout n (val t) p r
+ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf tcase small DF PF P0 normal nz =
+    let X = of_int binary32 (pos n) in
+    let (XF, Xv) = of_int32_val n small in
+    let xh : T (fits binary32 X) = of_int-fits binary32 (pos n) in
+    let one_le : Q.◌≤◌ Q.𝟙 (val X) =
+      SR.lin (QL.nat_mono 1 n (omega only npos) & Xv) (reify SR.atom) unfold SR.follows in tt in
+    let Xpos : Q.◌<◌ Q.𝟘 (val X) = <_of_<_of_≤ Q.𝟘 Q.𝟙 (val X) zero-lt-one one_le in
+    let Xnz : ¬ (val X ≡ Q.𝟘) = λ z. <_irrefl Q.𝟘 (subst (λ w. Q.◌<◌ Q.𝟘 w) z Xpos) in
+    let a = Q.◌/◌ (val dout) (val X) in
+    let a_is : a ≡ Q.◌/◌ (val dout) (Q.nat n) = ap (λ w. Q.◌/◌ (val dout) w) Xv in
+    let a_range : InRange binary32 a =
+      range_of a (SR.lin (quotient_size (val dout) (val X) one_le & val_largest dout douth DF) (reify SR.atom)
+        unfold SR.follows in tt) in
+    let fq = div_val binary32 dout X DF XF Xnz a_range in
+    let f_has : HasVal f (fl binary32 a) =
+      has_of (result_of f _ (same_f ∙ ap₂ (F.div binary32) (operand_of dout douth DF) (operand_of X xh XF)) fq.0) fq in
+    let tlo : Q.◌≤◌ Q.𝟘 (val t) = elim tcase [
+      | inl t0 ↦ SR.lin t0 (reify SR.atom) unfold SR.follows in tt
+      | inr t1 ↦ SR.lin t1 (reify SR.atom) unfold SR.follows in tt
+    ] in
+    let thi : Q.◌≤◌ (val t) Q.𝟙 = elim tcase [
+      | inl t0 ↦ SR.lin t0 (reify SR.atom) unfold SR.follows in tt
+      | inr t1 ↦ SR.lin t1 (reify SR.atom) unfold SR.follows in tt
+    ] in
+    let b = Q.◌-◌ (val p) (val t) in
+    let b_range : InRange binary32 b =
+      (SR.lin (P0 & thi) (reify SR.atom) unfold SR.follows in tt,
+        SR.lin (val_largest p ph PF & tlo & Ord.≤-abs ℚ_algebra (val p)) (reify SR.atom) unfold SR.follows in tt) in
+    let dq = sub_val binary32 p t PF Tf b_range in
+    let d_has : HasVal d (fl binary32 b) =
+      has_of (result_of d _ (same_d ∙ ap₂ (F.sub binary32) (operand_of p ph PF) (operand_of t th Tf)) dq.0) dq in
+    let normal_a : Q.◌≤◌ (least_normal binary32) (Q.abs a) =
+      subst (λ w. Q.◌≤◌ (least_normal binary32) (Q.abs w)) (sym a_is) normal in
+    let near_a = fl_near binary32 a normal_a in
+    let near_b = difference_near p t ph th PF Tf P0 tcase in
+    let a_nz : ¬ (a ≡ Q.𝟘) = λ z.
+      <_irrefl Q.𝟘 (<_of_<_of_≤ Q.𝟘 (least_normal binary32) Q.𝟘 (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (normal_a & ap Q.abs z & Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (≤ℚ_refl Q.𝟘)) (reify SR.atom)
+          unfold SR.follows in tt)) in
+    let f_nz : ¬ (val f ≡ Q.𝟘) = λ z. fl_nonzero a a_nz near_a (sym f_has.1 ∙ z) in
+    let d_nz : ¬ (val d ≡ Q.𝟘) = λ z. fl_nonzero b nz near_b (sym d_has.1 ∙ z) in
+    let r_is : r ≡ F.mul binary32 f d =
+      result_of_number r _ (same_r ∙ ap₂ (F.mul binary32) (operand_of f fh f_has.0) (operand_of d dh d_has.0))
+        (mul_no_nan f d f_has.0 d_has.0) in
+    let r_round : r ≡ round_rat binary32 (Q.◌*◌ (val f) (val d)) =
+      r_is ∙ mul_rounds binary32 f d f_has.0 d_has.0 (product_ne_zero _ _ f_nz d_nz) in
+    let cm = Close-mul (unit_error binary32) (unit_error binary32) (rat a) (rat b) (fl binary32 a) (fl binary32 b)
+      (close_of a near_a) (close_of b near_b) in
+    let close = subst₂
+      (Close (Q.◌+◌ (Q.◌+◌ (unit_error binary32) (unit_error binary32)) (Q.◌*◌ (unit_error binary32) (unit_error binary32))))
+      (sym (rat-mul a b) ∙ ap (λ w. rat (Q.◌*◌ w b)) a_is) (ap₂ Q.◌*◌ (sym f_has.1) (sym d_has.1)) cm in
+    RoundsWithin-of_Close binary32 22 _ _ (Q.◌*◌ (val f) (val d)) r r_round close
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+-- ---- The label test `c == labels[r] as usize`: the cast is `modulo l A`
+
+label_same : (l : ℤ) (c A : ℕ) → l <ℤ pos A → c ≡ modulo l A → pos 0 ≤ℤ l → pos c ≡ l
+label_same (pos k) c A lt is _ = ap pos (is ∙ mod-eq_of_lt (omega only (lt)))
+label_same (negsuc k) c A _ _ nonneg = absurd (omega only (nonneg))
+
+label_other : (l : ℤ) (c A : ℕ) → N.◌<◌ c A → ¬ (c ≡ modulo l A) → ¬ (pos c ≡ l)
+label_other (pos k) c A clt ne same =
+    let e : c ≡ k = ap positive_part same in
+    ne (e ∙ sym (mod-eq_of_lt (omega only (e, clt))))
+label_other (negsuc k) c A _ _ same = absurd (grind_qf only (same))
+
+-- the literals 1.0 and 0.0
+one_bits_val : val (of_bits binary32 1065353216) ≡ Q.𝟙
+unfolding val
+one_bits_val = refl
+
+zero_bits_val : val (of_bits binary32 0) ≡ Q.𝟘
+unfolding val
+zero_bits_val = refl
+
+-- ---- Lists
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+label_of : (a b : ℤ) → Some a ≡ Some b → a ≡ b
+label_of a b same = grind_qf
+
+set_other : (xs : List Float) (i j : ℕ) (v : Float) → ¬ (i ≡ j) → get_elem? (set xs i v) j ≡ get_elem? xs j
+set_other xs i j v ne = elim (dec_lt j (length xs)) [
+  | yes inside ↦
+      let len : N.◌<◌ j (length (set xs i v)) = omega only (inside, length-set xs i v) in
+      get_elem?-eq-get_or _ v len
+      ∙ ap Some (get_or-set-ne xs i j v v ne)
+      ∙ sym (get_elem?-eq-get_or xs v inside)
+  | no outside ↦
+      let len : N.◌≤◌ (length (set xs i v)) j = omega only (outside, length-set xs i v) in
+      get_elem?-eq-none _ len ∙ sym (get_elem?-eq-none xs (omega only (outside)))
+]
+
+set_here : (xs : List Float) (i : ℕ) (v : Float) → N.◌<◌ i (length xs) → get_elem? (set xs i v) i ≡ Some v
+set_here xs i v inside =
+    let len : N.◌<◌ i (length (set xs i v)) = omega only (inside, length-set xs i v) in
+    get_elem?-eq-get_or _ v len ∙ ap Some (get_or-set_same xs i v v inside)
+
+-- ---- The element the inner loop writes
+
+-- what the kernel writes at row r and column c, from the facts of the turn
+mod _ (dout p t f d r : Float) (n c A : ℕ) (l : ℤ)
+    (npos : N.◌<◌ 0 n) (clt : N.◌<◌ c A) (lt : l <ℤ pos A)
+    (same_f : canonicalize f ≡ F.div binary32 (rounded binary32 dout) (rounded binary32 (of_int binary32 (pos n))))
+    (same_d : canonicalize d ≡ F.sub binary32 (rounded binary32 p) (rounded binary32 t))
+    (same_r : canonicalize r ≡ F.mul binary32 (rounded binary32 f) (rounded binary32 d))
+    (douth : T (fits binary32 dout)) (ph : T (fits binary32 p)) (th : T (fits binary32 t)) (fh : T (fits binary32 f))
+    (dh : T (fits binary32 d)) where
+  pub element_at_label : t ≡ of_bits binary32 1065353216 → c ≡ modulo l A → CrossEntropyElement dout n l c p r
+  element_at_label t_is at nonneg =
+      let Tf : IsFinite t = subst IsFinite (sym t_is) tt in
+      let v1 : val t ≡ Q.𝟙 = ap val t_is ∙ one_bits_val in
+      (λ _. subst (λ q. CrossEntropyTerm dout n q p r) v1
+          (ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inr v1)),
+        λ other. absurd (other (label_same l c A lt at nonneg)))
+
+  pub element_off_label : t ≡ of_bits binary32 0 → ¬ (c ≡ modulo l A) → CrossEntropyElement dout n l c p r
+  element_off_label t_is off nonneg =
+      let Tf : IsFinite t = subst IsFinite (sym t_is) tt in
+      let v0 : val t ≡ Q.𝟘 = ap val t_is ∙ zero_bits_val in
+      (λ same. absurd (label_other l c A clt off same),
+        λ _. subst (λ q. CrossEntropyTerm dout n q p r) v0
+          (ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inl v0)))
+
+-- The inner loop: the rows before r are left alone, the element at column c is the one just written.
+pub cpu-cross_entropy_bwd-loop-c-preserved {𝓁} : cpu-cross_entropy_bwd-loop-c-preserved-goal {𝓁}
+cpu-cross_entropy_bwd-loop-c-preserved known =
+    let (rows_done, row_done) = known.loop-c.invariant in
+    let A = address_space known.target in
+    let r0 = known.loop-r.r in
+    let c0 = known.loop-c.c in
+    let cols = known.args.cols in
+    let dx0 = known.loop-c.dx in
+    let v = known.mul-dx.result in
+    let i = known.i.result in
+    let c_next : N.◌%◌ (N.◌+◌ c0 1) A ≡ N.◌+◌ c0 1 = mod-eq_of_lt (omega only (known.loop-c-test.is, known.ranges.cols)) in
+    let i_in : N.◌<◌ i (length dx0) = known.check_bound-3.ensures.value in
+    let bits : N.◌≤◌ 32 usize_bits = elim usize_bits_cases [
+      | inl e ↦ omega only (e)
+      | inr e ↦ omega only (e)
+    ] in
+    let A_big : N.◌≤◌ (2 ^ 32) A = subst (λ w. N.◌≤◌ (2 ^ 32) w) (sym known.target-width) (pow_mono bits) in
+    let l_below : known.element-labels.value <ℤ pos A = omega only (known.ranges-labels.value.1, A_big) in
+    let c_below : N.◌<◌ c0 A = known.ranges-loop-c.c in
+    let npos : N.◌<◌ 0 known.args.rows = omega only (known.loop-r-test.is) in
+    let here : CrossEntropyElement known.args.dout known.args.rows known.element-labels.value c0 known.element-probs.value v =
+      elim known.if-c-truncating_cast.branch [
+      | inl way ↦
+          element_at_label known.args.dout known.element-probs.value known.if-c-truncating_cast.target known.div-f.result
+            known.sub.result v known.args.rows c0 A known.element-labels.value npos c_below l_below
+            known.div-f.ensures.value known.sub.ensures.value known.mul-dx.ensures.value known.ranges.dout.0
+            known.ranges-probs.value.0 known.ranges-if-c-truncating_cast.target.0 known.div-f.range.0 known.sub.range.0
+            way.target-is way.if-c-truncating_cast.is
+      | inr way ↦
+          element_off_label known.args.dout known.element-probs.value known.if-c-truncating_cast.target known.div-f.result
+            known.sub.result v known.args.rows c0 A known.element-labels.value npos c_below l_below
+            known.div-f.ensures.value known.sub.ensures.value known.mul-dx.ensures.value known.ranges.dout.0
+            known.ranges-probs.value.0 known.ranges-if-c-truncating_cast.target.0 known.div-f.range.0 known.sub.range.0
+            way.target-is way.if-c-truncating_cast.is
+      ] in
+    (λ r c l p g rlt clt lis pis gis.
+        let below : N.◌≤◌ (N.◌*◌ (suc r) cols) (N.◌*◌ r0 cols) = mul-le-mul_right cols (omega only (rlt)) in
+        let ne : ¬ (i ≡ N.◌+◌ (N.◌*◌ r cols) c) = λ e. omega only (e, known.i.is, below, suc-mul r cols, clt) in
+        rows_done r c l p g rlt clt lis pis (sym (set_other dx0 i _ v ne) ∙ gis),
+      λ c l p g clt lis pis gis. elim (dec_lt c c0) [
+      | yes before ↦
+          let ne : ¬ (i ≡ N.◌+◌ (N.◌*◌ r0 cols) c) = λ e. omega only (e, known.i.is, before) in
+          row_done c l p g before lis pis (sym (set_other dx0 i _ v ne) ∙ gis)
+      | no last ↦
+          let at : c ≡ c0 = omega only (last, clt, c_next) in
+          let at_i : N.◌+◌ (N.◌*◌ r0 cols) c ≡ i = ap (λ k. N.◌+◌ (N.◌*◌ r0 cols) k) at ∙ sym known.i.is in
+          let l_same : l ≡ known.element-labels.value = label_of _ _ (sym lis ∙ known.element-labels.is) in
+          let p_same : p ≡ known.element-probs.value =
+            some_same _ _ (sym pis ∙ ap (λ k. get_elem? known.args.probs.now k) at_i ∙ known.element-probs.is) in
+          let g_same : g ≡ v =
+            some_same _ _ (sym gis ∙ ap (λ k. get_elem? (set dx0 i v) k) at_i ∙ set_here dx0 i v i_in) in
+          subst₂ (λ a b. CrossEntropyElement known.args.dout known.args.rows a c b g) (sym l_same) (sym p_same)
+            (subst (λ w. CrossEntropyElement known.args.dout known.args.rows known.element-labels.value c known.element-probs.value w) (sym g_same)
+              (subst (λ k. CrossEntropyElement known.args.dout known.args.rows known.element-labels.value k known.element-probs.value v) (sym at) here))
+      ])

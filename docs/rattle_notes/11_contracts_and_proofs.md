@@ -219,6 +219,22 @@ What we learned stating and proving that the backward kernels are derivatives (`
   "char", "string"]` once a file imports `RattleSep.Proofs.Floats` (for `rounded_same`), and cannot
   mount the `Rattle.core.specs` library (no `antt-project.json` at its root): the `Near32` case lemmas
   are checked only by the Bazel dev loop, which takes about 15 seconds when the crate is warm.
+- **Casts and the integer label, December 2026.** `rows as f32` reaches a goal as `(converted rounding
+  (sort_of target ty_usize) (floats (plain_float binary32)) rows).result`, which is by definition
+  `of_int binary32 (pos rows)`: `of_int32_val` (`proofs/GlueInt.antt`) gives its value for `rows ≤ 2^24`
+  and `RattleSep.Proofs.Ieee.Fits.of_int-fits` its `fits`. `c == labels[r] as usize` reaches it as
+  `c ≡ (converted truncating (int_sort i32) (sort_of target ty_usize) l).result`, a `modulo` by the
+  address space: `modulo (pos k) A = k % A`, and `k < A` follows from `ranges-labels.value.1` (the i32
+  bound), `RattleStatements.ThisTarget.usize_bits_cases` and `known.target-width`. `omega` does not read
+  an equation of integers such as `pos c ≡ pos k`: use `ap positive_part`, and `grind_qf only (same)`
+  for `pos ≡ negsuc`. A length argument of `get_elem?-eq-get_or` given as a bare `omega` fails ("goal is
+  not yet determined"): bind it in a typed `let` first. `val_largest` in `proofs/CrossEntropyBwd.antt`
+  now gives `|val x| ≤ largest binary32` for a finite `x` that fits.
+- **Writing through a mutable subslice.** In `glu_bwd` the inner loop writes `dxrow`, a `&mut`
+  subslice of `dx`; the loop record keeps `dxrow` and the outer loop's `dx` apart, and the
+  `checked_subslice` step's `LendsBetween` facts say how the subslice's `old`/`new` lists sit inside
+  `dx`'s (`proofs/GluSlices.antt`). An invariant over the whole slice is stated on the outer loop, one
+  over the row on the inner, and the preservation goal of the outer loop joins them through those facts.
 - **The standalone checker.** The host's `rattle/build/cargo/release/antt` checks a scratch project
   that mounts `std`, `native`, `reals` (and `RattleFloats`, `RattleIeee`, `RattleIntegers`, `RattleSep`
   for float lemmas) in about two seconds a round, against a minute and more for the Bazel dev loop:

@@ -147,18 +147,18 @@ cpu-un_scalar-returns-in-Tanh known =
 -- of exp (p0 ln x), which is pow; at x = 1 it returns exactly 1, which is pow too
 
 -- a power of 1 is 1
-pow_one : (y : ℝ) (h : 𝟘 < y) (p : ℝ) → y ≡ 𝟙 → pow y h p ≡ 𝟙
+pub pow_one : (y : ℝ) (h : 𝟘 < y) (p : ℝ) → y ≡ 𝟙 → pow y h p ≡ 𝟙
 unfolding pow
 pow_one y h p e =
     let log_zero : log y h ≡ 𝟘 = exp_injective (log y h) 𝟘 (exp-log y h ∙ e ∙ sym exp-zero) in
     ap exp (ap (λ l. p * l) log_zero ∙ mul-zero p) ∙ exp-zero
 
-one_val : val (fin false 1 (pos 0)) ≡ Q.𝟙
+pub one_val : val (fin false 1 (pos 0)) ≡ Q.𝟙
 unfolding val
 one_val = refl
 
 -- the float 1.0 is within any part of the real 1
-one_rounds : RoundsWithin binary32 52 𝟙 (fin false 1 (pos 0))
+pub one_rounds : RoundsWithin binary32 52 𝟙 (fin false 1 (pos 0))
 unfolding fits
 one_rounds =
     subst (RoundsWithin binary32 52 𝟙)
@@ -168,12 +168,12 @@ one_rounds =
           (Within-of_Close 52 (bit 52) 𝟙 Q.𝟙 (Close-refl (bit 52) Q.𝟙 (//_nonneg _ _)) (≤ℚ_refl _))))
 
 -- a float with the sign - is at most 0
-val_minus_nonpos : (m : ℕ) (e : ℤ) → Q.◌≤◌ (val (fin true m e)) Q.𝟘
+pub val_minus_nonpos : (m : ℕ) (e : ℤ) → Q.◌≤◌ (val (fin true m e)) Q.𝟘
 unfolding val
 val_minus_nonpos m e = SR.lin (//_nonneg (N.◌*◌ m (F.up e)) (F.down e)) (reify SR.atom) unfold SR.follows in tt
 
 -- the general case: the library's `pow` of the value, which is ln, is `pow` of the real, which is log
-pow_general : (x p r : Float) (h : 𝟘 < real x)
+pub pow_general : (x p r : Float) (h : 𝟘 < real x)
     → RoundsWithin binary32 52 (Functions.pow (val x) (real p)) r
     → RoundsWithin binary32 52 (pow (real x) h (real p)) r
 unfolding pow

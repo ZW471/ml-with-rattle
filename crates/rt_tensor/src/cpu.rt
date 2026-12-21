@@ -17,7 +17,7 @@ use crate::ops::{BinOp, ReduceOp, UnOp};
 ghost { from native.List use get_or as item_or };
 ghost { from native.List use get_elem? as item_at };
 ghost { from Rattle.rt_tensor.specs use Moderate, FromZeroTo, IsEpsilon, NonNegative, IsFinite, one, big, big_square, AllFinite, NotNan };
-ghost { from Rattle.rt_tensor.specs.Calculus use DerivModel, ForwardModel, BackwardElement, SigmoidModel };
+ghost { from Rattle.rt_tensor.specs.Calculus use DerivModel, ForwardModel, BackwardElement, SigmoidModel, GluElement, CrossEntropyElement };
 ghost { from RattleIeee.Float use Float };
 
 const LANES: usize = 8;
@@ -191,8 +191,9 @@ fn un_scalar(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
 /// formula (`DerivModel` in `specs/Calculus.antt`, whose `Calculus/` modules prove that these formulas
 /// are the derivatives), in the same ways as `un_scalar`'s, and for the three formulas with a
 /// cancellation (`1.0 - t * t`, `s * (1.0 - s)`, `s * (1.0 + x * (1.0 - s))`) as a mixed
-/// absolute-and-relative bound (`Nearly`). Pow's `p0 * x.powf(p0 - 1.0)` is the one arm without a
-/// clause: its exponent is rounded before `powf` sees it.
+/// absolute-and-relative bound (`Nearly`). Pow's `p0 * x.powf(p0 - 1.0)` rounds its exponent before
+/// `powf` sees it, so its clause is a `Nearly` as well: within 2^-5 relatively plus 2^-139 for a positive
+/// `x`, `|p0| <= 2^10` and a finite result (`proofs/PowDerivative.antt`).
 #[inline(always)]
 #[never_panics]
 fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
@@ -221,7 +222,7 @@ fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
         UnOp::Cos => return -x.sin(),
         UnOp::Scale => p0,
         UnOp::AddScalar => 1.0,
-        UnOp::Pow => p0 * x.powf(p0 - 1.0),
+        UnOp::Pow => return p0 * x.powf(p0 - 1.0),
         UnOp::Clamp => return if x >= p0 && x <= p1 { 1.0 } else { 0.0 },
         UnOp::Abs => return if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 },
         UnOp::Sigmoid => {
@@ -306,9 +307,33 @@ pub fn glu(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
     }
 }
 
+/// One element pair of `glu_bwd`, in the kernel's order of operations: with a = x[r, c], b = x[r, cols + c]
+/// and d = dout[r, c], the gradients `d * s` for a and `d * a * s * (1.0 - s)` for b, where s is the
+/// sigmoid of b. The clause (`GluElement` in `specs/Calculus.antt`): for a tame b, a finite nonzero d
+/// and a finite a, the first is within a part in 2^21 of d sigma(b), and the second, whose `1.0 - s`
+/// cancels for a large b, is within 2^-20 |d a| sigma(b) + 2^-148 of d a sigma(b) (1 - sigma(b)) where
+/// |d a| is at most 2^127.
+#[inline(always)]
+#[never_panics]
+fn glu_elem_bwd(a: f32, b: f32, d: f32) -> (f32, f32)
+    ensures { GluElement a b d result.0 result.1 }
+{
+    let s = sigmoid(b);
+    (d * s, d * a * s * (1.0 - s))
+}
+
+/// The backward of `glu`: dx[r, c] and dx[r, cols + c] get the gradients of `glu_elem_bwd` for the pair
+/// x[r, c], x[r, cols + c] and dout[r, c]. The clause says every pair of dx satisfies `GluElement`.
 #[never_panics]
 pub fn glu_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], rows: usize, cols: usize)
     requires { (length x.now ≡ rows * 2 * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * 2 * cols) }
+    ensures {
+        (r c : ℕ) (a b d g1 g2 : Float) → c < cols
+        → item_at x.now (r * (2 * cols) + c) ≡ Some a → item_at x.now (r * (2 * cols) + cols + c) ≡ Some b
+        → item_at dout.now (r * cols + c) ≡ Some d
+        → item_at dx.new (r * (2 * cols) + c) ≡ Some g1 → item_at dx.new (r * (2 * cols) + cols + c) ≡ Some g2
+        → GluElement a b d g1 g2
+    }
 {
     if rows == 0 {
         return;
@@ -319,11 +344,9 @@ pub fn glu_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], rows: usize, cols: usize
         let drow = &dout[r * cols..(r + 1) * cols];
         let dxrow = &mut dx[r * width..(r + 1) * width];
         for c in 0..cols {
-            let a = row[c];
-            let s = sigmoid(row[cols + c]);
-            let d = drow[c];
-            dxrow[c] = d * s;
-            dxrow[cols + c] = d * a * s * (1.0 - s);
+            let (ga, gb) = glu_elem_bwd(row[c], row[cols + c], drow[c]);
+            dxrow[c] = ga;
+            dxrow[cols + c] = gb;
         }
     }
 }
@@ -1069,6 +1092,11 @@ pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: us
 #[never_panics]
 pub fn cross_entropy_bwd(dx: &mut [f32], probs: &[f32], labels: &[i32], dout: f32, rows: usize, cols: usize)
     requires { (length probs.now ≡ rows * cols) × (length dx.old ≡ rows * cols) × (length labels.now ≡ rows) }
+    ensures {
+        (r c : ℕ) (l : ℤ) (p g : Float) → r < rows → c < cols → item_at labels.now r ≡ Some l
+        → item_at probs.now (r * cols + c) ≡ Some p → item_at dx.new (r * cols + c) ≡ Some g
+        → CrossEntropyElement dout rows l c p g
+    }
 {
     let f = dout / rows as f32;
     for r in 0..rows {

@@ -1,9 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.rt_tensor.specs.Calculus use BackwardElement
+from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
 from RattleIeee.Float use Float
 
-from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
 from std.Bool use true
@@ -91,4 +91,34 @@ abbrev pub cpu-unary_bwd {𝓁} : cpu-unary_bwd-given {𝓁, _}
 cpu-unary_bwd = record {
   loop-i = λ now. (j : ℕ) (g v r : Float) → j < now.i → get_elem? now.dout.now j ≡ Some g → get_elem? now.x.now j ≡ Some v
       → get_elem? now.dx.old j ≡ Some r → BackwardElement now.op now.p0 now.p1 g v r;
+}
+
+-- glu_bwd fills dx row by row: the rows before r hold their element pairs, and within row r the
+-- columns before c do, read through the row's subslices.
+abbrev pub cpu-glu_bwd {𝓁} : cpu-glu_bwd-given {𝓁, _}
+cpu-glu_bwd = record {
+  loop-r = λ now. (r c : ℕ) (a b d g1 g2 : Float) → r < now.r → c < now.cols
+      → get_elem? now.x.now (r * (2 * now.cols) + c) ≡ Some a → get_elem? now.x.now (r * (2 * now.cols) + now.cols + c) ≡ Some b
+      → get_elem? now.dout.now (r * now.cols + c) ≡ Some d
+      → get_elem? now.dx.old (r * (2 * now.cols) + c) ≡ Some g1 → get_elem? now.dx.old (r * (2 * now.cols) + now.cols + c) ≡ Some g2
+      → GluElement a b d g1 g2;
+  loop-c = λ now. (c : ℕ) (a b d g1 g2 : Float) → c < now.c
+      → get_elem? now.row.now c ≡ Some a → get_elem? now.row.now (now.cols + c) ≡ Some b → get_elem? now.drow.now c ≡ Some d
+      → get_elem? now.dxrow.old c ≡ Some g1 → get_elem? now.dxrow.old (now.cols + c) ≡ Some g2
+      → GluElement a b d g1 g2;
+}
+
+-- cross_entropy_bwd writes dx[r * cols + c] row by row; the rows before r are done, and in row r the
+-- columns before c.
+abbrev pub cpu-cross_entropy_bwd {𝓁} : cpu-cross_entropy_bwd-given {𝓁, _}
+cpu-cross_entropy_bwd = record {
+  loop-r = λ now. (r c : ℕ) (l : ℤ) (p g : Float) → r < now.r → c < now.cols → get_elem? now.labels.now r ≡ Some l
+      → get_elem? now.probs.now (r * now.cols + c) ≡ Some p → get_elem? now.dx.old (r * now.cols + c) ≡ Some g
+      → CrossEntropyElement now.dout now.rows l c p g;
+  loop-c = λ now. ((r c : ℕ) (l : ℤ) (p g : Float) → r < now.r → c < now.cols → get_elem? now.labels.now r ≡ Some l
+      → get_elem? now.probs.now (r * now.cols + c) ≡ Some p → get_elem? now.dx.old (r * now.cols + c) ≡ Some g
+      → CrossEntropyElement now.dout now.rows l c p g)
+    × ((c : ℕ) (l : ℤ) (p g : Float) → c < now.c → get_elem? now.labels.now now.r ≡ Some l
+      → get_elem? now.probs.now (now.r * now.cols + c) ≡ Some p → get_elem? now.dx.old (now.r * now.cols + c) ≡ Some g
+      → CrossEntropyElement now.dout now.rows l c p g);
 }

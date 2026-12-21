@@ -35,6 +35,15 @@ pub mod DerivCompound
 pub from Rattle.rt_tensor.crate.proofs.DerivCompound use
     cpu-un_deriv-returns-in-Sqrt, cpu-un_deriv-returns-in-Rsqrt, cpu-un_deriv-returns-in-Silu,
     cpu-un_deriv-returns-in-Tanh, cpu-un_deriv-returns-in-Sigmoid, cpu-un_deriv-returns-in-Recip
+pub mod GluBackward
+pub from Rattle.rt_tensor.crate.proofs.GluBackward use cpu-glu_elem_bwd-returns
+pub mod GluSlices
+pub from Rattle.rt_tensor.crate.proofs.GluSlices use
+    cpu-glu_bwd-loop-c-preserved, cpu-glu_bwd-loop-r-preserved, cpu-glu_bwd-returns
+pub mod PowDerivative
+pub from Rattle.rt_tensor.crate.proofs.PowDerivative use cpu-un_deriv-returns-in-Pow
+pub mod CrossEntropyBwd
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropyBwd use cpu-cross_entropy_bwd-loop-c-preserved
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
