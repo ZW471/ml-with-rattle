@@ -60,7 +60,8 @@ to return valid values of its types, and not to exit.
 | The attention forward kernel computes the softmax of the scaled scores and the weighted values | **Proved**, element by element, for every saved weight and every output, under stated ranges | `attention_fwd` carries the clause `AttnFwdOut` (`specs/Calculus/AttentionFwd.antt`), read off its row helper `attention_row` (`RowFwdOut`): with at most `2^20` tokens and channels, every `qkv` entry finite and at most `2^15` in magnitude and the scale finite and at most `2^10`, for every batch item, head and query row `i` (seeing the `n` tokens `0..i` when causal, all `t` otherwise), every saved weight past the `n` tokens is 0, and every other one is finite, in `[0, 1]` (the range the backward clause's `AttnHyp` asks of the weights), and for every bound `M` on the sizes `|s| Σ_e |Q_ie K_je|` of the row's scores within `(24 dh + 7 n + 100) 2^-24 (1 + M) P_ij + 2^10 ((2 dh + 7) 2^-24 (1 + M))² + 2^-125` of `P_ij`, the softmax over the reals of the scaled scores `s Q_i · K_j` (`Rows.softmax`); every output column `c` of the head is finite and within `(30 dh + 11 n + 128) 2^-24 (1 + M) Σ_j P_ij |V_jc| + (2^11 ((2 dh + 7) 2^-24 (1 + M))² + 2^-124) Σ_j |V_jc| + 2^-128` of `Σ_j P_ij V_jc`; both also in the uniform shape `ε C + τ`, with `2^6 (2 dh + 7) 2^-24 (1 + M)` and `2^7 (2 dh + 7) 2^-24 (1 + M) Σ_j |V_jc|` in place of the squares. The second-order term covers the scores' own rounding when it is large; proved through the error analysis of the scores (`dot_gen`), the subtraction of the maximum and the library's `exp` (`exp_near` over the reals), the fold of the exponentials and its rounded inverse, and the output fold (`proofs/AttnFwdScore.antt`, `AttnFwdExp.antt`, `AttnFwdSoftmax.antt`, `AttnFwdReal.antt`, `AttnFwdRow.antt`, `AttnFwdOut.antt`), loop invariants over the row's four loops (`AttnFwdLoops.antt`) and the kernel's three (`AttnFwdKernel.antt`) |
 | The LayerNorm forward, `modulate` and its condition gradient compute their formulas | **Proved**, element by element, under stated ranges | `layernorm_rows`, `modulate` and `modulate_bwd_cond` (and `sum_all`, whose clause names its lane-wise order) carry clauses on every value they write: each is the IEEE result of the kernel's own operations, and for finite inputs of magnitude at most 2^20, rows and token counts of at most 2^20 and a normal `eps` of magnitude at most 2^20, within a stated mixed bound of the exact formula: the mean, 1 / sqrt(variance + eps) and (x - mean) / sqrt(variance + eps) of a LayerNorm row, x (base + scale) + shift for `modulate`, and the token sums of g x and of g for its condition gradient (a position in both windows excepted); "Derivatives" below has the bounds |
 | The graph's tensors satisfy the op layer's clauses, node by node, and so do the gradients `backward` hands on | **Proved**, as a property every method but `set_value` and `adam_update` keeps (not a type invariant: those two change values in place) | `crates/rt_nn/specs/Values.antt`: `values_ok` says that every node whose value and inputs' values are not freed satisfies the whole `ensures` of the op-layer function its forward method called, on its value and its inputs' values (`OpRel`), and keeps the shape it was made with; `push` requires the new node's clause, which the default tactic proves in every forward method from the op layer's contracts, and `push`, every forward method, `param`, `input`, `reset`, `zero_grad`, `accumulate`, `local_gradients` and `backward` ensure that `values_ok` before implies `values_ok` after. `local_gradients` ensures `GradsOk`: its list names exactly the inputs that need a gradient, in the order its arm pushes them, and every gradient satisfies the `ensures` of the functions its arm called, on the upstream gradient and the saved tensors; `accumulate` ensures `Accumulated`: the node's new gradient is the fused multiply-add of 1.0, the contribution and the old gradient, element by element, or the contribution reshaped, and nothing else changes |
-| The f32 gradients `backward` leaves are within an explicit bound of the derivative, given each kernel's residual | **Proved** for every operation, with every kernel's residual a hypothesis (none of them is yet derived from the op layer's clauses) | `crates/rt_nn/specs/Float.antt`: `backward` ensures `BackwardRan` (its result is a run of `Walk.antt`'s relational model of its loop: the seed, then for each node from the loss down a skip, a parameter's gradient put back, or `local_gradients`' pairs handed to `accumulate` one by one and the value freed) and `FloatBound`: for every curve C of the graph's values on entry and every constants K of `Compose.antt`, under `FloatHyps` every node's gradient after `backward` (the real values of its f32 list, 0 for none) is within `gamma` of the gradient the real model `bwd` leaves, which `graph_chain_rule` proves is the derivative of the loss along C. `FloatHyps`: the arena's invariants, the loss of one element, no gradient on entry, the graph's device the CPU, the exact model at C.t0 in the range (B m, M m) of each node's perturbation data with positive margins `Din + Din <= M`, the leaves' values the model's, every forward kernel within `kappa m (Din m)` of its formula on its input lists (`FwdOkAt`), every backward kernel's gradient for an input that needs one a finite CPU list of the input's size within `kappa'` of the local gradient for any finite upstream gradient of the node's size and shape at most the walk's bound (`BwdOkAt`), `alpha` at least `2^-22 S + 2^-148`, and the sizes accumulated at most `2^125`. The proof carries Compose's `Kept` along `backward`'s loop step by step (`ComposeStep.antt`, `FloatRun.antt`, `FloatPlan.antt`, `Calculus/Accumulate.antt`) |
+| The f32 gradients `backward` leaves are within an explicit bound of the derivative, given each kernel's residual | **Proved** for every operation, with every kernel's residual a hypothesis (the next row derives them) | `crates/rt_nn/specs/Float.antt`: `backward` ensures `BackwardRan` (its result is a run of `Walk.antt`'s relational model of its loop: the seed, then for each node from the loss down a skip, a parameter's gradient put back, or `local_gradients`' pairs handed to `accumulate` one by one and the value freed) and `FloatBound`: for every curve C of the graph's values on entry and every constants K of `Compose.antt`, under `FloatHyps` every node's gradient after `backward` (the real values of its f32 list, 0 for none) is within `gamma` of the gradient the real model `bwd` leaves, which `graph_chain_rule` proves is the derivative of the loss along C. `FloatHyps`: the arena's invariants, the loss of one element, no gradient on entry, the graph's device the CPU, the exact model at C.t0 in the range (B m, M m) of each node's perturbation data with positive margins `Din + Din <= M`, the leaves' values the model's, every forward kernel within `kappa m (Din m)` of its formula on its input lists (`FwdOkAt`), every backward kernel's gradient for an input that needs one a finite CPU list of the input's size within `kappa'` of the local gradient for any finite upstream gradient of the node's size and shape at most the walk's bound (`BwdOkAt`), `alpha` at least `2^-22 S + 2^-148`, and the sizes accumulated at most `2^125`. The proof carries Compose's `Kept` along `backward`'s loop step by step (`ComposeStep.antt`, `FloatRun.antt`, `FloatPlan.antt`, `Calculus/Accumulate.antt`) |
+| The f32 gradients `backward` leaves are within an explicit bound of the derivative, every kernel's residual derived from its clause | **Proved** for every operation, on the CPU, under stated caps on the sizes, bounds and parameters | `crates/rt_nn/specs/FloatFinal.antt`: `backward` also ensures `FloatBoundConcrete`: for every curve C of the graph's values and every ranges `(B m, M m)` of its nodes' exact inputs, under `ConcreteHyps` (the arena's invariants and the graph's clauses, a loss of one element, no gradient and no node freed on entry, the CPU, every leaf on the CPU, every value finite and of its shape's size, the exact model in range with its margins and the leaves exact, every node's conditions `FloatCovered`, and the accumulated sizes at most `2^125`) every node's f32 gradient is within `gamma_c` of the real model's, Compose's recursion with the constants `consts_concrete`: each node's `kappa` and `kappa'` its operation's explicit constant at the range and gradient bound the walk offers there, and `alpha = 2^-22 S + 2^-148`. `graph_float_chain_concrete` adds the derivative of the loss along any curve of the parameters. Every residual is its family's lemma (`FloatFwd*.antt`, `FloatBwd*.antt`) on the node's clause; the shape facts the families asked for come from the op layer's clauses, which now state the results' dimensions |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -1051,40 +1052,66 @@ relation between each kernel's f32 result and its real formula. Both are checked
   arm and the values part of `backward`'s loop. Each arm of `local_gradients` ends in `return out;`, the same code
   with one goal per arm, and `graph.rt`'s `Broadcast` is `pub(crate)` so that a clause can name it.
 
-- **The composed bound on `backward`'s floats.** `backward` now ensures, beside its arena's invariants, `BackwardRan`
+- **The composed bound on `backward`'s floats.** `backward` ensures, beside its arena's invariants, `BackwardRan`
   (`specs/Walk.antt`): its result comes from the node list on entry by the seed (one element 1.0 accumulated into
   the loss) and then `L + 1` iterations, each at node `L - k`: a node without `needs_grad` is skipped, otherwise its
   gradient is taken and the node is skipped if it had none, gets it back if it is a parameter, and else hands the
   pairs `local_gradients` returned (`GradsOk`) to `accumulate` one after the other (`AccSeq`) and is freed unless it
-  is the loss. Both loops carry it (`WalkAt`, `InnerAt`), with `accumulate` and `local_gradients` now ensuring that
-  they keep the graph's device. `specs/Float.antt` proves, for every such run, `float_bound`: for the arena on entry,
-  any curve C and any constants K of `Compose.antt`, under `FloatHyps`, every node's gradient after `backward` (the
-  real values of its f32 list, 0 without one) is within `gamma A K L a` of `(bwd A C L (L + 1)).g a`, which
-  `graph_chain_rule` proves is the derivative of the loss along C; `backward` ensures this too (`FloatBound`, at
-  its logic level 2). `FloatHyps` states, explicitly: the arena's invariants (parameters a prefix, order, flags,
-  sizes), the loss a node of one element, no node holding a gradient on entry, the graph's device the CPU; the exact
-  model at C.t0 (every node with inputs its formula there, its inputs in the range `(B m, M m)` of its perturbation
-  data, `0 < M m`, and `Din m + Din m <= M m`); the leaves' values on entry equal to C at t0; for every node with
-  inputs, that its output list is within `kappa m (Din m)` of its formula on its input lists whenever those are in
-  range (`FwdOkAt`); for every node the walk may process, that every gradient `local_gradients` may hand an input that
-  needs one, from any finite upstream gradient list of the node's size and value's shape at most the walk's bound
-  there, is a finite CPU list of the input's size within `kappa'` of the node's local gradient (`BwdOkAt`); `alpha`
-  at least `2^-22 S + 2^-148`; and every size `S` an accumulation adds at most `2^125`. The proof carries
-  `Compose.antt`'s `Kept` along the walk with the run's gradients as data (`FKept`): Compose's walk one node at a
-  time (`ComposeStep.antt`: `processed_f`, `kept_skip`, `kept_process`), the frame of `accumulate` and the error of at
-  most two accumulations by one FMA each into a node, each within `2^-24 Y + 2^-150` of its sum
-  (`Calculus/Accumulate.antt`, `FloatRun.antt`: `acc_target`), and the positions `local_gradients` hands gradients to
-  against the semantics' positions (`FloatPlan.antt`: `plan_shape`, and `Float.antt`'s `Bridge`). What it does not
-  yet do is derive `FwdOkAt` and `BwdOkAt` from the op layer's clauses (`OpRel`, `GradRel`) through the residual
-  lemmas: `FloatIface.antt` states them per operation (`FwdOp`, `BwdOp`, with each node's perturbation data
-  `perturb_of`: none for the causal softmax and `permute4`, which have no `PerturbSem`, nor for a LayerNorm with
-  `eps <= 0`), and `specs/FloatBound.antt` restates the theorem at that level: `graph_float_bound`, for the
-  constants `consts_of` (every node's perturbation data `perturb_of`, the caller's ranges `B`, `M` and residuals
-  `kappa`, `kappa'`, `alpha`), under `RunHyps`: `FloatHyps` with its two residual families replaced by each
-  operation's `FwdOp` and `BwdOp` on the node's value and its inputs' values on entry, plus no node freed on entry,
-  the graph's clauses (`values_ok`), and every value a finite CPU list of its shape's size. No operation's `FwdOp` or
-  `BwdOp` is yet proved from its clause and the residual lemmas, so every kernel's residual remains a hypothesis of
-  the theorem.
+  is the loss. Both loops carry it (`WalkAt`, `InnerAt`), with `accumulate` and `local_gradients` ensuring that they
+  keep the graph's device. `specs/Float.antt` proves, for every such run, `float_bound`: for the arena on entry, any
+  curve C and any constants K of `Compose.antt`, under `FloatHyps` (the arena's invariants, the loss of one element, no
+  gradient on entry, the CPU, the exact model at C.t0 in range with margins, the leaves exact, every forward kernel
+  within `kappa` of its formula, `FwdOkAt`, every backward kernel's gradient within `kappa'` of the local gradient,
+  `BwdOkAt`, `alpha` at least two FMAs' error and the accumulated sizes at most `2^125`), every node's gradient after
+  `backward` is within `gamma A K L a` of `(bwd A C L (L + 1)).g a`, which `graph_chain_rule` proves is the derivative
+  of the loss along C; `backward` ensures it (`FloatBound`, at its logic level 2). The proof carries Compose's `Kept`
+  along the walk with the run's gradients as data (`FKept`; `ComposeStep.antt`, `Calculus/Accumulate.antt`,
+  `FloatRun.antt`, `FloatPlan.antt`). `FloatIface.antt` states the residuals per operation (`FwdOp`, `BwdOp`, with
+  every node's perturbation data `perturb_of`), `FloatBound.antt` the theorem at that level (`graph_float_bound` under
+  `RunHyps`), and the family modules prove every operation's `FwdOp` and `BwdOp` from its clauses (the bullets
+  below). `specs/FloatFinal.antt` assembles the concrete theorem, which `backward` ensures too
+  (`FloatBoundConcrete`):
+
+  `graph_float_bound_concrete`: for the graph with the node list `nodes0` on entry to `backward`, `persistent`
+  parameters, the loss `L` and the graph's device, for any curve C of its values and any ranges `B m`, `M m` of its
+  nodes' exact inputs, under `ConcreteHyps`, every result of `backward` leaves on every node `a` (every parameter
+  among them) a gradient whose real values (0 for none) are within `gamma_c nodes0 persistent L B M a` of
+  `(bwd A C L (L + 1)).g a`. `gamma_c` is Compose's `gamma` for the constants `consts_concrete nodes0 persistent B M`:
+  node m's forward residual `kappa m D` is its operation's constant (`kappa_of`, the family's `kappa_<op>`) at the
+  range `(B m + D, M m - D)`, its backward residual `kappa' m D G` the operation's backward constant (`kappa'_of`)
+  there with an upstream gradient at most G, and `alpha S = 2^-22 S + 2^-148` (`alpha_c`, two FMAs by 1.0), so gamma
+  is an explicit recursion in B, M and the nodes' sizes and parameters. With `graph_chain_rule`,
+  `graph_float_chain_concrete` adds that along any curve of the parameters with velocities `w` (inputs fixed, every
+  other node its formula) the loss has the derivative `Σ_a Σ_c w a c (bwd …).g a c`, and the f32 gradients give
+  `Σ_a Σ_c w a c gvals a c` within `Σ_a Σ_c |w a c| gamma_c a` of it. `ConcreteHyps` is the whole hypothesis list:
+  - the arena as `Graph` keeps it (`persistent ≤ length nodes0`, `ordered`, `flags_ok`, `sizes_ok`) and the graph's
+    clauses (`values_ok`), which every method keeps;
+  - on entry: the loss a node of one element, no node with a gradient, no node freed, the graph's device the CPU;
+  - every leaf's value on the CPU (`push` asserts the graph's device but no clause records it; the clauses carry it
+    from the leaves to every node, `cpu_of_leaves`), every value finite (a run-time fact: a kernel may overflow), and
+    every value's CPU list of its shape's element count (Tensor's ghost invariant `sized` says so, but a spec cannot
+    name a ghost field);
+  - the exact model at C.t0: every node with inputs its formula there, its inputs in the range `(B m, M m)` of its
+    perturbation data with `0 < M m` and `Din m + Din m ≤ M m` (`Din` for these constants), and the leaves' values
+    the stored ones;
+  - `FloatCovered`: every node's family conditions, forward at every node with inputs at the range
+    `(B m + Din m, M m - Din m)`, backward at every node from the parameters up to the loss that needs a gradient at
+    that range and the walk's gradient bound there (`Gat`), each where that range's margin is positive (so the
+    families' `0 < M` comes free). They are caps on the bounds, sizes and parameters (the bullets below give each
+    operation's), the signs `0 ≤ B` and `0 ≤ G` of the products and the gather (which a gradient with no coordinates
+    does not give), and one condition that is not a cap: a cross-entropy's labels are natural numbers, which holds
+    whenever `ops::cross_entropy`'s asserts passed but which its clause does not state;
+  - room for the accumulations: every size an accumulation adds at most `2^125` (`Sat`).
+
+  The families' shape conditions are not hypotheses: `Shape::d2`, `d3` and `d4` state their dimensions, and
+  `ops::transpose` (also that its input is 2-d or 3-d), `permute4`, `scatter_add_rows`, `patchify`, `unpatchify`,
+  `matmul_batched` (also that `a` is 3-d and `b` 2-d or 3-d with `a`'s batch and the inner sizes equal, as it asserts)
+  and `attention_fwd` state their results' (stronger `ensures`, with `Values.antt`'s `Rel_*` restating them), and
+  `FloatFinal.antt` reads each condition off the node's own clause (`transpose_dims`, `permute4_dims`, `scatter_cols`,
+  `patchify_batch`, `unpatchify_dims`, `bmm_shape`, `attention_sizes`). `unpatchify`'s goal, which the default tactic
+  proved alone before, is answered by hand (`proofs/OpsMovement.antt`): `d4`'s four more facts take the tactic past
+  its limit. No operation is left uncovered: with the product's dimensions in its clause, `bwd_matmul_batched` covers
+  a transposed `a` with a shared 2-d `b` too, through the transposed product `BatGradA` names.
 - **The products' residuals from their clauses.** `crates/rt_nn/specs/FloatFwdMatMul.antt` and `FloatBwdMatMul.antt`
   prove `FwdOp` and `BwdOp` (`FloatIface.antt`) for `Op.MatMul` in its four layouts and `Op.MatMulBatched` with a
   shared 2-d or a batched 3-d `b`, from the clauses of `ops::matmul`, `ops::matmul_batched` and of the products
@@ -1095,19 +1122,18 @@ relation between each kernel's f32 result and its real formula. Both are checked
   cap the GEMM lemmas put on the operands and `dout`), every gradient is a finite list of its input's size within
   `kappa_mm N B G + kappa_mm M B G`, with `kappa_mm k B G = (k + 1) 2^-23 k B G + 2^-149 (k + 1 + k (B + G))` (a's
   gradient sums `N` terms, b's `M`). `MatMulBatched` (`fwd_matmul_batched`, `bwd_matmul_batched`): the same caps on
-  `K`, `M` and `N` per item, and the node's sizes as the op makes them (`BMMShape`: a 3-d `[nb, M, K]` or
-  `[nb, K, M]`, `b` a shared `[K, N]` or `[N, K]` or a batch `[nb, K, N]` or `[nb, N, K]`, the node `[nb, M, N]`).
-  `ops::matmul_batched` asserts these and builds `Shape::d3(batch, m, n)`, but its clause states only the result's
-  dimension count, rows and element count, which for a shared `b` do not fix how the result splits into items and
-  rows, nor the inner size of a batched `b`. A shared `b`'s gradient is the column sum of the per-item gradients: the
-  condition adds `1 ≤ nb ≤ 2^20` (with no item the reshaped sum's width is not fixed) and
-  `M B G + kappa_mm M B G ≤ 2^50` (`sum_cols`' cap), and b's constant is `kappa_mmb nb M B G = nb 2^-24 nb (M B G +
-  κ) + nb 2^-149 + nb κ`, `κ = kappa_mm M B G`; the backward constant is `kappa_mm N B G` plus b's. Not covered: a
-  transposed `a` with a shared `b`, whose gradient `local_gradients` computes as the transpose of a per-item product
-  whose dimensions no clause states (`BatGradA`'s intermediate `t`; `transpose` reads all three), so
-  `BwdCond_matmul_batched` asks for an untransposed `a` when `b` is 2-d. An `ensures` on `ops::matmul_batched`'s
-  result dimensions would discharge that case and `BMMShape`. No kernel clause changed: the GEMM clauses exclude no
-  case.
+  `K`, `M` and `N` per item, and the node's sizes as the op makes them (`BMMShape`: a 3-d `[nb, M, K]` or `[nb, K,
+  M]`, `b` a shared `[K, N]` or `[N, K]` or a batch `[nb, K, N]` or `[nb, N, K]`, the node `[nb, M, N]`).
+  `ops::matmul_batched` asserts these and builds `Shape::d3(batch, m, n)`, and its clause now states them (the
+  result's dimensions, `a` 3-d, `b` 2-d or 3-d with `a`'s batch, the inner sizes equal), so `FloatFinal.antt` reads
+  `BMMShape` off the node's clause (`bmm_shape`). A shared `b`'s gradient is the column sum of the per-item gradients:
+  the condition adds `1 ≤ nb ≤ 2^20` (with no item the reshaped sum's width is not fixed) and `M B G + kappa_mm M B G
+  ≤ 2^50` (`sum_cols`' cap), and b's constant is `kappa_mmb nb M B G = nb 2^-24 nb (M B G + κ) + nb 2^-149 + nb κ`, `κ
+  = kappa_mm M B G`; the backward constant is `kappa_mm N B G` plus b's. A transposed `a` with a shared `b`, whose
+  gradient `local_gradients` computes as the transpose of a per-item product (`BatGradA`'s intermediate `t`), is
+  covered since `ops::matmul_batched`'s clause states its result's dimensions (`[nb, M, K]` for `t`; `bA3` of
+  `ResidualBwdLinearBatch.antt`), and the same clause gives `BMMShape` (`FloatFinal.antt`). No kernel clause changed:
+  the GEMM clauses exclude no case.
 
 - **The op-level residuals of the elementwise family.** `crates/rt_nn/specs/FloatFwdUnary.antt`, `FloatBwdUnary.antt`
   and `FloatBwdBinary.antt` prove `FwdOp` and `BwdOp` of `FloatIface.antt` for `Op.Unary` (all eighteen `UnOp`s),
@@ -1142,26 +1168,26 @@ relation between each kernel's f32 result and its real formula. Both are checked
 - **The linear family's residuals, from the clauses.** `crates/rt_nn/specs/FloatFwdLinear.antt` and
   `FloatBwdLinear.antt` prove `FwdOp` and `BwdOp` for SumAll, MeanAll, SumRows, SumCols, SumMid, Transpose, Reshape,
   Permute4, Gather, ScatterAdd, Patchify and Unpatchify from the forward method's clause (`OpRel`) and the clause of
-  the gradient `local_gradients` hands on (`GradRel`), each under a Type-0 condition (`FwdCond_<op>`,
-  `BwdCond_<op>`) and with an explicit constant (`kappa_<op>`, `kappa'_<op>`); the backward lemmas also show the
-  gradient a finite CPU list of the input's size. With n the input's count, R, C and M its rows, columns and middle
-  size, N the index count, u = 2^-24 and eta = 2^-150. Forward, for B <= 2^50: SumAll (n + 136) 2^-27 n B +
-  (n + 10) 2^-149 and MeanAll ((n + 136) 2^-27 + 3 u) B + 2 (n + 10) 2^-149 + eta for n <= 2^20 (the factor
-  `1.0 / n as f32` is the rounding of 1 / n, `mean-factor`), SumRows (C + 136) 2^-27 C B + (C + 10) 2^-149 for
-  C <= 2^20, SumCols R 2^-24 R B + R 2^-149 for R <= 2^20, SumMid M 2^-24 M B + M 2^-149 for M <= 2^20; ScatterAdd
-  2 N u N B + 2 N eta for N <= 2^20 and B <= 2^64; 0 for the copies: Transpose of a 2-d or 3-d input, Reshape,
-  Permute4, Gather and Patchify with no other condition, and Unpatchify when the output's dimensions are those the
-  semantics reads (its d0 the input's, d1 p^2 the input's d2, and a 4-d shape's row and element counts), which
-  `ops::unpatchify`'s clause gives only as counts. Backward: MeanAll u G ((1 + u) / n + eta) + eta + G (u / n + eta)
-  (`kappa_mean`) for n <= 2^20 and G <= 2^60; Gather 2 N u N G + 2 N eta (`kappa_gather`) for N <= 2^20 and
-  0 <= G <= 2^64; SumAll, SumRows, SumCols and SumMid u G + eta for G <= 2^127, since `s * 1.0` and `0 + g` are exact
-  only on values of binary32 and `BwdOp` gives the upstream gradient's floats finite, not of the format; 0 for the
-  copies: Reshape and Unpatchify with no condition, and Transpose, Permute4, Patchify and ScatterAdd when the node's
-  own dimensions are those the backward kernel reads off dout (the input's transposed or permuted, its batch size,
-  the source's columns), which the forward clauses state only as counts. `perturb_of`'s Permute4 case is now the
-  general `permute4_perturb` (`specs/Calculus/NodesPermute/Perturb.antt`: the input at most B and p a permutation;
-  FB = B, LF = 1, JB = 1, LJ = 0), and the index maps' ranges are read through `index_perturb-range`,
-  `patchify_perturb-range` and `unpatchify_perturb-range`.
+  the gradient `local_gradients` hands on (`GradRel`), each under a Type-0 condition (`FwdCond_<op>`, `BwdCond_<op>`)
+  and with an explicit constant (`kappa_<op>`, `kappa'_<op>`); the backward lemmas also show the gradient a finite CPU
+  list of the input's size. With n the input's count, R, C and M its rows, columns and middle size, N the index count,
+  u = 2^-24 and eta = 2^-150. Forward, for B <= 2^50: SumAll (n + 136) 2^-27 n B + (n + 10) 2^-149 and MeanAll ((n +
+  136) 2^-27 + 3 u) B + 2 (n + 10) 2^-149 + eta for n <= 2^20 (the factor `1.0 / n as f32` is the rounding of 1 / n,
+  `mean-factor`), SumRows (C + 136) 2^-27 C B + (C + 10) 2^-149 for C <= 2^20, SumCols R 2^-24 R B + R 2^-149 for R <=
+  2^20, SumMid M 2^-24 M B + M 2^-149 for M <= 2^20; ScatterAdd 2 N u N B + 2 N eta for N <= 2^20 and B <= 2^64; 0 for
+  the copies: Transpose of a 2-d or 3-d input, Reshape, Permute4, Gather and Patchify with no other condition, and
+  Unpatchify when the output's dimensions are those the semantics reads (its d0 the input's, d1 p^2 the input's d2,
+  and a 4-d shape's row and element counts), which `ops::unpatchify`'s clause now states (`FloatFinal.antt`'s
+  `unpatchify_dims`). Backward: MeanAll u G ((1 + u) / n + eta) + eta + G (u / n + eta) (`kappa_mean`) for n <= 2^20
+  and G <= 2^60; Gather 2 N u N G + 2 N eta (`kappa_gather`) for N <= 2^20 and 0 <= G <= 2^64; SumAll, SumRows,
+  SumCols and SumMid u G + eta for G <= 2^127, since `s * 1.0` and `0 + g` are exact only on values of binary32 and
+  `BwdOp` gives the upstream gradient's floats finite, not of the format; 0 for the copies: Reshape and Unpatchify
+  with no condition, and Transpose, Permute4, Patchify and ScatterAdd when the node's own dimensions are those the
+  backward kernel reads off dout (the input's transposed or permuted, its batch size, the source's columns), which the
+  forward clauses now state (`FloatFinal.antt` reads them off). `perturb_of`'s Permute4 case is now the general
+  `permute4_perturb` (`specs/Calculus/NodesPermute/Perturb.antt`: the input at most B and p a permutation; FB = B, LF
+  = 1, JB = 1, LJ = 0), and the index maps' ranges are read through `index_perturb-range`, `patchify_perturb-range`
+  and `unpatchify_perturb-range`.
 
 - **The row operations' residuals at the op level.** `specs/FloatFwdRows.antt` and `specs/FloatBwdRows.antt` (rt_nn)
   prove `FwdOp` and `BwdOp` of `FloatIface.antt` for `Op.Softmax` (plain and causal), `Op.CrossEntropy` and
@@ -1201,9 +1227,9 @@ relation between each kernel's f32 result and its real formula. Both are checked
   gradients are within `kappa'_modulate` = `2^-22 G (|base| + B) + 2^-148 (1 + G)` (x's `kappa_modx`) `+ (T + 1) 2^-23
   T G B + T 2^-148 + T 2^-23 T G + T 2^-149` (the conditioning row's `kappa_modc`). Attention (`fwd_attention`,
   `bwd_attention`): under `FwdCond_attention` (`B ≤ 2^15`, at most `2^20` tokens `T` and channels `D`, a finite scale
-  `s` at most `2^10`, and the node's batch and token counts those of qkv, since `ops::attention_fwd`'s clause states
-  only its output's element and row counts; the channels follow from the element counts, `dims_third`) the output is
-  within `att_kappa T (D / H) s B`; under `BwdCond_attention` (also `G ≤ 2^15`) the gradient is within
+  `s` at most `2^10`, and the node's batch and token counts those of qkv, which `ops::attention_fwd`'s clause now
+  states, `FloatFinal.antt`'s `attention_sizes`; the channels follow from the element counts, `dims_third`) the output
+  is within `att_kappa T (D / H) s B`; under `BwdCond_attention` (also `G ≤ 2^15`) the gradient is within
   `kappa'_attention` = `errQK + errV + att_L` at `δ = att_wkappa T (D / H) s B 1`. What the clauses give besides the
   residuals is in `crates/rt_tensor/specs/Calculus/FloatFlow.antt`: every gradient the three backward kernels write is
   finite (`modx_finite` from `ModOut`'s value part, `modc_finite` from `ScaleGrad`, `ShiftGrad` and the zeros,
@@ -1224,19 +1250,17 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `2^10`), which every model here meets by a wide margin; outside them nothing is claimed. The attention
   clause is on the kernel's own folds and says nothing about the saved weights being a softmax: that is the
   forward's business, and the forward kernels carry no float clause.
-- **The whole graph, in floats.** The chain rule through the graph is proved over the reals
-  (`graph_chain_rule`); that the f32 gradients `backward` leaves are close to those real gradients is
-  not, since the kernels' clauses bound one kernel at a time and the row and attention kernels have no
-  composed bound. Every operation of the graph is inside the theorem, and its structural hypotheses
-  are all `Graph`'s invariant, so what it still assumes is the curve: that the parameters move along a
-  differentiable curve, the inputs stay fixed, every other node is its real formula, and the domain
-  conditions and kinks are as `C.dom` and `C.sm` say. The sizes are an invariant because `push` checks
-  them at run time (`check_sizes`); `ops.rs` is plain Rust with no `ensures` on its output shapes, so
-  the check repeats, on the host, a few products that the op has just checked. The graph now carries
-  the clauses of its floats (`values_ok`, `GradsOk`, `Accumulated`, `specs/Values.antt`), one op at a
-  time, and `backward` ensures the composed bound (`FloatBound`, `specs/Float.antt`) with every kernel's residual as a
-  hypothesis; deriving those residuals from the op layer's clauses, operation by operation, is what remains. The finite-difference
-  tests cover the floats.
+- **The whole graph, in floats, beyond its hypotheses.** The f32 gradients `backward` leaves are proved within
+  `gamma_c` of the real gradients, for every operation, on the CPU (`graph_float_bound_concrete`, which `backward`
+  ensures, and `graph_float_chain_concrete` with the chain rule); what the theorem still assumes is `ConcreteHyps`
+  above. Some of it is a run-time fact that no clause states: every value finite, every leaf on the CPU, every CPU
+  list of its shape's size (Tensor's invariant, which a spec cannot name), a cross-entropy's labels natural numbers.
+  Some is the exact model's: the curve (the parameters on a differentiable curve, the inputs fixed, every other node
+  its real formula, the domain conditions and kinks as `C.dom` and `C.sm` say), the ranges `(B m, M m)` of the
+  nodes' exact inputs and their margins. The rest are caps on the sizes, bounds and parameters, which the models
+  here meet by a wide margin, and the room for the accumulations; nothing yet evaluates `gamma_c` for a given model
+  (it is a recursion over the graph that the theorem names, not a number the build prints), and the CUDA path is
+  outside the theorem. The finite-difference tests cover the floats in practice.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.

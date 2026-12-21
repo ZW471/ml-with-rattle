@@ -527,6 +527,13 @@ pub fn matmul_batched(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> T
                   cs os (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 0 1)
                   (op_rows trans_a a.now.shape.dims 1 2) (op_cols trans_b b.now.shape.dims 0 1) (op_cols trans_a a.now.shape.dims 1 2)
                   (item_or a.now.shape.dims 0 0)))
+        × (a.now.shape.ndim ≡ 3) × ((b.now.shape.ndim ≡ 2) ⊎ (b.now.shape.ndim ≡ 3))
+        × (item_or result.shape.dims 0 0 ≡ item_or a.now.shape.dims 0 0) × (item_or result.shape.dims 1 0 ≡ op_rows trans_a a.now.shape.dims 1 2)
+        × (b.now.shape.ndim ≡ 3
+           → (item_or b.now.shape.dims 0 0 ≡ item_or a.now.shape.dims 0 0) × (op_rows trans_b b.now.shape.dims 1 2 ≡ op_cols trans_a a.now.shape.dims 1 2)
+             × (item_or result.shape.dims 2 0 ≡ op_cols trans_b b.now.shape.dims 1 2))
+        × (b.now.shape.ndim ≡ 2
+           → (op_rows trans_b b.now.shape.dims 0 1 ≡ op_cols trans_a a.now.shape.dims 1 2) × (item_or result.shape.dims 2 0 ≡ op_cols trans_b b.now.shape.dims 0 1))
     }
 {
     same_device(a, b, "matmul_batched");
@@ -825,6 +832,12 @@ pub fn transpose(x: &Tensor) -> Tensor
              × (x.now.shape.ndim ≡ 2 → TransposedBatched 1 (item_or x.now.shape.dims 0 0) (item_or x.now.shape.dims 1 0) xs os)
              × (x.now.shape.ndim ≡ 3
                 → TransposedBatched (item_or x.now.shape.dims 0 0) (item_or x.now.shape.dims 1 0) (item_or x.now.shape.dims 2 0) xs os))
+        × ((x.now.shape.ndim ≡ 2) ⊎ (x.now.shape.ndim ≡ 3))
+        × (x.now.shape.ndim ≡ 2
+           → (item_or result.shape.dims 0 0 ≡ item_or x.now.shape.dims 1 0) × (item_or result.shape.dims 1 0 ≡ item_or x.now.shape.dims 0 0))
+        × (x.now.shape.ndim ≡ 3
+           → (item_or result.shape.dims 0 0 ≡ item_or x.now.shape.dims 0 0) × (item_or result.shape.dims 1 0 ≡ item_or x.now.shape.dims 2 0)
+             × (item_or result.shape.dims 2 0 ≡ item_or x.now.shape.dims 1 0))
     }
 {
     let (batch, r, c, shape) = if x.shape.ndim() == 2 {
@@ -859,6 +872,10 @@ pub fn permute4(x: &Tensor, perm: [usize; 4]) -> Tensor
              × (length os ≡ item_or x.now.shape.dims (item_or perm 0 0) 0 * item_or x.now.shape.dims (item_or perm 1 0) 0
                   * item_or x.now.shape.dims (item_or perm 2 0) 0 * item_or x.now.shape.dims (item_or perm 3 0) 0)
              × Permuted4 x.now.shape.dims perm xs os)
+        × (item_or result.shape.dims 0 0 ≡ item_or x.now.shape.dims (item_or perm 0 0) 0)
+        × (item_or result.shape.dims 1 0 ≡ item_or x.now.shape.dims (item_or perm 1 0) 0)
+        × (item_or result.shape.dims 2 0 ≡ item_or x.now.shape.dims (item_or perm 2 0) 0)
+        × (item_or result.shape.dims 3 0 ≡ item_or x.now.shape.dims (item_or perm 3 0) 0)
     }
 {
     assert!(x.shape.ndim() == 4, "permute4: x must be 4-d");
@@ -973,6 +990,7 @@ pub fn scatter_add_rows(src: &Tensor, idx: &Indices, rows: usize) -> Tensor
              × (length ss ≡ length idx.now.values * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0)
              × ScatterAdded rows (item_or src.now.shape.dims (src.now.shape.ndim - 1) 0) idx.now.values ss
                  (replicate (rows * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0) plus_zero) os)
+        × (item_or result.shape.dims 0 0 ≡ rows) × (item_or result.shape.dims 1 0 ≡ item_or src.now.shape.dims (src.now.shape.ndim - 1) 0)
     }
 {
     assert!(src.shape.ndim() == 2, "scatter_add_rows: the source must be 2-d");
@@ -1015,6 +1033,9 @@ pub fn patchify(img: &Tensor, p: usize) -> Tensor
                   ≡ item_or img.now.shape.dims 0 0 * (item_or img.now.shape.dims 2 0 / p * (item_or img.now.shape.dims 3 0 / p)) * (item_or img.now.shape.dims 1 0 * p * p))
              × Patchified (item_or img.now.shape.dims 0 0) (item_or img.now.shape.dims 1 0)
                  (item_or img.now.shape.dims 2 0 / p) (item_or img.now.shape.dims 3 0 / p) p xs os)
+        × (item_or result.shape.dims 0 0 ≡ item_or img.now.shape.dims 0 0)
+        × (item_or result.shape.dims 1 0 ≡ item_or img.now.shape.dims 2 0 / p * (item_or img.now.shape.dims 3 0 / p))
+        × (item_or result.shape.dims 2 0 ≡ item_or img.now.shape.dims 1 0 * p * p)
     }
 {
     assert!(img.shape.ndim() == 4, "patchify: images must be [batch, channels, h, w]");
@@ -1048,6 +1069,8 @@ pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usiz
            → (length xs ≡ item_or patches.now.shape.dims 0 0 * (h / p * (w / p * (channels * (p * p)))))
              × (length os ≡ item_or patches.now.shape.dims 0 0 * channels * h * w)
              × Unpatchified (item_or patches.now.shape.dims 0 0) channels (h / p) (w / p) p xs os)
+        × (item_or result.shape.dims 0 0 ≡ item_or patches.now.shape.dims 0 0) × (item_or result.shape.dims 1 0 ≡ channels)
+        × (item_or result.shape.dims 2 0 ≡ h) × (item_or result.shape.dims 3 0 ≡ w)
     }
 {
     assert!(patches.shape.ndim() == 3, "unpatchify: patches must be 3-d");
@@ -1205,9 +1228,9 @@ pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Ten
 /// value of each token side by side): the output [batch, tokens, dim] and the softmax weights
 /// [batch * heads, tokens, tokens] that the backward pass needs. Nothing is copied or permuted. The clause, with
 /// b, t and d the batch, tokens and dim of `qkv` [b, t, 3 d]: the output has the shape [b, t, d] and the weights
-/// [b * heads, t, t] (their `ndim`, `numel` and `rows`), both on qkv's device, and when the three tensors are on the
-/// CPU they have those numbers of values and satisfy `AttnFwdOut` under `AttnFwdHyp`, causal or not
-/// (`cpu::attention_fwd`'s clause, read through `cpu_values`).
+/// [b * heads, t, t] (their `ndim`, `numel` and `rows`, and the output's first two dimensions), both on qkv's device,
+/// and when the three tensors are on the CPU they have those numbers of values and satisfy `AttnFwdOut` under
+/// `AttnFwdHyp`, causal or not (`cpu::attention_fwd`'s clause, read through `cpu_values`).
 pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (Tensor, Tensor)
     ensures {
         (result.0.shape.ndim ≡ 3)
@@ -1226,6 +1249,7 @@ pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (T
              × (AttnFwdHyp (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) xs scale
                 → AttnFwdOut (item_or qkv.now.shape.dims 0 0) (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) heads
                     ((item_or qkv.now.shape.dims 2 0 / 3) / heads) causal xs scale ws os))
+        × (item_or result.0.shape.dims 0 0 ≡ item_or qkv.now.shape.dims 0 0) × (item_or result.0.shape.dims 1 0 ≡ item_or qkv.now.shape.dims 1 0)
     }
 {
     assert!(qkv.shape.ndim() == 3, "attention: qkv must be [batch, tokens, 3 * dim]");

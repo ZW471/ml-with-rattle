@@ -1,0 +1,649 @@
+-- The concrete float bound on `Graph::backward`, the last step of the backward-pass program. `FloatBound.antt`
+-- states the composed bound of `Float.antt` per operation, every kernel's residual a hypothesis (`FwdOp`, `BwdOp`
+-- of `FloatIface.antt`); the family modules (`FloatFwd*.antt`, `FloatBwd*.antt`) prove those residuals from the op
+-- layer's clauses, each under a condition on the node (`FwdCond_<op>`, `BwdCond_<op>`) and with an explicit
+-- constant (`kappa_<op>`, `kappa'_<op>`). This module assembles them.
+--
+--   Section 1, by cases on the operation: the condition and the constant of every operation, forward
+--     (`FwdCond_of`, `kappa_of`) and backward (`BwdCond_of`, `kappa'_of`), and the residuals they give
+--     (`fwd_of`, `bwd_of`).
+--   Section 2: `consts_concrete`, Compose's constants with every node's kappa and kappa' its operation's
+--     constant at the range the walk offers there (B m + Din m, M m - Din m) and alpha = 2^-22 S + 2^-148, so that
+--     gamma is an explicit recursion in B, M and the sizes; `FloatCovered`, every node's conditions at that range
+--     and, backward, at the walk's gradient bound `Gat`.
+--   Section 3: the hypotheses (`ConcreteHyps`) and `FloatHyps` from them.
+--   Section 4: the theorems. `graph_float_bound_concrete`: after `backward`, every node's f32 gradient (every
+--     parameter's among them) is within gamma (`consts_concrete`) of the gradient the real model `bwd` leaves;
+--     `graph_float_chain_concrete`: with `graph_chain_rule`, the loss's derivative along any curve of the
+--     parameters is that model's gradients dotted with the velocities, and the f32 gradients are within gamma of
+--     them.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ⊤, ◌*◌ as ◌*ℕ◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌^◌
+from native.List use get_elem?, get_or
+from native.Nat use mul_assoc
+from RattleIeee.Float use Float
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Rounds use bit, real
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌, ◌<◌ as ◌<ℝ◌
+from reals.Field.Sum use sum
+from reals.Analysis.Partial use DerivAt
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, ◌&◌, ◌✕◌
+from RattleFloats.Proofs.Real use ℝ_algebra
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Indices, Tensor, ops-BinOp as BinOp, ops-UnOp as UnOp
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs use flags_ok, freed_at, leaves_below, needs_at, needs_below, op_at, op_of?, ordered
+from Rattle.rt_nn.specs.Chain use Dims, arena_of, dims_at, dims_of, dims_of?, flags_of_ok, get_elem?-some, graph_chain_rule, numel_at, own_count, sem_at, sem_of, size_rule, sizes_at_node, sizes_ok, leaf_sem
+from Rattle.rt_nn.specs.Values use GradRel, OpRel, cpu_of_leaves, freed_at-at, in0, in1, values_ok
+from Rattle.rt_nn.specs.Walk use BackwardRan
+from Rattle.rt_nn.specs.FloatIface use BwdOp, FwdOp, NodeFacts, perturb_of
+from Rattle.rt_nn.specs.FloatPlan use plan_shape
+from Rattle.rt_nn.specs.FloatRun use cpu_list, cpu_of_on, errk, gvals, has_grad, vlist, vlist?
+from Rattle.rt_nn.specs.Float use FloatHyps, Gat, Sat, fwdv, float_bound, bool_cases
+from Rattle.rt_nn.specs.FloatBound use consts_of, inp01, inputs_of, oprel-at, shapes_kept-at
+from Rattle.rt_tensor.specs.Calculus.Arena use Curve, RT, bwd, ins_at, pushes, true_ne_false
+from Rattle.rt_tensor.specs.Calculus.Compose use Consts, Din, gamma, half_pos, sum_near
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearSum use kappa_all, kappa_fold
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use kappa_mm
+from Rattle.rt_tensor.specs.Calculus.ResidualMatMul use cap120
+from Rattle.rt_nn.specs.Values use Rel_matmul_batched
+from Rattle.rt_nn.specs.FloatFwdUnary use FwdCond_unary, kappa_unary, fwd_unary, FwdCond_binary, kappa_binary, fwd_binary, fwd_bcast_row, fwd_bcast_col, fwd_bcast_mid, FwdCond_glu, kappa_glu, fwd_glu
+from Rattle.rt_nn.specs.FloatBwdUnary use BwdCond_unary, kappa'_unary, bwd_unary, BwdCond_glu, kappa'_glu, bwd_glu
+from Rattle.rt_nn.specs.FloatBwdBinary use BwdCond_binary, kappa'_binary, bwd_binary, BwdCond_bcast, kappa'_bcast, bwd_bcast_row, bwd_bcast_col, bwd_bcast_mid
+from Rattle.rt_nn.specs.FloatFwdMatMul use BMMShape, FwdCond_matmul, kappa_matmul, fwd_matmul, FwdCond_matmul_batched, kappa_matmul_batched, fwd_matmul_batched
+from Rattle.rt_nn.specs.FloatBwdMatMul use BwdCond_matmul, kappa'_matmul, bwd_matmul, BwdCond_matmul_batched, kappa'_matmul_batched, bwd_matmul_batched
+from Rattle.rt_nn.specs.FloatFwdLinear
+    use FwdCond_sum_all, kappa_sum_all, fwd_sum_all, FwdCond_mean_all, kappa_mean_all, fwd_mean_all, FwdCond_sum_rows, kappa_sum_rows, fwd_sum_rows,
+        FwdCond_sum_cols, kappa_sum_cols, fwd_sum_cols, FwdCond_sum_mid, kappa_sum_mid, fwd_sum_mid, FwdCond_transpose, kappa_transpose, fwd_transpose,
+        FwdCond_reshape, kappa_reshape, fwd_reshape, FwdCond_permute4, kappa_permute4, fwd_permute4, FwdCond_gather, kappa_gather, fwd_gather,
+        FwdCond_patchify, kappa_patchify, fwd_patchify, FwdCond_unpatchify, kappa_unpatchify, fwd_unpatchify, FwdCond_scatter_add, kappa_scatter_add,
+        fwd_scatter_add
+from Rattle.rt_nn.specs.FloatBwdLinear
+    use BwdCond_sum_all, kappa'_sum_all, bwd_sum_all, BwdCond_mean_all, kappa'_mean_all, bwd_mean_all, BwdCond_sum_rows, kappa'_sum_rows, bwd_sum_rows,
+        BwdCond_sum_cols, kappa'_sum_cols, bwd_sum_cols, BwdCond_sum_mid, kappa'_sum_mid, bwd_sum_mid, BwdCond_transpose, kappa'_transpose, bwd_transpose,
+        BwdCond_reshape, kappa'_reshape, bwd_reshape, BwdCond_permute4, kappa'_permute4, bwd_permute4, BwdCond_gather, kappa'_gather, bwd_gather,
+        BwdCond_scatter_add, kappa'_scatter_add, bwd_scatter_add, BwdCond_patchify, kappa'_patchify, bwd_patchify, BwdCond_unpatchify,
+        kappa'_unpatchify, bwd_unpatchify
+from Rattle.rt_nn.specs.FloatFwdRows use FwdCond_softmax, kappa_softmax, fwd_softmax, fwd_softmax_causal, FwdCond_ce, kappa_ce, fwd_ce, FwdCond_layernorm, kappa_layernorm, fwd_layernorm
+from Rattle.rt_nn.specs.FloatBwdRows use BwdCond_softmax, kappa'_softmax, bwd_softmax, bwd_softmax_causal, BwdCond_ce, kappa'_ce, bwd_ce, BwdCond_layernorm, kappa'_layernorm, bwd_layernorm
+from Rattle.rt_nn.specs.FloatFwdFlow use FwdCond_modulate, kappa_modulate, fwd_modulate, FwdCond_attention, kappa_attention, fwd_attention
+from Rattle.rt_nn.specs.FloatBwdFlow use BwdCond_modulate, kappa'_modulate, bwd_modulate, BwdCond_attention, kappa'_attention, bwd_attention
+
+-- ---- 1. every operation's conditions and residuals
+
+-- The shape conditions of the families (the node's dimensions against its inputs', which the op layer asserts) come
+-- from the node's own clause: `ops::transpose`, `permute4`, `scatter_add_rows`, `patchify`, `unpatchify` and
+-- `matmul_batched` state the result's dimensions (`Shape::d2`, `d3` and `d4` state theirs), and `NodeFacts` gives the
+-- node's clause with its sizes as its tensors' shapes. What is left of a condition is a cap.
+
+-- the batched product's caps: at most 2^20 terms and K B² at most 2^120 (`FwdCond_matmul_batched` but `BMMShape`)
+abbrev pub FwdCaps_matmul_batched : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCaps_matmul_batched a b ta tb d at B M =
+    (cond ta (at a.field-0).d1 (at a.field-0).d2 ≤ 2 ^ 20)
+    × (whole (cond ta (at a.field-0).d1 (at a.field-0).d2) * (B * B) ≤ℝ rat cap120)
+
+-- its backward caps (`BwdCond_matmul_batched` but `BMMShape`)
+abbrev pub BwdCaps_matmul_batched : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCaps_matmul_batched a b ta tb d at B M G =
+    (d.d1 ≤ 2 ^ 20) × (d.d2 ≤ 2 ^ 20)
+    × (𝟘 ≤ℝ B) × (𝟘 ≤ℝ G) × (B ≤ℝ rat (Q.nat (2 ^ 40))) × (G ≤ℝ rat (Q.nat (2 ^ 40)))
+    × ((at b.field-0).nd ≡ 2 → (0 < d.d0) × (d.d0 ≤ 2 ^ 20)
+        × (whole d.d1 * (B * G) +ℝ kappa_mm d.d1 B G ≤ℝ rat (Q.nat (2 ^ 50))))
+
+-- attention's caps: `FwdCond_attention` and `BwdCond_attention` but the node's batch and token counts, which its
+-- clause gives (`attention_sizes`)
+abbrev pub FwdCaps_attention : Float → Dims → ℝ → Type 0
+FwdCaps_attention scale d B =
+    (B ≤ℝ rat (Q.nat (2 ^ 15))) × (d.d1 ≤ 2 ^ 20) × (d.d2 ≤ 2 ^ 20) × IsFinite scale × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+abbrev pub BwdCaps_attention : Float → Dims → ℝ → ℝ → Type 0
+BwdCaps_attention scale d B G =
+    (B ≤ℝ rat (Q.nat (2 ^ 15))) × (G ≤ℝ rat (Q.nat (2 ^ 15))) × (d.d1 ≤ 2 ^ 20) × (d.d2 ≤ 2 ^ 20) × IsFinite scale
+    × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+-- attention's output keeps qkv's batch and token counts
+pub attention_sizes : (A0 : ℕ) (qkv : Var) (heads : ℕ) (scale : Float) (weights : Tensor) (causal : Bool) (d : Dims) (at : ℕ → Dims)
+    (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.Attention qkv heads scale weights causal) d at t x y ls ts
+    → (d.d0 ≡ (at qkv.field-0).d0) × (d.d1 ≡ (at qkv.field-0).d1)
+attention_sizes A0 qkv heads scale weights causal d at t x y ls ts nf =
+    (ap (λ (D : Dims). D.d0) nf.11 ∙ nf.0.9 ∙ sym (ap (λ (X : Dims). X.d0) nf.12),
+     ap (λ (D : Dims). D.d1) nf.11 ∙ nf.0.10 ∙ sym (ap (λ (X : Dims). X.d1) nf.12))
+
+-- a transpose's input is 2-d or 3-d
+pub transpose_nd : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float) (B M : ℝ)
+    → NodeFacts A0 (Op.Transpose v) d at t x y ls ts → FwdCond_transpose v d at B M
+transpose_nd A0 v d at t x y ls ts B M nf = subst (λ (X : Dims). (X.nd ≡ 2) ⊎ (X.nd ≡ 3)) (sym nf.12) nf.0.4
+
+-- a transpose swaps the last two dimensions
+pub transpose_dims : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float) (B M G : ℝ)
+    → NodeFacts A0 (Op.Transpose v) d at t x y ls ts → BwdCond_transpose v d at B M G
+transpose_dims A0 v d at t x y ls ts B M G nf = elim nf.0.4 [
+    | inl e2 ↦
+        let dd = nf.0.5 e2 in
+        inl (ap (λ (X : Dims). X.nd) nf.12 ∙ e2,
+             ap (λ (D : Dims). D.d0) nf.11 ∙ dd.0 ∙ sym (ap (λ (X : Dims). X.d1) nf.12),
+             ap (λ (D : Dims). D.d1) nf.11 ∙ dd.1 ∙ sym (ap (λ (X : Dims). X.d0) nf.12))
+    | inr e3 ↦
+        let dd = nf.0.6 e3 in
+        inr (ap (λ (X : Dims). X.nd) nf.12 ∙ e3,
+             ap (λ (D : Dims). D.d0) nf.11 ∙ dd.0 ∙ sym (ap (λ (X : Dims). X.d0) nf.12),
+             ap (λ (D : Dims). D.d1) nf.11 ∙ dd.1 ∙ sym (ap (λ (X : Dims). X.d2) nf.12),
+             ap (λ (D : Dims). D.d2) nf.11 ∙ dd.2 ∙ sym (ap (λ (X : Dims). X.d1) nf.12))
+    ]
+
+-- the four dimensions of a permute4, from the four its clause states
+pub perm4_dims : (xd td perm : List ℕ)
+    → get_or td 0 0 ≡ get_or xd (get_or perm 0 0) 0 → get_or td 1 0 ≡ get_or xd (get_or perm 1 0) 0
+    → get_or td 2 0 ≡ get_or xd (get_or perm 2 0) 0 → get_or td 3 0 ≡ get_or xd (get_or perm 3 0) 0
+    → (j : ℕ) → j < 4 → get_or xd (get_or perm j 0) 0 ≡ get_or td j 0
+perm4_dims xd td perm h0 h1 h2 h3 zero l = sym h0
+perm4_dims xd td perm h0 h1 h2 h3 (suc zero) l = sym h1
+perm4_dims xd td perm h0 h1 h2 h3 (suc (suc zero)) l = sym h2
+perm4_dims xd td perm h0 h1 h2 h3 (suc (suc (suc zero))) l = sym h3
+perm4_dims xd td perm h0 h1 h2 h3 (suc (suc (suc (suc j)))) l = absurd (omega only (l))
+
+pub permute4_dims : (A0 : ℕ) (v : Var) (perm : List ℕ) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    (B M G : ℝ) → NodeFacts A0 (Op.Permute4 v perm) d at t x y ls ts → BwdCond_permute4 v perm d at B M G
+permute4_dims A0 v perm d at t x y ls ts B M G nf = λ j l.
+    ap (λ (X : Dims). get_or X.dl (get_or perm j 0) 0) nf.12
+    ∙ perm4_dims x.shape.dims t.shape.dims perm nf.0.7 nf.0.8 nf.0.9 nf.0.10 j l
+    ∙ sym (ap (λ (D : Dims). get_or D.dl j 0) nf.11)
+
+-- a scatter's result has the source's columns
+pub scatter_cols : (A0 : ℕ) (src : Var) (idx : Indices) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    (B M G : ℝ) → NodeFacts A0 (Op.ScatterAdd src idx) d at t x y ls ts → BwdCond_scatter_add src idx d at B M G
+scatter_cols A0 src idx d at t x y ls ts B M G nf =
+    ap (λ (D : Dims). D.cols) nf.11 ∙ ap (λ n. get_or t.shape.dims (n - 1) 0) nf.0.1.2 ∙ nf.0.1.9 ∙ sym (ap (λ (X : Dims). X.cols) nf.12)
+
+-- patches keep the images' batch
+pub patchify_batch : (A0 : ℕ) (v : Var) (p : ℕ) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    (B M G : ℝ) → NodeFacts A0 (Op.Patchify v p) d at t x y ls ts → BwdCond_patchify v p d at B M G
+patchify_batch A0 v p d at t x y ls ts B M G nf = ap (λ (D : Dims). D.d0) nf.11 ∙ nf.0.9 ∙ sym (ap (λ (X : Dims). X.d0) nf.12)
+
+-- images from patches: [batch, channels, h, w] with the patches' batch and channels p² values a patch
+pub unpatchify_dims : (A0 : ℕ) (v : Var) (p : ℕ) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    (B M : ℝ) → NodeFacts A0 (Op.Unpatchify v p) d at t x y ls ts → FwdCond_unpatchify v p d at B M
+unpatchify_dims A0 v p d at t x y ls ts B M nf =
+    let ch = nf.0.0 in
+    let h = nf.0.1 in
+    let w = nf.0.2 in
+    let rel = nf.0.3 in
+    let P0 = get_or x.shape.dims 0 0 in
+    let e0 : d.d0 ≡ P0 = ap (λ (D : Dims). D.d0) nf.11 ∙ rel.11 in
+    let e1 : d.d1 ≡ ch = ap (λ (D : Dims). D.d1) nf.11 ∙ rel.12 in
+    let e2 : d.d2 ≡ h = ap (λ (D : Dims). D.d2) nf.11 ∙ rel.13 in
+    let e3 : d.d3 ≡ w = ap (λ (D : Dims). D.d3) nf.11 ∙ rel.14 in
+    (e0 ∙ sym (ap (λ (X : Dims). X.d0) nf.12),
+     ap (λ c. c *ℕ (p *ℕ p)) e1 ∙ sym (mul_assoc ch p p) ∙ sym rel.5 ∙ sym (ap (λ (X : Dims). X.d2) nf.12),
+     ap (λ (D : Dims). D.rows) nf.11 ∙ rel.7 ∙ sym (ap (λ u. u *ℕ d.d2) (ap (λ u. u *ℕ d.d1) e0 ∙ ap (λ u. P0 *ℕ u) e1) ∙ ap (λ u. P0 *ℕ ch *ℕ u) e2),
+     ap (λ (D : Dims). D.numel) nf.11 ∙ rel.8
+       ∙ sym (ap (λ u. u *ℕ d.d3) (ap (λ u. u *ℕ d.d2) (ap (λ u. u *ℕ d.d1) e0 ∙ ap (λ u. P0 *ℕ u) e1) ∙ ap (λ u. P0 *ℕ ch *ℕ u) e2)
+              ∙ ap (λ u. P0 *ℕ ch *ℕ h *ℕ u) e3))
+
+-- the batched product's sizes, from its clause
+pub bmm_shape_rel : (ta tb : Bool) (t x y : Tensor) → Rel_matmul_batched x y ta tb t
+    → BMMShape ta tb (dims_of t.shape) (dims_of x.shape) (dims_of y.shape)
+bmm_shape_rel ta tb t x y rel =
+    (rel.7, sym rel.9, sym rel.10,
+     elim rel.8 [
+     | inl e2 ↦ inl (e2, (rel.12 e2).0, sym (rel.12 e2).1)
+     | inr e3 ↦ inr (e3, (rel.11 e3).0 ∙ sym rel.9, (rel.11 e3).1, sym (rel.11 e3).2)
+     ])
+
+pub bmm_shape : (A0 : ℕ) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.MatMulBatched a b ta tb) d at t x y ls ts → BMMShape ta tb d (at a.field-0) (at b.field-0)
+bmm_shape A0 a b ta tb d at t x y ls ts nf =
+    subst (λ (D : Dims). BMMShape ta tb D (at a.field-0) (at b.field-0)) (sym nf.11)
+      (subst (λ (X : Dims). BMMShape ta tb (dims_of t.shape) X (at b.field-0)) (sym nf.12)
+        (subst (λ (Y : Dims). BMMShape ta tb (dims_of t.shape) (dims_of x.shape) Y) (sym nf.13)
+          (bmm_shape_rel ta tb t x y nf.0)))
+
+-- The forward condition of the node with operation op, its sizes d and every node's sizes at, at the range (B, M)
+-- of its inputs: its family's (a leaf has none), less what the node's clause gives. A0 is the address space through
+-- which `modulate`'s shift offset is cast. One condition is not a cap: a cross-entropy's labels are natural numbers
+-- (`FwdCond_ce`), which holds whenever `ops::cross_entropy`'s asserts passed (every label in 0..cols) but which its
+-- clause does not state.
+abbrev pub FwdCond_of : ℕ → Op → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_of A0 Op.Leaf d at B M = ⊤
+FwdCond_of A0 (Op.Binary op a b) d at B M = FwdCond_binary op B M
+FwdCond_of A0 (Op.BcastRow op a b) d at B M = FwdCond_binary op B M
+FwdCond_of A0 (Op.BcastCol op a b) d at B M = FwdCond_binary op B M
+FwdCond_of A0 (Op.BcastMid op a b) d at B M = FwdCond_binary op B M
+FwdCond_of A0 (Op.Unary op x p0 p1) d at B M = FwdCond_unary op p0 p1 B M
+FwdCond_of A0 (Op.Glu x) d at B M = FwdCond_glu B M
+FwdCond_of A0 (Op.MatMul a b ta tb) d at B M = FwdCond_matmul a b ta tb d at B M
+FwdCond_of A0 (Op.MatMulBatched a b ta tb) d at B M = FwdCaps_matmul_batched a b ta tb d at B M
+FwdCond_of A0 (Op.SumAll x) d at B M = FwdCond_sum_all x d at B M
+FwdCond_of A0 (Op.MeanAll x) d at B M = FwdCond_mean_all x d at B M
+FwdCond_of A0 (Op.SumRows x) d at B M = FwdCond_sum_rows x d at B M
+FwdCond_of A0 (Op.SumCols x) d at B M = FwdCond_sum_cols x d at B M
+FwdCond_of A0 (Op.SumMid x) d at B M = FwdCond_sum_mid x d at B M
+FwdCond_of A0 (Op.Softmax x scale causal) d at B M = FwdCond_softmax scale d B
+FwdCond_of A0 (Op.CrossEntropy logits labels probs) d at B M = FwdCond_ce labels (at logits.field-0) B
+FwdCond_of A0 (Op.Attention qkv heads scale weights causal) d at B M = FwdCaps_attention scale d B
+FwdCond_of A0 (Op.Modulate x cond scale_at shift_at base) d at B M = FwdCond_modulate A0 x cond scale_at shift_at base d at B M
+FwdCond_of A0 (Op.LayerNorm x mean rstd eps) d at B M = FwdCond_layernorm eps d B
+FwdCond_of A0 (Op.Transpose x) d at B M = ⊤
+FwdCond_of A0 (Op.Permute4 x perm) d at B M = FwdCond_permute4 x perm d at B M
+FwdCond_of A0 (Op.Reshape x) d at B M = FwdCond_reshape x d at B M
+FwdCond_of A0 (Op.Gather table idx) d at B M = FwdCond_gather table idx d at B M
+FwdCond_of A0 (Op.ScatterAdd src idx) d at B M = FwdCond_scatter_add src idx d at B M
+FwdCond_of A0 (Op.Patchify x p) d at B M = FwdCond_patchify x p d at B M
+FwdCond_of A0 (Op.Unpatchify x p) d at B M = ⊤
+
+-- the forward constant of the node at the range (B, M)
+abbrev pub kappa_of : Op → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_of Op.Leaf d at B M = 𝟘
+kappa_of (Op.Binary op a b) d at B M = kappa_binary op B M
+kappa_of (Op.BcastRow op a b) d at B M = kappa_binary op B M
+kappa_of (Op.BcastCol op a b) d at B M = kappa_binary op B M
+kappa_of (Op.BcastMid op a b) d at B M = kappa_binary op B M
+kappa_of (Op.Unary op x p0 p1) d at B M = kappa_unary op p0 p1 B M
+kappa_of (Op.Glu x) d at B M = kappa_glu B M
+kappa_of (Op.MatMul a b ta tb) d at B M = kappa_matmul a b ta tb d at B M
+kappa_of (Op.MatMulBatched a b ta tb) d at B M = kappa_matmul_batched a b ta tb d at B M
+kappa_of (Op.SumAll x) d at B M = kappa_sum_all x d at B M
+kappa_of (Op.MeanAll x) d at B M = kappa_mean_all x d at B M
+kappa_of (Op.SumRows x) d at B M = kappa_sum_rows x d at B M
+kappa_of (Op.SumCols x) d at B M = kappa_sum_cols x d at B M
+kappa_of (Op.SumMid x) d at B M = kappa_sum_mid x d at B M
+kappa_of (Op.Softmax x scale causal) d at B M = kappa_softmax scale d B
+kappa_of (Op.CrossEntropy logits labels probs) d at B M = kappa_ce (at logits.field-0) B
+kappa_of (Op.Attention qkv heads scale weights causal) d at B M = kappa_attention heads scale d B M
+kappa_of (Op.Modulate x cond scale_at shift_at base) d at B M = kappa_modulate base B M
+kappa_of (Op.LayerNorm x mean rstd eps) d at B M = kappa_layernorm eps d B
+kappa_of (Op.Transpose x) d at B M = kappa_transpose x d at B M
+kappa_of (Op.Permute4 x perm) d at B M = kappa_permute4 x perm d at B M
+kappa_of (Op.Reshape x) d at B M = kappa_reshape x d at B M
+kappa_of (Op.Gather table idx) d at B M = kappa_gather table idx d at B M
+kappa_of (Op.ScatterAdd src idx) d at B M = kappa_scatter_add src idx d at B M
+kappa_of (Op.Patchify x p) d at B M = kappa_patchify x p d at B M
+kappa_of (Op.Unpatchify x p) d at B M = kappa_unpatchify x p d at B M
+
+-- the backward condition of the node at the range (B, M) and an upstream gradient at most G
+abbrev pub BwdCond_of : ℕ → Op → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_of A0 Op.Leaf d at B M G = ⊤
+BwdCond_of A0 (Op.Binary op a b) d at B M G = BwdCond_binary op B M G
+BwdCond_of A0 (Op.BcastRow op a b) d at B M G = BwdCond_bcast op d.rows B M G
+BwdCond_of A0 (Op.BcastCol op a b) d at B M G = BwdCond_bcast op d.cols B M G
+BwdCond_of A0 (Op.BcastMid op a b) d at B M G = BwdCond_bcast op d.d1 B M G
+BwdCond_of A0 (Op.Unary op x p0 p1) d at B M G = BwdCond_unary op p0 p1 B M G
+BwdCond_of A0 (Op.Glu x) d at B M G = BwdCond_glu B M G
+BwdCond_of A0 (Op.MatMul a b ta tb) d at B M G = BwdCond_matmul a b ta tb d at B M G
+BwdCond_of A0 (Op.MatMulBatched a b ta tb) d at B M G = BwdCaps_matmul_batched a b ta tb d at B M G
+BwdCond_of A0 (Op.SumAll x) d at B M G = BwdCond_sum_all x d at B M G
+BwdCond_of A0 (Op.MeanAll x) d at B M G = BwdCond_mean_all x d at B M G
+BwdCond_of A0 (Op.SumRows x) d at B M G = BwdCond_sum_rows x d at B M G
+BwdCond_of A0 (Op.SumCols x) d at B M G = BwdCond_sum_cols x d at B M G
+BwdCond_of A0 (Op.SumMid x) d at B M G = BwdCond_sum_mid x d at B M G
+BwdCond_of A0 (Op.Softmax x scale causal) d at B M G = BwdCond_softmax scale d B G
+BwdCond_of A0 (Op.CrossEntropy logits labels probs) d at B M G = BwdCond_ce labels (at logits.field-0) B G
+BwdCond_of A0 (Op.Attention qkv heads scale weights causal) d at B M G = BwdCaps_attention scale d B G
+BwdCond_of A0 (Op.Modulate x cond scale_at shift_at base) d at B M G = BwdCond_modulate A0 x cond scale_at shift_at base d at B M G
+BwdCond_of A0 (Op.LayerNorm x mean rstd eps) d at B M G = BwdCond_layernorm eps d B G
+BwdCond_of A0 (Op.Transpose x) d at B M G = ⊤
+BwdCond_of A0 (Op.Permute4 x perm) d at B M G = ⊤
+BwdCond_of A0 (Op.Reshape x) d at B M G = BwdCond_reshape x d at B M G
+BwdCond_of A0 (Op.Gather table idx) d at B M G = BwdCond_gather table idx d at B M G
+BwdCond_of A0 (Op.ScatterAdd src idx) d at B M G = ⊤
+BwdCond_of A0 (Op.Patchify x p) d at B M G = ⊤
+BwdCond_of A0 (Op.Unpatchify x p) d at B M G = BwdCond_unpatchify x p d at B M G
+
+-- the backward constant of the node at the range (B, M) and an upstream gradient at most G
+abbrev pub kappa'_of : Op → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_of Op.Leaf d at B M G = 𝟘
+kappa'_of (Op.Binary op a b) d at B M G = kappa'_binary op B M G
+kappa'_of (Op.BcastRow op a b) d at B M G = kappa'_bcast kappa_fold op d.rows B M G
+kappa'_of (Op.BcastCol op a b) d at B M G = kappa'_bcast kappa_all op d.cols B M G
+kappa'_of (Op.BcastMid op a b) d at B M G = kappa'_bcast kappa_fold op d.d1 B M G
+kappa'_of (Op.Unary op x p0 p1) d at B M G = kappa'_unary op p0 p1 B M G
+kappa'_of (Op.Glu x) d at B M G = kappa'_glu B M G
+kappa'_of (Op.MatMul a b ta tb) d at B M G = kappa'_matmul a b ta tb d at B M G
+kappa'_of (Op.MatMulBatched a b ta tb) d at B M G = kappa'_matmul_batched a b ta tb d at B M G
+kappa'_of (Op.SumAll x) d at B M G = kappa'_sum_all x d at B M G
+kappa'_of (Op.MeanAll x) d at B M G = kappa'_mean_all x d at B M G
+kappa'_of (Op.SumRows x) d at B M G = kappa'_sum_rows x d at B M G
+kappa'_of (Op.SumCols x) d at B M G = kappa'_sum_cols x d at B M G
+kappa'_of (Op.SumMid x) d at B M G = kappa'_sum_mid x d at B M G
+kappa'_of (Op.Softmax x scale causal) d at B M G = kappa'_softmax scale d B G
+kappa'_of (Op.CrossEntropy logits labels probs) d at B M G = kappa'_ce (at logits.field-0) G
+kappa'_of (Op.Attention qkv heads scale weights causal) d at B M G = kappa'_attention heads scale d B M G
+kappa'_of (Op.Modulate x cond scale_at shift_at base) d at B M G = kappa'_modulate base d B M G
+kappa'_of (Op.LayerNorm x mean rstd eps) d at B M G = kappa'_layernorm eps d B G
+kappa'_of (Op.Transpose x) d at B M G = kappa'_transpose x d at B M G
+kappa'_of (Op.Permute4 x perm) d at B M G = kappa'_permute4 x perm d at B M G
+kappa'_of (Op.Reshape x) d at B M G = kappa'_reshape x d at B M G
+kappa'_of (Op.Gather table idx) d at B M G = kappa'_gather table idx d at B M G
+kappa'_of (Op.ScatterAdd src idx) d at B M G = kappa'_scatter_add src idx d at B M G
+kappa'_of (Op.Patchify x p) d at B M G = kappa'_patchify x p d at B M G
+kappa'_of (Op.Unpatchify x p) d at B M G = kappa'_unpatchify x p d at B M G
+
+-- a leaf has no inputs
+pub leaf_ar : (d : Dims) (at : ℕ → Dims) → (sem_of Op.Leaf d at).ar ≡ zero
+unfolding leaf_sem
+leaf_ar d at = refl
+
+-- the softmax's residuals, plain or causal
+pub fwd_softmax_of : (causal : Bool) (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_softmax scale d B → FwdOp A0 (Op.Softmax v scale causal) d at t x y B M (kappa_softmax scale d B)
+fwd_softmax_of false A0 v scale d at t x y B M c = fwd_softmax A0 v scale d at t x y B M c
+fwd_softmax_of true A0 v scale d at t x y B M c = fwd_softmax_causal A0 v scale d at t x y B M c
+
+pub bwd_softmax_of : (causal : Bool) (A0 : ℕ) (dev : Device) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_softmax scale d B G → BwdOp A0 dev (Op.Softmax v scale causal) d at t x y B M G (kappa'_softmax scale d B G)
+bwd_softmax_of false A0 dev v scale d at t x y B M G c = bwd_softmax A0 dev v scale d at t x y B M G c
+bwd_softmax_of true A0 dev v scale d at t x y B M G c = bwd_softmax_causal A0 dev v scale d at t x y B M G c
+
+-- Every operation's forward residual: its family's lemma under its condition.
+pub fwd_of : (A0 : ℕ) (op : Op) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → zero < (sem_of op d at).ar → FwdCond_of A0 op d at B M → FwdOp A0 op d at t x y B M (kappa_of op d at B M)
+fwd_of A0 Op.Leaf d at t x y B M pos c = absurd (omega only (pos, leaf_ar d at))
+fwd_of A0 (Op.Binary op a b) d at t x y B M pos c = fwd_binary A0 op a b d at t x y B M c
+fwd_of A0 (Op.BcastRow op a b) d at t x y B M pos c = fwd_bcast_row A0 op a b d at t x y B M c
+fwd_of A0 (Op.BcastCol op a b) d at t x y B M pos c = fwd_bcast_col A0 op a b d at t x y B M c
+fwd_of A0 (Op.BcastMid op a b) d at t x y B M pos c = fwd_bcast_mid A0 op a b d at t x y B M c
+fwd_of A0 (Op.Unary op v p0 p1) d at t x y B M pos c = fwd_unary A0 op v p0 p1 d at t x y B M c
+fwd_of A0 (Op.Glu v) d at t x y B M pos c = fwd_glu A0 v d at t x y B M c
+fwd_of A0 (Op.MatMul a b ta tb) d at t x y B M pos c = fwd_matmul A0 a b ta tb d at t x y B M c
+fwd_of A0 (Op.MatMulBatched a b ta tb) d at t x y B M pos c =
+    λ ls ts nf r. fwd_matmul_batched A0 a b ta tb d at t x y B M (bmm_shape A0 a b ta tb d at t x y ls ts nf, c.0, c.1) ls ts nf r
+fwd_of A0 (Op.SumAll v) d at t x y B M pos c = fwd_sum_all A0 v d at t x y B M c
+fwd_of A0 (Op.MeanAll v) d at t x y B M pos c = fwd_mean_all A0 v d at t x y B M c
+fwd_of A0 (Op.SumRows v) d at t x y B M pos c = fwd_sum_rows A0 v d at t x y B M c
+fwd_of A0 (Op.SumCols v) d at t x y B M pos c = fwd_sum_cols A0 v d at t x y B M c
+fwd_of A0 (Op.SumMid v) d at t x y B M pos c = fwd_sum_mid A0 v d at t x y B M c
+fwd_of A0 (Op.Softmax v scale causal) d at t x y B M pos c = fwd_softmax_of causal A0 v scale d at t x y B M c
+fwd_of A0 (Op.CrossEntropy lg labels probs) d at t x y B M pos c = fwd_ce A0 lg labels probs d at t x y B M c
+fwd_of A0 (Op.Attention qkv heads scale weights causal) d at t x y B M pos c =
+    λ ls ts nf r.
+      let e = attention_sizes A0 qkv heads scale weights causal d at t x y ls ts nf in
+      fwd_attention A0 qkv heads scale weights causal d at t x y B M (c.0, c.1, c.2, c.3, c.4, e.0, e.1) ls ts nf r
+fwd_of A0 (Op.Modulate v cond scale_at shift_at base) d at t x y B M pos c = fwd_modulate A0 v cond scale_at shift_at base d at t x y B M c
+fwd_of A0 (Op.LayerNorm v mean rstd eps) d at t x y B M pos c = fwd_layernorm A0 v mean rstd eps d at t x y B M c
+fwd_of A0 (Op.Transpose v) d at t x y B M pos c =
+    λ ls ts nf r. fwd_transpose A0 v d at t x y B M (transpose_nd A0 v d at t x y ls ts B M nf) ls ts nf r
+fwd_of A0 (Op.Permute4 v perm) d at t x y B M pos c = fwd_permute4 A0 v perm d at t x y B M c
+fwd_of A0 (Op.Reshape v) d at t x y B M pos c = fwd_reshape A0 v d at t x y B M c
+fwd_of A0 (Op.Gather table idx) d at t x y B M pos c = fwd_gather A0 table idx d at t x y B M c
+fwd_of A0 (Op.ScatterAdd src idx) d at t x y B M pos c = fwd_scatter_add A0 src idx d at t x y B M c
+fwd_of A0 (Op.Patchify v p) d at t x y B M pos c = fwd_patchify A0 v p d at t x y B M c
+fwd_of A0 (Op.Unpatchify v p) d at t x y B M pos c =
+    λ ls ts nf r. fwd_unpatchify A0 v p d at t x y B M (unpatchify_dims A0 v p d at t x y ls ts B M nf) ls ts nf r
+
+-- Every operation's backward residual: its family's lemma under its condition (a leaf hands nothing on).
+pub bwd_of : (A0 : ℕ) (dev : Device) (op : Op) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_of A0 op d at B M G → BwdOp A0 dev op d at t x y B M G (kappa'_of op d at B M G)
+bwd_of A0 dev Op.Leaf d at t x y B M G c =
+    λ ls ts nf r g gs gsh gc gf gl gw dv p lp. absurd (omega only (lp, leaf_ar d at))
+bwd_of A0 dev (Op.Binary op a b) d at t x y B M G c = bwd_binary A0 dev op a b d at t x y B M G c
+bwd_of A0 dev (Op.BcastRow op a b) d at t x y B M G c = bwd_bcast_row A0 dev op a b d at t x y B M G c
+bwd_of A0 dev (Op.BcastCol op a b) d at t x y B M G c = bwd_bcast_col A0 dev op a b d at t x y B M G c
+bwd_of A0 dev (Op.BcastMid op a b) d at t x y B M G c = bwd_bcast_mid A0 dev op a b d at t x y B M G c
+bwd_of A0 dev (Op.Unary op v p0 p1) d at t x y B M G c = bwd_unary A0 dev op v p0 p1 d at t x y B M G c
+bwd_of A0 dev (Op.Glu v) d at t x y B M G c = bwd_glu A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.MatMul a b ta tb) d at t x y B M G c = bwd_matmul A0 dev a b ta tb d at t x y B M G c
+bwd_of A0 dev (Op.MatMulBatched a b ta tb) d at t x y B M G c =
+    λ ls ts nf r. bwd_matmul_batched A0 dev a b ta tb d at t x y B M G
+      (bmm_shape A0 a b ta tb d at t x y ls ts nf, c.0, c.1, c.2, c.3, c.4, c.5, c.6) ls ts nf r
+bwd_of A0 dev (Op.SumAll v) d at t x y B M G c = bwd_sum_all A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.MeanAll v) d at t x y B M G c = bwd_mean_all A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.SumRows v) d at t x y B M G c = bwd_sum_rows A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.SumCols v) d at t x y B M G c = bwd_sum_cols A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.SumMid v) d at t x y B M G c = bwd_sum_mid A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.Softmax v scale causal) d at t x y B M G c = bwd_softmax_of causal A0 dev v scale d at t x y B M G c
+bwd_of A0 dev (Op.CrossEntropy lg labels probs) d at t x y B M G c = bwd_ce A0 dev lg labels probs d at t x y B M G c
+bwd_of A0 dev (Op.Attention qkv heads scale weights causal) d at t x y B M G c =
+    λ ls ts nf r.
+      let e = attention_sizes A0 qkv heads scale weights causal d at t x y ls ts nf in
+      bwd_attention A0 dev qkv heads scale weights causal d at t x y B M G (c.0, c.1, c.2, c.3, c.4, c.5, e.0, e.1) ls ts nf r
+bwd_of A0 dev (Op.Modulate v cond scale_at shift_at base) d at t x y B M G c = bwd_modulate A0 dev v cond scale_at shift_at base d at t x y B M G c
+bwd_of A0 dev (Op.LayerNorm v mean rstd eps) d at t x y B M G c = bwd_layernorm A0 dev v mean rstd eps d at t x y B M G c
+bwd_of A0 dev (Op.Transpose v) d at t x y B M G c =
+    λ ls ts nf r. bwd_transpose A0 dev v d at t x y B M G (transpose_dims A0 v d at t x y ls ts B M G nf) ls ts nf r
+bwd_of A0 dev (Op.Permute4 v perm) d at t x y B M G c =
+    λ ls ts nf r. bwd_permute4 A0 dev v perm d at t x y B M G (permute4_dims A0 v perm d at t x y ls ts B M G nf) ls ts nf r
+bwd_of A0 dev (Op.Reshape v) d at t x y B M G c = bwd_reshape A0 dev v d at t x y B M G c
+bwd_of A0 dev (Op.Gather table idx) d at t x y B M G c = bwd_gather A0 dev table idx d at t x y B M G c
+bwd_of A0 dev (Op.ScatterAdd src idx) d at t x y B M G c =
+    λ ls ts nf r. bwd_scatter_add A0 dev src idx d at t x y B M G (scatter_cols A0 src idx d at t x y ls ts B M G nf) ls ts nf r
+bwd_of A0 dev (Op.Patchify v p) d at t x y B M G c =
+    λ ls ts nf r. bwd_patchify A0 dev v p d at t x y B M G (patchify_batch A0 v p d at t x y ls ts B M G nf) ls ts nf r
+bwd_of A0 dev (Op.Unpatchify v p) d at t x y B M G c = bwd_unpatchify A0 dev v p d at t x y B M G c
+
+-- ---- 2. the constants, and what they ask of the nodes
+
+-- the accumulation's residual: two FMAs by 1.0 (`errk 2`), 2^-22 S + 2^-148
+abbrev pub alpha_c : ℝ → ℝ
+alpha_c S = rat (bit 22) * S +ℝ rat (bit 148)
+
+pub alpha_c-ok : (S : ℝ) → 𝟘 ≤ℝ S → errk 2 S ≤ℝ alpha_c S
+alpha_c-ok S s0 = lin s0 (reify atom) unfold follows in tt
+
+-- Compose's constants with every node's residuals its operation's constants at the range the walk offers there:
+-- node m's forward constant at (B m + D, M m - D) when its inputs are within D of the exact ones, its backward
+-- constant there with an upstream gradient at most G, and alpha_c for every accumulation
+abbrev pub consts_concrete : (nodes0 : List Node) (persistent : ℕ) → (ℕ → ℝ) → (ℕ → ℝ) → Consts (arena_of nodes0 persistent)
+consts_concrete nodes0 persistent B M =
+    consts_of nodes0 persistent B M
+      (λ m D. kappa_of (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) (B m +ℝ D) (M m -ℝ D))
+      (λ id D G. kappa'_of (op_at nodes0 id) (dims_at nodes0 id) (dims_at nodes0) (B id +ℝ D) (M id -ℝ D) G)
+      (λ id m S. alpha_c S)
+
+-- the bounds of the composed bound with these constants: the largest forward error of node m's inputs (`Din`), the
+-- walk's bound on the gradient that reaches node id (`Gat`), and the bound gamma on node a's gradient after the walk
+abbrev pub Dc : (nodes0 : List Node) (persistent : ℕ) → (ℕ → ℝ) → (ℕ → ℝ) → ℕ → ℝ
+Dc nodes0 persistent B M m = Din (arena_of nodes0 persistent) (consts_concrete nodes0 persistent B M) m
+
+abbrev pub Gc : (nodes0 : List Node) (persistent L : ℕ) → (ℕ → ℝ) → (ℕ → ℝ) → ℕ → ℝ
+Gc nodes0 persistent L B M id = Gat (arena_of nodes0 persistent) (consts_concrete nodes0 persistent B M) L id
+
+abbrev pub gamma_c : (nodes0 : List Node) (persistent L : ℕ) → (ℕ → ℝ) → (ℕ → ℝ) → ℕ → ℝ
+gamma_c nodes0 persistent L B M a = gamma (arena_of nodes0 persistent) (consts_concrete nodes0 persistent B M) L a
+
+-- Every node's conditions: forward, at every node with inputs, at the range (B m + D m, M m - D m); backward, at
+-- every node from the parameters up to the loss that needs a gradient, at that range and the upstream bound G id;
+-- each where that range's margin M m - D m is positive (the margins of the exact model give it, `half_pos`, so a
+-- family's condition 𝟘 < M comes free). With D = Dc and G = Gc these are the ranges and the bound at which the walk
+-- uses each node's residuals.
+abbrev pub FloatCovered : ℕ → List Node → ℕ → ℕ → (ℕ → ℝ) → (ℕ → ℝ) → (ℕ → ℝ) → (ℕ → ℝ) → Type 0
+FloatCovered A0 nodes0 persistent L B M D G =
+    ((m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → 𝟘 <ℝ M m -ℝ D m
+      → FwdCond_of A0 (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) (B m +ℝ D m) (M m -ℝ D m))
+    × ((id : ℕ) → persistent ≤ id → id ≤ L → needs_at nodes0 id ≡ true → 𝟘 <ℝ M id -ℝ D id
+      → BwdCond_of A0 (op_at nodes0 id) (dims_at nodes0 id) (dims_at nodes0) (B id +ℝ D id) (M id -ℝ D id) (G id))
+
+-- ---- 3. the hypotheses
+
+pub record ConcreteHyps (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) : Type 2 where
+  -- the arena as `Graph` keeps it (its invariant), and the graph's clauses (`values_ok`, which every method keeps)
+  pub pl : persistent ≤ length nodes0
+  pub ord : ordered nodes0
+  pub flags : flags_ok nodes0
+  pub sizes : sizes_ok nodes0
+  pub values : values_ok A0 nodes0
+  -- on entry to `backward`: the loss a node of one element, no gradient, no node freed, the graph on the CPU
+  pub loss : L < length nodes0
+  pub loss_one : numel_at nodes0 L ≡ 1
+  pub no_grad : (m : ℕ) → has_grad nodes0 m ≡ false
+  pub unfreed : (m : ℕ) → freed_at nodes0 m ≡ false
+  pub cpu : dev ≡ Device.Cpu
+  -- the leaves' values (parameters and inputs) on the CPU: `push` asserts that every value is on the graph's
+  -- device, but no clause records it, and the op layer's clauses carry it from the inputs to every other node
+  pub leaves_cpu : (m : ℕ) (n : Node) → get_elem? nodes0 m ≡ Some n → n.op ≡ Op.Leaf → on_cpu n.value.storage ≡ true
+  -- every value finite: a run-time fact (a kernel may overflow), not a consequence of the clauses
+  pub finite : (m : ℕ) → AllFinite (vlist nodes0 m)
+  -- every value's CPU list has its shape's element count: Tensor's ghost invariant `sized` says so, but a spec cannot
+  -- name a ghost field (the record `Tensor` has the fields `shape` and `storage` only), so it stays a hypothesis
+  pub lengths : (m : ℕ) (n : Node) → get_elem? nodes0 m ≡ Some n → length (cpu_list n.value) ≡ n.value.shape.numel
+  -- the exact model at t0: every node with inputs its formula, its inputs in range with the margins for the forward
+  -- errors, and the leaves the stored values
+  pub consistent : (m c : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → c < (sem_at nodes0 m).n
+      → C.y m c C.t0 ≡ (sem_at nodes0 m).fwd (ins_at (arena_of nodes0 persistent) C m C.t0) (C.dom m C.t0) c
+  pub range : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → (perturb_of (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0)).Range (B m) (M m) (ins_at (arena_of nodes0 persistent) C m C.t0)
+  pub margin_pos : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → 𝟘 <ℝ M m
+  pub margin : (m : ℕ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar
+      → Dc nodes0 persistent B M m +ℝ Dc nodes0 persistent B M m ≤ℝ M m
+  pub leaves : (m c : ℕ) → m < length nodes0 → (m < persistent) ⊎ ((sem_at nodes0 m).ar ≡ zero) → c < (sem_at nodes0 m).n
+      → fwdv nodes0 m c ≡ C.y m c C.t0
+  -- the operations' conditions at the walk's ranges and bounds
+  pub covered : FloatCovered A0 nodes0 persistent L B M (Dc nodes0 persistent B M) (Gc nodes0 persistent L B M)
+  -- room for the accumulations below 2^125
+  pub room : (id m : ℕ) → persistent ≤ id → id ≤ L → pushes (arena_of nodes0 persistent) id m ≡ true
+      → Sat (arena_of nodes0 persistent) (consts_concrete nodes0 persistent B M) L id m ≤ℝ rat (Q.nat (2 ^ 125))
+
+-- a node whose input at some position needs a gradient needs one itself (the flags are the or of the inputs')
+pub needs_of_input : (nodes0 : List Node) → flags_ok nodes0 → (m p : ℕ) → m < length nodes0 → p < (sem_at nodes0 m).ar
+    → needs_at nodes0 ((sem_at nodes0 m).inp p) ≡ true → needs_at nodes0 m ≡ true
+needs_of_input nodes0 fl m p lm lp np = elim (bool_cases (needs_at nodes0 m)) [
+    | inl t ↦ t
+    | inr f ↦ absurd (true_ne_false (sym np ∙ flags_of_ok nodes0 fl m p lm lp f))
+    ]
+
+-- every value on the CPU: the leaves are, and the clauses carry it
+pub on_cpu_c : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent)) (B M : ℕ → ℝ)
+    → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → (m : ℕ) (n : Node) → get_elem? nodes0 m ≡ Some n → on_cpu n.value.storage ≡ true
+on_cpu_c A0 dev nodes0 persistent L C B M H = cpu_of_leaves A0 nodes0 H.ord H.values H.unfreed H.leaves_cpu
+
+-- the facts `FwdOp` and `BwdOp` ask of a node with inputs (`FloatBound.antt`'s `nodefacts_of`, from these hypotheses)
+pub nodefacts_c : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent)) (B M : ℕ → ℝ)
+    → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → (m : ℕ) → zero < (sem_at nodes0 m).ar → (n x y : Node) → get_elem? nodes0 m ≡ Some n
+    → get_elem? nodes0 (in0 (op_at nodes0 m)) ≡ Some x → get_elem? nodes0 (in1 (op_at nodes0 m)) ≡ Some y
+    → NodeFacts A0 (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) n.value x.value y.value (λ p. vlist nodes0 ((sem_at nodes0 m).inp p)) (vlist nodes0 m)
+nodefacts_c A0 dev nodes0 persistent L C B M H m pos n x y en ex ey =
+    let io = inp01 (op_at nodes0 m) (sem_at nodes0 m) (λ j. false) (plan_shape (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) (λ j. false)) pos in
+    let unf : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → k.freed ≡ false = λ j k e. sym (freed_at-at nodes0 j k e) ∙ H.unfreed j in
+    let shp : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → k.value.shape ≡ k.shape = λ j k e. shapes_kept-at nodes0 j k H.values.1 e (unf j k e) in
+    let vl : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → vlist nodes0 j ≡ cpu_list k.value = λ j k e. ap vlist? e in
+    let cv : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → cpu_values k.value.storage ≡ Some (vlist nodes0 j) =
+      λ j k e. cpu_of_on k.value.storage (on_cpu_c A0 dev nodes0 persistent L C B M H j k e) ∙ ap Some (sym (vl j k e)) in
+    let l0 : vlist nodes0 ((sem_at nodes0 m).inp 0) ≡ vlist nodes0 (in0 (op_at nodes0 m)) = ap (vlist nodes0) io.0 in
+    let l1 : vlist nodes0 ((sem_at nodes0 m).inp 1) ≡ vlist nodes0 (in1 (op_at nodes0 m)) = ap (vlist nodes0) io.1 in
+    let dm : (j : ℕ) (k : Node) → get_elem? nodes0 j ≡ Some k → dims_at nodes0 j ≡ dims_of k.value.shape =
+      λ j k e. ap dims_of? e ∙ ap dims_of (sym (shp j k e)) in
+    (oprel-at A0 nodes0 m n x y (H.values.0 m) en ex ey (unf m n en) (unf _ x ex) (unf _ y ey),
+     subst (λ o. size_rule (op_of? o) (dims_of? o) (dims_at nodes0)) (sym en) (sizes_at_node (dims_at nodes0) 0 nodes0 m n H.sizes en),
+     cv m n en,
+     cv _ x ex ∙ ap Some (sym l0),
+     cv _ y ey ∙ ap Some (sym l1),
+     H.finite m,
+     subst (λ l. AllFinite l) (sym l0) (H.finite _),
+     subst (λ l. AllFinite l) (sym l1) (H.finite _),
+     ap length (vl m n en) ∙ H.lengths m n en,
+     ap length (l0 ∙ vl _ x ex) ∙ H.lengths _ x ex,
+     ap length (l1 ∙ vl _ y ey) ∙ H.lengths _ y ey,
+     dm m n en, dm _ x ex, dm _ y ey)
+
+-- `Float.antt`'s hypotheses for the constants `consts_concrete`: every node's residuals from its family's lemma
+pub concrete_float_hyps : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → FloatHyps A0 dev nodes0 persistent L C (consts_concrete nodes0 persistent B M)
+concrete_float_hyps A0 dev nodes0 persistent L C B M H = record {
+  pl = H.pl; ord = H.ord; flags = H.flags; sizes = H.sizes; loss = H.loss; loss_one = H.loss_one; no_grad = H.no_grad; cpu = H.cpu;
+  consistent = H.consistent; range = H.range; margin_pos = H.margin_pos; margin = H.margin; leaves = H.leaves;
+  fwd = λ m above lm pos rng.
+    let ne = get_elem?-some nodes0 m lm in
+    let li = inputs_of nodes0 H.ord m lm pos in
+    let xe = get_elem?-some nodes0 (in0 (op_at nodes0 m)) li.0 in
+    let ye = get_elem?-some nodes0 (in1 (op_at nodes0 m)) li.1 in
+    fwd_of A0 (op_at nodes0 m) (dims_at nodes0 m) (dims_at nodes0) ne.0.value xe.0.value ye.0.value
+      (B m +ℝ Dc nodes0 persistent B M m) (M m -ℝ Dc nodes0 persistent B M m) pos
+      (H.covered.0 m above lm pos (half_pos _ _ (H.margin m above lm pos) (H.margin_pos m above lm pos)))
+      (λ p. vlist nodes0 ((sem_at nodes0 m).inp p)) (vlist nodes0 m)
+      (nodefacts_c A0 dev nodes0 persistent L C B M H m pos ne.0 xe.0 ye.0 ne.1 xe.1 ye.1) rng;
+  bwd = λ id above le rng n x y en ex ey g gs gsh gc gf gl gw p lp np c rel.
+    let pos : zero < (sem_at nodes0 id).ar = omega only (lp) in
+    let lid : id < length nodes0 = omega only (le, H.loss) in
+    let nid : needs_at nodes0 id ≡ true = needs_of_input nodes0 H.flags id p lid lp np in
+    let unf : n.freed ≡ false = sym (freed_at-at nodes0 id n en) ∙ H.unfreed id in
+    let num : numel_at nodes0 id ≡ n.value.shape.numel =
+      ap (λ o. (dims_of? o).numel) en ∙ ap (λ sh. sh.numel) (sym (shapes_kept-at nodes0 id n H.values.1 en unf)) in
+    bwd_of A0 dev (op_at nodes0 id) (dims_at nodes0 id) (dims_at nodes0) n.value x.value y.value
+      (B id +ℝ Dc nodes0 persistent B M id) (M id -ℝ Dc nodes0 persistent B M id) (Gc nodes0 persistent L B M id)
+      (H.covered.1 id above le nid (half_pos _ _ (H.margin id above lid pos) (H.margin_pos id above lid pos)))
+      (λ q. vlist nodes0 ((sem_at nodes0 id).inp q)) (vlist nodes0 id)
+      (nodefacts_c A0 dev nodes0 persistent L C B M H id pos n x y en ex ey) rng g gs gsh gc gf (gl ∙ num) gw H.cpu p lp c rel;
+  alpha = λ id m S s0. alpha_c-ok S s0;
+  room = H.room; }
+
+-- ---- 4. the theorems
+
+-- The concrete float bound. For the graph with the node list nodes0 on entry to `backward`, its parameter count
+-- persistent, the loss L and the graph's device dev, under `ConcreteHyps` for a curve C of its values and the ranges
+-- (B m, M m) of its nodes' exact inputs: every result nodes of `backward` (every node list `BackwardRan` allows, which
+-- `backward` ensures) leaves on every node a a gradient whose real values (0 for none) are within gamma (Compose's
+-- recursion with the constants `consts_concrete`) of the gradient the real model `bwd` leaves.
+pub graph_float_bound_concrete : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → (nodes : List Node) → BackwardRan A0 dev persistent L nodes0 nodes
+    → (a c : ℕ) → c < numel_at nodes0 a
+    → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c) ≤ℝ gamma_c nodes0 persistent L B M a
+graph_float_bound_concrete A0 dev nodes0 persistent L C B M H nodes ran a c cn =
+    float_bound A0 dev nodes0 persistent L C (consts_concrete nodes0 persistent B M) (concrete_float_hyps A0 dev nodes0 persistent L C B M H)
+      nodes ran a c cn
+
+-- the theorem as `backward` ensures it, for every curve of the values and every ranges of the nodes' inputs
+abbrev pub FloatBoundConcrete : ℕ → Device → (nodes0 : List Node) (persistent L : ℕ) → List Node → Type 2
+FloatBoundConcrete A0 dev nodes0 persistent L nodes =
+    (C : Curve (arena_of nodes0 persistent)) (B M : ℕ → ℝ) → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → (a c : ℕ) → c < numel_at nodes0 a
+    → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c) ≤ℝ gamma_c nodes0 persistent L B M a
+
+pub concrete_bound_of_run : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (nodes : List Node)
+    → BackwardRan A0 dev persistent L nodes0 nodes → FloatBoundConcrete A0 dev nodes0 persistent L nodes
+concrete_bound_of_run A0 dev nodes0 persistent L nodes ran C B M H a c cn =
+    graph_float_bound_concrete A0 dev nodes0 persistent L C B M H nodes ran a c cn
+
+-- one term of the derivative: a velocity times the exact gradient, against the same velocity times the f32 one
+pub vel_near : (w G g e : ℝ) → abs (G -ℝ g) ≤ℝ e → abs (w * G -ℝ w * g) ≤ℝ abs w * e
+vel_near w G g e h =
+    let f : w * G -ℝ w * g ≡ w * (G -ℝ g) = ring (reify atom) unfold alike in tt in
+    let m : abs (w * G -ℝ w * g) ≡ abs w * abs (G -ℝ g) = ap abs f ∙ Ord.abs-mul ℝ_algebra w (G -ℝ g) in
+    lin (of_≡ m & h ✕ Ord.abs_nonneg ℝ_algebra w) (reify atom) unfold follows in tt
+
+-- the derivative along velocities w: the exact gradients' against the f32 ones, term by term
+pub deriv_near : (P : ℕ) (n : ℕ → ℕ) (w G g : ℕ → ℕ → ℝ) (e : ℕ → ℝ)
+    → ((a c : ℕ) → a < P → c < n a → abs (G a c -ℝ g a c) ≤ℝ e a)
+    → abs (sum (λ a. sum (λ c. w a c * G a c) (n a)) P -ℝ sum (λ a. sum (λ c. w a c * g a c) (n a)) P)
+        ≤ℝ sum (λ a. sum (λ c. abs (w a c) * e a) (n a)) P
+deriv_near P n w G g e h =
+    sum_near _ _ _ P (λ a la. sum_near _ _ _ (n a) (λ c lc. vel_near (w a c) (G a c) (g a c) (e a) (h a c la lc)))
+
+-- The bound with the chain rule. Along any curve C of the values on which the parameters move with the velocities w,
+-- the inputs do not move and every other node is its operation's formula at every time (`graph_chain_rule`'s
+-- hypotheses, with the arena's needs_below and leaves_below), under `ConcreteHyps` for C at t0: the loss has at t0 the
+-- derivative that the real model's parameter gradients give with w, every node's f32 gradient after `backward` is
+-- within gamma of the model's, and so the derivative that the f32 gradients give is within the sum of |w| gamma of
+-- the loss's.
+pub graph_float_chain_concrete : (A0 : ℕ) (dev : Device) (nodes0 : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes0 persistent))
+    (B M : ℕ → ℝ) (w : ℕ → RT) → ConcreteHyps A0 dev nodes0 persistent L C B M
+    → needs_below persistent nodes0 → leaves_below persistent nodes0
+    → ((a c : ℕ) → a < persistent → c < numel_at nodes0 a → DerivAt (λ t (k : Unit {0}). C.y a c t) C.t0 tt (w a c))
+    → ((m c : ℕ) (t : ℝ) → persistent ≤ m → m < length nodes0 → op_at nodes0 m ≡ Op.Leaf → c < numel_at nodes0 m → C.y m c t ≡ C.y m c C.t0)
+    → ((m c : ℕ) (t : ℝ) → persistent ≤ m → m < length nodes0 → zero < (sem_at nodes0 m).ar → c < (sem_at nodes0 m).n
+        → C.y m c t ≡ (sem_at nodes0 m).fwd (ins_at (arena_of nodes0 persistent) C m t) (C.dom m t) c)
+    → (nodes : List Node) → BackwardRan A0 dev persistent L nodes0 nodes
+    → DerivAt (λ t (k : Unit {0}). C.y L 0 t) C.t0 tt
+        (sum (λ a. sum (λ c. w a c * (bwd (arena_of nodes0 persistent) C L (suc L)).g a c) (numel_at nodes0 a)) persistent)
+      × ((a c : ℕ) → c < numel_at nodes0 a
+          → abs ((bwd (arena_of nodes0 persistent) C L (suc L)).g a c -ℝ gvals nodes a c) ≤ℝ gamma_c nodes0 persistent L B M a)
+      × (abs (sum (λ a. sum (λ c. w a c * (bwd (arena_of nodes0 persistent) C L (suc L)).g a c) (numel_at nodes0 a)) persistent
+              -ℝ sum (λ a. sum (λ c. w a c * gvals nodes a c) (numel_at nodes0 a)) persistent)
+          ≤ℝ sum (λ a. sum (λ c. abs (w a c) * gamma_c nodes0 persistent L B M a) (numel_at nodes0 a)) persistent)
+graph_float_chain_concrete A0 dev nodes0 persistent L C B M w H nb lv params inputs cons nodes ran =
+    let bound = graph_float_bound_concrete A0 dev nodes0 persistent L C B M H nodes ran in
+    (graph_chain_rule nodes0 persistent L C w H.pl H.ord H.flags nb lv H.sizes params inputs cons H.loss
+       (own_count nodes0 H.sizes L ∙ H.loss_one),
+     bound,
+     deriv_near persistent (numel_at nodes0) w (bwd (arena_of nodes0 persistent) C L (suc L)).g (gvals nodes) (gamma_c nodes0 persistent L B M)
+       (λ a c la lc. bound a c lc))

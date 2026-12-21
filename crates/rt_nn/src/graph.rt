@@ -57,6 +57,7 @@ ghost { from Rattle.rt_nn.specs.Chain use sizes_ok, size_rule, dims_of, dims_at 
 ghost { from Rattle.rt_nn.specs.Values use values_ok, NewValues, GradsOk, Accumulated, BcastOf, ReduceOf, BcastPushed };
 ghost { from Rattle.rt_nn.specs.Walk use BackwardRan };
 ghost { from Rattle.rt_nn.specs.Float use FloatBound };
+ghost { from Rattle.rt_nn.specs.FloatFinal use FloatBoundConcrete };
 
 /// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
 /// never frees, every node's inputs are earlier nodes (so `backward`, walking down, has a node's
@@ -819,6 +820,7 @@ impl Graph {
             × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
             × BackwardRan (2 ^ usize_bits) self.old.device self.old.persistent loss.field-0 self.old.nodes self.new.nodes
             × FloatBound (2 ^ usize_bits) self.old.device self.old.nodes self.old.persistent loss.field-0 self.new.nodes
+            × FloatBoundConcrete (2 ^ usize_bits) self.old.device self.old.nodes self.old.persistent loss.field-0 self.new.nodes
         }
     {
         assert!(self.nodes[loss.0].value.numel() == 1, "backward needs a loss of one element");
