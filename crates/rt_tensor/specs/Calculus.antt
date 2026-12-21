@@ -75,6 +75,7 @@ pub mod LaneSum
 pub mod LayerNormFwd
 pub mod Modulate
 pub mod Residual
+pub mod ResidualRows
 
 -- -1.0
 abbrev pub minus_one : Float

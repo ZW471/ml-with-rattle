@@ -1,0 +1,941 @@
+-- The forward residuals of the row operations, over the reals (`fres` of `Compose.antt`, as `Residual.FwdRes`): the
+-- output list of each row operation's CPU kernel against the node's real formula (`sem_of` of rt_nn's Chain) on its
+-- input lists, from the kernel's clause, with the residual an explicit closed form in a bound B on the input values and
+-- in the sizes. Beyond the clause, the hypotheses are the lists' lengths (the tensors' invariant), finite inputs
+-- (`AllFinite`, which the producing node's `*_fin` lemma gives) and inputs within B (`Within (ins_of ls 0) (rows cols)
+-- B`, the bound part of the node's range in `PerturbRows`, which `run_range` gives at B + Din), plus what each clause
+-- asks that the bound does not give. The clauses index by row and column through `get_elem?`, the formulas by flat
+-- index k, row k / cols and column k % cols (`read_at`, `row_entry` and `row_read` bridge the two).
+--   softmax_res (Op.Softmax, not causal; `SoftmaxRowsFwd` of `softmax_rows`): cols ≤ 2^20, a finite scale s and
+--     B |s| ≤ 2^20; kappa = (5 cols + 16 + 3 B |s|) 2^-24 (`softmax_kappa`), the clause's rational Z the largest |x_j s|.
+--   softmax_causal_res (Op.Softmax, causal; `SoftmaxCausalFwd` of `softmax_causal`, `softmax_causal_sem` read through
+--     `NodesCausal.causal_open`): the same hypotheses and kappa, the masked entries exact.
+--   cross_entropy_res (Op.CrossEntropy, whose one output is the loss; `CrossEntropyMean` of the value `cross_entropy`
+--     returns, the loss tensor's element 0): rows, cols ≤ 2^20, B ≤ 2^20 and labels that are not negative (lab q is
+--     label q); kappa = (5 cols + 80 + 4 B) 2^-24 + (2 rows + 2) 2^-24 (2 B + 23) (`ce_kappa`).
+--   layernorm_res (Op.LayerNorm; `OutClose` of `layernorm_rows`): cols ≤ 2^20, B ≤ 2^20 and eps with `EpsHyp` (finite,
+--     at most 2^20, at least 2^-126); kappa = (3 cols + 32) 2^-23 (2 B) (K + B² K³) + 2^-96 (1 + 2 B) (1 + K + K³) with
+--     K = 1 / sqrt eps (`ln_kappa`): the real mean, variance and 1 / sqrt (var + eps) are the clause's rational ones.
+--   The outputs are finite under the same hypotheses (`softmax_fin`, `softmax_causal_fin`, `cross_entropy_fin`,
+--   `layernorm_fin`), and the tensors the forward kernels save for the backward ones are near their exact values:
+--   cross-entropy's probabilities within (5 cols + 16) 2^-24 of e^(x_k) / Σ_j e^(x_j) (`cross_entropy_probs`),
+--   LayerNorm's means within (cols + 9) 2^-23 B + 2^-145 (`layernorm_mean_res`) and its reciprocal deviations within
+--   (cols + 12) 2^-23 (K + B² K³) + 2^-100 K³ (`layernorm_rstd_res`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_right, suc-mul
+from native.Decide use dec_lt
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Rat use inv-pos as qinv-pos, mul-inv_of_pos, nat_mono, nat_reflects
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from std.List use List, [], ◌∷◌
+from std.Option use none, none-ne-some, some as Some, some-injective
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_mono, rat_reflects, rat_nonneg, rat-add, rat-mul, rat-sub
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleIntegers.Integer use pos, positive_part, ℤ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, inv_sqrt_nonpos, sqrt, sqrt-mul-sqrt_of_nonneg, sqrt-pos, sqrt_mono, sqrt_nonneg
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul_nonneg, ≤_of_<, ≤_trans
+from reals.Field.Strict use inv-pos
+from reals.Field.Sum use sum, sum-add, sum-const, sum-scale, sum_mono, sum_nonneg
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Bool use cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use CrossEntropyMean, MeanHyp, NearlyF, SoftmaxCausalFwd, SoftmaxFwdElement, SoftmaxFwdHyp, SoftmaxRowsFwd, ce_eps, lab_of, mean_eps, reals_of, sm_eps
+from Rattle.rt_tensor.specs.Calculus.Rows use inv-cong, lse-pos, pos_of, softmax
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.specs.Calculus.Curves use ln_mean, ln_rs, ln_var
+from Rattle.rt_tensor.specs.Calculus.NodesRows use ce_loss, cols-pos, cross_entropy_sem, flat-lt, layernorm_sem, ln_c, ln_out, row-lt, rows_open, softmax-cong, softmax_sem, whole-pos
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded-lt
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use EpsHyp, MeanClose, OutClose, RowHyp, RstdClose, lR, lY, lmean, lsize, lvar, mean_eps as ln_mean_eps, out_eps, rsize, rstd_eps, xq
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use causal_open, cprob, psoft, softmax_causal_sem, zero-lt-suc
+
+-- ---- 1. reading lists: an element read by get_elem? is the entry at its index, below the length
+
+pub some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b e = grind_qf
+
+-- an element read from a list lies below its length and is its entry
+pub read_at : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v
+    → (k <ℕ length xs) × (get_or xs k (fin false 0 (pos 0)) ≡ v)
+read_at xs k v e =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym (get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside) ∙ e))
+    | no outside ↦
+        let never : none ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ e in
+        absurd (none-ne-some v never)
+    ]
+
+-- the entry below the length is what get_elem? reads
+pub read_some : (xs : List Float) (k : ℕ) → k <ℕ length xs → get_elem? xs k ≡ Some (get_or xs k (fin false 0 (pos 0)))
+read_some xs k l = get_elem?-eq-get_or xs (fin false 0 (pos 0)) l
+
+-- the entry j of row r of a rows x cols list is the list's entry r * cols + j
+pub row_entry : (cols r j : ℕ) (xs : List Float) → j <ℕ cols
+    → get_or (row_of cols xs r) j (fin false 0 (pos 0)) ≡ get_or xs (r *ℕ cols +ℕ j) (fin false 0 (pos 0))
+row_entry cols r j xs l =
+    get_or-drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs) j (fin false 0 (pos 0))
+      ∙ get_or-take (r *ℕ cols +ℕ cols) xs (r *ℕ cols +ℕ j) (fin false 0 (pos 0)) (omega only (l))
+
+-- a row ends inside the list
+pub row_fit : (rows cols r : ℕ) → r <ℕ rows → r *ℕ cols +ℕ cols ≤ℕ rows *ℕ cols
+row_fit rows cols r lr =
+    let h1 = mul-le-mul_right cols lr in
+    let h2 = suc-mul r cols in
+    omega
+
+-- a row of a rows x cols list has cols entries
+pub row_length : (rows cols r : ℕ) (xs : List Float) → length xs ≡ rows *ℕ cols → r <ℕ rows → length (row_of cols xs r) ≡ cols
+row_length rows cols r xs lx lr =
+    let fit = row_fit rows cols r lr in
+    let lt : length (take (r *ℕ cols +ℕ cols) xs) ≡ r *ℕ cols +ℕ cols =
+      length-take_of_le (r *ℕ cols +ℕ cols) xs (omega only (fit, lx)) in
+    length-drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs) ∙ ap (λ m. m -ℕ r *ℕ cols) lt ∙ omega
+
+-- an element read from row r is the list's element r * cols + j
+pub row_read : (rows cols r j : ℕ) (xs : List Float) (v : Float) → length xs ≡ rows *ℕ cols → r <ℕ rows
+    → get_elem? (row_of cols xs r) j ≡ Some v → (j <ℕ cols) × (get_elem? xs (r *ℕ cols +ℕ j) ≡ Some v)
+row_read rows cols r j xs v lx lr e =
+    let (jl, ev) = read_at (row_of cols xs r) j v e in
+    let jc : j <ℕ cols = subst (λ m. j <ℕ m) (row_length rows cols r xs lx lr) jl in
+    let inside : r *ℕ cols +ℕ j <ℕ length xs = subst (λ m. r *ℕ cols +ℕ j <ℕ m) (sym lx) (flat-lt r j lr jc) in
+    (jc, read_some xs (r *ℕ cols +ℕ j) inside ∙ ap Some (sym (row_entry cols r j xs jc) ∙ ev))
+
+-- a value read from a list whose values are at most B is at most B
+pub elem_bound : (xs : List Float) (n : ℕ) (B : ℝ) → length xs ≡ n → Within (vals xs) n B
+    → (j : ℕ) (v : Float) → get_elem? xs j ≡ Some v → abs (real v) ≤ B
+elem_bound xs n B lx w j v e =
+    let (jl, ev) = read_at xs j v e in
+    subst (λ u. abs (real u) ≤ B) ev (w j (subst (λ m. j <ℕ m) lx jl))
+
+-- ---- 2. a rational bound on the elements: the largest of f v over a list's elements v, and 0
+
+pub qmax : (Float → ℚ) → List Float → ℚ
+qmax f [] = Q.𝟘
+qmax f (v ∷ vs) = Q.max (f v) (qmax f vs)
+
+pub qmax_nonneg : (f : Float → ℚ) (xs : List Float) → Q.◌≤◌ Q.𝟘 (qmax f xs)
+unfolding qmax
+qmax_nonneg f [] = Ord.≤_refl ℚ_algebra Q.𝟘
+qmax_nonneg f (v ∷ vs) = QL.≤_trans _ _ _ (qmax_nonneg f vs) (Ord.≤-max_right ℚ_algebra (f v) (qmax f vs))
+
+pub qmax_ge : (f : Float → ℚ) (xs : List Float) (j : ℕ) (v : Float) → get_elem? xs j ≡ Some v → Q.◌≤◌ (f v) (qmax f xs)
+unfolding qmax
+qmax_ge f [] j v e = absurd (none-ne-some v e)
+qmax_ge f (w ∷ ws) zero v e =
+    subst (λ u. Q.◌≤◌ (f u) (Q.max (f w) (qmax f ws))) (some_same w v e) (Ord.≤-max_left ℚ_algebra (f w) (qmax f ws))
+qmax_ge f (w ∷ ws) (suc j) v e = QL.≤_trans _ _ _ (qmax_ge f ws j v e) (Ord.≤-max_right ℚ_algebra (f w) (qmax f ws))
+
+pub rat_max_le : (a b : ℚ) (C : ℝ) → rat a ≤ C → rat b ≤ C → rat (Q.max a b) ≤ C
+rat_max_le a b C ha hb = elim (QL.≤_dec a b) [
+  | inl le ↦ subst (λ z. rat z ≤ C) (sym (QL.max-eq_right a b le)) hb
+  | inr lt ↦ subst (λ z. rat z ≤ C) (sym (QL.max-eq_left a b (QL.total a b lt))) ha
+  ]
+
+pub qmax_le : (f : Float → ℚ) (xs : List Float) (C : ℝ) → 𝟘 ≤ C
+    → ((j : ℕ) (v : Float) → get_elem? xs j ≡ Some v → rat (f v) ≤ C) → rat (qmax f xs) ≤ C
+unfolding qmax
+qmax_le f [] C c0 h = lin c0 (reify atom) unfold follows in tt
+qmax_le f (w ∷ ws) C c0 h = rat_max_le (f w) (qmax f ws) C (h zero w refl) (qmax_le f ws C c0 (λ j v e. h (suc j) v e))
+
+-- ---- 3. a softmax row
+
+-- the softmax clause's Z for the scale s: the largest |x_j s| over the elements x_j
+abbrev pub zscale : List Float → Float → ℚ
+zscale xs s = qmax (λ v. Q.abs (Q.◌*◌ (val v) (val s))) xs
+
+-- |x s| for |x| at most B
+pub scaled_bound : (v s : Float) (B : ℝ) → abs (real v) ≤ B → rat (Q.abs (Q.◌*◌ (val v) (val s))) ≤ B * abs (real s)
+scaled_bound v s B h =
+    let e1 : rat (Q.abs (Q.◌*◌ (val v) (val s))) ≡ abs (real v) * abs (real s) =
+      rat-abs ℝ_algebra (Q.◌*◌ (val v) (val s)) ∙ ap (λ t. abs t) (rat-mul (val v) (val s)) ∙ Ord.abs-mul ℝ_algebra (real v) (real s) in
+    let a0 : 𝟘 ≤ abs (real s) = Ord.abs_nonneg ℝ_algebra (real s) in
+    lin (of_≡ e1 & h ✕ a0) (reify atom) unfold follows in tt
+
+-- with inputs at most B, every row satisfies the hypotheses of the softmax clause at Z = zscale
+pub softmax_hyp : (rows cols : ℕ) (xs : List Float) (s : Float) (B : ℝ) → length xs ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20
+    → IsFinite s → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → 𝟘 ≤ B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → (r : ℕ) → r <ℕ rows → SoftmaxFwdHyp (row_of cols xs r) s (zscale xs s)
+softmax_hyp rows cols xs s B lx cn fs fx w b0 bz r lr =
+    let a0 : 𝟘 ≤ abs (real s) = Ord.abs_nonneg ℝ_algebra (real s) in
+    let c0 : 𝟘 ≤ B * abs (real s) = lin (b0 ✕ a0) (reify atom) unfold follows in tt in
+    let zle : rat (zscale xs s) ≤ B * abs (real s) =
+      qmax_le (λ v. Q.abs (Q.◌*◌ (val v) (val s))) xs (B * abs (real s)) c0
+        (λ j v e. scaled_bound v s B (elem_bound xs (rows *ℕ cols) B lx w j v e)) in
+    let ztop : rat (zscale xs s) ≤ rat (Q.nat (2 ^ 20)) = lin (zle & bz) (reify atom) unfold follows in tt in
+    (subst (λ m. m ≤ℕ 2 ^ 20) (sym (row_length rows cols r xs lx lr)) cn, fs,
+      qmax_nonneg (λ v. Q.abs (Q.◌*◌ (val v) (val s))) xs, rat_reflects _ _ ztop,
+      λ j v e.
+        let (jc, ex) = row_read rows cols r j xs v lx lr e in
+        let inside : r *ℕ cols +ℕ j <ℕ length xs = subst (λ m. r *ℕ cols +ℕ j <ℕ m) (sym lx) (flat-lt r j lr jc) in
+        (fx (r *ℕ cols +ℕ j) v inside ex, qmax_ge (λ u. Q.abs (Q.◌*◌ (val u) (val s))) xs (r *ℕ cols +ℕ j) v ex))
+
+-- a softmax row read at two equal lengths, of rows that agree below them
+pub softmax-n : (s : ℝ) (y y' : ℕ → ℝ) (n n' : ℕ) (e : n ≡ n') (p : zero <ℕ n) (p' : zero <ℕ n')
+    → ((j : ℕ) → j <ℕ n' → y j ≡ y' j) → (i : ℕ) → i <ℕ n' → softmax s y n p i ≡ softmax s y' n' p' i
+softmax-n s y y' n n' e p p' h i l =
+    subst (λ m. (q : zero <ℕ m) → ((j : ℕ) → j <ℕ m → y j ≡ y' j) → i <ℕ m → softmax s y n p i ≡ softmax s y' m q i) e
+      (λ q h' l'. softmax-cong s y y' n p q h' i l') p' h l
+
+-- the residual of a softmax row of n columns with the scale a, for inputs at most B: (5 n + 16 + 3 B |a|) 2^-24
+abbrev pub softmax_kappa : ℕ → ℝ → ℝ → ℝ
+softmax_kappa n B a = (rat (Q.nat (5 *ℕ n +ℕ 16)) + rat (Q.nat 3) * (B * abs a)) * rat (bit 24)
+
+pub sm_eps_le : (n : ℕ) (Z : ℚ) (B a : ℝ) → rat Z ≤ B * abs a → rat (sm_eps n Z) * 𝟙 + rat Q.𝟘 ≤ softmax_kappa n B a
+sm_eps_le n Z B a hz =
+    let er : rat (sm_eps n Z) ≡ (rat (Q.nat (5 *ℕ n +ℕ 16)) + rat (Q.nat 3) * rat Z) * rat (bit 24) =
+      rat-mul _ _ ∙ ap (λ t. t * rat (bit 24)) (rat-add _ _ ∙ ap (λ t. rat (Q.nat (5 *ℕ n +ℕ 16)) + t) (rat-mul _ _)) in
+    lin (of_≡ er & hz) (reify atom) unfold follows in tt
+
+-- an element of a softmax output list against the softmax of its row, at flat index k = r cols + c
+pub softmax_elem : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ) (k : ℕ) (pc : zero <ℕ cols)
+    → SoftmaxRowsFwd rows cols xs s os
+    → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → k <ℕ rows *ℕ cols
+    → IsFinite (get_or os k (fin false 0 (pos 0)))
+      × (abs (vals os k - softmax (real s) (λ j. vals xs (k /ℕ cols *ℕ cols +ℕ j)) cols pc (k %ℕ cols)) ≤ softmax_kappa cols B (real s))
+softmax_elem rows cols xs os s B k pc cl lx lo cn fs fx w bz kn =
+    let r = k /ℕ cols in
+    let c = k %ℕ cols in
+    let lr : r <ℕ rows = row-lt k kn in
+    let lc : c <ℕ cols = mod-lt k pc in
+    let ek : r *ℕ cols +ℕ c ≡ k = div-add-mod' k cols in
+    let a0 : 𝟘 ≤ abs (vals xs k) = Ord.abs_nonneg ℝ_algebra (vals xs k) in
+    let b0 : 𝟘 ≤ B = lin (a0 & w k kn) (reify atom) unfold follows in tt in
+    let Z = zscale xs s in
+    let a1 : 𝟘 ≤ abs (real s) = Ord.abs_nonneg ℝ_algebra (real s) in
+    let c0 : 𝟘 ≤ B * abs (real s) = lin (b0 ✕ a1) (reify atom) unfold follows in tt in
+    let zle : rat Z ≤ B * abs (real s) =
+      qmax_le (λ v. Q.abs (Q.◌*◌ (val v) (val s))) xs (B * abs (real s)) c0
+        (λ j v e. scaled_bound v s B (elem_bound xs (rows *ℕ cols) B lx w j v e)) in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let got : get_elem? os (r *ℕ cols +ℕ c) ≡ Some v =
+      subst (λ m. get_elem? os m ≡ Some v) (sym ek) (read_some os k (subst (λ m. k <ℕ m) (sym lo) kn)) in
+    let el : SoftmaxFwdElement (row_of cols xs r) s Z c v =
+      cl Z (softmax_hyp rows cols xs s B lx cn fs fx w b0 bz) r c v lr lc got in
+    let lrow : length (row_of cols xs r) ≡ cols = row_length rows cols r xs lx lr in
+    let lcr : c <ℕ length (row_of cols xs r) = subst (λ m. c <ℕ m) (sym lrow) lc in
+    let near = (el lcr).0 in
+    let same : softmax (real s) (reals_of (row_of cols xs r)) (length (row_of cols xs r)) (pos_of lcr) c
+        ≡ softmax (real s) (λ j. vals xs (r *ℕ cols +ℕ j)) cols pc c =
+      softmax-n (real s) _ _ _ _ lrow (pos_of lcr) pc (λ j lj. ap (λ u. real u) (row_entry cols r j xs lj)) c lc in
+    let eps_same : rat (sm_eps (length (row_of cols xs r)) Z) ≡ rat (sm_eps cols Z) = ap (λ m. rat (sm_eps m Z)) lrow in
+    let bound = sm_eps_le cols Z B (real s) zle in
+    let n1 : abs (vals os k - softmax (real s) (λ j. vals xs (k /ℕ cols *ℕ cols +ℕ j)) cols pc (k %ℕ cols))
+        ≤ rat (sm_eps (length (row_of cols xs r)) Z) * 𝟙 + rat Q.𝟘 =
+      subst (λ T. abs (real v - T) ≤ rat (sm_eps (length (row_of cols xs r)) Z) * 𝟙 + rat Q.𝟘) same near.1 in
+    (near.0, lin (n1 & of_≡ eps_same & bound) (reify atom) unfold follows in tt)
+
+-- Op.Softmax, not causal: the output list of `softmax_rows` against `softmax_sem`, within
+-- (5 cols + 16 + 3 B |scale|) 2^-24, for finite inputs at most B with B |scale| ≤ 2^20 and cols ≤ 2^20
+pub softmax_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) (os : List Float)
+    → SoftmaxRowsFwd rows cols (ls 0) s os
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite (ls 0)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → FwdRes (softmax_sem x rows cols (real s)) ls os (softmax_kappa cols B (real s))
+unfolding rows_open
+softmax_res x rows cols s ls os cl lx lo cn fs fx B w bz =
+    λ d k kn. (softmax_elem rows cols (ls 0) os s B k d.0 cl lx lo cn fs fx w bz kn).1
+
+-- ---- 4. a causal softmax row: the softmax of the prefix r % cols + 1 of row r, +0 past it
+
+-- the same bound for a row of at most N columns
+pub sm_eps_le_at : (n N : ℕ) (Z : ℚ) (B a : ℝ) → n ≤ℕ N → rat Z ≤ B * abs a
+    → rat (sm_eps n Z) * 𝟙 + rat Q.𝟘 ≤ softmax_kappa N B a
+sm_eps_le_at n N Z B a nl hz =
+    let er : rat (sm_eps n Z) ≡ (rat (Q.nat (5 *ℕ n +ℕ 16)) + rat (Q.nat 3) * rat Z) * rat (bit 24) =
+      rat-mul _ _ ∙ ap (λ t. t * rat (bit 24)) (rat-add _ _ ∙ ap (λ t. rat (Q.nat (5 *ℕ n +ℕ 16)) + t) (rat-mul _ _)) in
+    let nn : rat (Q.nat (5 *ℕ n +ℕ 16)) ≤ rat (Q.nat (5 *ℕ N +ℕ 16)) =
+      rat_mono _ _ (nat_mono _ _ (omega only (nl))) in
+    lin (of_≡ er & hz & nn) (reify atom) unfold follows in tt
+
+-- the residual is not negative
+pub kappa_nonneg : (n : ℕ) (B a : ℝ) → 𝟘 ≤ B → 𝟘 ≤ softmax_kappa n B a
+kappa_nonneg n B a b0 =
+    let a1 : 𝟘 ≤ abs a = Ord.abs_nonneg ℝ_algebra a in
+    let n0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (5 *ℕ n +ℕ 16)) = rat_nonneg _ (nat_mono _ _ (omega)) in
+    lin (n0 & b0 ✕ a1) (reify atom) unfold follows in tt
+
+-- an element of a causal softmax output list against the masked softmax of its row, at flat index k
+pub causal_elem : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ) (k : ℕ)
+    → SoftmaxCausalFwd rows cols xs s os
+    → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → k <ℕ rows *ℕ cols
+    → IsFinite (get_or os k (fin false 0 (pos 0)))
+      × (abs (vals os k - cprob (real s) (vals xs) cols k) ≤ softmax_kappa cols B (real s))
+causal_elem rows cols xs os s B k cl lx lo cn fs fx w bz kn =
+    let pc : zero <ℕ cols = cols-pos k kn in
+    let r = k /ℕ cols in
+    let c = k %ℕ cols in
+    let m = r %ℕ cols in
+    let lr : r <ℕ rows = row-lt k kn in
+    let lc : c <ℕ cols = mod-lt k pc in
+    let lm : m <ℕ cols = mod-lt r pc in
+    let ek : r *ℕ cols +ℕ c ≡ k = div-add-mod' k cols in
+    let a0 : 𝟘 ≤ abs (vals xs k) = Ord.abs_nonneg ℝ_algebra (vals xs k) in
+    let b0 : 𝟘 ≤ B = lin (a0 & w k kn) (reify atom) unfold follows in tt in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let got : get_elem? os (r *ℕ cols +ℕ c) ≡ Some v =
+      subst (λ q. get_elem? os q ≡ Some v) (sym ek) (read_some os k (subst (λ q. k <ℕ q) (sym lo) kn)) in
+    let X = psoft (real s) (λ j. vals xs (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols) in
+    elim (dec_lt c (suc m)) [
+    | yes inside ↦
+        let e : ltb c (suc m) ≡ true = (ltb-eq-true_iff c (suc m)).1 inside in
+        let pe : cprob (real s) (vals xs) cols k ≡ X = ap (λ b. cond b X 𝟘) e in
+        let Z = zscale xs s in
+        let a1 : 𝟘 ≤ abs (real s) = Ord.abs_nonneg ℝ_algebra (real s) in
+        let c0 : 𝟘 ≤ B * abs (real s) = lin (b0 ✕ a1) (reify atom) unfold follows in tt in
+        let zle : rat Z ≤ B * abs (real s) =
+          qmax_le (λ u. Q.abs (Q.◌*◌ (val u) (val s))) xs (B * abs (real s)) c0
+            (λ j u eu. scaled_bound u s B (elem_bound xs (rows *ℕ cols) B lx w j u eu)) in
+        let row = row_of cols xs r in
+        let el : SoftmaxFwdElement (take (m +ℕ 1) row) s Z c v =
+          cl.1 Z (softmax_hyp rows cols xs s B lx cn fs fx w b0 bz) r c v lr (omega only (inside)) got in
+        let lrow : length row ≡ cols = row_length rows cols r xs lx lr in
+        let ltk : length (take (m +ℕ 1) row) ≡ suc m =
+          length-take_of_le (m +ℕ 1) row (omega only (lrow, lm)) ∙ omega in
+        let lcr : c <ℕ length (take (m +ℕ 1) row) = subst (λ q. c <ℕ q) (sym ltk) inside in
+        let near = (el lcr).0 in
+        let same : softmax (real s) (reals_of (take (m +ℕ 1) row)) (length (take (m +ℕ 1) row)) (pos_of lcr) c
+            ≡ softmax (real s) (λ j. vals xs (r *ℕ cols +ℕ j)) (suc m) (zero-lt-suc m) c =
+          softmax-n (real s) _ _ _ _ ltk (pos_of lcr) (zero-lt-suc m)
+            (λ j lj. ap (λ u. real u)
+              (get_or-take (m +ℕ 1) row j (fin false 0 (pos 0)) (omega only (lj))
+                ∙ row_entry cols r j xs (omega only (lj, lm))))
+            c inside in
+        let n1 : abs (vals os k - X) ≤ rat (sm_eps (length (take (m +ℕ 1) row)) Z) * 𝟙 + rat Q.𝟘 =
+          subst (λ T. abs (real v - T) ≤ rat (sm_eps (length (take (m +ℕ 1) row)) Z) * 𝟙 + rat Q.𝟘) same near.1 in
+        let bound = sm_eps_le_at (length (take (m +ℕ 1) row)) cols Z B (real s) (omega only (ltk, lm)) zle in
+        let n2 : abs (vals os k - X) ≤ softmax_kappa cols B (real s) = lin (n1 & bound) (reify atom) unfold follows in tt in
+        (near.0, subst (λ T. abs (vals os k - T) ≤ softmax_kappa cols B (real s)) (sym pe) n2)
+    | no outside ↦
+        let e : ltb c (suc m) ≡ false = (ltb-eq-false_iff c (suc m)).1 (omega only (outside)) in
+        let pe : cprob (real s) (vals xs) cols k ≡ 𝟘 = ap (λ b. cond b X 𝟘) e in
+        let ev : v ≡ fin false 0 (pos 0) = cl.0 r c v lr lc (omega only (outside)) got in
+        let z0 : rat {R = ℝ} (val v) ≡ rat Q.𝟘 = ap (λ u. rat (val u)) ev ∙ ap (λ q. rat q) (val-zero false (pos 0)) in
+        let kn0 = kappa_nonneg cols B (real s) b0 in
+        let n2 : abs (vals os k - 𝟘) ≤ softmax_kappa cols B (real s) =
+          Ord.abs-≤ ℝ_algebra _ _ (lin (of_≡ z0 & kn0) (reify atom) unfold follows in tt) (lin (of_≡ z0 & kn0) (reify atom) unfold follows in tt) in
+        (subst (λ u. IsFinite u) (sym ev) tt, subst (λ T. abs (vals os k - T) ≤ softmax_kappa cols B (real s)) (sym pe) n2)
+    ]
+
+-- what the causal lemma reads of a node's semantics: `softmax_causal_sem`'s size and forward formula
+pub record CausalSpec (S : NodeSem) (rows cols : ℕ) (s : ℝ) : Type 2 where
+  pub n : S.n ≡ rows *ℕ cols
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ cprob s (ins 0) cols k
+
+-- the causal softmax for any node semantics that reads as `softmax_causal_sem`
+pub softmax_causal_res_of : (S : NodeSem) (rows cols : ℕ) (s : Float) → CausalSpec S rows cols (real s)
+    → (ls : ℕ → List Float) (os : List Float)
+    → SoftmaxCausalFwd rows cols (ls 0) s os
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite (ls 0)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → FwdRes S ls os (softmax_kappa cols B (real s))
+softmax_causal_res_of S rows cols s sp ls os cl lx lo cn fs fx B w bz =
+    λ d k kn.
+      subst (λ T. abs (vals os k - T) ≤ softmax_kappa cols B (real s)) (sym (sp.fwd (ins_of ls) d k))
+        (causal_elem rows cols (ls 0) os s B k cl lx lo cn fs fx w bz (subst (λ q. k <ℕ q) sp.n kn)).1
+
+-- Op.Softmax, causal: the output list of `softmax_causal` against `softmax_causal_sem`, within
+-- (5 cols + 16 + 3 B |scale|) 2^-24 (the masked entries exactly), under the hypotheses of `softmax_res`
+pub softmax_causal_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) (os : List Float)
+    → SoftmaxCausalFwd rows cols (ls 0) s os
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite (ls 0)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → FwdRes (softmax_causal_sem x rows cols (real s)) ls os (softmax_kappa cols B (real s))
+unfolding causal_open
+softmax_causal_res x rows cols s =
+    softmax_causal_res_of (softmax_causal_sem x rows cols (real s)) rows cols s record { n = refl; fwd = λ ins d k. refl; }
+
+-- ---- 5. cross-entropy: the mean over the rows of ln (Σ_j exp x_j) - x_label, the node's one output
+
+-- an element read from any list is its entry
+pub get_or_of_some : {A : Type 0} (xs : List A) (k : ℕ) (v d : A) → get_elem? xs k ≡ Some v → get_or xs k d ≡ v
+get_or_of_some [] k v d e = absurd (none-ne-some v e)
+get_or_of_some (x ∷ xs) zero v d e = some-injective x v e
+get_or_of_some (x ∷ xs) (suc k) v d e = get_or_of_some xs k v d e
+
+-- the loss reads the labels of the rows only
+pub ce_loss-lab : (X : ℕ → ℝ) (rows cols : ℕ) (lab lab' : ℕ → ℕ) (pr : zero <ℕ rows) (pc : zero <ℕ cols)
+    → ((r : ℕ) → r <ℕ rows → lab r ≡ lab' r) → ce_loss X rows cols lab pr pc ≡ ce_loss X rows cols lab' pr pc
+ce_loss-lab X rows cols lab lab' pr pc e =
+    ap (λ u. u * inv (whole rows) (inr (whole-pos rows pr)))
+      (sum-ext-lt _ _ rows (λ r l.
+        ap (λ t. log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols pc) - X (r *ℕ cols +ℕ t))
+          (e r l)))
+
+-- the residual of the mean cross-entropy of rows x cols logits at most B: (5 cols + 80 + 4 B) 2^-24, plus
+-- (2 rows + 2) 2^-24 times 2 B + 23, the bound on a row's loss
+abbrev pub ce_kappa : ℕ → ℕ → ℝ → ℝ
+ce_kappa rows cols B =
+    (rat (Q.nat (5 *ℕ cols +ℕ 80)) + rat (Q.nat 4) * B) * rat (bit 24)
+      + rat (Q.nat (2 *ℕ rows +ℕ 2)) * rat (bit 24) * (rat (Q.nat 2) * B + rat (Q.nat 23))
+
+pub mean_eps_le : (rows cols : ℕ) (X : ℚ) (B : ℝ) → rat X ≤ B → rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘 ≤ ce_kappa rows cols B
+mean_eps_le rows cols X B hx =
+    let e1 : rat (ce_eps cols X) ≡ (rat (Q.nat (5 *ℕ cols +ℕ 80)) + rat (Q.nat 4) * rat X) * rat (bit 24) =
+      rat-mul _ _ ∙ ap (λ t. t * rat (bit 24)) (rat-add _ _ ∙ ap (λ t. rat (Q.nat (5 *ℕ cols +ℕ 80)) + t) (rat-mul _ _)) in
+    let e2 : rat (Q.◌*◌ (Q.◌*◌ (Q.nat (2 *ℕ rows +ℕ 2)) (bit 24)) (Q.◌+◌ (Q.◌*◌ (Q.nat 2) X) (Q.nat 23)))
+        ≡ rat (Q.nat (2 *ℕ rows +ℕ 2)) * rat (bit 24) * (rat (Q.nat 2) * rat X + rat (Q.nat 23)) =
+      rat-mul _ _ ∙ ap (λ t. t * rat (Q.◌+◌ (Q.◌*◌ (Q.nat 2) X) (Q.nat 23))) (rat-mul _ _)
+        ∙ ap (λ t. rat (Q.nat (2 *ℕ rows +ℕ 2)) * rat (bit 24) * t) (rat-add _ _ ∙ ap (λ t. t + rat (Q.nat 23)) (rat-mul _ _)) in
+    let e3 : rat (mean_eps rows cols X)
+        ≡ rat (ce_eps cols X) + rat (Q.◌*◌ (Q.◌*◌ (Q.nat (2 *ℕ rows +ℕ 2)) (bit 24)) (Q.◌+◌ (Q.◌*◌ (Q.nat 2) X) (Q.nat 23))) =
+      rat-add _ _ in
+    let n0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (2 *ℕ rows +ℕ 2)) = rat_nonneg _ (nat_mono _ _ (omega)) in
+    lin (of_≡ e1 & of_≡ e2 & of_≡ e3 & hx & hx ✕ n0) (reify atom) unfold follows in tt
+
+-- the cross-entropy clause's X: the largest |x_j| over the logits
+abbrev pub xbound : List Float → ℚ
+xbound xs = qmax (λ v. Q.abs (val v)) xs
+
+pub xbound_le : (xs : List Float) (n : ℕ) (B : ℝ) → length xs ≡ n → Within (vals xs) n B → 𝟘 ≤ B → rat (xbound xs) ≤ B
+xbound_le xs n B lx w b0 =
+    qmax_le (λ v. Q.abs (val v)) xs B b0
+      (λ j v e. subst (λ t. t ≤ B) (sym (rat-abs ℝ_algebra (val v))) (elem_bound xs n B lx w j v e))
+
+-- with logits at most B ≤ 2^20 and labels lab inside the rows, the mean clause's hypotheses hold at X = xbound
+pub mean_hyp : (rows cols : ℕ) (lab : ℕ → ℕ) (xs : List Float) (labels : List ℤ) (B : ℝ)
+    → length xs ≡ rows *ℕ cols → rows ≤ℕ 2 ^ 20 → cols ≤ℕ 2 ^ 20
+    → ((q : ℕ) → q <ℕ rows → get_elem? labels q ≡ Some (pos (lab q))) → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols)
+    → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → 𝟘 ≤ B → B ≤ rat (Q.nat (2 ^ 20))
+    → MeanHyp rows cols xs labels (xbound xs)
+mean_hyp rows cols lab xs labels B lx rn cn hl hb fx w b0 btop =
+    let xle : rat (xbound xs) ≤ B = xbound_le xs (rows *ℕ cols) B lx w b0 in
+    let xtop : rat (xbound xs) ≤ rat (Q.nat (2 ^ 20)) = lin (xle & btop) (reify atom) unfold follows in tt in
+    (rn,
+      λ q lq.
+        (subst (λ m. m ≤ℕ 2 ^ 20) (sym (row_length rows cols q xs lx lq)) cn,
+          qmax_nonneg (λ v. Q.abs (val v)) xs, rat_reflects _ _ xtop,
+          λ j v e.
+            let (jc, ex) = row_read rows cols q j xs v lx lq e in
+            let inside : q *ℕ cols +ℕ j <ℕ length xs = subst (λ m. q *ℕ cols +ℕ j <ℕ m) (sym lx) (flat-lt q j lq jc) in
+            (fx (q *ℕ cols +ℕ j) v inside ex, qmax_ge (λ u. Q.abs (val u)) xs (q *ℕ cols +ℕ j) v ex)),
+      λ q lq.
+        let lo : lab_of labels q ≡ lab q = ap positive_part (get_or_of_some labels q (pos (lab q)) (pos 0) (hl q lq)) in
+        (subst (λ t. get_elem? labels q ≡ Some (pos t)) (sym lo) (hl q lq), subst (λ t. t <ℕ cols) (sym lo) (hb q lq)))
+
+-- Op.CrossEntropy: the loss tensor, whose one element is the mean that `cross_entropy` returns, against
+-- `cross_entropy_sem`, within (5 cols + 80 + 4 B) 2^-24 + (2 rows + 2) 2^-24 (2 B + 23), for finite logits at most
+-- B ≤ 2^20, at most 2^20 rows and columns, and labels that are not negative (lab q is label q)
+pub cross_entropy_res : (x rows cols : ℕ) (lab : ℕ → ℕ) (labels : List ℤ) (ls : ℕ → List Float) (os : List Float) (L : Float)
+    → CrossEntropyMean rows cols (ls 0) labels L → get_elem? os 0 ≡ Some L
+    → length (ls 0) ≡ rows *ℕ cols → rows ≤ℕ 2 ^ 20 → cols ≤ℕ 2 ^ 20
+    → ((q : ℕ) → q <ℕ rows → get_elem? labels q ≡ Some (pos (lab q))) → AllFinite (ls 0)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → FwdRes (cross_entropy_sem x rows cols lab) ls os (ce_kappa rows cols B)
+unfolding rows_open
+cross_entropy_res x rows cols lab labels ls os L cl lL lx rn cn hl fx B w btop =
+    λ d c lc.
+      let zi : zero *ℕ cols +ℕ zero <ℕ rows *ℕ cols = flat-lt zero zero d.0 d.1 in
+      let a0 : 𝟘 ≤ abs (vals (ls 0) 0) = Ord.abs_nonneg ℝ_algebra (vals (ls 0) 0) in
+      let b0 : 𝟘 ≤ B = lin (a0 & w 0 (omega only (zi))) (reify atom) unfold follows in tt in
+      let X = xbound (ls 0) in
+      let near : NearlyF (mean_eps rows cols X) Q.𝟘 𝟙 (ce_loss (reals_of (ls 0)) rows cols (lab_of labels) d.0 d.1) L =
+        cl X d.0 d.1 (mean_hyp rows cols lab (ls 0) labels B lx rn cn hl d.2 fx w b0 btop) in
+      let same : ce_loss (reals_of (ls 0)) rows cols (lab_of labels) d.0 d.1 ≡ ce_loss (ins_of ls 0) rows cols lab d.0 d.1 =
+        ce_loss-lab (ins_of ls 0) rows cols (lab_of labels) lab d.0 d.1
+          (λ r l. ap positive_part (get_or_of_some labels r (pos (lab r)) (pos 0) (hl r l))) in
+      let vL : get_or os 0 (fin false 0 (pos 0)) ≡ L = get_or_of_some os 0 L (fin false 0 (pos 0)) lL in
+      let n1 : abs (real L - ce_loss (ins_of ls 0) rows cols lab d.0 d.1) ≤ rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘 =
+        subst (λ T. abs (real L - T) ≤ rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘) same near.1 in
+      let n2 : abs (vals os 0 - ce_loss (ins_of ls 0) rows cols lab d.0 d.1) ≤ rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘 =
+        subst (λ u. abs (real u - ce_loss (ins_of ls 0) rows cols lab d.0 d.1) ≤ rat (mean_eps rows cols X) * 𝟙 + rat Q.𝟘) (sym vL) n1 in
+      let bound = mean_eps_le rows cols X B (xbound_le (ls 0) (rows *ℕ cols) B lx w b0) in
+      let g0 : abs (vals os 0 - cond (eqb 0 0) (ce_loss (ins_of ls 0) rows cols lab d.0 d.1) 𝟘) ≤ ce_kappa rows cols B =
+        lin (n2 & bound) (reify atom) unfold follows in tt in
+      subst (λ q. abs (vals os q - cond (eqb q 0) (ce_loss (ins_of ls 0) rows cols lab d.0 d.1) 𝟘) ≤ ce_kappa rows cols B)
+        (omega only (lc)) g0
+
+-- ---- 6. LayerNorm: the real formulas of `layernorm_sem` are the clause's rational ones
+
+-- a sum over ℚ read in ℝ (as `proofs/SoftmaxFwdSum.antt` proves it)
+pub qs_rat : (f : ℕ → ℚ) (n : ℕ) → rat {R = ℝ} (qs f n) ≡ sum (λ k. rat (f k)) n
+unfolding qs sum
+qs_rat f zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat f (suc k) = rat-add _ _ ∙ ap (λ x. x + rat (f k)) (qs_rat f k)
+
+-- 1 / n over ℚ, read in ℝ, is the inverse of n
+pub rat_inv_nat : (n : ℕ) (p : zero <ℕ n) → rat {R = ℝ} (Q.inv (Q.nat n)) ≡ ln_c n p
+rat_inv_nat n p =
+    let qpos : Q.◌<◌ Q.𝟘 (Q.nat n) = λ le. absurd (let h = nat_reflects n 0 le in omega) in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let e1 : whole n * rat (Q.inv (Q.nat n)) ≡ 𝟙 = sym (rat-mul _ _) ∙ ap (λ t. rat t) (mul-inv_of_pos (Q.nat n) qpos) ∙ one in
+    let e2 : whole n * ln_c n p ≡ 𝟙 = mul-inv (whole n) (inr (whole-pos n p)) in
+    to_≡ (lin (multiple (ln_c n p) (of_≡ e1) & multiple (rat (Q.inv (Q.nat n))) (of_≡ e2)) (reify atom) unfold follows in tt)
+
+-- the mean of values that read as rationals is the rational mean
+pub ln_mean_is : (n : ℕ) (p : zero <ℕ n) (q : ℕ → ℚ) (y : ℕ → ℝ) → ((j : ℕ) → j <ℕ n → y j ≡ rat (q j))
+    → ln_mean (ln_c n p) y n ≡ rat (Q.◌/◌ (qs q n) (Q.nat n))
+ln_mean_is n p q y e =
+    ap (λ t. t * ln_c n p) (sum-ext-lt _ _ n e ∙ sym (qs_rat q n))
+      ∙ sym (rat-mul (qs q n) (Q.inv (Q.nat n)) ∙ ap (λ t. rat (qs q n) * t) (rat_inv_nat n p))
+
+-- 1 / sqrt q and sqrt q, for a positive rational q (as `proofs/LayerNormFwdReal.antt` proves them)
+pub isqrt_facts : (q : ℚ) → Q.◌<◌ Q.𝟘 q
+    → (inv_sqrt q * sqrt (rat q) ≡ 𝟙) × (sqrt (rat q) * sqrt (rat q) ≡ rat q) × (𝟘 ≤ sqrt (rat q)) × (𝟘 ≤ inv_sqrt q)
+isqrt_facts q h =
+    let e1 : inv_sqrt q * sqrt (rat q) ≡ 𝟙 = inv_sqrt-mul-sqrt q h in
+    let q0 : 𝟘 ≤ rat {R = ℝ} q = rat_nonneg q (QL.total _ _ h) in
+    (e1, sqrt-mul-sqrt_of_nonneg (rat q) q0, sqrt_nonneg _,
+      lin (square (inv_sqrt q) ✕ sqrt_nonneg (rat q) & multiple (inv_sqrt q) (of_≡ e1)) (reify atom) unfold follows in tt)
+
+pub inv_sqrt_nonneg : (q : ℚ) → 𝟘 ≤ inv_sqrt q
+inv_sqrt_nonneg q =
+    elim (QL.≤_dec q Q.𝟘) [
+    | inl le ↦ subst (λ z. 𝟘 ≤ z) (sym (inv_sqrt_nonpos q le)) (lin tt (reify atom) unfold follows in tt)
+    | inr lt ↦ (isqrt_facts q lt).3
+    ]
+
+-- the inverse of sqrt q is inv_sqrt q
+pub inv_sqrt_is : (q : ℚ) → Q.◌<◌ Q.𝟘 q → (h : sqrt (rat q) # 𝟘) → inv (sqrt (rat q)) h ≡ inv_sqrt q
+inv_sqrt_is q lt h =
+    let e1 : inv_sqrt q * sqrt (rat q) ≡ 𝟙 = inv_sqrt-mul-sqrt q lt in
+    let e2 : sqrt (rat q) * inv (sqrt (rat q)) h ≡ 𝟙 = mul-inv (sqrt (rat q)) h in
+    to_≡ (lin (multiple (inv (sqrt (rat q)) h) (of_≡ e1) & multiple (inv_sqrt q) (of_≡ e2)) (reify atom) unfold follows in tt)
+
+-- 1 / sqrt shrinks as its argument grows
+pub inv_sqrt_anti : (a b : ℚ) → Q.◌<◌ Q.𝟘 a → Q.◌≤◌ a b → inv_sqrt b ≤ inv_sqrt a
+inv_sqrt_anti a b la ab =
+    let lb : Q.◌<◌ Q.𝟘 b = λ le. la (QL.≤_trans _ _ _ ab le) in
+    let fa = isqrt_facts a la in
+    let fb = isqrt_facts b lb in
+    let sm : sqrt (rat a) ≤ sqrt (rat b) = sqrt_mono _ _ (rat_mono a b ab) in
+    let ii : 𝟘 ≤ inv_sqrt b * inv_sqrt a = mul_nonneg _ _ fb.3 fa.3 in
+    lin (sm ✕ ii & multiple (inv_sqrt a) (of_≡ fb.0) & multiple (inv_sqrt b) (of_≡ fa.0)) (reify atom) unfold follows in tt
+
+-- the rational variance about the rational mean, of n values q
+abbrev pub qvar : (ℕ → ℚ) → ℕ → ℚ
+qvar q n =
+    Q.◌/◌ (qs (λ j. Q.◌*◌ (Q.◌-◌ (q j) (Q.◌/◌ (qs q n) (Q.nat n))) (Q.◌-◌ (q j) (Q.◌/◌ (qs q n) (Q.nat n)))) n) (Q.nat n)
+
+-- the variance of values that read as rationals is the rational variance
+pub ln_var_is : (n : ℕ) (p : zero <ℕ n) (q : ℕ → ℚ) (y : ℕ → ℝ) → ((j : ℕ) → j <ℕ n → y j ≡ rat (q j))
+    → ln_var (ln_c n p) y n ≡ rat (qvar q n)
+ln_var_is n p q y e =
+    let M = Q.◌/◌ (qs q n) (Q.nat n) in
+    let m = rat {R = ℝ} M in
+    let c = ln_c n p in
+    let S1 = sum y n in
+    let S2 = sum (λ j. y j * y j) n in
+    let F1 : S1 * c ≡ m = ln_mean_is n p q y e in
+    let F2 : whole n * c ≡ 𝟙 = mul-inv (whole n) (inr (whole-pos n p)) in
+    let F3 : sum (λ j. (y j - m) * (y j - m)) n ≡ S2 + neg (m + m) * S1 + whole n * (m * m) =
+      sum-ext-lt (λ j. (y j - m) * (y j - m)) (λ j. (y j * y j + neg (m + m) * y j) + m * m) n
+        (λ j l. ring (reify atom) unfold alike in tt)
+      ∙ sum-add (λ j. y j * y j + neg (m + m) * y j) (λ j. m * m) n
+      ∙ ap (λ t. t + sum (λ j. m * m) n)
+          (sum-add (λ j. y j * y j) (λ j. neg (m + m) * y j) n ∙ ap (λ t. S2 + t) (sum-scale (neg (m + m)) y n))
+      ∙ ap (λ t. S2 + neg (m + m) * S1 + t) (sum-const (m * m) n) in
+    let g = λ (j : ℕ). Q.◌*◌ (Q.◌-◌ (q j) M) (Q.◌-◌ (q j) M) in
+    let F4 : rat {R = ℝ} (qvar q n) ≡ sum (λ j. (y j - m) * (y j - m)) n * c =
+      rat-mul (qs g n) (Q.inv (Q.nat n))
+        ∙ ap₂ (λ a b. a * b)
+            (qs_rat g n
+              ∙ sum-ext-lt _ _ n (λ j l.
+                  rat-mul _ _
+                    ∙ ap₂ (λ a b. a * b) (rat-sub _ _ ∙ ap (λ t. t - m) (sym (e j l))) (rat-sub _ _ ∙ ap (λ t. t - m) (sym (e j l)))))
+            (rat_inv_nat n p) in
+    let goal : S2 * c - (S1 * c) * (S1 * c) ≡ rat (qvar q n) =
+      to_≡ (lin (of_≡ F4 & multiple c (of_≡ F3) & multiple m (of_≡ F1) & multiple (m * m) (of_≡ F2) & multiple (S1 * c) (of_≡ F1))
+        (reify atom) unfold follows in tt) in
+    goal
+
+-- a sum of rationals that are not negative is not negative
+pub qs_nonneg : (f : ℕ → ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → Q.◌≤◌ Q.𝟘 (f k)) → Q.◌≤◌ Q.𝟘 (qs f n)
+unfolding qs
+qs_nonneg f zero h = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+qs_nonneg f (suc k) h =
+    let a : Q.◌≤◌ Q.𝟘 (qs f k) = qs_nonneg f k (λ j l. h j omega) in
+    let b : Q.◌≤◌ Q.𝟘 (f k) = h k omega in
+    let r : Q.◌≤◌ Q.𝟘 (Q.◌+◌ (qs f k) (f k)) = SR.lin (a SR.& b) (reify SR.atom) unfold SR.follows in tt in
+    r
+
+-- the rational variance is not negative
+pub qvar_nonneg : (q : ℕ → ℚ) (n : ℕ) → zero <ℕ n → Q.◌≤◌ Q.𝟘 (qvar q n)
+qvar_nonneg q n p =
+    let M = Q.◌/◌ (qs q n) (Q.nat n) in
+    let S = qs (λ j. Q.◌*◌ (Q.◌-◌ (q j) M) (Q.◌-◌ (q j) M)) n in
+    let s0 : Q.◌≤◌ Q.𝟘 S = qs_nonneg _ n (λ k l. SR.square (Q.◌-◌ (q k) M)) in
+    let qpos : Q.◌<◌ Q.𝟘 (Q.nat n) = λ le. absurd (let h = nat_reflects n 0 le in omega) in
+    let i0 : Q.◌≤◌ Q.𝟘 (Q.inv (Q.nat n)) = QL.total _ _ (qinv-pos (Q.nat n) qpos) in
+    let r : Q.◌≤◌ Q.𝟘 (Q.◌*◌ S (Q.inv (Q.nat n))) = SR.lin (s0 SR.✕ i0) (reify SR.atom) unfold SR.follows in tt in
+    r
+
+-- the reciprocal deviation of values that read as rationals is 1 / sqrt of the rational variance plus eps
+pub rs_is : (n : ℕ) (p : zero <ℕ n) (q : ℕ → ℚ) (y : ℕ → ℝ) (e : ℚ) (h : 𝟘 < ln_var (ln_c n p) y n + rat e)
+    → ((j : ℕ) → j <ℕ n → y j ≡ rat (q j)) → Q.◌<◌ Q.𝟘 e
+    → ln_rs (ln_c n p) (rat e) y n h ≡ inv_sqrt (Q.◌+◌ (qvar q n) e)
+rs_is n p q y e h ey ep =
+    let W = Q.◌+◌ (qvar q n) e in
+    let ev : ln_var (ln_c n p) y n + rat e ≡ rat W = ap (λ t. t + rat e) (ln_var_is n p q y ey) ∙ sym (rat-add _ _) in
+    let wpos : 𝟘 < rat {R = ℝ} W = subst (λ t. 𝟘 < t) ev h in
+    let v0 = qvar_nonneg q n p in
+    let Wq : Q.◌<◌ Q.𝟘 W = SR.lin (v0 SR.& ep) (reify SR.atom) unfold SR.follows in tt in
+    inv-cong (sqrt (ln_var (ln_c n p) y n + rat e)) (sqrt (rat W)) (ap (λ t. sqrt t) ev) (inr (sqrt-pos _ h)) (inr (sqrt-pos _ wpos))
+      ∙ inv_sqrt_is W Wq (inr (sqrt-pos _ wpos))
+
+-- the normalized value of a reads as (x - mean) / sqrt (var + eps) over the rationals
+pub out_is : (n : ℕ) (p : zero <ℕ n) (q : ℕ → ℚ) (y : ℕ → ℝ) (e : ℚ) (a : ℝ) (x : ℚ) (h : 𝟘 < ln_var (ln_c n p) y n + rat e)
+    → ((j : ℕ) → j <ℕ n → y j ≡ rat (q j)) → a ≡ rat x → Q.◌<◌ Q.𝟘 e
+    → ln_out (ln_c n p) (rat e) y n h a ≡ rat (Q.◌-◌ x (Q.◌/◌ (qs q n) (Q.nat n))) * inv_sqrt (Q.◌+◌ (qvar q n) e)
+out_is n p q y e a x h ey ea ep =
+    ap₂ (λ u w. u * w)
+      (ap₂ (λ s t. s - t) ea (ln_mean_is n p q y ey) ∙ sym (rat-sub _ _))
+      (rs_is n p q y e h ey ep)
+
+-- the rational mean magnitude of values at most B lies in [0, B]
+pub lsize_le : (n : ℕ) (p : zero <ℕ n) (q : ℕ → ℚ) (y : ℕ → ℝ) (B : ℝ) → ((j : ℕ) → j <ℕ n → y j ≡ rat (q j))
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ B)
+    → (𝟘 ≤ rat {R = ℝ} (Q.◌/◌ (qs (λ j. Q.abs (q j)) n) (Q.nat n))) × (rat {R = ℝ} (Q.◌/◌ (qs (λ j. Q.abs (q j)) n) (Q.nat n)) ≤ B)
+lsize_le n p q y B e hb =
+    let c = ln_c n p in
+    let L = rat {R = ℝ} (Q.◌/◌ (qs (λ j. Q.abs (q j)) n) (Q.nat n)) in
+    let ea : (j : ℕ) → j <ℕ n → abs (y j) ≡ rat (Q.abs (q j)) =
+      λ j l. ap (λ t. abs t) (e j l) ∙ sym (rat-abs ℝ_algebra (q j)) in
+    let mi : sum (λ j. abs (y j)) n * c ≡ L = ln_mean_is n p (λ j. Q.abs (q j)) (λ j. abs (y j)) ea in
+    let c0 : 𝟘 ≤ c = ≤_of_< _ _ (inv-pos (whole n) (inr (whole-pos n p)) (whole-pos n p)) in
+    let F2 : whole n * c ≡ 𝟙 = mul-inv (whole n) (inr (whole-pos n p)) in
+    let s0 : 𝟘 ≤ sum (λ j. abs (y j)) n = sum_nonneg _ n (λ k l. Ord.abs_nonneg ℝ_algebra (y k)) in
+    let s1 : sum (λ j. abs (y j)) n ≤ sum (λ j. B) n = sum_mono _ _ n hb in
+    let s2 : sum (λ j. B) n ≡ whole n * B = sum-const B n in
+    (lin (of_≡ mi & s0 ✕ c0) (reify atom) unfold follows in tt,
+      lin (of_≡ mi & s1 ✕ c0 & multiple c (of_≡ s2) & multiple B (of_≡ F2)) (reify atom) unfold follows in tt)
+
+-- the arithmetic of the bound: sizes at most B, and 1 / sqrt at most K
+pub ln_bound : (x a R B K E T : ℝ) → 𝟘 ≤ x → x ≤ B → 𝟘 ≤ a → a ≤ B → 𝟘 ≤ R → R ≤ K → 𝟘 ≤ E → 𝟘 ≤ T
+    → E * ((x + a) * (R + a * a * (R * R * R))) + T * ((𝟙 + x + a) * (𝟙 + R + R * R * R))
+      ≤ E * ((B + B) * (K + B * B * (K * K * K))) + T * ((𝟙 + B + B) * (𝟙 + K + K * K * K))
+ln_bound x a R B K E T x0 xB a0 aB R0 RK E0 T0 =
+    let R2 : R * R ≤ K * K = Ord.mul_mono₂ ℝ_algebra R K R K R0 R0 RK RK in
+    let RR0 : 𝟘 ≤ R * R = mul_nonneg _ _ R0 R0 in
+    let R3 : R * R * R ≤ K * K * K = Ord.mul_mono₂ ℝ_algebra (R * R) (K * K) R K RR0 R0 R2 RK in
+    let R30 : 𝟘 ≤ R * R * R = mul_nonneg _ _ RR0 R0 in
+    let A2 : a * a ≤ B * B = Ord.mul_mono₂ ℝ_algebra a B a B a0 a0 aB aB in
+    let AA0 : 𝟘 ≤ a * a = mul_nonneg _ _ a0 a0 in
+    let AR : a * a * (R * R * R) ≤ B * B * (K * K * K) = Ord.mul_mono₂ ℝ_algebra (a * a) (B * B) (R * R * R) (K * K * K) AA0 R30 A2 R3 in
+    let AR0 : 𝟘 ≤ a * a * (R * R * R) = mul_nonneg _ _ AA0 R30 in
+    let S : R + a * a * (R * R * R) ≤ K + B * B * (K * K * K) = lin (RK & AR) (reify atom) unfold follows in tt in
+    let S0 : 𝟘 ≤ R + a * a * (R * R * R) = lin (R0 & AR0) (reify atom) unfold follows in tt in
+    let XA : x + a ≤ B + B = lin (xB & aB) (reify atom) unfold follows in tt in
+    let XA0 : 𝟘 ≤ x + a = lin (x0 & a0) (reify atom) unfold follows in tt in
+    let C : (x + a) * (R + a * a * (R * R * R)) ≤ (B + B) * (K + B * B * (K * K * K)) =
+      Ord.mul_mono₂ ℝ_algebra (x + a) (B + B) (R + a * a * (R * R * R)) (K + B * B * (K * K * K)) XA0 S0 XA S in
+    let P : 𝟙 + R + R * R * R ≤ 𝟙 + K + K * K * K = lin (RK & R3) (reify atom) unfold follows in tt in
+    let P0 : 𝟘 ≤ 𝟙 + R + R * R * R = lin (R0 & R30) (reify atom) unfold follows in tt in
+    let Q1 : 𝟙 + x + a ≤ 𝟙 + B + B = lin (xB & aB) (reify atom) unfold follows in tt in
+    let Q0 : 𝟘 ≤ 𝟙 + x + a = lin (x0 & a0) (reify atom) unfold follows in tt in
+    let D : (𝟙 + x + a) * (𝟙 + R + R * R * R) ≤ (𝟙 + B + B) * (𝟙 + K + K * K * K) =
+      Ord.mul_mono₂ ℝ_algebra (𝟙 + x + a) (𝟙 + B + B) (𝟙 + R + R * R * R) (𝟙 + K + K * K * K) Q0 P0 Q1 P in
+    lin (E0 ✕ C & T0 ✕ D) (reify atom) unfold follows in tt
+
+-- ---- 7. the LayerNorm residual
+
+-- the residual of LayerNorm over rows of n columns, for inputs at most B and eps of value e, with K = 1 / sqrt e:
+-- (3 n + 32) 2^-23 (2 B) (K + B² K³) + 2^-96 (1 + 2 B) (1 + K + K³)
+abbrev pub ln_kappa : ℕ → ℝ → ℚ → ℝ
+ln_kappa n B e =
+    rat (out_eps n) * ((B + B) * (inv_sqrt e + B * B * (inv_sqrt e * inv_sqrt e * inv_sqrt e)))
+      + rat (bit 96) * ((𝟙 + B + B) * (𝟙 + inv_sqrt e + inv_sqrt e * inv_sqrt e * inv_sqrt e))
+
+-- with finite inputs at most B ≤ 2^20, every row satisfies the clause's RowHyp
+pub ln_row_hyp : (rows cols r : ℕ) (xs : List Float) (B : ℝ) → length xs ≡ rows *ℕ cols → r <ℕ rows → zero <ℕ cols
+    → cols ≤ℕ 2 ^ 20 → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → RowHyp (row_of cols xs r) cols
+ln_row_hyp rows cols r xs B lx lr pc cn fx w btop =
+    (pc, cn, λ j lj.
+      let i = r *ℕ cols +ℕ j in
+      let li : i <ℕ rows *ℕ cols = flat-lt r j lr lj in
+      let lix : i <ℕ length xs = subst (λ m. i <ℕ m) (sym lx) li in
+      let u = get_or xs i (fin false 0 (pos 0)) in
+      let fin_i : IsFinite u = fx i u lix (read_some xs i lix) in
+      let wi : abs (rat {R = ℝ} (val u)) ≤ B = w i li in
+      let eu : rat {R = ℝ} (Q.abs (val u)) ≡ abs (rat (val u)) = rat-abs ℝ_algebra (val u) in
+      let bnd : rat {R = ℝ} (Q.abs (val u)) ≤ rat (Q.nat (2 ^ 20)) = lin (of_≡ eu & wi & btop) (reify atom) unfold follows in tt in
+      subst (λ t. Fine t) (sym (row_entry cols r j xs lj)) (fin_i, rat_reflects _ _ bnd))
+
+-- an element of a LayerNorm output list against the normalized value of its row's input, at flat index k
+pub layernorm_elem : (rows cols : ℕ) (xs os : List Float) (eps : Float) (B : ℝ) (k : ℕ) (pc : zero <ℕ cols)
+    (h : (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols pc) (λ j. vals xs (r *ℕ cols +ℕ j)) cols + real eps)
+    → ((r c : ℕ) (v : Float) → c <ℕ cols → get_elem? os (r *ℕ cols +ℕ c) ≡ Some v → OutClose (row_of cols xs r) cols eps c v)
+    → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → EpsHyp eps → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → (kn : k <ℕ rows *ℕ cols)
+    → IsFinite (get_or os k (fin false 0 (pos 0)))
+      × (abs (vals os k - ln_out (ln_c cols pc) (real eps) (λ j. vals xs (k /ℕ cols *ℕ cols +ℕ j)) cols (h (k /ℕ cols) (row-lt k kn)) (vals xs k))
+          ≤ ln_kappa cols B (val eps))
+layernorm_elem rows cols xs os eps B k pc h cl lx lo cn he fx w btop kn =
+    let r = k /ℕ cols in
+    let c = k %ℕ cols in
+    let lr : r <ℕ rows = row-lt k kn in
+    let lc : c <ℕ cols = mod-lt k pc in
+    let ek : r *ℕ cols +ℕ c ≡ k = div-add-mod' k cols in
+    let row = row_of cols xs r in
+    let q = λ (j : ℕ). xq row j in
+    let y = λ (j : ℕ). vals xs (k /ℕ cols *ℕ cols +ℕ j) in
+    let ey : (j : ℕ) → j <ℕ cols → y j ≡ rat (q j) = λ j l. ap (λ u. rat (val u)) (sym (row_entry cols r j xs l)) in
+    let ea : vals xs k ≡ rat (q c) = ap (λ m. vals xs m) (sym ek) ∙ ey c lc in
+    let ep : Q.◌<◌ Q.𝟘 (val eps) = SR.lin he.1 (reify SR.atom) unfold SR.follows in tt in
+    let T_eq : ln_out (ln_c cols pc) (real eps) y cols (h r lr) (vals xs k) ≡ lY row cols eps c =
+      out_is cols pc q y (val eps) (vals xs k) (q c) (h r lr) ey ea ep in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let got : get_elem? os (r *ℕ cols +ℕ c) ≡ Some v =
+      subst (λ m. get_elem? os m ≡ Some v) (sym ek) (read_some os k (subst (λ m. k <ℕ m) (sym lo) kn)) in
+    let ap0 = cl r c v lc got (ln_row_hyp rows cols r xs B lx lr pc cn fx w btop) he lc in
+    let x = rat {R = ℝ} (Q.abs (xq row c)) in
+    let a = rat {R = ℝ} (lsize row cols) in
+    let R = lR row cols eps in
+    let K = inv_sqrt (val eps) in
+    let x0 : 𝟘 ≤ x = rat_nonneg _ (Ord.abs_nonneg ℚ_algebra (xq row c)) in
+    let wk : abs (rat {R = ℝ} (q c)) ≤ B = subst (λ t. abs t ≤ B) ea (w k kn) in
+    let xB : x ≤ B = subst (λ t. t ≤ B) (sym (rat-abs ℝ_algebra (xq row c))) wk in
+    let aa = lsize_le cols pc q y B ey (λ j l. w _ (flat-lt r j lr l)) in
+    let a0 : 𝟘 ≤ a = aa.0 in
+    let aB : a ≤ B = aa.1 in
+    let V0 : Q.◌≤◌ Q.𝟘 (lvar row cols) = qvar_nonneg q cols pc in
+    let R0 : 𝟘 ≤ R = inv_sqrt_nonneg _ in
+    let eW : Q.◌≤◌ (val eps) (Q.◌+◌ (lvar row cols) (val eps)) = SR.lin V0 (reify SR.atom) unfold SR.follows in tt in
+    let RK : R ≤ K = inv_sqrt_anti (val eps) (Q.◌+◌ (lvar row cols) (val eps)) ep eW in
+    let n0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (3 *ℕ cols +ℕ 32)) = rat_nonneg _ (nat_mono _ _ (omega)) in
+    let eo : rat {R = ℝ} (out_eps cols) ≡ rat (Q.nat (3 *ℕ cols +ℕ 32)) * rat (bit 23) = rat-mul _ _ in
+    let oe0 : 𝟘 ≤ rat {R = ℝ} (out_eps cols) = lin (of_≡ eo & n0) (reify atom) unfold follows in tt in
+    let t0 : 𝟘 ≤ rat {R = ℝ} (bit 96) = lin tt (reify atom) unfold follows in tt in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let ex : rat {R = ℝ} (Q.◌+◌ (Q.abs (xq row c)) (lsize row cols)) ≡ x + a = rat-add _ _ in
+    let ex1 : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ Q.𝟙 (Q.abs (xq row c))) (lsize row cols)) ≡ 𝟙 + x + a =
+      rat-add _ _ ∙ ap (λ t. t + a) (rat-add _ _ ∙ ap (λ t. t + x) one) in
+    let n1 : abs (real v - lY row cols eps c)
+        ≤ rat (out_eps cols) * ((x + a) * rsize a R) + rat (bit 96) * ((𝟙 + x + a) * (𝟙 + R + R * R * R)) =
+      subst (λ t. abs (real v - lY row cols eps c) ≤ rat (out_eps cols) * ((x + a) * rsize a R) + rat (bit 96) * (t * (𝟙 + R + R * R * R))) ex1
+        (subst (λ t. abs (real v - lY row cols eps c) ≤ rat (out_eps cols) * (t * rsize a R)
+                     + rat (bit 96) * (rat (Q.◌+◌ (Q.◌+◌ Q.𝟙 (Q.abs (xq row c))) (lsize row cols)) * (𝟙 + R + R * R * R))) ex ap0.1) in
+    let n2 : abs (vals os k - ln_out (ln_c cols pc) (real eps) y cols (h r lr) (vals xs k))
+        ≤ rat (out_eps cols) * ((x + a) * rsize a R) + rat (bit 96) * ((𝟙 + x + a) * (𝟙 + R + R * R * R)) =
+      subst (λ T. abs (real v - T) ≤ rat (out_eps cols) * ((x + a) * rsize a R) + rat (bit 96) * ((𝟙 + x + a) * (𝟙 + R + R * R * R)))
+        (sym T_eq) n1 in
+    let bd = ln_bound x a R B K (rat (out_eps cols)) (rat (bit 96)) x0 xB a0 aB R0 RK oe0 t0 in
+    (ap0.0, ≤_trans _ _ _ n2 bd)
+
+-- Op.LayerNorm: the output list of `layernorm_rows` against `layernorm_sem`, within ln_kappa cols B (val eps), for finite
+-- inputs at most B ≤ 2^20, at most 2^20 columns, and eps finite, at most 2^20 and at least 2^-126 (EpsHyp)
+pub layernorm_res : (x rows cols : ℕ) (eps : Float) (ls : ℕ → List Float) (os : List Float)
+    → ((r c : ℕ) (v : Float) → c <ℕ cols → get_elem? os (r *ℕ cols +ℕ c) ≡ Some v → OutClose (row_of cols (ls 0) r) cols eps c v)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → EpsHyp eps → AllFinite (ls 0)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → FwdRes (layernorm_sem x rows cols (real eps)) ls os (ln_kappa cols B (val eps))
+unfolding rows_open
+layernorm_res x rows cols eps ls os cl lx lo cn he fx B w btop =
+    λ d k kn.
+      subst (λ T. abs (vals os k - T) ≤ ln_kappa cols B (val eps))
+        (sym (guarded-lt (rows *ℕ cols)
+          (λ k' l. ln_out (ln_c cols d.0) (real eps) (λ j. ins_of ls 0 (k' /ℕ cols *ℕ cols +ℕ j)) cols (d.1 (k' /ℕ cols) (row-lt k' l)) (ins_of ls 0 k'))
+          k kn))
+        (layernorm_elem rows cols (ls 0) os eps B k d.0 d.1 cl lx lo cn he fx w btop kn).1
+
+-- ---- 8. the outputs are finite, under the same hypotheses (what the next node's residual asks of its inputs)
+
+pub fin_of_elems : (os : List Float) (n : ℕ) → length os ≡ n
+    → ((k : ℕ) → k <ℕ n → IsFinite (get_or os k (fin false 0 (pos 0)))) → AllFinite os
+fin_of_elems os n lo h i u li e = subst (λ t. IsFinite t) (read_at os i u e).1 (h i (subst (λ m. i <ℕ m) lo li))
+
+pub softmax_fin : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ)
+    → SoftmaxRowsFwd rows cols xs s os → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → AllFinite os
+softmax_fin rows cols xs os s B cl lx lo cn fs fx w bz =
+    fin_of_elems os (rows *ℕ cols) lo (λ k kn. (softmax_elem rows cols xs os s B k (cols-pos k kn) cl lx lo cn fs fx w bz kn).0)
+
+pub softmax_causal_fin : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ)
+    → SoftmaxCausalFwd rows cols xs s os → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → AllFinite os
+softmax_causal_fin rows cols xs os s B cl lx lo cn fs fx w bz =
+    fin_of_elems os (rows *ℕ cols) lo (λ k kn. (causal_elem rows cols xs os s B k cl lx lo cn fs fx w bz kn).0)
+
+-- the loss is finite (with at least one row and one column)
+pub cross_entropy_fin : (rows cols : ℕ) (lab : ℕ → ℕ) (xs : List Float) (labels : List ℤ) (L : Float) (B : ℝ)
+    → zero <ℕ rows → zero <ℕ cols → CrossEntropyMean rows cols xs labels L
+    → length xs ≡ rows *ℕ cols → rows ≤ℕ 2 ^ 20 → cols ≤ℕ 2 ^ 20
+    → ((q : ℕ) → q <ℕ rows → get_elem? labels q ≡ Some (pos (lab q))) → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols)
+    → AllFinite xs → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → IsFinite L
+cross_entropy_fin rows cols lab xs labels L B pr pc cl lx rn cn hl hb fx w btop =
+    let zi : zero *ℕ cols +ℕ zero <ℕ rows *ℕ cols = flat-lt zero zero pr pc in
+    let a0 : 𝟘 ≤ abs (vals xs 0) = Ord.abs_nonneg ℝ_algebra (vals xs 0) in
+    let b0 : 𝟘 ≤ B = lin (a0 & w 0 (omega only (zi))) (reify atom) unfold follows in tt in
+    (cl (xbound xs) pr pc (mean_hyp rows cols lab xs labels B lx rn cn hl hb fx w b0 btop)).0
+
+pub layernorm_fin : (rows cols : ℕ) (xs os : List Float) (eps : Float) (B : ℝ)
+    → ((r c : ℕ) (v : Float) → c <ℕ cols → get_elem? os (r *ℕ cols +ℕ c) ≡ Some v → OutClose (row_of cols xs r) cols eps c v)
+    → length xs ≡ rows *ℕ cols → length os ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → EpsHyp eps → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → AllFinite os
+layernorm_fin rows cols xs os eps B cl lx lo cn he fx w btop =
+    fin_of_elems os (rows *ℕ cols) lo (λ k kn.
+      let pc : zero <ℕ cols = cols-pos k kn in
+      let lr : k /ℕ cols <ℕ rows = row-lt k kn in
+      let lc : k %ℕ cols <ℕ cols = mod-lt k pc in
+      let got : get_elem? os (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or os k (fin false 0 (pos 0))) =
+        subst (λ m. get_elem? os m ≡ Some (get_or os k (fin false 0 (pos 0)))) (sym (div-add-mod' k cols))
+          (read_some os k (subst (λ m. k <ℕ m) (sym lo) kn)) in
+      (cl (k /ℕ cols) (k %ℕ cols) _ lc got (ln_row_hyp rows cols (k /ℕ cols) xs B lx lr pc cn fx w btop) he lc).0)
+
+-- ---- 9. the tensors the forward kernels save for the backward: cross-entropy's probabilities
+
+-- the probabilities that `cross_entropy_sem`'s backward formula reads: e^(x_k) / Σ_j e^(x_j) over the row of k
+abbrev pub ce_prob : RT → (cols : ℕ) → zero <ℕ cols → ℕ → ℝ
+ce_prob X cols pc k =
+    exp (X k) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc))
+
+-- a softmax at the scale 1
+pub softmax_one : (s : ℝ) (y : ℕ → ℝ) (n i : ℕ) (p : zero <ℕ n) → s ≡ 𝟙
+    → softmax s y n p i ≡ exp (y i) * inv (sum (λ j. exp (y j)) n) (inr (lse-pos y n p))
+softmax_one s y n i p e =
+    let m1 : (t : ℝ) → s * t ≡ t = λ t. ap (λ u. u * t) e ∙ ring (reify atom) unfold alike in tt in
+    ap₂ (λ a b. a * b) (ap (λ t. exp t) (m1 (y i)))
+      (inv-cong _ _ (sum-ext-lt _ _ n (λ j l. ap (λ t. exp t) (m1 (y j)))) _ _)
+
+-- the probabilities `cross_entropy` saves (its `softmax_rows` at a scale of value 1) against ce_prob, within
+-- (5 cols + 16) 2^-24, for finite logits at most B ≤ 2^20
+pub cross_entropy_probs : (rows cols : ℕ) (xs ps : List Float) (s : Float) (B : ℝ) (pc : zero <ℕ cols)
+    → SoftmaxRowsFwd rows cols xs s ps → val s ≡ Q.𝟙
+    → length xs ≡ rows *ℕ cols → length ps ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → Near (vals ps) (ce_prob (vals xs) cols pc) (rows *ℕ cols) (rat (sm_eps cols Q.𝟘))
+cross_entropy_probs rows cols xs ps s B pc cl vs lx lo cn fs fx w btop k kn =
+    let r = k /ℕ cols in
+    let c = k %ℕ cols in
+    let lr : r <ℕ rows = row-lt k kn in
+    let lc : c <ℕ cols = mod-lt k pc in
+    let ek : r *ℕ cols +ℕ c ≡ k = div-add-mod' k cols in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let rs1 : real s ≡ 𝟙 = ap (λ q. rat q) vs ∙ one in
+    let as1 : abs (real s) ≡ 𝟙 = ap (λ t. abs t) rs1 ∙ Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let bz : B * abs (real s) ≤ rat (Q.nat (2 ^ 20)) = lin (multiple B (of_≡ as1) & btop) (reify atom) unfold follows in tt in
+    let a0 : 𝟘 ≤ abs (vals xs k) = Ord.abs_nonneg ℝ_algebra (vals xs k) in
+    let b0 : 𝟘 ≤ B = lin (a0 & w k kn) (reify atom) unfold follows in tt in
+    let Z = zscale xs s in
+    let v = get_or ps k (fin false 0 (pos 0)) in
+    let got : get_elem? ps (r *ℕ cols +ℕ c) ≡ Some v =
+      subst (λ m. get_elem? ps m ≡ Some v) (sym ek) (read_some ps k (subst (λ m. k <ℕ m) (sym lo) kn)) in
+    let el : SoftmaxFwdElement (row_of cols xs r) s Z c v =
+      cl Z (softmax_hyp rows cols xs s B lx cn fs fx w b0 bz) r c v lr lc got in
+    let lrow : length (row_of cols xs r) ≡ cols = row_length rows cols r xs lx lr in
+    let lcr : c <ℕ length (row_of cols xs r) = subst (λ m. c <ℕ m) (sym lrow) lc in
+    let near = (el lcr).1 vs in
+    let I = inv (sum (λ j. exp (vals xs (r *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. vals xs (r *ℕ cols +ℕ j)) cols pc)) in
+    let same : softmax (real s) (reals_of (row_of cols xs r)) (length (row_of cols xs r)) (pos_of lcr) c ≡ ce_prob (vals xs) cols pc k =
+      softmax-n (real s) _ _ _ _ lrow (pos_of lcr) pc (λ j lj. ap (λ u. real u) (row_entry cols r j xs lj)) c lc
+        ∙ softmax_one (real s) (λ j. vals xs (r *ℕ cols +ℕ j)) cols c pc rs1
+        ∙ ap (λ m. exp (vals xs m) * I) ek in
+    let eps_same : rat (sm_eps (length (row_of cols xs r)) Q.𝟘) ≡ rat (sm_eps cols Q.𝟘) = ap (λ m. rat (sm_eps m Q.𝟘)) lrow in
+    let n1 : abs (vals ps k - ce_prob (vals xs) cols pc k) ≤ rat (sm_eps (length (row_of cols xs r)) Q.𝟘) * 𝟙 + rat Q.𝟘 =
+      subst (λ T. abs (real v - T) ≤ rat (sm_eps (length (row_of cols xs r)) Q.𝟘) * 𝟙 + rat Q.𝟘) same near.1 in
+    lin (n1 & of_≡ eps_same) (reify atom) unfold follows in tt
+
+-- ---- 10. LayerNorm's saved statistics: the means and the reciprocal deviations against the rows' exact ones
+
+-- the residual of a saved mean: (n + 9) 2^-23 B + 2^-145
+abbrev pub ln_mean_kappa : ℕ → ℝ → ℝ
+ln_mean_kappa n B = rat (ln_mean_eps n) * B + rat (bit 145)
+
+pub layernorm_mean_res : (rows cols : ℕ) (xs ms : List Float) (pc : zero <ℕ cols) (B : ℝ)
+    → ((r : ℕ) (mu : Float) → get_elem? ms r ≡ Some mu → MeanClose (row_of cols xs r) cols mu)
+    → length xs ≡ rows *ℕ cols → length ms ≡ rows → cols ≤ℕ 2 ^ 20 → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → Near (vals ms) (λ r. ln_mean (ln_c cols pc) (λ j. vals xs (r *ℕ cols +ℕ j)) cols) rows (ln_mean_kappa cols B)
+layernorm_mean_res rows cols xs ms pc B cl lx lm cn fx w btop r lr =
+    let row = row_of cols xs r in
+    let q = λ (j : ℕ). xq row j in
+    let y = λ (j : ℕ). vals xs (r *ℕ cols +ℕ j) in
+    let ey : (j : ℕ) → j <ℕ cols → y j ≡ rat (q j) = λ j l. ap (λ u. rat (val u)) (sym (row_entry cols r j xs l)) in
+    let mu = get_or ms r (fin false 0 (pos 0)) in
+    let got : get_elem? ms r ≡ Some mu = read_some ms r (subst (λ m. r <ℕ m) (sym lm) lr) in
+    let ap0 = cl r mu got (ln_row_hyp rows cols r xs B lx lr pc cn fx w btop) in
+    let me : ln_mean (ln_c cols pc) y cols ≡ rat (lmean row cols) = ln_mean_is cols pc q y ey in
+    let aa = lsize_le cols pc q y B ey (λ j l. w _ (flat-lt r j lr l)) in
+    let aB : rat {R = ℝ} (lsize row cols) ≤ B = aa.1 in
+    let n0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (cols +ℕ 9)) = rat_nonneg _ (nat_mono _ _ (omega)) in
+    let eo : rat {R = ℝ} (ln_mean_eps cols) ≡ rat (Q.nat (cols +ℕ 9)) * rat (bit 23) = rat-mul _ _ in
+    let oe0 : 𝟘 ≤ rat {R = ℝ} (ln_mean_eps cols) = lin (of_≡ eo & n0) (reify atom) unfold follows in tt in
+    let n1 : abs (vals ms r - ln_mean (ln_c cols pc) y cols) ≤ rat (ln_mean_eps cols) * rat (lsize row cols) + rat (bit 145) =
+      subst (λ T. abs (real mu - T) ≤ rat (ln_mean_eps cols) * rat (lsize row cols) + rat (bit 145)) (sym me) ap0.1 in
+    lin (n1 & oe0 ✕ aB) (reify atom) unfold follows in tt
+
+-- the arithmetic of the rstd bound
+pub rstd_bound : (a R B K E T : ℝ) → 𝟘 ≤ a → a ≤ B → 𝟘 ≤ R → R ≤ K → 𝟘 ≤ E → 𝟘 ≤ T
+    → E * (R + a * a * (R * R * R)) + T * (R * R * R) ≤ E * (K + B * B * (K * K * K)) + T * (K * K * K)
+rstd_bound a R B K E T a0 aB R0 RK E0 T0 =
+    let R2 : R * R ≤ K * K = Ord.mul_mono₂ ℝ_algebra R K R K R0 R0 RK RK in
+    let RR0 : 𝟘 ≤ R * R = mul_nonneg _ _ R0 R0 in
+    let R3 : R * R * R ≤ K * K * K = Ord.mul_mono₂ ℝ_algebra (R * R) (K * K) R K RR0 R0 R2 RK in
+    let R30 : 𝟘 ≤ R * R * R = mul_nonneg _ _ RR0 R0 in
+    let A2 : a * a ≤ B * B = Ord.mul_mono₂ ℝ_algebra a B a B a0 a0 aB aB in
+    let AA0 : 𝟘 ≤ a * a = mul_nonneg _ _ a0 a0 in
+    let AR : a * a * (R * R * R) ≤ B * B * (K * K * K) = Ord.mul_mono₂ ℝ_algebra (a * a) (B * B) (R * R * R) (K * K * K) AA0 R30 A2 R3 in
+    let S : R + a * a * (R * R * R) ≤ K + B * B * (K * K * K) = lin (RK & AR) (reify atom) unfold follows in tt in
+    lin (E0 ✕ S & T0 ✕ R3) (reify atom) unfold follows in tt
+
+-- the residual of a saved reciprocal deviation, with K = 1 / sqrt e: (n + 12) 2^-23 (K + B² K³) + 2^-100 K³
+abbrev pub ln_rstd_kappa : ℕ → ℝ → ℚ → ℝ
+ln_rstd_kappa n B e =
+    rat (rstd_eps n) * (inv_sqrt e + B * B * (inv_sqrt e * inv_sqrt e * inv_sqrt e))
+      + rat (bit 100) * (inv_sqrt e * inv_sqrt e * inv_sqrt e)
+
+pub layernorm_rstd_res : (rows cols : ℕ) (xs rss : List Float) (eps : Float) (pc : zero <ℕ cols) (B : ℝ)
+    → ((r : ℕ) (rs : Float) → get_elem? rss r ≡ Some rs → RstdClose (row_of cols xs r) cols eps rs)
+    → length xs ≡ rows *ℕ cols → length rss ≡ rows → cols ≤ℕ 2 ^ 20 → EpsHyp eps → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B ≤ rat (Q.nat (2 ^ 20))
+    → (r : ℕ) → r <ℕ rows → (hr : 𝟘 < ln_var (ln_c cols pc) (λ j. vals xs (r *ℕ cols +ℕ j)) cols + real eps)
+    → abs (vals rss r - ln_rs (ln_c cols pc) (real eps) (λ j. vals xs (r *ℕ cols +ℕ j)) cols hr) ≤ ln_rstd_kappa cols B (val eps)
+layernorm_rstd_res rows cols xs rss eps pc B cl lx lr' cn he fx w btop r lr hr =
+    let row = row_of cols xs r in
+    let q = λ (j : ℕ). xq row j in
+    let y = λ (j : ℕ). vals xs (r *ℕ cols +ℕ j) in
+    let ey : (j : ℕ) → j <ℕ cols → y j ≡ rat (q j) = λ j l. ap (λ u. rat (val u)) (sym (row_entry cols r j xs l)) in
+    let ep : Q.◌<◌ Q.𝟘 (val eps) = SR.lin he.1 (reify SR.atom) unfold SR.follows in tt in
+    let rv = get_or rss r (fin false 0 (pos 0)) in
+    let got : get_elem? rss r ≡ Some rv = read_some rss r (subst (λ m. r <ℕ m) (sym lr') lr) in
+    let ap0 = cl r rv got (ln_row_hyp rows cols r xs B lx lr pc cn fx w btop) he in
+    let re : ln_rs (ln_c cols pc) (real eps) y cols hr ≡ lR row cols eps = rs_is cols pc q y (val eps) hr ey ep in
+    let aa = lsize_le cols pc q y B ey (λ j l. w _ (flat-lt r j lr l)) in
+    let R = lR row cols eps in
+    let K = inv_sqrt (val eps) in
+    let V0 : Q.◌≤◌ Q.𝟘 (lvar row cols) = qvar_nonneg q cols pc in
+    let R0 : 𝟘 ≤ R = inv_sqrt_nonneg _ in
+    let eW : Q.◌≤◌ (val eps) (Q.◌+◌ (lvar row cols) (val eps)) = SR.lin V0 (reify SR.atom) unfold SR.follows in tt in
+    let RK : R ≤ K = inv_sqrt_anti (val eps) (Q.◌+◌ (lvar row cols) (val eps)) ep eW in
+    let n0 : 𝟘 ≤ rat {R = ℝ} (Q.nat (cols +ℕ 12)) = rat_nonneg _ (nat_mono _ _ (omega)) in
+    let eo : rat {R = ℝ} (rstd_eps cols) ≡ rat (Q.nat (cols +ℕ 12)) * rat (bit 23) = rat-mul _ _ in
+    let oe0 : 𝟘 ≤ rat {R = ℝ} (rstd_eps cols) = lin (of_≡ eo & n0) (reify atom) unfold follows in tt in
+    let t0 : 𝟘 ≤ rat {R = ℝ} (bit 100) = lin tt (reify atom) unfold follows in tt in
+    let n1 : abs (vals rss r - ln_rs (ln_c cols pc) (real eps) y cols hr)
+        ≤ rat (rstd_eps cols) * rsize (rat (lsize row cols)) R + rat (bit 100) * (R * R * R) =
+      subst (λ T. abs (real rv - T) ≤ rat (rstd_eps cols) * rsize (rat (lsize row cols)) R + rat (bit 100) * (R * R * R)) (sym re) ap0.1 in
+    ≤_trans _ _ _ n1 (rstd_bound (rat (lsize row cols)) R B K (rat (rstd_eps cols)) (rat (bit 100)) aa.0 aa.1 R0 RK oe0 t0)

@@ -744,6 +744,21 @@ relation between each kernel's f32 result and its real formula. Both are checked
   shape, and `push` checks the new node's sizes (`check_sizes`, a few integer products per node, which
   can fail only for an input whose value `backward` has freed). The gradient checks, the parity test
   and short runs of the examples pass.
+- **The forward residuals of the row operations.** `crates/rt_tensor/specs/Calculus/ResidualRows.antt` turns
+  the forward clauses of the row kernels into the `fres` hypotheses of `Compose.antt` (`Residual.FwdRes` of the
+  node's `sem_of` semantics on its input lists), for finite inputs whose values are at most B, at most 2^20
+  columns and, for the loss, at most 2^20 rows. A softmax output with the scale s, plain or causal (`softmax_res`, `softmax_causal_res`), is
+  within (5 cols + 16 + 3 B |s|) 2^-24 of `softmax_sem` or `softmax_causal_sem` when B |s| ≤ 2^20, the masked
+  entries exactly. The cross-entropy loss (`cross_entropy_res`) is within (5 cols + 80 + 4 B) 2^-24 + (2 rows +
+  2)(2 B + 23) 2^-24 of the mean of the rows' log-sum-exp less the label's logit, when B ≤ 2^20 and no label is
+  negative. A LayerNorm output (`layernorm_res`) is within (3 cols + 32) 2^-23 · 2 B (K + B² K³) + 2^-96 (1 + 2 B)
+  (1 + K + K³), with K = 1 / sqrt eps, of `layernorm_sem`, when B ≤ 2^20 and eps is finite, at most 2^20 and at
+  least 2^-126; the real mean, variance and 1 / sqrt (var + eps) of the node are the clause's rational ones. The
+  same file proves the outputs finite under the same hypotheses (`*_fin`) and bounds what the forward kernels save
+  for the backward ones: cross-entropy's probabilities within (5 cols + 16) 2^-24 of the softmax, LayerNorm's means
+  within (cols + 9) 2^-23 B + 2^-145 and its reciprocal deviations within (cols + 12) 2^-23 (K + B² K³) + 2^-100 K³.
+  The clauses' rational bounds on the inputs are the largest input (times |s| for the softmax), and
+  `NodesCausal.antt` gained `causal_open`, an opener like `rows_open`, since `softmax_causal_sem` unfolds nowhere else.
 
 ## What is not proved yet, and how it is covered instead
 
