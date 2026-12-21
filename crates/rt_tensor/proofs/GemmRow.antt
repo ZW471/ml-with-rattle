@@ -6,8 +6,9 @@ mod GemmRow ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use
     cpu-gemm_row-loop-p-init-goal, cpu-gemm_row-loop-p-preserved-goal, cpu-gemm_row-loop-p-preserved-2-goal,
-    cpu-gemm_nn_serial-loop-i-preserved-goal
-from Rattle.rt_tensor.specs.Calculus.Gemm use GemmCell, gacc, ginit, zero32
+    cpu-gemm_nn_serial-loop-i-preserved-goal, cpu-gemm_nn_serial-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmCell, GemmRows, gacc, ginit, zero32
+from Rattle.rt_tensor.crate.proofs.GemmClose use close_rows
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.rt_tensor.crate.proofs.GemmFloats use eq_canon, mul_rounded
 from Rattle.rt_tensor.crate.proofs.GemmLists use read_at, some_same, zf
@@ -150,3 +151,16 @@ cpu-gemm_nn_serial-loop-i-preserved known =
     let m = mod-eq_of_lt known.add.passed in
     (λ i' j r l jl r_is. D i' j r (subst (λ t. i' < t) m l) jl (sym (ap (λ L. get_elem? L (i' * n + j)) whole_new) ∙ r_is),
       λ x l. ap (λ L. get_elem? L x) whole_new ∙ K x (subst (λ t. t * n ≤ x) m l))
+
+-- after the loop every row is below i
+pub cpu-gemm_nn_serial-returns {𝓁} : cpu-gemm_nn_serial-returns-goal {𝓁}
+cpu-gemm_nn_serial-returns known =
+    let n = known.args.n in
+    let (done, _) = known.loop-i.invariant in
+    let rows_part : GemmRows known.args.alpha known.args.beta known.args.a.now known.args.b.now known.args.c.old known.args.c.new
+        known.args.rows n known.args.k =
+      λ i j r il jl r_is.
+        done i j r (omega only (il, known.loop-i-test.is)) jl (sym (ap (λ L. get_elem? L (i * n + j)) known.end-c) ∙ r_is) in
+    (ap length known.end-c ∙ known.loop-i.c-keeps_length, rows_part,
+      close_rows known.args.alpha known.args.beta known.args.a.now known.args.b.now known.args.c.old known.args.c.new
+        known.args.rows n known.args.k rows_part)

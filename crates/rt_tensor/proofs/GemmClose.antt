@@ -1,0 +1,111 @@
+-- One element of C over ℝ: the bound of `GemmErr.cell_close_q` on the real values, for any float whose
+-- canonical form is the fold's.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, underflow_error, unit_error, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from native.Rat use nat-add
+from std.Path use ap, ap₂, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.crate.proofs.Sums use dabs, dsum
+from Rattle.rt_tensor.specs.Calculus.Gemm use CellClose, CellHyp, GemmClose, GemmFold, GemmRows, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
+from RattleGenerated.Prelude use List
+from std.Bool use Bool, false
+from Rattle.rt_tensor.crate.proofs.GemmErr use cell_close_q
+
+-- a float whose canonical form is that of a finite float is that float
+pub canon_fin : (r g : Float) → F.canonicalize r ≡ F.canonicalize g → IsFinite g → r ≡ g
+canon_fin (fin s m e) (fin t n d) h _ = h
+canon_fin (inf s) (fin t n d) h _ = absurd (subst IsFinite (sym h) tt)
+canon_fin (nan s q p) (fin t n d) h _ = absurd (subst IsFinite (sym h) tt)
+canon_fin r (inf _) _ never = absurd never
+canon_fin r (nan _ _ _) _ never = absurd never
+
+pub qs_rat_dot : (a b : ℕ → Float) (n : ℕ)
+    → rat (qs (λ k. Q.◌*◌ (val (a k)) (val (b k))) n) ≡ sum (λ k. real (a k) * real (b k)) n
+unfolding qs sum
+qs_rat_dot a b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_dot a b (suc k) = rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_dot a b k) (rat-mul _ _)
+
+pub qs_rat_abs : (a b : ℕ → Float) (n : ℕ)
+    → rat (qs (λ k. Q.abs (Q.◌*◌ (val (a k)) (val (b k)))) n) ≡ sum (λ k. abs (real (a k) * real (b k))) n
+unfolding qs sum
+qs_rat_abs a b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_abs a b (suc k) =
+    rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_abs a b k) (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _))
+
+pub qs_rat_abs1 : (b : ℕ → Float) (n : ℕ) → rat (qs (λ k. Q.abs (val (b k))) n) ≡ sum (λ k. abs (real (b k))) n
+unfolding qs sum
+qs_rat_abs1 b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_abs1 b (suc k) = rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_abs1 b k) (rat-abs ℝ_algebra _)
+
+pub cell_close : (A0 B0 C0 : ℚ) (alpha beta c : Float) (a b : ℕ → Float) (k : ℕ) (r : Float)
+    → CellHyp A0 B0 C0 alpha beta c a b k
+    → F.canonicalize r ≡ F.canonicalize (gacc alpha (ginit beta c) a b k)
+    → CellClose alpha beta c a b k r
+cell_close A0 B0 C0 alpha beta c a b k r H same =
+    let G = gacc alpha (ginit beta c) a b k in
+    let (GF, GE) = cell_close_q A0 B0 C0 alpha beta c a b k H in
+    let rG : r ≡ G = canon_fin r G same GF in
+    let Dr = sum (λ p. real (a p) * real (b p)) k in
+    let Pr = sum (λ p. abs (real (a p) * real (b p))) k in
+    let Br = sum (λ p. abs (real (b p))) k in
+    let nR = rat {R = ℝ} (Q.nat (suc k)) in
+    let eqL : rat {R = ℝ} (Q.abs (Q.◌-◌ (val G) (Q.◌+◌ (Q.◌*◌ (val beta) (val c)) (Q.◌*◌ (val alpha) (dsum a b k)))))
+        ≡ abs (real G - (real beta * real c + real alpha * Dr)) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ w. real G - w)
+        (rat-add _ _ ∙ ap₂ (λ x y. x + y) (rat-mul _ _) (rat-mul _ _ ∙ ap (λ w. real alpha * w) (qs_rat_dot a b k)))) in
+    let eqM : rat {R = ℝ} (Q.◌+◌ (Q.abs (Q.◌*◌ (val beta) (val c))) (Q.◌*◌ (Q.abs (val alpha)) (dabs a b k)))
+        ≡ abs (real beta * real c) + abs (real alpha) * Pr =
+      rat-add _ _ ∙ ap₂ (λ x y. x + y) (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _))
+        (rat-mul _ _ ∙ ap₂ (λ x y. x * y) (rat-abs ℝ_algebra _) (qs_rat_abs a b k)) in
+    let eqB : rat {R = ℝ} (Q.◌+◌ (Q.nat (suc k)) (qs (λ p. Q.abs (val (b p))) k)) ≡ nR + Br =
+      rat-add _ _ ∙ ap (λ w. nR + w) (qs_rat_abs1 b k) in
+    let Mq = Q.◌+◌ (Q.abs (Q.◌*◌ (val beta) (val c))) (Q.◌*◌ (Q.abs (val alpha)) (dabs a b k)) in
+    let Bq = Q.◌+◌ (Q.nat (suc k)) (qs (λ p. Q.abs (val (b p))) k) in
+    let U2 = Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (Q.nat (suc k))) (unit_error binary32) in
+    let E2 = Q.◌*◌ (2 Q.// 1) (underflow_error binary32) in
+    let RQ : rat {R = ℝ} (Q.abs (Q.◌-◌ (val G) (Q.◌+◌ (Q.◌*◌ (val beta) (val c)) (Q.◌*◌ (val alpha) (dsum a b k)))))
+        ≤ rat (Q.◌+◌ (Q.◌*◌ U2 Mq) (Q.◌*◌ E2 Bq)) = rat_mono _ _ GE in
+    let eqR : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ U2 Mq) (Q.◌*◌ E2 Bq)) ≡ rat U2 * rat Mq + rat E2 * rat Bq =
+      rat-add _ _ ∙ ap₂ (λ x y. x + y) (rat-mul _ _) (rat-mul _ _) in
+    let eU2 : rat {R = ℝ} U2 ≡ rat (2 Q.// 1) * nR * rat (unit_error binary32) = rat-mul _ _ ∙ ap (λ w. w * rat (unit_error binary32)) (rat-mul _ _) in
+    let eE2 : rat {R = ℝ} E2 ≡ rat (2 Q.// 1) * rat (underflow_error binary32) = rat-mul _ _ in
+    let ER : abs (real G - (real beta * real c + real alpha * Dr)) ≤ rat U2 * rat Mq + rat E2 * rat Bq = subst₂ ◌≤◌ eqL eqR RQ in
+    let e1 : N.◌+◌ k 1 ≡ suc k = omega in
+    let ek : rat {R = ℝ} (Q.◌*◌ (Q.nat (N.◌+◌ k 1)) (bit 23)) ≡ nR * rat (bit 23) =
+      ap (λ m. rat {R = ℝ} (Q.◌*◌ (Q.nat m) (bit 23))) e1 ∙ rat-mul _ _ in
+    let ek2 : rat {R = ℝ} (Q.nat (N.◌+◌ k 1)) ≡ nR = ap (λ m. rat {R = ℝ} (Q.nat m)) e1 in
+    let Mr = abs (real beta * real c) + abs (real alpha) * Pr in
+    let fin : abs (real G - (real beta * real c + real alpha * Dr))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ k 1)) (bit 23)) * Mr + rat (bit 149) * (rat (Q.nat (N.◌+◌ k 1)) + Br) =
+      lin (ER & multiple (rat {R = ℝ} Mq) (of_≡ eU2) & multiple nR (of_≡ eqM) & multiple (rat {R = ℝ} Bq) (of_≡ eE2)
+          & of_≡ eqB & multiple Mr (of_≡ ek) & of_≡ ek2) (reify atom) unfold follows in tt in
+    (subst IsFinite (sym rG) GF,
+      subst (λ w. abs (real w - (real beta * real c + real alpha * Dr))
+          ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ k 1)) (bit 23)) * Mr + rat (bit 149) * (rat (Q.nat (N.◌+◌ k 1)) + Br)) (sym rG) fin)
+
+-- every element of a product whose floats are their folds is close to its exact value
+pub close_fold : (ta tb : Bool) (alpha beta : Float) (a b c0 c : List Float) (m n k : ℕ)
+    → GemmFold ta tb alpha beta a b c0 c m n k → GemmClose ta tb alpha beta a b c0 c m n k
+close_fold ta tb alpha beta a b c0 c m n k fold i j r il jl r_is A0 B0 C0 H =
+    cell_close A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k r H
+      (fold i j r il jl r_is)
+
+-- the row-major product without transposes
+pub close_rows : (alpha beta : Float) (a b c0 c : List Float) (m n k : ℕ)
+    → GemmRows alpha beta a b c0 c m n k → GemmClose false false alpha beta a b c0 c m n k
+close_rows alpha beta a b c0 c m n k rows = close_fold false false alpha beta a b c0 c m n k rows

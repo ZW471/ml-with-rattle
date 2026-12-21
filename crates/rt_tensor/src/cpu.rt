@@ -25,7 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
-ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows, GemmFold, GemmClose };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -447,7 +447,10 @@ pub fn gemm(trans_a: bool, trans_b: bool, m: usize, n: usize, k: usize, alpha: f
 #[never_panics]
 fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32, threads: usize)
     requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
-    ensures { (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k }
+    ensures {
+        (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k
+        × GemmClose false false alpha beta a.now b.now c.old c.new rows n k
+    }
 {
     if threads <= 1 || rows < 2 || rows.saturating_mul(n).saturating_mul(k) < PARALLEL_WORK {
         gemm_nn_serial(c, a, b, rows, n, k, alpha, beta);
@@ -483,7 +486,10 @@ fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: u
 #[never_panics]
 fn gemm_nn_serial(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32)
     requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
-    ensures { (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k }
+    ensures {
+        (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k
+        × GemmClose false false alpha beta a.now b.now c.old c.new rows n k
+    }
 {
     for i in 0..rows {
         gemm_row(&mut c[i * n..(i + 1) * n], &a[i * k..(i + 1) * k], b, n, k, alpha, beta);

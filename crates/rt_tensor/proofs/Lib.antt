@@ -88,7 +88,10 @@ pub from Rattle.rt_tensor.crate.proofs.GemmSimd use
 pub mod GemmFold
 pub mod GemmRow
 pub from Rattle.rt_tensor.crate.proofs.GemmRow use
-    cpu-gemm_row-loop-p-init, cpu-gemm_row-loop-p-preserved, cpu-gemm_row-loop-p-preserved-2, cpu-gemm_nn_serial-loop-i-preserved
+    cpu-gemm_row-loop-p-init, cpu-gemm_row-loop-p-preserved, cpu-gemm_row-loop-p-preserved-2, cpu-gemm_nn_serial-loop-i-preserved,
+    cpu-gemm_nn_serial-returns
+pub mod GemmErr
+pub mod GemmClose
 pub mod GemmJoin
 pub mod GemmThreads
 pub from Rattle.rt_tensor.crate.proofs.GemmThreads use cpu-gemm_nn_rows-returns
