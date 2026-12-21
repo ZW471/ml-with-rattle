@@ -62,3 +62,106 @@ exp_shift t d u e t0 u0 e0 close small =
     Ord.abs-≤ ℝ_algebra _ _
       (lin (a2 & Gd & u0 & e0) (reify atom) unfold follows in tt)
       (lin (c2 & u0 & e0) (reify atom) unfold follows in tt)
+
+-- ---- the last two steps of a softmax element, over ℝ
+
+-- The quotient: S is Γ to within ε Γ, W = 1 / S exactly, I = W to within u W + η, the numerator Ec is
+-- Gc to within 2 ^ -23 Gc + (17/16) u, and Y = Ec I to within u Ec I + η. Then Y is Gc / Γ to within
+-- (63/50) ε + 7 u, for an ε of at most 13/64 + 1/1000.
+pub ratio_err : (Γ IΓ S W I Ec Gc Y ε u η : ℝ)
+    → 𝟙 ≤ Γ → Γ * IΓ ≡ 𝟙 → 𝟘 ≤ IΓ
+    → 𝟘 ≤ ε → ε ≤ rat (13 Q.// 64) + rat (1 Q.// 1000)
+    → abs (S - Γ) ≤ ε * Γ
+    → W * S ≡ 𝟙 → 𝟘 ≤ W
+    → 𝟘 ≤ Gc → Gc ≤ Γ
+    → 𝟘 ≤ u → u ≤ rat (1 Q.// 16777216) → 𝟘 ≤ η → η ≤ rat (1 Q.// 1000) * u
+    → abs (Ec - Gc) ≤ rat (2 Q.// 1) * u * Gc + rat (17 Q.// 16) * u
+    → 𝟘 ≤ Ec → Ec ≤ rat (2 Q.// 1)
+    → abs (I - W) ≤ u * W + η → 𝟘 ≤ I
+    → abs (Y - Ec * I) ≤ u * (Ec * I) + η
+    → abs (Y - Gc * IΓ) ≤ rat (63 Q.// 50) * ε + rat (7 Q.// 1) * u
+ratio_err Γ IΓ S W I Ec Gc Y ε u η G1 GI IG0 e0 e1 SG WS W0 Gc0 GcG u0 u1 η0 η1 EG E0 E2 IW I0 YE =
+    let Γ0 : 𝟘 ≤ Γ = lin G1 (reify atom) unfold follows in tt in
+    let s1 : Γ - S ≤ ε * Γ = lin (SG & Ord.neg-≤-abs ℝ_algebra (S - Γ)) (reify atom) unfold follows in tt in
+    let s1' : S - Γ ≤ ε * Γ = lin (SG & Ord.≤-abs ℝ_algebra (S - Γ)) (reify atom) unfold follows in tt in
+    let WG0 : 𝟘 ≤ W * Γ = lin (W0 ✕ Γ0) (reify atom) unfold follows in tt in
+    let s2 : W * Γ - W * Γ * ε ≤ 𝟙 = lin (s1 ✕ W0 & of_≡ WS) (reify atom) unfold follows in tt in
+    let s3 : W * Γ * ε ≤ (rat (13 Q.// 64) + rat (1 Q.// 1000)) * (W * Γ) = lin (e1 ✕ WG0) (reify atom) unfold follows in tt in
+    let s4 : W * Γ ≤ rat (63 Q.// 50) = lin (s2 & s3 & WG0) (reify atom) unfold follows in tt in
+    let s5 : W ≤ rat (63 Q.// 50) = lin (s4 & G1 ✕ W0) (reify atom) unfold follows in tt in
+    let F = Gc * IΓ in
+    let F0 : 𝟘 ≤ F = lin (Gc0 ✕ IG0) (reify atom) unfold follows in tt in
+    let F1 : F ≤ 𝟙 = lin (GcG ✕ IG0 & of_≡ GI) (reify atom) unfold follows in tt in
+    -- Gc W - F = F W (Γ - S)
+    let id1 : Gc * W - F ≡ F * W * (Γ - S) =
+      to_≡ (lin (multiple (Gc * W) (of_≡ GI) & multiple (Gc * IΓ) (of_≡ WS)) (reify atom) unfold follows in tt) in
+    let FW0 : 𝟘 ≤ F * W = lin (F0 ✕ W0) (reify atom) unfold follows in tt in
+    let t2 : F * W * (Γ - S) ≤ F * W * (ε * Γ) = lin (s1 ✕ FW0) (reify atom) unfold follows in tt in
+    let t2' : F * W * (S - Γ) ≤ F * W * (ε * Γ) = lin (s1' ✕ FW0) (reify atom) unfold follows in tt in
+    let eF0 : 𝟘 ≤ ε * F = lin (e0 ✕ F0) (reify atom) unfold follows in tt in
+    let t3 : F * W * (ε * Γ) ≤ rat (63 Q.// 50) * (ε * F) = lin (s4 ✕ eF0) (reify atom) unfold follows in tt in
+    let t4 : ε * F ≤ ε = lin (F1 ✕ e0) (reify atom) unfold follows in tt in
+    let g1 : Gc * W - F ≤ rat (63 Q.// 50) * ε = lin (of_≡ id1 & t2 & t3 & t4) (reify atom) unfold follows in tt in
+    let g2 : F - Gc * W ≤ rat (63 Q.// 50) * ε = lin (of_≡ id1 & t2' & t3 & t4) (reify atom) unfold follows in tt in
+    -- (Ec - Gc) W
+    let GW : Gc * W ≤ rat (63 Q.// 50) * F =
+      lin (of_≡ id1 & t2 & t3 & multiple (Gc * W) (of_≡ GI) & s4 ✕ F0) (reify atom) unfold follows in tt in
+    let GW' : Gc * W ≤ rat (63 Q.// 50) =
+      lin (GW & F1) (reify atom) unfold follows in tt in
+    let eg1 : Ec - Gc ≤ rat (2 Q.// 1) * u * Gc + rat (17 Q.// 16) * u =
+      lin (EG & Ord.≤-abs ℝ_algebra (Ec - Gc)) (reify atom) unfold follows in tt in
+    let eg2 : Gc - Ec ≤ rat (2 Q.// 1) * u * Gc + rat (17 Q.// 16) * u =
+      lin (EG & Ord.neg-≤-abs ℝ_algebra (Ec - Gc)) (reify atom) unfold follows in tt in
+    let ec1 : (Ec - Gc) * W ≤ (rat (2 Q.// 1) * u * Gc + rat (17 Q.// 16) * u) * W =
+      lin (eg1 ✕ W0) (reify atom) unfold follows in tt in
+    let ec2 : (Gc - Ec) * W ≤ (rat (2 Q.// 1) * u * Gc + rat (17 Q.// 16) * u) * W =
+      lin (eg2 ✕ W0) (reify atom) unfold follows in tt in
+    let uW : u * W ≤ rat (63 Q.// 50) * u = lin (s5 ✕ u0) (reify atom) unfold follows in tt in
+    let uGW : u * (Gc * W) ≤ rat (63 Q.// 50) * u = lin (GW' ✕ u0) (reify atom) unfold follows in tt in
+    let k1 : Ec * W - F ≤ rat (63 Q.// 50) * ε + rat (63 Q.// 50) * (rat (49 Q.// 16) * u) =
+      lin (ec1 & g1 & uGW & uW & u0 & u1) (reify atom) unfold follows in tt in
+    let k2 : F - Ec * W ≤ rat (63 Q.// 50) * ε + rat (63 Q.// 50) * (rat (49 Q.// 16) * u) =
+      lin (ec2 & g2 & uGW & uW & u0 & u1) (reify atom) unfold follows in tt in
+    let EW : Ec * W ≤ rat (13 Q.// 10) = lin (k1 & F1 & e1 & u1 & u0) (reify atom) unfold follows in tt in
+    -- I against W
+    let iw1 : I - W ≤ u * W + η = lin (IW & Ord.≤-abs ℝ_algebra (I - W)) (reify atom) unfold follows in tt in
+    let iw2 : W - I ≤ u * W + η = lin (IW & Ord.neg-≤-abs ℝ_algebra (I - W)) (reify atom) unfold follows in tt in
+    let m1 : Ec * (I - W) ≤ Ec * (u * W + η) = lin (iw1 ✕ E0) (reify atom) unfold follows in tt in
+    let m2 : Ec * (W - I) ≤ Ec * (u * W + η) = lin (iw2 ✕ E0) (reify atom) unfold follows in tt in
+    let EWu : u * (Ec * W) ≤ rat (13 Q.// 10) * u = lin (EW ✕ u0) (reify atom) unfold follows in tt in
+    let Eη : Ec * η ≤ rat (2 Q.// 1) * η = lin (E2 ✕ η0) (reify atom) unfold follows in tt in
+    let EI : Ec * I ≤ rat (27 Q.// 20) = lin (m1 & EW & EWu & Eη & u1 & η1 & u0) (reify atom) unfold follows in tt in
+    let y1 : Y - Ec * I ≤ u * (Ec * I) + η = lin (YE & Ord.≤-abs ℝ_algebra (Y - Ec * I)) (reify atom) unfold follows in tt in
+    let y2 : Ec * I - Y ≤ u * (Ec * I) + η = lin (YE & Ord.neg-≤-abs ℝ_algebra (Y - Ec * I)) (reify atom) unfold follows in tt in
+    let EIu : u * (Ec * I) ≤ rat (27 Q.// 20) * u = lin (EI ✕ u0) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (y1 & EIu & m1 & EWu & Eη & k1 & u0 & u1 & η0 & η1) (reify atom) unfold follows in tt)
+      (lin (y2 & EIu & m2 & EWu & Eη & k2 & u0 & u1 & η0 & η1) (reify atom) unfold follows in tt)
+
+-- The softmax of perturbed exponents: Gc and Γ are Ez c0 and Δ c0 up to the factors 1 - D and
+-- 1 + (5/4) D, for a D of at most 1/8; then Gc / Γ is Ez / Δ to within (13/5) D, where Ez / Δ ≤ 1.
+pub pert_err : (Gc Γ IΓ Ez Δ IΔ c0 D : ℝ)
+    → 𝟘 ≤ IΓ → Γ * IΓ ≡ 𝟙 → 𝟘 ≤ IΔ → Δ * IΔ ≡ 𝟙 → 𝟘 ≤ Ez → 𝟘 ≤ c0 → 𝟘 ≤ D → D ≤ rat (1 Q.// 8)
+    → Gc ≤ Ez * c0 * (𝟙 + rat (5 Q.// 4) * D) → Ez * c0 * (𝟙 - D) ≤ Gc
+    → Δ * c0 * (𝟙 - D) ≤ Γ → Γ ≤ Δ * c0 * (𝟙 + rat (5 Q.// 4) * D)
+    → Ez * IΔ ≤ 𝟙
+    → abs (Gc * IΓ - Ez * IΔ) ≤ rat (13 Q.// 5) * D
+pert_err Gc Γ IΓ Ez Δ IΔ c0 D IG0 GI ID0 DI Ez0 c00 D0 D1 g1 g2 h1 h2 F1 =
+    let A = Ez * c0 * IΓ in
+    let EI0 : 𝟘 ≤ Ez * IΔ = lin (Ez0 ✕ ID0) (reify atom) unfold follows in tt in
+    let Ec0 : 𝟘 ≤ Ez * c0 = lin (Ez0 ✕ c00) (reify atom) unfold follows in tt in
+    let A0 : 𝟘 ≤ A = lin (Ec0 ✕ IG0) (reify atom) unfold follows in tt in
+    let p1 : Δ * c0 * (𝟙 - D) * IΓ ≤ 𝟙 = lin (h1 ✕ IG0 & of_≡ GI) (reify atom) unfold follows in tt in
+    let p2 : A * (𝟙 - D) ≤ Ez * IΔ =
+      lin (p1 ✕ EI0 & multiple (Ez * c0 * (𝟙 - D) * IΓ) (of_≡ DI)) (reify atom) unfold follows in tt in
+    let AD8 : A * D ≤ rat (1 Q.// 8) * A = lin (D1 ✕ A0) (reify atom) unfold follows in tt in
+    let A1 : A ≤ rat (8 Q.// 7) = lin (p2 & F1 & AD8) (reify atom) unfold follows in tt in
+    let u1 : Gc * IΓ ≤ A * (𝟙 + rat (5 Q.// 4) * D) = lin (g1 ✕ IG0) (reify atom) unfold follows in tt in
+    let l1 : A * (𝟙 - D) ≤ Gc * IΓ = lin (g2 ✕ IG0) (reify atom) unfold follows in tt in
+    let q1 : 𝟙 ≤ Δ * c0 * (𝟙 + rat (5 Q.// 4) * D) * IΓ = lin (h2 ✕ IG0 & of_≡ GI) (reify atom) unfold follows in tt in
+    let q2 : Ez * IΔ ≤ A * (𝟙 + rat (5 Q.// 4) * D) =
+      lin (q1 ✕ EI0 & multiple (Ez * c0 * (𝟙 + rat (5 Q.// 4) * D) * IΓ) (of_≡ DI)) (reify atom) unfold follows in tt in
+    let AD : A * D ≤ rat (8 Q.// 7) * D = lin (A1 ✕ D0) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (u1 & p2 & AD & D0) (reify atom) unfold follows in tt)
+      (lin (q2 & l1 & AD & D0) (reify atom) unfold follows in tt)

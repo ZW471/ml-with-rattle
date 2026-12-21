@@ -1,0 +1,38 @@
+-- scratch: copies of the definitions of Rows (softmax of a row) that the clauses name
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from reals.Analysis.Exp use exp, exp-pos, exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, <_of_<_of_≤, ≤_of_<, ≤_refl, <_prop
+from reals.Field.Sum use sum, sum_nonneg
+from reals.Solver.Linear use lin, of_≡, over, to_≡
+from reals.Solver.Poly use alike, follows
+from std.Logic use inr
+
+pub sum-pos : (f : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → 𝟘 < f k) → 0 <ℕ n → 𝟘 < sum f n
+unfolding sum
+sum-pos f zero h p = absurd omega
+sum-pos f (suc m) h p =
+    <_of_<_of_≤ 𝟘 (f m) (sum f m + f m) (h m) (grow (sum f m) (f m) (sum_nonneg f m λ k l. ≤_of_pos (f k) (h k)))
+  where
+    grow : (A e : ℝ) → 𝟘 ≤ A → e ≤ A + e
+    grow = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+    ≤_of_pos : (e : ℝ) → 𝟘 < e → 𝟘 ≤ e
+    ≤_of_pos e q = ≤_of_< _ _ q
+
+pub pos_of : {i n : ℕ} → i <ℕ n → 0 <ℕ n
+pos_of lt = omega
+
+abbrev pub sum_exp : ℝ → (ℕ → ℝ) → ℕ → ℝ
+sum_exp s x n = sum (λ k. exp (s * x k)) n
+
+pub sum_exp-pos : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → 𝟘 < sum_exp s x n
+sum_exp-pos s x n p = sum-pos (λ k. exp (s * x k)) n (λ k. exp-pos (s * x k)) p
+
+abbrev pub softmax : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → ℕ → ℝ
+softmax s x n pos j = exp (s * x j) * inv (sum_exp s x n) (inr (sum_exp-pos s x n pos))
+
+pub lse-pos : (y : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → 𝟘 < sum (λ j. exp (y j)) n
+lse-pos y n p = sum-pos (λ j. exp (y j)) n (λ k. exp-pos (y k)) p
