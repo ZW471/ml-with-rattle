@@ -24,3 +24,24 @@
 - Final: ./dev.sh shape, ./dev.sh, CRATE=rt_nn ./dev.sh pass; ./hostbuild.sh exit=0, 4 suites PASSED,
   51 + 51 axioms. PROVING.md bullet appended; RECIPE.md written.
 - Commit attribution: the harness's line (Claude Opus 5.5), not the task text's Fable line.
+
+# NOTES (wave 3 stage 2, c_matmul): contracts on matmul, matmul_batched, transpose, sum_cols
+
+## Log
+- Baseline: ./dev.sh ops-matmul passes on the untouched tree (78 s cold, then 5 to 20 s warm).
+- sum_cols: clause (shape d1(cols), device, lengths, `TermsHyp rows xs → ColsSum rows cols xs os` with rows =
+  x.now.shape.rows, cols = item_or dims (ndim - 1) 0): default tactic alone; negative test (`length os ≡ 7`) fails.
+- transpose: clause by cases on x.now.shape.ndim (2: TransposedBatched 1 d0 d1, 3: TransposedBatched d0 d1 d2, the
+  kernel's argument order), shape by cases, `length os ≡ length xs`: default tactic alone; negative test fails.
+- matmul, matmul_batched: the kernel's clause mentions c.old (`ginit beta (entry c0 ...)`), which the op cannot
+  name (output() states only the shape). With beta = 0.0 the start is +0 whatever c0 is, so the clause is stated
+  for ANY list cs in place of the old values (`(cs : List Float) → GemmFold ... cs os ...`), the strongest form.
+  Dimensions via two new abbrevs at the end of specs/Calculus/Gemm.antt: `op_rows t dims i j`, `op_cols t dims i j`
+  (cond t (dims j) (dims i) and the swap). Hand answers in proofs/OpsMatMul.antt (registered by `pub mod` only,
+  it imports default_tactic): `zero32_eq : F.eq zero32 zero32 ≡ true` is `refl`; `fold_any`/`batch_any` (ginit_zero
+  twice); `gemm_moved`/`batch_moved` (subst chains onto the op's lists and dims, then close_fold/close_batch).
+  The `if`s give `known.if-trans_a.value-field-0/1` with `branch : inl way | inr way` (way.value-field-0-is,
+  way.dim*.ensures.value.1); matmul_batched's `if-ndim-eq3` has `is : ¬ (ndim.result ≡ 3)` in its inr arm.
+- Products `A × B × C` project flat: `.0`, `.1`, `.2` (not `.1.0`); `let (a, b, c) = fact in` works.
+- matmul's lengths (os M N, xs M K, ys K N): `grind default_tactic` with the lets in scope.
+- Full ./dev.sh: rt_tensor passes.

@@ -15,6 +15,10 @@ ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement };
 ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement };
 ghost { from Rattle.rt_tensor.types use ops-BinOp as BinOpT };
+ghost { from native.List use get_or as item_or };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use GemmFold, GemmClose, BatchFold, BatchClose, one32, zero32, op_rows, op_cols };
+ghost { from Rattle.rt_tensor.specs.Calculus.Movement use TransposedBatched };
+ghost { from Rattle.rt_tensor.specs.Calculus.Reductions use TermsHyp, ColsSum };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -340,8 +344,27 @@ pub fn axpy_(a: f32, x: &Tensor, y: &mut Tensor)
 
 // ---------------------------------------------------------------- matrix products
 
-/// op(a)[m, k] times op(b)[k, n] for 2-d operands; `trans_a` means `a` is stored as [k, m].
-pub fn matmul(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> Tensor {
+/// op(a)[m, k] times op(b)[k, n] for 2-d operands; `trans_a` means `a` is stored as [k, m]. The clause: the result
+/// is [m, n] (`op_rows`, `op_cols` of the operands' dimensions) on a's device, as `b` is, and when the three tensors
+/// are on the CPU it has m n values, `a` m k and `b` k n, and every element is the float of its fold and close to its
+/// exact value (`GemmFold`, `GemmClose`: `cpu::gemm`'s clause with alpha 1.0 and beta 0.0, as the call passes them;
+/// with beta 0.0 every element starts from +0, so the clause holds for any list `cs` standing for the old values).
+pub fn matmul(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> Tensor
+    ensures {
+        (result.shape.ndim ≡ 2) × (result.shape.rows ≡ op_rows trans_a a.now.shape.dims 0 1)
+        × (result.shape.numel ≡ op_rows trans_a a.now.shape.dims 0 1 * op_cols trans_b b.now.shape.dims 0 1)
+        × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ op_rows trans_a a.now.shape.dims 0 1 * op_cols trans_b b.now.shape.dims 0 1)
+             × (length xs ≡ op_rows trans_a a.now.shape.dims 0 1 * op_cols trans_a a.now.shape.dims 0 1)
+             × (length ys ≡ op_cols trans_a a.now.shape.dims 0 1 * op_cols trans_b b.now.shape.dims 0 1)
+             × ((cs : List Float)
+                → GemmFold trans_a trans_b one32 zero32 xs ys cs os
+                    (op_rows trans_a a.now.shape.dims 0 1) (op_cols trans_b b.now.shape.dims 0 1) (op_cols trans_a a.now.shape.dims 0 1)
+                  × GemmClose trans_a trans_b one32 zero32 xs ys cs os
+                    (op_rows trans_a a.now.shape.dims 0 1) (op_cols trans_b b.now.shape.dims 0 1) (op_cols trans_a a.now.shape.dims 0 1)))
+    }
+{
     same_device(a, b, "matmul");
     assert!(a.shape.ndim() == 2 && b.shape.ndim() == 2, "matmul: operands must be 2-d");
     let (m, k) = if trans_a { (a.shape.dim(1), a.shape.dim(0)) } else { (a.shape.dim(0), a.shape.dim(1)) };
@@ -357,8 +380,49 @@ pub fn matmul(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> Tensor {
 }
 
 /// Batched product: `a` is [batch, m, k] (or [batch, k, m] when transposed), `b` is [batch, k, n]
-/// (or [batch, n, k]), or a 2-d matrix shared by every batch. The result is [batch, m, n].
-pub fn matmul_batched(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> Tensor {
+/// (or [batch, n, k]), or a 2-d matrix shared by every batch. The result is [batch, m, n]. The clause: the result
+/// is [batch, m, n] (`op_rows`, `op_cols` of the operands' dimensions) on a's device, as `b` is, and when the three
+/// tensors are on the CPU every element of every batch item is the float of its fold and close to its exact value
+/// (`BatchFold`, `BatchClose`: `cpu::gemm_batched`'s clause with alpha 1.0 and beta 0.0, the item strides m k and
+/// m n, and b's stride k n for a 3-d `b` or 0 for a shared 2-d one; with beta 0.0 the clause holds for any list `cs`
+/// standing for the old values).
+pub fn matmul_batched(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> Tensor
+    ensures {
+        (result.shape.ndim ≡ 3) × (result.shape.rows ≡ item_or a.now.shape.dims 0 0 * op_rows trans_a a.now.shape.dims 1 2)
+        × (b.now.shape.ndim ≡ 3
+           → result.shape.numel ≡ item_or a.now.shape.dims 0 0 * op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 1 2)
+        × (b.now.shape.ndim ≡ 2
+           → result.shape.numel ≡ item_or a.now.shape.dims 0 0 * op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 0 1)
+        × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os cs : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (b.now.shape.ndim ≡ 3
+              → BatchFold trans_a trans_b one32 zero32
+                  xs (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_a a.now.shape.dims 1 2)
+                  ys (item_or b.now.shape.dims 1 0 * item_or b.now.shape.dims 2 0)
+                  cs os (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 1 2)
+                  (op_rows trans_a a.now.shape.dims 1 2) (op_cols trans_b b.now.shape.dims 1 2) (op_cols trans_a a.now.shape.dims 1 2)
+                  (item_or a.now.shape.dims 0 0)
+                × BatchClose trans_a trans_b one32 zero32
+                  xs (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_a a.now.shape.dims 1 2)
+                  ys (item_or b.now.shape.dims 1 0 * item_or b.now.shape.dims 2 0)
+                  cs os (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 1 2)
+                  (op_rows trans_a a.now.shape.dims 1 2) (op_cols trans_b b.now.shape.dims 1 2) (op_cols trans_a a.now.shape.dims 1 2)
+                  (item_or a.now.shape.dims 0 0))
+             × (b.now.shape.ndim ≡ 2
+              → BatchFold trans_a trans_b one32 zero32
+                  xs (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_a a.now.shape.dims 1 2)
+                  ys 0
+                  cs os (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 0 1)
+                  (op_rows trans_a a.now.shape.dims 1 2) (op_cols trans_b b.now.shape.dims 0 1) (op_cols trans_a a.now.shape.dims 1 2)
+                  (item_or a.now.shape.dims 0 0)
+                × BatchClose trans_a trans_b one32 zero32
+                  xs (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_a a.now.shape.dims 1 2)
+                  ys 0
+                  cs os (op_rows trans_a a.now.shape.dims 1 2 * op_cols trans_b b.now.shape.dims 0 1)
+                  (op_rows trans_a a.now.shape.dims 1 2) (op_cols trans_b b.now.shape.dims 0 1) (op_cols trans_a a.now.shape.dims 1 2)
+                  (item_or a.now.shape.dims 0 0)))
+    }
+{
     same_device(a, b, "matmul_batched");
     assert!(a.shape.ndim() == 3, "matmul_batched: a must be 3-d");
     let batch = a.shape.dim(0);
@@ -408,8 +472,20 @@ pub fn mean_rows(x: &Tensor) -> Tensor {
     reduce_rows(ReduceOp::Mean, x)
 }
 
-/// Sums over every dimension but the last: the result has the last dimension's length.
-pub fn sum_cols(x: &Tensor) -> Tensor {
+/// Sums over every dimension but the last: the result has the last dimension's length. The clause: the result is a
+/// vector of x's last dimension (its columns) on x's device, and when both are on the CPU it has one value per
+/// column, x one per row and column, and, for at most 2 ^ 20 rows of finite values at most 2 ^ 50 in size, every
+/// element is finite and close to the exact sum of its column (`TermsHyp`, `ColsSum`: `cpu::reduce_cols_sum`'s clause).
+pub fn sum_cols(x: &Tensor) -> Tensor
+    ensures {
+        (result.shape.ndim ≡ 1) × (result.shape.numel ≡ item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) × (result.shape.rows ≡ 1)
+        × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+             × (length xs ≡ x.now.shape.rows * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+             × (TermsHyp x.now.shape.rows xs → ColsSum x.now.shape.rows (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs os))
+    }
+{
     let rows = x.shape.rows();
     let cols = x.shape.cols();
     let mut out = output(Shape::d1(cols), x.device());
@@ -510,8 +586,27 @@ pub fn layernorm_rows_bwd(dout: &Tensor, x: &Tensor, mean: &Tensor, rstd: &Tenso
 
 // ---------------------------------------------------------------- layout
 
-/// Swaps the last two dimensions of a 2-d or 3-d tensor.
-pub fn transpose(x: &Tensor) -> Tensor {
+/// Swaps the last two dimensions of a 2-d or 3-d tensor. The clause: the result is [c, r] for x [r, c] (or
+/// [batch, c, r] for [batch, r, c]) on x's device, and when both are on the CPU it has as many values as `x` and its
+/// entry (b, j, i) is x's entry (b, i, j), the same float (`TransposedBatched`: `cpu::transpose_batched`'s clause,
+/// with one batch item for a 2-d `x`).
+pub fn transpose(x: &Tensor) -> Tensor
+    ensures {
+        (x.now.shape.ndim ≡ 2
+         → (result.shape.ndim ≡ 2) × (result.shape.numel ≡ item_or x.now.shape.dims 1 0 * item_or x.now.shape.dims 0 0)
+           × (result.shape.rows ≡ item_or x.now.shape.dims 1 0))
+        × (x.now.shape.ndim ≡ 3
+           → (result.shape.ndim ≡ 3)
+             × (result.shape.numel ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 2 0 * item_or x.now.shape.dims 1 0)
+             × (result.shape.rows ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 2 0))
+        × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs)
+             × (x.now.shape.ndim ≡ 2 → TransposedBatched 1 (item_or x.now.shape.dims 0 0) (item_or x.now.shape.dims 1 0) xs os)
+             × (x.now.shape.ndim ≡ 3
+                → TransposedBatched (item_or x.now.shape.dims 0 0) (item_or x.now.shape.dims 1 0) (item_or x.now.shape.dims 2 0) xs os))
+    }
+{
     let (batch, r, c, shape) = if x.shape.ndim() == 2 {
         (1, x.shape.dim(0), x.shape.dim(1), Shape::d2(x.shape.dim(1), x.shape.dim(0)))
     } else {

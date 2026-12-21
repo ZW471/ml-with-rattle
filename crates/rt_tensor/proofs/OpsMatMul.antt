@@ -1,0 +1,234 @@
+-- The op layer's goals of `matmul` and `matmul_batched`: the CPU arm's kernel clause (`GemmFold`, `BatchFold`) read
+-- through `cpu_values`, with the dimensions the `if`s chose written as `op_rows` and `op_cols` of the operands'
+-- dimensions. The call passes beta 0.0, so every element starts from +0 whatever the old values were
+-- (`ginit_zero`): the fold holds for any list in their place, and `GemmClose`, `BatchClose` follow from the fold
+-- (`close_fold`, `close_batch`).
+from RattleGenerated.Prelude use ThisTarget, Some, true, false, inl, inr
+mod OpsMatMul ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use ops-matmul-returns-goal, ops-matmul_batched-returns-goal
+from Rattle.rt_tensor.crate.proofs use default_tactic
+from Rattle.rt_tensor.specs use cpu_values, on_cpu
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, BatchFold, GemmClose, GemmFold, gacc, ginit, op_cols, op_rows, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.GemmFold use ginit_zero
+from Rattle.rt_tensor.crate.proofs.GemmClose use close_batch, close_fold
+from Rattle.rt_tensor.crate.proofs.GemmLayout use true_false
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from native.List use get_or, length
+from std.Bool use Bool, cond
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- +0 equals itself
+zero32_eq : F.eq zero32 zero32 ≡ true
+zero32_eq = refl
+
+-- `some` is injective
+some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
+some_inj a b same = grind_qf
+
+-- the values of a storage that a match arm found on the CPU
+cpu_values-cpu : (s : Storage) (v w : List Float) → s ≡ Cpu v → cpu_values s ≡ some w → v ≡ w
+cpu_values-cpu s v w is h = some_inj v w (sym (ap cpu_values is) ∙ h)
+
+-- with beta 0.0 an element starts from +0 whatever the old C holds, so the fold holds for any list in its place
+fold_any : (ta tb : Bool) (alpha : Float) (a b c0 c1 c : List Float) (m n k : ℕ)
+    → GemmFold ta tb alpha zero32 a b c0 c m n k → GemmFold ta tb alpha zero32 a b c1 c m n k
+fold_any ta tb alpha a b c0 c1 c m n k fold i j r li lj hr =
+    fold i j r li lj hr
+    ∙ ap (λ s. F.canonicalize (gacc alpha s (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k))
+        (ginit_zero zero32 (entry c0 (i * n + j)) zero32_eq ∙ sym (ginit_zero zero32 (entry c1 (i * n + j)) zero32_eq))
+
+batch_any : (ta tb : Bool) (alpha : Float) (a : List Float) (sa : ℕ) (b : List Float) (sb : ℕ) (c0 c1 c : List Float)
+    (sc m n k q : ℕ)
+    → BatchFold ta tb alpha zero32 a sa b sb c0 c sc m n k q → BatchFold ta tb alpha zero32 a sa b sb c1 c sc m n k q
+batch_any ta tb alpha a sa b sb c0 c1 c sc m n k q fold t i j r lt li lj hr =
+    fold t i j r lt li lj hr
+    ∙ ap (λ s. F.canonicalize (gacc alpha s (λ p. entry a (t * sa + lay_at ta m k i p)) (λ p. entry b (t * sb + lay_at tb k n p j)) k))
+        (ginit_zero zero32 (entry c0 (t * sc + (i * n + j))) zero32_eq ∙ sym (ginit_zero zero32 (entry c1 (t * sc + (i * n + j))) zero32_eq))
+
+-- the kernel's fold, moved onto the op's lists and dimensions, for any old C, with its bound
+gemm_moved : (ta tb : Bool) (alpha : Float) (a a' b b' c0 c c' : List Float) (m m' n n' k k' : ℕ)
+    → a ≡ a' → b ≡ b' → c ≡ c' → m ≡ m' → n ≡ n' → k ≡ k'
+    → GemmFold ta tb alpha zero32 a b c0 c m n k
+    → (c1 : List Float) → GemmFold ta tb alpha zero32 a' b' c1 c' m' n' k' × GemmClose ta tb alpha zero32 a' b' c1 c' m' n' k'
+gemm_moved ta tb alpha a a' b b' c0 c c' m m' n n' k k' ea eb ec em en ek fold c1 =
+    let f1 = fold_any ta tb alpha a b c0 c1 c m n k fold in
+    let f2 =
+      subst (λ w. GemmFold ta tb alpha zero32 a' b' c1 c' m' n' w) ek
+        (subst (λ w. GemmFold ta tb alpha zero32 a' b' c1 c' m' w k) en
+          (subst (λ w. GemmFold ta tb alpha zero32 a' b' c1 c' w n k) em
+            (subst (λ w. GemmFold ta tb alpha zero32 a' b' c1 w m n k) ec
+              (subst (λ w. GemmFold ta tb alpha zero32 a' w c1 c m n k) eb
+                (subst (λ w. GemmFold ta tb alpha zero32 w b c1 c m n k) ea f1))))) in
+    (f2, close_fold ta tb alpha zero32 a' b' c1 c' m' n' k' f2)
+
+batch_moved : (ta tb : Bool) (alpha : Float) (a a' b b' c0 c c' : List Float) (sa sa' sb sb' sc sc' m m' n n' k k' q q' : ℕ)
+    → a ≡ a' → b ≡ b' → c ≡ c' → sa ≡ sa' → sb ≡ sb' → sc ≡ sc' → m ≡ m' → n ≡ n' → k ≡ k' → q ≡ q'
+    → BatchFold ta tb alpha zero32 a sa b sb c0 c sc m n k q
+    → (c1 : List Float)
+    → BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' n' k' q' × BatchClose ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' n' k' q'
+batch_moved ta tb alpha a a' b b' c0 c c' sa sa' sb sb' sc sc' m m' n n' k k' q q' ea eb ec esa esb esc em en ek eq fold c1 =
+    let f1 = batch_any ta tb alpha a sa b sb c0 c1 c sc m n k q fold in
+    let f2 =
+      subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' n' k' w) eq
+        (subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' n' w q) ek
+          (subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' w k q) en
+            (subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' sc' w n k q) em
+              (subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' sb' c1 c' w m n k q) esc
+                (subst (λ w. BatchFold ta tb alpha zero32 a' sa' b' w c1 c' sc m n k q) esb
+                  (subst (λ w. BatchFold ta tb alpha zero32 a' w b' sb c1 c' sc m n k q) esa
+                    (subst (λ w. BatchFold ta tb alpha zero32 a' sa b' sb c1 w sc m n k q) ec
+                      (subst (λ w. BatchFold ta tb alpha zero32 a' sa w sb c1 c sc m n k q) eb
+                        (subst (λ w. BatchFold ta tb alpha zero32 w sa b sb c1 c sc m n k q) ea f1))))))))) in
+    (f2, close_batch ta tb alpha zero32 a' sa' b' sb' c1 c' sc' m' n' k' q' f2)
+
+-- matmul: m, k from a's dimensions 0 and 1, n from b's, as the `if`s chose them; the CPU arm's fold moved onto the
+-- lists `cpu_values` gives; the CUDA arm has none
+pub ops-matmul-returns {𝓁} : ops-matmul-returns-goal {𝓁}
+ops-matmul-returns known =
+    let ta = known.args.trans_a in
+    let tb = known.args.trans_b in
+    let da = known.args.a.now.shape.dims in
+    let db = known.args.b.now.shape.dims in
+    let M_is : known.if-trans_a.value-field-0 ≡ op_rows ta da 0 1 =
+      elim known.if-trans_a.branch [
+      | inl way ↦ way.value-field-0-is ∙ way.dim.ensures.value.1 ∙ sym (ap (λ t. op_rows t da 0 1) way.if-trans_a.is)
+      | inr way ↦ way.value-field-0-is ∙ way.dim-else-trans_a.ensures.value.1 ∙ sym (ap (λ t. op_rows t da 0 1) way.if-trans_a.is)
+      ] in
+    let K_is : known.if-trans_a.value-field-1 ≡ op_cols ta da 0 1 =
+      elim known.if-trans_a.branch [
+      | inl way ↦ way.value-field-1-is ∙ way.dim-then-trans_a.ensures.value.1 ∙ sym (ap (λ t. op_cols t da 0 1) way.if-trans_a.is)
+      | inr way ↦ way.value-field-1-is ∙ way.dim-else-trans_a-2.ensures.value.1 ∙ sym (ap (λ t. op_cols t da 0 1) way.if-trans_a.is)
+      ] in
+    let N_is : known.if-trans_b.value-field-1 ≡ op_cols tb db 0 1 =
+      elim known.if-trans_b.branch [
+      | inl way ↦ way.value-field-1-is ∙ way.dim-then-trans_b-2.ensures.value.1 ∙ sym (ap (λ t. op_cols t db 0 1) way.if-trans_b.is)
+      | inr way ↦ way.value-field-1-is ∙ way.dim-else-trans_b-2.ensures.value.1 ∙ sym (ap (λ t. op_cols t db 0 1) way.if-trans_b.is)
+      ] in
+    let out_is = known.output-out.ensures.value in
+    let (d_ndim, d_numel, d_rows) = known.d2.ensures.value in
+    (ap (λ s. s.ndim) out_is ∙ d_ndim,
+     ap (λ s. s.rows) out_is ∙ d_rows ∙ M_is,
+     ap (λ s. s.numel) out_is ∙ d_numel ∙ ap₂ (λ x y. x * y) M_is N_is,
+     elim known.after-match.branch [
+     | inl way ↦ ap on_cpu way.end-value.0 ∙ sym (ap on_cpu way.in-Cpu-2.is)
+     | inr way ↦ ap on_cpu way.end-value.0 ∙ sym (ap on_cpu way.in-Cuda-4.is)
+     ],
+     elim known.after-match.branch [
+     | inl way ↦ ap on_cpu way.in-Cpu-3.is ∙ sym (ap on_cpu way.in-Cpu-2.is)
+     | inr way ↦ ap on_cpu way.in-Cuda-5.is ∙ sym (ap on_cpu way.in-Cuda-4.is)
+     ],
+     λ xs ys os hx hy ho.
+       elim known.after-match.branch [
+       | inl way ↦
+           let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
+           let ys_is : way.in-Cpu-3.field-0 ≡ ys = cpu_values-cpu _ _ ys way.in-Cpu-3.is hy in
+           let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value.0 ho in
+           let a_now : way.deref.result.now ≡ xs = grind_qf only (way.deref.ensures.value, xs_is) in
+           let b_now : way.deref-in-Cpu.result.now ≡ ys = grind_qf only (way.deref-in-Cpu.ensures.value, ys_is) in
+           let c_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+           let (lc, fold, _) = way.gemm.ensures.value in
+           (grind default_tactic, grind default_tactic, grind default_tactic,
+            gemm_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+              way.deref_mut.result.new os known.if-trans_a.value-field-0 (op_rows ta da 0 1) known.if-trans_b.value-field-1
+              (op_cols tb db 0 1) known.if-trans_a.value-field-1 (op_cols ta da 0 1) a_now b_now c_new M_is N_is K_is fold)
+       | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+       ])
+
+-- matmul_batched: the batch, m and k from a's dimensions 0, 1 and 2; b's rows, columns and stride from its
+-- dimensions 1 and 2 when it is 3-d, 0 and 1 (and stride 0) when it is a shared 2-d matrix; n from those as the
+-- `if` on trans_b chose
+pub ops-matmul_batched-returns {𝓁} : ops-matmul_batched-returns-goal {𝓁}
+ops-matmul_batched-returns known =
+    let ta = known.args.trans_a in
+    let tb = known.args.trans_b in
+    let da = known.args.a.now.shape.dims in
+    let db = known.args.b.now.shape.dims in
+    let nd = known.args.b.now.shape.ndim in
+    let B_is : known.dim-batch.result ≡ get_or da 0 0 = known.dim-batch.ensures.value.1 in
+    let M_is : known.if-trans_a.value-field-0 ≡ op_rows ta da 1 2 =
+      elim known.if-trans_a.branch [
+      | inl way ↦ way.value-field-0-is ∙ way.dim.ensures.value.1 ∙ sym (ap (λ t. op_rows t da 1 2) way.if-trans_a.is)
+      | inr way ↦ way.value-field-0-is ∙ way.dim-else-trans_a.ensures.value.1 ∙ sym (ap (λ t. op_rows t da 1 2) way.if-trans_a.is)
+      ] in
+    let K_is : known.if-trans_a.value-field-1 ≡ op_cols ta da 1 2 =
+      elim known.if-trans_a.branch [
+      | inl way ↦ way.value-field-1-is ∙ way.dim-then-trans_a.ensures.value.1 ∙ sym (ap (λ t. op_cols t da 1 2) way.if-trans_a.is)
+      | inr way ↦ way.value-field-1-is ∙ way.dim-else-trans_a-2.ensures.value.1 ∙ sym (ap (λ t. op_cols t da 1 2) way.if-trans_a.is)
+      ] in
+    let R = known.if-ndim-eq3.value-field-0 in
+    let C = known.if-ndim-eq3.value-field-1 in
+    let S = known.if-ndim-eq3.value-field-2 in
+    let three : nd ≡ 3 → R ≡ get_or db 1 0 × C ≡ get_or db 2 0 × S ≡ get_or db 1 0 * get_or db 2 0 =
+      λ e3. elim known.if-ndim-eq3.branch [
+      | inl way ↦
+          (way.value-field-0-is ∙ way.dim-then-ndim-eq3.ensures.value.1,
+           way.value-field-1-is ∙ way.dim-then-ndim-eq3-2.ensures.value.1,
+           way.value-field-2-is ∙ ap₂ (λ x y. x * y) way.dim-then-ndim-eq3-3.ensures.value.1 way.dim-then-ndim-eq3-4.ensures.value.1)
+      | inr way ↦ absurd (way.if-ndim-eq3.is (known.ndim.ensures.value ∙ e3))
+      ] in
+    let two : nd ≡ 2 → R ≡ get_or db 0 0 × C ≡ get_or db 1 0 × S ≡ 0 =
+      λ e2. elim known.if-ndim-eq3.branch [
+      | inl way ↦ absurd (grind_qf only (sym way.if-ndim-eq3.is ∙ known.ndim.ensures.value ∙ e2))
+      | inr way ↦
+          (way.value-field-0-is ∙ way.dim-else-ndim-eq3.ensures.value.1,
+           way.value-field-1-is ∙ way.dim-else-ndim-eq3-2.ensures.value.1,
+           way.value-field-2-is)
+      ] in
+    let N_of : known.if-trans_b.value-field-1 ≡ cond tb R C =
+      elim known.if-trans_b.branch [
+      | inl way ↦ way.value-field-1-is ∙ sym (ap (λ t. cond t R C) way.if-trans_b.is)
+      | inr way ↦ way.value-field-1-is ∙ sym (ap (λ t. cond t R C) way.if-trans_b.is)
+      ] in
+    let N3 : nd ≡ 3 → known.if-trans_b.value-field-1 ≡ op_cols tb db 1 2 =
+      λ e3. N_of ∙ ap₂ (λ x y. cond tb x y) (three e3).0 (three e3).1 in
+    let N2 : nd ≡ 2 → known.if-trans_b.value-field-1 ≡ op_cols tb db 0 1 =
+      λ e2. N_of ∙ ap₂ (λ x y. cond tb x y) (two e2).0 (two e2).1 in
+    let out_is = known.output-out.ensures.value in
+    let (d_ndim, d_numel, d_rows) = known.d3.ensures.value in
+    (ap (λ s. s.ndim) out_is ∙ d_ndim,
+     ap (λ s. s.rows) out_is ∙ d_rows ∙ ap₂ (λ x y. x * y) B_is M_is,
+     (λ e3. ap (λ s. s.numel) out_is ∙ d_numel ∙ ap₂ (λ x y. x * y) (ap₂ (λ x y. x * y) B_is M_is) (N3 e3)),
+     (λ e2. ap (λ s. s.numel) out_is ∙ d_numel ∙ ap₂ (λ x y. x * y) (ap₂ (λ x y. x * y) B_is M_is) (N2 e2)),
+     elim known.after-match.branch [
+     | inl way ↦ ap on_cpu way.end-value.0 ∙ sym (ap on_cpu way.in-Cpu-2.is)
+     | inr way ↦ ap on_cpu way.end-value.0 ∙ sym (ap on_cpu way.in-Cuda-4.is)
+     ],
+     elim known.after-match.branch [
+     | inl way ↦ ap on_cpu way.in-Cpu-3.is ∙ sym (ap on_cpu way.in-Cpu-2.is)
+     | inr way ↦ ap on_cpu way.in-Cuda-5.is ∙ sym (ap on_cpu way.in-Cuda-4.is)
+     ],
+     λ xs ys os cs hx hy ho.
+       elim known.after-match.branch [
+       | inl way ↦
+           let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
+           let ys_is : way.in-Cpu-3.field-0 ≡ ys = cpu_values-cpu _ _ ys way.in-Cpu-3.is hy in
+           let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value.0 ho in
+           let a_now : way.deref.result.now ≡ xs = grind_qf only (way.deref.ensures.value, xs_is) in
+           let b_now : way.deref-in-Cpu.result.now ≡ ys = grind_qf only (way.deref-in-Cpu.ensures.value, ys_is) in
+           let c_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+           let (lc, fold, _) = way.gemm_batched.ensures.value in
+           let m = known.if-trans_a.value-field-0 in
+           let k = known.if-trans_a.value-field-1 in
+           let n = known.if-trans_b.value-field-1 in
+           ((λ e3. batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+                 way.deref_mut.result.new os (m * k) (op_rows ta da 1 2 * op_cols ta da 1 2) S (get_or db 1 0 * get_or db 2 0)
+                 (m * n) (op_rows ta da 1 2 * op_cols tb db 1 2) m (op_rows ta da 1 2) n (op_cols tb db 1 2) k (op_cols ta da 1 2)
+                 known.dim-batch.result (get_or da 0 0)
+                 a_now b_now c_new (ap₂ (λ x y. x * y) M_is K_is) (three e3).2 (ap₂ (λ x y. x * y) M_is (N3 e3)) M_is (N3 e3) K_is B_is
+                 fold cs),
+            (λ e2. batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+                 way.deref_mut.result.new os (m * k) (op_rows ta da 1 2 * op_cols ta da 1 2) S 0
+                 (m * n) (op_rows ta da 1 2 * op_cols tb db 0 1) m (op_rows ta da 1 2) n (op_cols tb db 0 1) k (op_cols ta da 1 2)
+                 known.dim-batch.result (get_or da 0 0)
+                 a_now b_now c_new (ap₂ (λ x y. x * y) M_is K_is) (two e2).2 (ap₂ (λ x y. x * y) M_is (N2 e2)) M_is (N2 e2) K_is B_is
+                 fold cs))
+       | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+       ])
