@@ -1,10 +1,13 @@
 -- The goals of `transpose2d` and `gemm`: the transpose writes entry (r, c) of x at c rows + r, which no
 -- other (r', c') shares (`NodesMatMul.div-rect`, `mod-rect`), and `gemm` reads a transposed operand
 -- through it, so every element of C is the fold of `GemmFold` with the operands' layouts.
-from RattleGenerated.Prelude use ThisTarget, Some
+from RattleGenerated.Prelude use ThisTarget, Some, true, false, inl, inr
 mod GemmTranspose ⦃this_target : ThisTarget⦄ where
 
-from Rattle.rt_tensor.crate.needs use cpu-transpose2d-loop-c-preserved-goal
+from Rattle.rt_tensor.crate.needs use cpu-transpose2d-loop-c-preserved-goal, cpu-gemm-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmRows, Transposed
+from Rattle.rt_tensor.crate.proofs.GemmLayout use fold_of_rows, op_a, op_b, true_false
+from Rattle.rt_tensor.crate.proofs.GemmClose use close_fold
 from Rattle.rt_tensor.specs.Calculus.NodesMatMul use div-rect, mod-rect, rect-lt
 from Rattle.rt_tensor.crate.proofs.GemmLists use read_at, same_at, zf
 from Rattle.rt_tensor.crate.proofs.Splices use at_between
@@ -70,3 +73,59 @@ cpu-transpose2d-loop-c-preserved known =
           × ((c' : ℕ) → c' < (c + 1) % address_space known.target → get_elem? L (c' * rows + r) ≡ get_elem? X (r * cols + c')))
       (sym new_is)
       (ls ∙ lenO, goal_before, λ c' l. goal_here c' (subst (λ t. c' < t) m l))
+
+-- the operands gemm_nn_rows reads are A and B or their transposes, so its folds are the layouts' folds
+pub cpu-gemm-returns {𝓁} : cpu-gemm-returns-goal {𝓁}
+cpu-gemm-returns known =
+    let A = known.args.a.now in
+    let B = known.args.b.now in
+    let C0 = known.args.c.old in
+    let m = known.args.m in
+    let n = known.args.n in
+    let k = known.args.k in
+    let ta = known.args.trans_a in
+    let tb = known.args.trans_b in
+    let An = known.if-trans_a-2.value.now in
+    let Bn = known.if-trans_b-2.value.now in
+    let (lc, rows, _) = known.gemm_nn_rows.ensures.value in
+    let ha_t : ta ≡ true → Transposed A An k m × (length An ≡ k * m) =
+      λ e. elim known.if-trans_a-2.branch [
+        | inl way ↦
+            let an_is : An ≡ known.if-trans_a.a_t = ap (λ s. s.now) way.value-is ∙ way.as_slice-a_nn.ensures.value in
+            elim known.if-trans_a.branch [
+            | inl way2 ↦
+                let at_is : An ≡ way2.transpose2d-a_t.result = an_is ∙ way2.a_t-is in
+                let (l, t) = way2.transpose2d-a_t.ensures.value in
+                (subst (λ L. Transposed A L k m) (sym at_is) t, ap length at_is ∙ l)
+            | inr way2 ↦ absurd (true_false (sym e ∙ way2.if-trans_a.is))
+            ]
+        | inr way ↦ absurd (true_false (sym e ∙ way.if-trans_a-2.is))
+        ] in
+    let ha_f : ta ≡ false → An ≡ A =
+      λ e. elim known.if-trans_a-2.branch [
+        | inl way ↦ absurd (true_false (sym way.if-trans_a-2.is ∙ e))
+        | inr way ↦ ap (λ s. s.now) way.value-is
+        ] in
+    let hb_t : tb ≡ true → Transposed B Bn n k × (length Bn ≡ n * k) =
+      λ e. elim known.if-trans_b-2.branch [
+        | inl way ↦
+            let bn_is : Bn ≡ known.if-trans_b.b_t = ap (λ s. s.now) way.value-is ∙ way.as_slice-b_nn.ensures.value in
+            elim known.if-trans_b.branch [
+            | inl way2 ↦
+                let bt_is : Bn ≡ way2.transpose2d-b_t.result = bn_is ∙ way2.b_t-is in
+                let (l, t) = way2.transpose2d-b_t.ensures.value in
+                (subst (λ L. Transposed B L n k) (sym bt_is) t, ap length bt_is ∙ l)
+            | inr way2 ↦ absurd (true_false (sym e ∙ way2.if-trans_b.is))
+            ]
+        | inr way ↦ absurd (true_false (sym e ∙ way.if-trans_b-2.is))
+        ] in
+    let hb_f : tb ≡ false → Bn ≡ B =
+      λ e. elim known.if-trans_b-2.branch [
+        | inl way ↦ absurd (true_false (sym way.if-trans_b-2.is ∙ e))
+        | inr way ↦ ap (λ s. s.now) way.value-is
+        ] in
+    let rows' : GemmRows known.args.alpha known.args.beta An Bn C0 known.args.c.new m n k =
+      subst (λ L. GemmRows known.args.alpha known.args.beta An Bn C0 L m n k) (sym known.end-c) rows in
+    let fold = fold_of_rows ta tb known.args.alpha known.args.beta A B An Bn C0 known.args.c.new m n k
+        (op_a ta A An m k ha_t ha_f) (op_b tb B Bn k n hb_t hb_f) rows' in
+    (ap length known.end-c ∙ lc, fold, close_fold ta tb known.args.alpha known.args.beta A B C0 known.args.c.new m n k fold)

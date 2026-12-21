@@ -425,10 +425,20 @@ pub fn transpose2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32>
 }
 
 /// Row-major C[m, n] = alpha * op(A)[m, k] * op(B)[k, n] + beta * C. A is [m, k] (or [k, m] when
-/// `trans_a`), B is [k, n] (or [n, k] when `trans_b`); all packed.
+/// `trans_a`), B is [k, n] (or [n, k] when `trans_b`); all packed. The clause (`specs/Calculus/Gemm.antt`):
+/// every element of C is the float of its fold (`GemmFold`: beta C to start, then one fused multiply-add
+/// per term whose rounded factor alpha op(A)[i, p] is not 0, in the order p = 0, 1, ...), and, for at most
+/// 2 ^ 20 terms with the factors, B and beta C bounded as `CellHyp` says, it is finite and within
+/// (k + 1) 2 ^ -23 (|beta C| + |alpha| Σ_p |op(A)[i, p] op(B)[p, j]|) + 2 ^ -149 (k + 1 + Σ_p |op(B)[p, j]|)
+/// of beta C + alpha Σ_p op(A)[i, p] op(B)[p, j] (`GemmClose`).
 #[never_panics]
 pub fn gemm(trans_a: bool, trans_b: bool, m: usize, n: usize, k: usize, alpha: f32, a: &[f32], b: &[f32], beta: f32, c: &mut [f32])
     requires { (length a.now ≡ m * k) × (length b.now ≡ k * n) × (length c.old ≡ m * n) }
+    ensures {
+        (length c.new ≡ length c.old)
+        × GemmFold trans_a trans_b alpha beta a.now b.now c.old c.new m n k
+        × GemmClose trans_a trans_b alpha beta a.now b.now c.old c.new m n k
+    }
 {
     if m == 0 || n == 0 {
         return;
