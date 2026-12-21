@@ -15,6 +15,12 @@ ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement };
 ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement };
 ghost { from Rattle.rt_tensor.types use ops-BinOp as BinOpT };
+ghost { from native.List use get_or as item_or };
+ghost { from Rattle.core.specs.Sequences.Slice use between };
+ghost { from Rattle.rt_tensor.specs.Calculus.AttentionFwd use AttnFwdHyp, AttnFwdOut };
+ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnHyp, AttnGradFull };
+ghost { from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, ScaleGrad, ShiftGrad, Outside, OutsideShift, cpu_shift };
+ghost { from RattleFloats.Ieee use of_bits, binary32 };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -728,8 +734,31 @@ pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Ten
 
 /// Multi-head attention over a fused projection `qkv` [batch, tokens, 3 * dim] (the query, key and
 /// value of each token side by side): the output [batch, tokens, dim] and the softmax weights
-/// [batch * heads, tokens, tokens] that the backward pass needs. Nothing is copied or permuted.
-pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (Tensor, Tensor) {
+/// [batch * heads, tokens, tokens] that the backward pass needs. Nothing is copied or permuted. The clause, with
+/// b, t and d the batch, tokens and dim of `qkv` [b, t, 3 d]: the output has the shape [b, t, d] and the weights
+/// [b * heads, t, t] (their `ndim`, `numel` and `rows`), both on qkv's device, and when the three tensors are on the
+/// CPU they have those numbers of values and satisfy `AttnFwdOut` under `AttnFwdHyp`, causal or not
+/// (`cpu::attention_fwd`'s clause, read through `cpu_values`).
+pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (Tensor, Tensor)
+    ensures {
+        (result.0.shape.ndim ≡ 3)
+        × (result.0.shape.numel ≡ (item_or qkv.now.shape.dims 0 0) * (item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 2 0 / 3))
+        × (result.0.shape.rows ≡ (item_or qkv.now.shape.dims 0 0) * (item_or qkv.now.shape.dims 1 0))
+        × (result.1.shape.ndim ≡ 3)
+        × (result.1.shape.numel ≡ (item_or qkv.now.shape.dims 0 0) * heads * (item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 1 0))
+        × (result.1.shape.rows ≡ (item_or qkv.now.shape.dims 0 0) * heads * (item_or qkv.now.shape.dims 1 0))
+        × (on_cpu result.0.storage ≡ on_cpu qkv.now.storage) × (on_cpu result.1.storage ≡ on_cpu qkv.now.storage)
+        × ((xs os ws : List Float) → cpu_values qkv.now.storage ≡ Some xs → cpu_values result.0.storage ≡ Some os
+           → cpu_values result.1.storage ≡ Some ws
+           → (length xs ≡ (item_or qkv.now.shape.dims 0 0)
+                            * ((item_or qkv.now.shape.dims 1 0) * (3 * (item_or qkv.now.shape.dims 2 0 / 3))))
+             × (length os ≡ (item_or qkv.now.shape.dims 0 0) * ((item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 2 0 / 3)))
+             × (length ws ≡ (item_or qkv.now.shape.dims 0 0) * heads * ((item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 1 0)))
+             × (AttnFwdHyp (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) xs scale
+                → AttnFwdOut (item_or qkv.now.shape.dims 0 0) (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) heads
+                    ((item_or qkv.now.shape.dims 2 0 / 3) / heads) causal xs scale ws os))
+    }
+{
     assert!(qkv.shape.ndim() == 3, "attention: qkv must be [batch, tokens, 3 * dim]");
     let b = qkv.shape.dim(0);
     let t = qkv.shape.dim(1);
@@ -747,8 +776,27 @@ pub fn attention_fwd(qkv: &Tensor, heads: usize, scale: f32, causal: bool) -> (T
     (out, weights)
 }
 
-/// The gradient of `attention_fwd` for `qkv`, given the gradient of its output and the saved weights.
-pub fn attention_bwd(dout: &Tensor, weights: &Tensor, qkv: &Tensor, heads: usize, scale: f32) -> Tensor {
+/// The gradient of `attention_fwd` for `qkv`, given the gradient of its output and the saved weights. The clause, with
+/// b, t and d the batch, tokens and dim of `qkv` [b, t, 3 d]: the result has qkv's shape and is on dout's device, as
+/// `weights` and `qkv` are, and when the four tensors are on the CPU they have the numbers of values that
+/// `cpu::attention_bwd` asks for and the result satisfies `AttnGradFull` under `AttnHyp` (its clause, read through
+/// `cpu_values`).
+pub fn attention_bwd(dout: &Tensor, weights: &Tensor, qkv: &Tensor, heads: usize, scale: f32) -> Tensor
+    ensures {
+        (result.shape ≡ qkv.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage)
+        × (on_cpu weights.now.storage ≡ on_cpu dout.now.storage) × (on_cpu qkv.now.storage ≡ on_cpu dout.now.storage)
+        × ((gs ws xs os : List Float) → cpu_values dout.now.storage ≡ Some gs → cpu_values weights.now.storage ≡ Some ws
+           → cpu_values qkv.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs)
+             × (length xs ≡ (item_or qkv.now.shape.dims 0 0)
+                            * ((item_or qkv.now.shape.dims 1 0) * (3 * (item_or qkv.now.shape.dims 2 0 / 3))))
+             × (length gs ≡ (item_or qkv.now.shape.dims 0 0) * ((item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 2 0 / 3)))
+             × (length ws ≡ (item_or qkv.now.shape.dims 0 0) * heads * ((item_or qkv.now.shape.dims 1 0) * (item_or qkv.now.shape.dims 1 0)))
+             × (AttnHyp (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) xs ws gs scale
+                → AttnGradFull (item_or qkv.now.shape.dims 0 0) (item_or qkv.now.shape.dims 1 0) (item_or qkv.now.shape.dims 2 0 / 3) heads
+                    ((item_or qkv.now.shape.dims 2 0 / 3) / heads) xs ws gs scale os))
+    }
+{
     same_device(dout, qkv, "attention_bwd");
     assert!(qkv.shape.ndim() == 3, "attention_bwd: qkv must be [batch, tokens, 3 * dim]");
     let b = qkv.shape.dim(0);
@@ -773,8 +821,25 @@ pub fn attention_bwd(dout: &Tensor, weights: &Tensor, qkv: &Tensor, heads: usize
 
 /// adaLN modulation in one op: x [batch, tokens, dim] * (base + cond[:, scale_at..+dim]) + cond[:, shift_at..+dim],
 /// where `cond` [batch, c] holds several modulation vectors side by side. A negative `shift_at` means no
-/// shift, so `base` 0 gives a plain gate.
-pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base: f32) -> Tensor {
+/// shift, so `base` 0 gives a plain gate. The clause, with b, t and d the dimensions of `x` and c the columns of
+/// `cond`: the result has x's shape and is on x's device, as `cond` is, and when the three tensors are on the CPU it
+/// has as many values as `x` (b t d; `cond` has b c) and every element is `ModOut` of its operands, with the shift
+/// window that `cpu_shift` gives for `shift_at` (`cpu::modulate`'s clause, read through `cpu_values`).
+pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base: f32) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu x.now.storage) × (on_cpu cond.now.storage ≡ on_cpu x.now.storage)
+        × ((xs cs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values cond.now.storage ≡ Some cs
+           → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs)
+             × (length xs ≡ (item_or x.now.shape.dims 0 0) * (item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0))
+             × (length cs ≡ (item_or x.now.shape.dims 0 0) * (item_or cond.now.shape.dims 1 0))
+             × ((bi ti di : ℕ) (v : Float) → bi < (item_or x.now.shape.dims 0 0) → ti < (item_or x.now.shape.dims 1 0)
+                → di < (item_or x.now.shape.dims 2 0)
+                → item_at os ((bi * (item_or x.now.shape.dims 1 0) + ti) * (item_or x.now.shape.dims 2 0) + di) ≡ Some v
+                → ModOut xs ((bi * (item_or x.now.shape.dims 1 0) + ti) * (item_or x.now.shape.dims 2 0) + di) base cs
+                    (bi * (item_or cond.now.shape.dims 1 0)) scale_at (cpu_shift (2 ^ usize_bits) shift_at) di v))
+    }
+{
     same_device(x, cond, "modulate");
     assert!(x.shape.ndim() == 3 && cond.shape.ndim() == 2, "modulate: x must be [batch, tokens, dim] and cond [batch, c]");
     let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));
@@ -791,8 +856,49 @@ pub fn modulate(x: &Tensor, cond: &Tensor, scale_at: usize, shift_at: i64, base:
     out
 }
 
-/// The gradient of `modulate` for `cond`, as a full [batch, c] tensor (zero outside the two windows).
-pub fn modulate_bwd_cond(dout: &Tensor, x: &Tensor, cond_shape: Shape, scale_at: usize, shift_at: i64) -> Tensor {
+/// The gradient of `modulate` for `cond`, as a full [batch, c] tensor (zero outside the two windows). The clause, with
+/// b, t and d the dimensions of `x` and c the columns of `cond_shape`: the result has the shape `cond_shape` and is on
+/// dout's device, as `x` is, and when the three tensors are on the CPU it has b c values (`dout` and `x` have b t d),
+/// a position of the scale window only holds `ScaleGrad` of the batch item's rows of `dout` and `x`, one of the shift
+/// window (the one `cpu_shift` gives for `shift_at`) only `ShiftGrad`, and every other position +0
+/// (`cpu::modulate_bwd_cond`'s clause, read through `cpu_values`).
+pub fn modulate_bwd_cond(dout: &Tensor, x: &Tensor, cond_shape: Shape, scale_at: usize, shift_at: i64) -> Tensor
+    ensures {
+        (result.shape ≡ cond_shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu x.now.storage ≡ on_cpu dout.now.storage)
+        × ((gs xs os : List Float) → cpu_values dout.now.storage ≡ Some gs → cpu_values x.now.storage ≡ Some xs
+           → cpu_values result.storage ≡ Some os
+           → (length os ≡ (item_or x.now.shape.dims 0 0) * (item_or cond_shape.dims 1 0))
+             × (length gs ≡ (item_or x.now.shape.dims 0 0) * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+             × (length xs ≡ (item_or x.now.shape.dims 0 0) * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+             × ((bi di : ℕ) (v : Float) → bi < (item_or x.now.shape.dims 0 0) → di < (item_or x.now.shape.dims 2 0)
+                 → OutsideShift (cpu_shift (2 ^ usize_bits) shift_at) (scale_at + di) (item_or x.now.shape.dims 2 0)
+                 → item_at os (bi * (item_or cond_shape.dims 1 0) + (scale_at + di)) ≡ Some v
+                 → ScaleGrad
+                     (between gs (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                        (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0))
+                         + (item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                     (between xs (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                        (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0))
+                         + (item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                     (item_or x.now.shape.dims 1 0) (item_or x.now.shape.dims 2 0) di v)
+             × ((bi a di : ℕ) (v : Float) → bi < (item_or x.now.shape.dims 0 0) → (cpu_shift (2 ^ usize_bits) shift_at) ≡ Some a
+                 → di < (item_or x.now.shape.dims 2 0)
+                 → Outside (a + di) scale_at (item_or x.now.shape.dims 2 0)
+                 → item_at os (bi * (item_or cond_shape.dims 1 0) + (a + di)) ≡ Some v
+                 → ShiftGrad
+                     (between gs (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                        (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0))
+                         + (item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                     (between xs (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                        (bi * ((item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0))
+                         + (item_or x.now.shape.dims 1 0) * (item_or x.now.shape.dims 2 0)))
+                     (item_or x.now.shape.dims 1 0) (item_or x.now.shape.dims 2 0) di v)
+             × ((bi p : ℕ) (v : Float) → bi < (item_or x.now.shape.dims 0 0) → p < (item_or cond_shape.dims 1 0)
+                 → Outside p scale_at (item_or x.now.shape.dims 2 0)
+                 → OutsideShift (cpu_shift (2 ^ usize_bits) shift_at) p (item_or x.now.shape.dims 2 0)
+                 → item_at os (bi * (item_or cond_shape.dims 1 0) + p) ≡ Some v → v ≡ of_bits binary32 0))
+    }
+{
     same_device(dout, x, "modulate_bwd_cond");
     assert!(x.shape.ndim() == 3 && cond_shape.ndim() == 2, "modulate_bwd_cond: x must be [batch, tokens, dim] and cond [batch, c]");
     let (b, t, d) = (x.shape.dim(0), x.shape.dim(1), x.shape.dim(2));

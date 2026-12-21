@@ -8,6 +8,10 @@ from RattleFloats.Ieee use Float, binary32, canonicalize, fin, of_bits, rounded
 from RattleFloats.Rounds use bit
 from RattleFloats.Value use val
 from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use negsuc, ℤ
+from Prim.Native.Nat use ◌%◌
+from native.Nat use mod-eq_of_lt
+from std.Path use ap
 from std.List use List
 from std.Option use Option, none, some
 from std.Bool use false
@@ -123,3 +127,16 @@ RowGradPart old new dy xs ti di d c s sa =
     × ((a di' : ℕ) (v : Float) → sa ≡ some a → N.◌≤◌ di di' → N.◌<◌ di' d → Outside (a + di') s d → get_elem? new (a + di') ≡ some v
         → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di'))) (hterm dy d di') ti)
     × ((p : ℕ) (v : Float) → N.◌<◌ p c → Outside p s d → OutsideShift sa p d → get_elem? new p ≡ some v → v ≡ at old p)
+
+-- ---- The shift window of the op layer
+
+-- the window the CPU path of `ops::modulate` uses for its offset `shift_at : i64` (`shift_window` in `lib.rt`): none
+-- for a negative offset, else the offset as a `usize` (`shift_at as usize`, modulo the address space A, which changes
+-- it only from 2 ^ 32 on, on a 32-bit target)
+abbrev pub cpu_shift : ℕ → ℤ → Option ℕ
+cpu_shift A (pos s) = some (s % A)
+cpu_shift A (negsuc s) = none
+
+-- an offset below the address space is its own window
+pub cpu_shift-pos : (A s : ℕ) → N.◌<◌ s A → cpu_shift A (pos s) ≡ some s
+cpu_shift-pos A s lt = ap some (mod-eq_of_lt lt)

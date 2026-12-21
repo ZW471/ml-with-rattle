@@ -1,0 +1,33 @@
+-- Hand answers for the op layer's flow operations (`modulate`, `modulate_bwd_cond`, `attention_fwd`,
+-- `attention_bwd` in `ops.rt`): the shift window that `shift_window` (`lib.rt`) makes of `shift_at : i64`, which
+-- is `cpu_shift` of `specs/Calculus/Modulate.antt` (the cast `shift_at as usize` is `modulo` by the address space).
+from RattleGenerated.Prelude use ThisTarget
+mod OpsFlow ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use shift_window-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Modulate use cpu_shift
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- a negative offset names no window
+cpu_shift-neg : (A : ℕ) (z : ℤ) → z <ℤ pos 0 → none ≡ cpu_shift A z
+cpu_shift-neg A (pos s) h = absurd (omega only (h))
+cpu_shift-neg A (negsuc s) h = refl
+
+-- a non-negative one names the window at the offset cast to a `usize`
+cpu_shift-nonneg : (A : ℕ) (z : ℤ) → pos 0 ≤ℤ z → some (modulo z A) ≡ cpu_shift A z
+cpu_shift-nonneg A (pos s) h = refl
+cpu_shift-nonneg A (negsuc s) h = absurd (omega only (h))
+
+-- the two arms of `if shift_at < 0 { None } else { Some(shift_at as usize) }`
+pub shift_window-returns {𝓁} : shift_window-returns-goal {𝓁}
+shift_window-returns known =
+  elim known.if-shift_at-lt0.branch [
+  | inl way ↦ way.value-is ∙ cpu_shift-neg _ known.args.shift_at way.if-shift_at-lt0.is
+  | inr way ↦
+      way.value-is ∙ cpu_shift-nonneg _ known.args.shift_at way.if-shift_at-lt0.is
+        ∙ ap (λ a. cpu_shift a known.args.shift_at) known.target-width
+  ]
