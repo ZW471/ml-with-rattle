@@ -1139,6 +1139,30 @@ relation between each kernel's f32 result and its real formula. Both are checked
   library's `sin` and `tanh` keep a 0), so the residual lemmas no longer ask for nonzero inputs, upstream gradients
   or exponents; the unary backward residuals and GLU's also give the gradients finite (`UnBwd`, `glu_bwd_fin`).
 
+- **The linear family's residuals, from the clauses.** `crates/rt_nn/specs/FloatFwdLinear.antt` and
+  `FloatBwdLinear.antt` prove `FwdOp` and `BwdOp` for SumAll, MeanAll, SumRows, SumCols, SumMid, Transpose, Reshape,
+  Permute4, Gather, ScatterAdd, Patchify and Unpatchify from the forward method's clause (`OpRel`) and the clause of
+  the gradient `local_gradients` hands on (`GradRel`), each under a Type-0 condition (`FwdCond_<op>`,
+  `BwdCond_<op>`) and with an explicit constant (`kappa_<op>`, `kappa'_<op>`); the backward lemmas also show the
+  gradient a finite CPU list of the input's size. With n the input's count, R, C and M its rows, columns and middle
+  size, N the index count, u = 2^-24 and eta = 2^-150. Forward, for B <= 2^50: SumAll (n + 136) 2^-27 n B +
+  (n + 10) 2^-149 and MeanAll ((n + 136) 2^-27 + 3 u) B + 2 (n + 10) 2^-149 + eta for n <= 2^20 (the factor
+  `1.0 / n as f32` is the rounding of 1 / n, `mean-factor`), SumRows (C + 136) 2^-27 C B + (C + 10) 2^-149 for
+  C <= 2^20, SumCols R 2^-24 R B + R 2^-149 for R <= 2^20, SumMid M 2^-24 M B + M 2^-149 for M <= 2^20; ScatterAdd
+  2 N u N B + 2 N eta for N <= 2^20 and B <= 2^64; 0 for the copies: Transpose of a 2-d or 3-d input, Reshape,
+  Permute4, Gather and Patchify with no other condition, and Unpatchify when the output's dimensions are those the
+  semantics reads (its d0 the input's, d1 p^2 the input's d2, and a 4-d shape's row and element counts), which
+  `ops::unpatchify`'s clause gives only as counts. Backward: MeanAll u G ((1 + u) / n + eta) + eta + G (u / n + eta)
+  (`kappa_mean`) for n <= 2^20 and G <= 2^60; Gather 2 N u N G + 2 N eta (`kappa_gather`) for N <= 2^20 and
+  0 <= G <= 2^64; SumAll, SumRows, SumCols and SumMid u G + eta for G <= 2^127, since `s * 1.0` and `0 + g` are exact
+  only on values of binary32 and `BwdOp` gives the upstream gradient's floats finite, not of the format; 0 for the
+  copies: Reshape and Unpatchify with no condition, and Transpose, Permute4, Patchify and ScatterAdd when the node's
+  own dimensions are those the backward kernel reads off dout (the input's transposed or permuted, its batch size,
+  the source's columns), which the forward clauses state only as counts. `perturb_of`'s Permute4 case is now the
+  general `permute4_perturb` (`specs/Calculus/NodesPermute/Perturb.antt`: the input at most B and p a permutation;
+  FB = B, LF = 1, JB = 1, LJ = 0), and the index maps' ranges are read through `index_perturb-range`,
+  `patchify_perturb-range` and `unpatchify_perturb-range`.
+
 ## What is not proved yet, and how it is covered instead
 
 - **The ranges.** `powf`'s derivative is within a part in `2^22` of the derivative only where its

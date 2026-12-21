@@ -8,6 +8,9 @@ from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, index_map_sem,
 from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem
 from Rattle.rt_tensor.specs.Calculus.PerturbFlow use attention_perturb, index_perturb, modulate_perturb
 from Rattle.rt_tensor.specs.Calculus.PerturbFlow use att_range, attention_perturb-range, mod_range, modulate_perturb-range
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use index_perturb-range
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Prim.Native.Nat use ◌*◌ as ◌*ℕ◌
 from Rattle.rt_tensor.specs.Calculus.Arena use RT
 from std.Bool use Bool
 from std.Option use Option
@@ -66,3 +69,15 @@ pub attention_perturbsem-range : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal :
     → (attention_perturbsem qkv B T D H s causal).Range R m ins → att_range B T D H R ins
 unfolding attention_perturbsem
 attention_perturbsem-range qkv B T D H s c R m ins r = attention_perturb-range _ B T D H s c _ _ _ _ _ _ _ _ R m ins r
+
+-- what a point in range of Patchify's and Unpatchify's data is, for the modules that cannot unfold these instances: the
+-- input at most R in size
+pub patchify_perturb-range : (x B C hp wp p : ℕ) (R m : ℝ) (ins : ℕ → RT)
+    → (patchify_perturb x B C hp wp p).Range R m ins → Within (ins 0) (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) R
+unfolding patchify_perturb index_map_perturb
+patchify_perturb-range x B C hp wp p R m ins r = index_perturb-range _ _ _ _ _ _ _ _ _ _ _ _ _ R m ins r
+
+pub unpatchify_perturb-range : (x B C hp wp p : ℕ) (R m : ℝ) (ins : ℕ → RT)
+    → (unpatchify_perturb x B C hp wp p).Range R m ins → Within (ins 0) (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) R
+unfolding unpatchify_perturb index_map_perturb
+unpatchify_perturb-range x B C hp wp p R m ins r = index_perturb-range _ _ _ _ _ _ _ _ _ _ _ _ _ R m ins r

@@ -1346,3 +1346,17 @@ pub attention_perturb-range : (S : NodeSem) (NB T D H : ℕ) (s : ℝ) (c : Bool
     → (attention_perturb S NB T D H s c har hn hnin mkd mks tpf hf hvj).Range R m ins → att_range NB T D H R ins
 unfolding attention_perturb
 attention_perturb-range S NB T D H s c har hn hnin mkd mks tpf hf hvj R m ins r = r
+
+-- ---- 17. a point in range of an index map's data, for the modules that cannot unfold the record: its input at most
+-- B in size (the range is that bound and nothing else)
+
+pub index_perturb-range : (S : NodeSem) (n : ℕ) (π σ : ℕ → ℕ)
+    (a0 : 0 <ℕ S.ar) (hn : S.n ≡ n) (hnin : (p : ℕ) → S.nin p ≡ n)
+    (hπ : (k : ℕ) → k <ℕ n → π k <ℕ n) (hσ : (c : ℕ) → c <ℕ n → σ c <ℕ n)
+    (mkd : (ins : ℕ → RT) → S.Dom ins) (mks : (ins : ℕ → RT) → S.Sm ins)
+    (hf : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ ins 0 (π k))
+    (hv : (ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ) → S.vjp ins d s dout p c ≡ dout (σ c))
+    (B m : ℝ) (ins : ℕ → RT)
+    → (index_perturb S n π σ a0 hn hnin hπ hσ mkd mks hf hv).Range B m ins → Within (ins 0) n B
+unfolding index_perturb
+index_perturb-range S n π σ a0 hn hnin hπ hσ mkd mks hf hv B m ins r = r.0
