@@ -4,7 +4,7 @@
 from RattleGenerated.Prelude use ThisTarget, Some
 mod Transpose ⦃this_target : ThisTarget⦄ where
 
-from Rattle.rt_tensor.crate.needs use cpu-transpose2d-loop-c-preserved-goal, cpu-transpose_batched-loop-j-preserved-goal, cpu-transpose_batched-loop-b-preserved-goal
+from Rattle.rt_tensor.crate.needs use cpu-transpose_batched-loop-j-preserved-goal, cpu-transpose_batched-loop-b-preserved-goal
 from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
 from Rattle.rt_tensor.crate.proofs.MoveLemmas use row_before, row_within, same_col, same_row, set_here, set_other
 from RattleLanguage.Target use address_space
@@ -15,46 +15,6 @@ from native.Nat use mod-eq_of_lt, mul_comm
 from std.List use ◌++◌
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
-pub cpu-transpose2d-loop-c-preserved {𝓁} : cpu-transpose2d-loop-c-preserved-goal {𝓁}
-cpu-transpose2d-loop-c-preserved known =
-    let R = known.loop-r.r in
-    let C = known.loop-c.c in
-    let rows = known.args.rows in
-    let cols = known.args.cols in
-    let O = known.loop-c.out in
-    let x = known.args.x.now in
-    let v = known.element-row.value in
-    let A = address_space known.target in
-    let (len0, done0, row0) = known.loop-c.invariant in
-    let k = C * rows + R in
-    let new_is : known.borrow-deref_mut.new ≡ set O k v =
-      sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l k v) known.deref_mut.ensures.before in
-    let k_in : k < length O = subst (λ l. k < length l) known.deref_mut.ensures.before known.check_bound-2.ensures.value in
-    let R_lt : R < rows = known.loop-r-test.is in
-    let small : C + 1 < A = omega only (known.loop-c-test.is, known.ranges.cols) in
-    let len_new : length known.borrow-deref_mut.new ≡ rows * cols = ap length new_is ∙ length-set O k v ∙ len0 in
-    let done_new : (r c : ℕ) → r < R → c < cols → get_elem? known.borrow-deref_mut.new (c * rows + r) ≡ get_elem? x (r * cols + c) =
-      λ r c r_lt c_lt.
-        let ne : ¬ (k ≡ c * rows + r) = λ e. let same : R ≡ r = same_col C R c r rows R_lt (omega only (r_lt, R_lt)) e in omega only (same, r_lt) in
-        ap (λ l. get_elem? l (c * rows + r)) new_is ∙ set_other O k (c * rows + r) v ne ∙ done0 r c r_lt c_lt in
-    let row_new : (c : ℕ) → c < (C + 1) % A → get_elem? known.borrow-deref_mut.new (c * rows + R) ≡ get_elem? x (R * cols + c) =
-      λ c c_lt.
-        let c_le : c < C + 1 = subst (λ m. c < m) (mod-eq_of_lt small) c_lt in
-        elim (dec_lt c C) [
-        | yes before ↦
-            let ne : ¬ (k ≡ c * rows + R) = λ e. let same : C ≡ c = same_row C R c R rows R_lt R_lt e in omega only (same, before) in
-            ap (λ l. get_elem? l (c * rows + R)) new_is ∙ set_other O k (c * rows + R) v ne ∙ row0 c before
-        | no last ↦
-            let at_c : c ≡ C = omega only (c_le, last) in
-            let fits = known.checked_subslice-row.ensures.fits in
-            ap (λ j. get_elem? known.borrow-deref_mut.new (j * rows + R)) at_c
-              ∙ ap (λ l. get_elem? l k) new_is ∙ set_here O k v k_in
-              ∙ sym known.element-row.is
-              ∙ ap (λ l. get_elem? l C) known.checked_subslice-row.ensures.picks
-              ∙ at_between x (R * cols) ((R + 1) * cols) C (row_within R cols C known.loop-c-test.is) fits.1
-              ∙ ap (λ j. get_elem? x (R * cols + j)) (sym at_c)
-        ]
-    in (len_new, done_new, row_new)
 
 -- transpose_batched, the inner loop: turn (i, j) writes xb[i, j] at j * r + i of the batch item's block
 pub cpu-transpose_batched-loop-j-preserved {𝓁} : cpu-transpose_batched-loop-j-preserved-goal {𝓁}

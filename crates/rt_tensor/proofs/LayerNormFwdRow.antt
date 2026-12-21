@@ -111,7 +111,7 @@ cpu-layernorm_row-returns known =
     let eps = known.args.eps in
     let M = ln_mu row n in
     let mu_is : canonicalize known.div-mu.result ≡ M =
-      known.div-mu.ensures.value ∙ ap (λ s. F.div binary32 s (nf n)) known.sum_all.ensures.value in
+      known.div-mu.ensures.value ∙ ap (λ s. F.div binary32 s (nf n)) known.sum_all_lanes.ensures.value in
     let mu' : rounded binary32 known.div-mu.result ≡ M = rounded_same binary32 _ known.div-mu.range.0 ∙ mu_is in
     let c_end : known.loop-c.c ≡ n = omega only (known.loop-c.is-between, known.loop-c-test.is) in
     let var_is : rounded binary32 known.loop-c.var ≡ fsum (sqdev row M) n =

@@ -163,11 +163,9 @@ cpu-unary = record {
 abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
 cpu-axpy = record {
   loop-i = λ now. (now.i ≤ now.n)
-      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
-      × KeptFrom now.args.y.old now.y.old now.i;
+      × Done (λ k o r. (v : Float) → get_elem? now.x.now k ≡ Some v → FmaElement now.a v o r) now.args.y.old now.y.old now.i
+      × Kept now.args.y.old now.y.old now.i;
   loop-i-2 = λ now. (now.i ≤ now.n)
-      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
-      × KeptFrom now.args.y.old now.y.old now.i;
       × Done (λ k o r. (v : Float) → get_elem? now.x.now k ≡ Some v → FmaElement now.a v o r) now.args.y.old now.y.old now.i
       × Kept now.args.y.old now.y.old now.i;
 }
@@ -175,12 +173,6 @@ cpu-axpy = record {
 -- add_in_place adds x[e] into y[e]: the elements before i are done, the rest are as they were.
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
 cpu-add_in_place = record {
-  loop-i = λ now. (now.i ≤ now.n)
-      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
-      × KeptFrom now.args.y.old now.y.old now.i;
-  loop-i-2 = λ now. (now.i ≤ now.n)
-      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
-      × KeptFrom now.args.y.old now.y.old now.i;
   loop-i = λ now. (now.i ≤ now.n) × AddDone now.args.y.old now.x.now now.y.old now.i;
   loop-i-2 = λ now. (now.i ≤ now.n) × AddDone now.args.y.old now.x.now now.y.old now.i;
 }
@@ -192,10 +184,6 @@ cpu-sum_all = record {
   loop-i = λ now. (now.i ≤ now.n) × (SumHyp now.x.now → (k : ℕ) × (now.i ≡ 8 * k) × LanesAt now.x.now k now.acc);
   loop-i-2 = λ now. (now.i ≤ now.n)
       × (SumHyp now.x.now → (k : ℕ) × (8 * k ≤ now.i) × (now.n < 8 * k + 8) × HasVal now.total (tail now.x.now k (now.i - 8 * k)));
-  loop-i = λ now. (now.i ≤ now.n) × (8 * (now.i / 8) ≡ now.i) × (floats now.acc ≡ lanes8 now.args.x.now (now.i / 8));
-  loop-i-2 = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.n) × (8 * (now.i-initial / 8) ≡ now.i-initial)
-    × (rounded binary32 now.total
-        ≡ tail_from now.args.x.now now.i-initial (reduced now.args.x.now (now.i-initial / 8)) (now.i - now.i-initial));
 }
 
 -- same() compares the first ndim dimensions one by one; up to i they agree.
@@ -659,4 +647,13 @@ cpu-modulate_bwd_cond = record {
     × ((bi p : ℕ) (v : Float) → bi < now.bi → p < now.args.c → Outside p now.args.scale_at now.args.d → OutsideShift now.args.shift_at p now.args.d
         → get_elem? now.dcond.old (bi * now.args.c + p) ≡ Some v → v ≡ of_bits binary32 0)
     × ((k : ℕ) (v : Float) → now.bi * now.args.c ≤ k → get_elem? now.dcond.old k ≡ Some v → v ≡ of_bits binary32 0);
+}
+
+-- sum_all_lanes: the copy of sum_all that layernorm_rows calls, with the lane-wise fold as its clause
+abbrev pub cpu-sum_all_lanes {𝓁} : cpu-sum_all_lanes-given {𝓁, _}
+cpu-sum_all_lanes = record {
+  loop-i = λ now. (now.i ≤ now.n) × (8 * (now.i / 8) ≡ now.i) × (floats now.acc ≡ lanes8 now.args.x.now (now.i / 8));
+  loop-i-2 = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.n) × (8 * (now.i-initial / 8) ≡ now.i-initial)
+    × (rounded binary32 now.total
+        ≡ tail_from now.args.x.now now.i-initial (reduced now.args.x.now (now.i-initial / 8)) (now.i - now.i-initial));
 }

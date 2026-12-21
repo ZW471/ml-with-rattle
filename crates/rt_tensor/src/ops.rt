@@ -1,3 +1,4 @@
+#![dialect(Rust)]
 //! Tensor operations. Each checks shapes and devices, allocates its result, and dispatches to the
 //! CPU kernels or the CUDA shim.
 

@@ -83,7 +83,7 @@ pub mod Gather
 pub from Rattle.rt_tensor.crate.proofs.Gather use cpu-gather_rows-loop-i-preserved, cpu-gather_rows-returns
 pub mod Transpose
 pub from Rattle.rt_tensor.crate.proofs.Transpose use
-    cpu-transpose2d-loop-c-preserved, cpu-transpose_batched-loop-j-preserved, cpu-transpose_batched-loop-b-preserved
+    cpu-transpose_batched-loop-j-preserved, cpu-transpose_batched-loop-b-preserved
 pub mod Patches
 pub mod Unpatchify
 pub from Rattle.rt_tensor.crate.proofs.Unpatchify use
@@ -114,9 +114,7 @@ pub mod ElementwiseLoops
 pub from Rattle.rt_tensor.crate.proofs.ElementwiseLoops use
     cpu-binary-loop-i-preserved, cpu-binary-loop-i-2-preserved, cpu-binary-returns,
     cpu-binary_scalar-loop-i-preserved, cpu-binary_scalar-loop-i-2-preserved, cpu-binary_scalar-returns,
-    cpu-unary-loop-i-preserved, cpu-unary-loop-i-2-preserved, cpu-unary-returns,
-    cpu-axpy-loop-i-preserved, cpu-axpy-loop-i-2-preserved, cpu-axpy-returns,
-    cpu-add_in_place-loop-i-preserved, cpu-add_in_place-loop-i-2-preserved, cpu-add_in_place-returns
+    cpu-unary-loop-i-preserved, cpu-unary-loop-i-2-preserved, cpu-unary-returns
 pub mod ElementwiseBcast
 pub from Rattle.rt_tensor.crate.proofs.ElementwiseBcast use
     cpu-binary_bcast_row-loop-r-preserved, cpu-binary_bcast_col-loop-r-preserved, cpu-binary_bcast_mid-loop-m-preserved
@@ -172,7 +170,7 @@ pub from Rattle.rt_tensor.crate.proofs.AttnFwdKernel use
     cpu-attention_fwd-loop-i-preserved, cpu-attention_fwd-loop-hi-preserved, cpu-attention_fwd-loop-bi-preserved
 pub mod LaneSumKernel
 pub from Rattle.rt_tensor.crate.proofs.LaneSumKernel use
-    cpu-sum_all-loop-i-init, cpu-sum_all-loop-i-preserved, cpu-sum_all-loop-i-2-init, cpu-sum_all-loop-i-2-preserved
+    cpu-sum_all_lanes-loop-i-init, cpu-sum_all_lanes-loop-i-preserved, cpu-sum_all_lanes-loop-i-2-init, cpu-sum_all_lanes-loop-i-2-preserved
 pub mod LaneSumErr
 pub mod LayerNormFwdErr
 pub mod LayerNormFwdReal

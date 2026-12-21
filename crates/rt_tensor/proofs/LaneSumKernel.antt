@@ -1,12 +1,12 @@
--- The goals of `sum_all`: the eight lanes are the folds `lanes8` of the blocks so far, `reduce_sum` folds them
+-- The goals of `sum_all_lanes`: the eight lanes are the folds `lanes8` of the blocks so far, `reduce_sum` folds them
 -- from -0 (`reduced`), and the tail adds the rest one by one (`tail_from`), so the result is `simd_sum`. The
 -- vector operations see a lane's NaN bits, the model does not: IEEE addition ignores them.
 from RattleGenerated.Prelude use ThisTarget, Some
 mod LaneSumKernel ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use
-    cpu-sum_all-loop-i-init-goal, cpu-sum_all-loop-i-preserved-goal, cpu-sum_all-loop-i-2-init-goal,
-    cpu-sum_all-loop-i-2-preserved-goal, cpu-sum_all-returns-goal
+    cpu-sum_all_lanes-loop-i-init-goal, cpu-sum_all_lanes-loop-i-preserved-goal, cpu-sum_all_lanes-loop-i-2-init-goal,
+    cpu-sum_all_lanes-loop-i-2-preserved-goal, cpu-sum_all_lanes-returns-goal
 from Rattle.rt_tensor.specs.Calculus.LaneSum use ffold, lanes8, minus_zero, reduced, simd_sum, tail_from
 from Rattle.core.specs.Lemmas.Numbers.Simd use map-replicate
 use RattleFloats.Ieee as F
@@ -51,18 +51,18 @@ foldl_add_canon f z (x ∷ a) =
 
 -- ---- the goals
 
-pub cpu-sum_all-loop-i-init {𝓁} : cpu-sum_all-loop-i-init-goal {𝓁}
+pub cpu-sum_all_lanes-loop-i-init {𝓁} : cpu-sum_all_lanes-loop-i-init-goal {𝓁}
 unfolding lanes8
-cpu-sum_all-loop-i-init known =
+cpu-sum_all_lanes-loop-i-init known =
     let z = of_bits binary32 0 in
     let canon : canonicalize z ≡ z = refl in
     let lanes : map canonicalize known.splat-acc.result ≡ replicate 8 z =
       ap (map canonicalize) known.splat-acc.ensures.value ∙ map-replicate canonicalize 8 z ∙ ap (replicate 8) canon in
     (omega, omega, lanes)
 
-pub cpu-sum_all-loop-i-preserved {𝓁} : cpu-sum_all-loop-i-preserved-goal {𝓁}
+pub cpu-sum_all_lanes-loop-i-preserved {𝓁} : cpu-sum_all_lanes-loop-i-preserved-goal {𝓁}
 unfolding lanes8
-cpu-sum_all-loop-i-preserved known =
+cpu-sum_all_lanes-loop-i-preserved known =
     let x = known.args.x.now in
     let i = known.loop-i.i in
     let (le, mul8, lanes) = known.loop-i.invariant in
@@ -79,9 +79,9 @@ cpu-sum_all-loop-i-preserved known =
     (omega only (known.i.is, known.loop-i-test.is), omega only (known.i.is, mul8),
       step ∙ ap (lanes8 x) (sym next))
 
-pub cpu-sum_all-loop-i-2-init {𝓁} : cpu-sum_all-loop-i-2-init-goal {𝓁}
+pub cpu-sum_all_lanes-loop-i-2-init {𝓁} : cpu-sum_all_lanes-loop-i-2-init-goal {𝓁}
 unfolding ffold
-cpu-sum_all-loop-i-2-init known =
+cpu-sum_all_lanes-loop-i-2-init known =
     let x = known.args.x.now in
     let (le, mul8, lanes) = known.loop-i.invariant in
     let total = known.reduce_sum-total.result in
@@ -93,9 +93,9 @@ cpu-sum_all-loop-i-2-init known =
     let zero_is : known.loop-i.i - known.loop-i.i ≡ 0 = omega in
     (omega, le, mul8, r ∙ ap (tail_from x known.loop-i.i (reduced x (known.loop-i.i / 8))) (sym zero_is))
 
-pub cpu-sum_all-loop-i-2-preserved {𝓁} : cpu-sum_all-loop-i-2-preserved-goal {𝓁}
+pub cpu-sum_all_lanes-loop-i-2-preserved {𝓁} : cpu-sum_all_lanes-loop-i-2-preserved-goal {𝓁}
 unfolding ffold
-cpu-sum_all-loop-i-2-preserved known =
+cpu-sum_all_lanes-loop-i-2-preserved known =
     let x = known.args.x.now in
     let s = known.loop-i.i in
     let i = known.loop-i-2.i in
