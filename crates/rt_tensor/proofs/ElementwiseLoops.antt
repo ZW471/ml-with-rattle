@@ -1,0 +1,305 @@
+-- The loops of the elementwise kernels. Each kernel runs eight lanes at a time while eight remain, then one
+-- at a time; both loops carry `Upto`: the elements before i hold the clause of their operands. A SIMD turn
+-- loads the lanes `take 8 (drop i a)` and stores the result through `&mut out[i..]`, which leaves
+-- `take i out ++ (r ++ drop 8 (drop i out))`; a scalar turn sets element i. Where the output is also an
+-- input (`axpy`, `add_in_place`), the loops also carry that the elements from i on are the old ones.
+from RattleGenerated.Prelude use ThisTarget
+mod ElementwiseLoops ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-binary-loop-i-preserved-goal, cpu-binary-loop-i-2-preserved-goal, cpu-binary-returns-goal,
+    cpu-binary_scalar-loop-i-preserved-goal, cpu-binary_scalar-loop-i-2-preserved-goal, cpu-binary_scalar-returns-goal,
+    cpu-unary-loop-i-preserved-goal, cpu-unary-loop-i-2-preserved-goal, cpu-unary-returns-goal,
+    cpu-axpy-loop-i-preserved-goal, cpu-axpy-loop-i-2-preserved-goal, cpu-axpy-returns-goal,
+    cpu-add_in_place-loop-i-preserved-goal, cpu-add_in_place-loop-i-2-preserved-goal, cpu-add_in_place-returns-goal
+from Rattle.rt_tensor.crate.proofs.ElementwiseIeee use add_comm_fin, lane_of, lane3_of, mul_add_comm, mul_add_no_nan
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use
+    at_replicate, at_window, kept_set, kept_store, some_lt, some_same, upto_all, upto_set, upto_store
+from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.specs.Calculus.Elementwise use AddElement, AxpyFma, BinElement, simd_op
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Value use IsFinite
+from RattleIeee.Arithmetic use mul_add
+from std.Bool use true
+from native.List use drop, get_elem?, length, take
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- binary
+
+pub cpu-binary-loop-i-preserved {𝓁} : cpu-binary-loop-i-preserved-goal {𝓁}
+cpu-binary-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let L = known.loop-i.out in
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let R = known.bin_simd-r.result in
+    let P : ℕ → Float → Type 0 = λ j r. (x y : Float) → get_elem? a j ≡ some x → get_elem? b j ≡ some y → BinElement known.args.op x y r in
+    let in_out : I + 8 ≤ length L = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.out-keeps_length) in
+    let in_a : I + 8 ≤ length a = omega only (in_out, known.requires.0, known.loop-i.out-keeps_length) in
+    let in_b : I + 8 ≤ length b = omega only (in_out, known.requires.1, known.loop-i.out-keeps_length) in
+    let A_is : known.from_slice.result ≡ take 8 (drop I a) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let B_is : known.from_slice-2.result ≡ take 8 (drop I b) = known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let whole : known.borrow-checked_subslice.new ≡ take I L ++ (R ++ drop 8 (drop I L)) =
+      known.checked_subslice-3.ensures.picks.1
+      ∙ ap (λ p. take I L ++ p) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ q. R ++ drop 8 q) known.checked_subslice-3.ensures.picks.0) in
+    let lanes : (k : ℕ) (v : Float) → k < 8 → get_elem? R k ≡ some v → P (I + k) v =
+      λ k v k8 hv x y hx hy.
+        known.bin_simd-r.ensures.value k x y v
+          (ap (λ l. get_elem? l k) A_is ∙ at_window a I 8 k k8 in_a ∙ hx)
+          (ap (λ l. get_elem? l k) B_is ∙ at_window b I 8 k k8 in_b ∙ hy) hv in
+    (omega only (known.i.is, known.loop-i-test.is),
+      upto_store P L R (drop 8 (drop I L)) known.borrow-checked_subslice.new I known.i.result 8 known.loop-i.invariant.1
+        (omega only (in_out)) known.bin_simd-r.range-length lanes whole known.i.is)
+
+pub cpu-binary-loop-i-2-preserved {𝓁} : cpu-binary-loop-i-2-preserved-goal {𝓁}
+cpu-binary-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let L = known.loop-i-2.out in
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let v = known.bin_scalar-out.result in
+    let P : ℕ → Float → Type 0 = λ j r. (x y : Float) → get_elem? a j ≡ some x → get_elem? b j ≡ some y → BinElement known.args.op x y r in
+    let here : P I v = λ x y hx hy.
+      let xs : known.element-a.value ≡ x = some_same _ _ (sym known.element-a.is ∙ hx) in
+      let ys : known.element-b.value ≡ y = some_same _ _ (sym known.element-b.is ∙ hy) in
+      subst (λ w. BinElement known.args.op x w v) ys
+        (subst (λ w. BinElement known.args.op w known.element-b.value v) xs known.bin_scalar-out.ensures.value) in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      upto_set P L I known.i.result v known.loop-i-2.invariant.1 known.check_bound-3.ensures.value here known.i.is)
+
+pub cpu-binary-returns {𝓁} : cpu-binary-returns-goal {𝓁}
+cpu-binary-returns known i x y r hx hy hr =
+    let L = known.loop-i-2.out in
+    let P : ℕ → Float → Type 0 =
+      λ j r. (x y : Float) → get_elem? known.args.a.now j ≡ some x → get_elem? known.args.b.now j ≡ some y → BinElement known.args.op x y r in
+    upto_all P L known.loop-i-2.i known.loop-i-2.invariant.1
+      (omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.out-keeps_length, known.loop-i.out-keeps_length))
+      i r (sym (ap (λ l. get_elem? l i) known.end-out) ∙ hr) x y hx hy
+
+-- ---- binary_scalar
+
+pub cpu-binary_scalar-loop-i-preserved {𝓁} : cpu-binary_scalar-loop-i-preserved-goal {𝓁}
+cpu-binary_scalar-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let L = known.loop-i.out in
+    let a = known.args.a.now in
+    let R = known.bin_simd-r.result in
+    let P : ℕ → Float → Type 0 = λ j r. (x : Float) → get_elem? a j ≡ some x → BinElement known.args.op x known.args.scalar r in
+    let in_out : I + 8 ≤ length L = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.out-keeps_length) in
+    let in_a : I + 8 ≤ length a = omega only (in_out, known.requires, known.loop-i.out-keeps_length) in
+    let A_is : known.from_slice.result ≡ take 8 (drop I a) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let whole : known.borrow-checked_subslice.new ≡ take I L ++ (R ++ drop 8 (drop I L)) =
+      known.checked_subslice-2.ensures.picks.1
+      ∙ ap (λ p. take I L ++ p) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ q. R ++ drop 8 q) known.checked_subslice-2.ensures.picks.0) in
+    let lanes : (k : ℕ) (v : Float) → k < 8 → get_elem? R k ≡ some v → P (I + k) v =
+      λ k v k8 hv x hx.
+        known.bin_simd-r.ensures.value k x known.args.scalar v
+          (ap (λ l. get_elem? l k) A_is ∙ at_window a I 8 k k8 in_a ∙ hx)
+          (ap (λ l. get_elem? l k) known.splat-s.ensures.value ∙ at_replicate 8 k known.args.scalar k8) hv in
+    (omega only (known.i.is, known.loop-i-test.is),
+      upto_store P L R (drop 8 (drop I L)) known.borrow-checked_subslice.new I known.i.result 8 known.loop-i.invariant.1
+        (omega only (in_out)) known.bin_simd-r.range-length lanes whole known.i.is)
+
+pub cpu-binary_scalar-loop-i-2-preserved {𝓁} : cpu-binary_scalar-loop-i-2-preserved-goal {𝓁}
+cpu-binary_scalar-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let L = known.loop-i-2.out in
+    let a = known.args.a.now in
+    let v = known.bin_scalar-out.result in
+    let P : ℕ → Float → Type 0 = λ j r. (x : Float) → get_elem? a j ≡ some x → BinElement known.args.op x known.args.scalar r in
+    let here : P I v = λ x hx.
+      let xs : known.element-a.value ≡ x = some_same _ _ (sym known.element-a.is ∙ hx) in
+      subst (λ w. BinElement known.args.op w known.args.scalar v) xs known.bin_scalar-out.ensures.value in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      upto_set P L I known.i.result v known.loop-i-2.invariant.1 known.check_bound-2.ensures.value here known.i.is)
+
+pub cpu-binary_scalar-returns {𝓁} : cpu-binary_scalar-returns-goal {𝓁}
+cpu-binary_scalar-returns known i x r hx hr =
+    let L = known.loop-i-2.out in
+    let P : ℕ → Float → Type 0 = λ j r. (x : Float) → get_elem? known.args.a.now j ≡ some x → BinElement known.args.op x known.args.scalar r in
+    upto_all P L known.loop-i-2.i known.loop-i-2.invariant.1
+      (omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.out-keeps_length, known.loop-i.out-keeps_length))
+      i r (sym (ap (λ l. get_elem? l i) known.end-out) ∙ hr) x hx
+
+-- ---- unary: the SIMD loop runs only for the ops of `simd_unary`, which `un_simd`'s clause covers
+
+pub cpu-unary-loop-i-preserved {𝓁} : cpu-unary-loop-i-preserved-goal {𝓁}
+cpu-unary-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let L = known.loop-i.out in
+    let x = known.args.x.now in
+    let R = known.un_simd.result in
+    let P : ℕ → Float → Type 0 = λ j r. (v : Float) → get_elem? x j ≡ some v → ForwardModel known.args.op known.args.p0 known.args.p1 v r in
+    let simd : simd_op known.args.op ≡ true = sym known.simd_unary.ensures.value ∙ known.if-simd_unary.is in
+    let in_out : I + 8 ≤ length L = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.out-keeps_length) in
+    let in_x : I + 8 ≤ length x = omega only (in_out, known.requires, known.loop-i.out-keeps_length) in
+    let X_is : known.from_slice.result ≡ take 8 (drop I x) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let whole : known.borrow-checked_subslice.new ≡ take I L ++ (R ++ drop 8 (drop I L)) =
+      known.checked_subslice-then-simd_unary.ensures.picks.1
+      ∙ ap (λ p. take I L ++ p)
+          (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ q. R ++ drop 8 q) known.checked_subslice-then-simd_unary.ensures.picks.0) in
+    let lanes : (k : ℕ) (r : Float) → k < 8 → get_elem? R k ≡ some r → P (I + k) r =
+      λ k r k8 hr v hv.
+        known.un_simd.ensures.value simd k v known.args.p0 r known.args.p1
+          (ap (λ l. get_elem? l k) X_is ∙ at_window x I 8 k k8 in_x ∙ hv)
+          (ap (λ l. get_elem? l k) known.splat-p0v.ensures.value ∙ at_replicate 8 k known.args.p0 k8) hr in
+    (omega only (known.i.is, known.loop-i-test.is),
+      upto_store P L R (drop 8 (drop I L)) known.borrow-checked_subslice.new I known.i.result 8 known.loop-i.invariant.1
+        (omega only (in_out)) known.un_simd.range-length lanes whole known.i.is)
+
+pub cpu-unary-loop-i-2-preserved {𝓁} : cpu-unary-loop-i-2-preserved-goal {𝓁}
+cpu-unary-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let L = known.loop-i-2.out in
+    let x = known.args.x.now in
+    let r = known.un_scalar-out.result in
+    let P : ℕ → Float → Type 0 = λ j r. (v : Float) → get_elem? x j ≡ some v → ForwardModel known.args.op known.args.p0 known.args.p1 v r in
+    let here : P I r = λ v hv.
+      subst (λ w. ForwardModel known.args.op known.args.p0 known.args.p1 w r) (some_same _ _ (sym known.element-x.is ∙ hv))
+        known.un_scalar-out.ensures.value in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      upto_set P L I known.i.result r known.loop-i-2.invariant.1 (some_lt L I _ known.element-out.is) here known.i.is)
+
+pub cpu-unary-returns {𝓁} : cpu-unary-returns-goal {𝓁}
+cpu-unary-returns known i v r hv hr =
+    let P : ℕ → Float → Type 0 =
+      λ j r. (v : Float) → get_elem? known.args.x.now j ≡ some v → ForwardModel known.args.op known.args.p0 known.args.p1 v r in
+    upto_all P known.loop-i-2.out known.loop-i-2.i known.loop-i-2.invariant.1
+      (omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.out-keeps_length, known.if-simd_unary.out-keeps_length))
+      i r (sym (ap (λ l. get_elem? l i) known.end-out) ∙ hr) v hv
+
+-- ---- axpy: x a + y eight lanes at a time, a x + y one at a time; the elements from i on are the old y
+
+pub cpu-axpy-loop-i-preserved {𝓁} : cpu-axpy-loop-i-preserved-goal {𝓁}
+cpu-axpy-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let L = known.loop-i.y in
+    let x = known.args.x.now in
+    let y0 = known.args.y.old in
+    let a = known.args.a in
+    let R = known.mul_add-r.result in
+    let inv = known.loop-i.invariant in
+    let P : ℕ → Float → Type 0 = λ j r. (o v : Float) → get_elem? y0 j ≡ some o → get_elem? x j ≡ some v → AxpyFma a v o r in
+    let in_y : I + 8 ≤ length L = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.y-keeps_length) in
+    let in_x : I + 8 ≤ length x = omega only (in_y, known.requires, known.loop-i.y-keeps_length) in
+    let X_is : known.from_slice.result ≡ take 8 (drop I x) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let Y_is : known.from_slice-2.result ≡ take 8 (drop I L) = known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let whole : known.borrow-checked_subslice.new ≡ take I L ++ (R ++ drop 8 (drop I L)) =
+      known.checked_subslice-3.ensures.picks.1
+      ∙ ap (λ p. take I L ++ p) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ q. R ++ drop 8 q) known.checked_subslice-3.ensures.picks.0) in
+    let lanes : (k : ℕ) (r : Float) → k < 8 → get_elem? R k ≡ some r → P (I + k) r =
+      λ k r k8 hr o v ho hv A V O.
+        let hx : get_elem? known.from_slice.result k ≡ some v = ap (λ l. get_elem? l k) X_is ∙ at_window x I 8 k k8 in_x ∙ hv in
+        let hy : get_elem? known.from_slice-2.result k ≡ some o =
+          ap (λ l. get_elem? l k) Y_is ∙ at_window L I 8 k k8 in_y ∙ inv.2 (I + k) (omega) ∙ ho in
+        let ha : get_elem? known.splat-av.result k ≡ some a = ap (λ l. get_elem? l k) known.splat-av.ensures.value ∙ at_replicate 8 k a k8 in
+        result_of_number r _
+          (lane3_of (mul_add binary32) known.from_slice.result known.splat-av.result known.from_slice-2.result R k v a o r
+            known.mul_add-r.ensures.value hx ha hy hr)
+          (mul_add_no_nan v a o V A O)
+        ∙ mul_add_comm v a o V A in
+    (omega only (known.i.is, known.loop-i-test.is),
+      upto_store P L R (drop 8 (drop I L)) known.borrow-checked_subslice.new I known.i.result 8 inv.1
+        (omega only (in_y)) known.mul_add-r.range-length lanes whole known.i.is,
+      kept_store y0 L R known.borrow-checked_subslice.new I known.i.result 8 inv.2 known.mul_add-r.range-length in_y whole known.i.is)
+
+pub cpu-axpy-loop-i-2-preserved {𝓁} : cpu-axpy-loop-i-2-preserved-goal {𝓁}
+cpu-axpy-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let L = known.loop-i-2.y in
+    let x = known.args.x.now in
+    let y0 = known.args.y.old in
+    let a = known.args.a in
+    let r = known.mul_add-y.result in
+    let inv = known.loop-i-2.invariant in
+    let P : ℕ → Float → Type 0 = λ j r. (o v : Float) → get_elem? y0 j ≡ some o → get_elem? x j ≡ some v → AxpyFma a v o r in
+    let y_at : get_elem? y0 I ≡ some known.element-y.value = sym (inv.2 I (omega)) ∙ known.element-y.is in
+    let here : P I r = λ o v ho hv A V O.
+      let os : known.element-y.value ≡ o = some_same _ _ (sym y_at ∙ ho) in
+      let vs : known.element-x.value ≡ v = some_same _ _ (sym known.element-x.is ∙ hv) in
+      let fma : r ≡ mul_add binary32 a known.element-x.value known.element-y.value =
+        known.mul_add-y.ensures.number
+          (mul_add_no_nan a known.element-x.value known.element-y.value A (subst IsFinite (sym vs) V) (subst IsFinite (sym os) O)) in
+      fma ∙ ap₂ (mul_add binary32 a) vs os in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      upto_set P L I known.i.result r inv.1 (some_lt L I _ known.element-y.is) here known.i.is,
+      kept_set y0 L I known.i.result r inv.2 known.i.is)
+
+pub cpu-axpy-returns {𝓁} : cpu-axpy-returns-goal {𝓁}
+cpu-axpy-returns known i o v r ho hv hr =
+    let P : ℕ → Float → Type 0 =
+      λ j r. (o v : Float) → get_elem? known.args.y.old j ≡ some o → get_elem? known.args.x.now j ≡ some v → AxpyFma known.args.a v o r in
+    upto_all P known.loop-i-2.y known.loop-i-2.i known.loop-i-2.invariant.1
+      (omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.y-keeps_length, known.loop-i.y-keeps_length))
+      i r (sym (ap (λ l. get_elem? l i) known.end-y) ∙ hr) o v ho hv
+
+-- ---- add_in_place: x + y eight lanes at a time, y + x one at a time
+
+pub cpu-add_in_place-loop-i-preserved {𝓁} : cpu-add_in_place-loop-i-preserved-goal {𝓁}
+cpu-add_in_place-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let L = known.loop-i.y in
+    let x = known.args.x.now in
+    let y0 = known.args.y.old in
+    let R = known.add-r.result in
+    let inv = known.loop-i.invariant in
+    let P : ℕ → Float → Type 0 = λ j r. (o v : Float) → get_elem? y0 j ≡ some o → get_elem? x j ≡ some v → AddElement o v r in
+    let in_y : I + 8 ≤ length L = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.y-keeps_length) in
+    let in_x : I + 8 ≤ length x = omega only (in_y, known.requires, known.loop-i.y-keeps_length) in
+    let X_is : known.from_slice.result ≡ take 8 (drop I x) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let Y_is : known.from_slice-2.result ≡ take 8 (drop I L) = known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let whole : known.borrow-checked_subslice.new ≡ take I L ++ (R ++ drop 8 (drop I L)) =
+      known.checked_subslice-3.ensures.picks.1
+      ∙ ap (λ p. take I L ++ p) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ q. R ++ drop 8 q) known.checked_subslice-3.ensures.picks.0) in
+    let lanes : (k : ℕ) (r : Float) → k < 8 → get_elem? R k ≡ some r → P (I + k) r =
+      λ k r k8 hr o v ho hv O V.
+        let hx : get_elem? known.from_slice.result k ≡ some v = ap (λ l. get_elem? l k) X_is ∙ at_window x I 8 k k8 in_x ∙ hv in
+        let hy : get_elem? known.from_slice-2.result k ≡ some o =
+          ap (λ l. get_elem? l k) Y_is ∙ at_window L I 8 k k8 in_y ∙ inv.2 (I + k) (omega) ∙ ho in
+        result_of_number r _
+          (lane_of (F.add binary32) known.from_slice.result known.from_slice-2.result R k v o r known.add-r.ensures.value hx hy hr)
+          (add_no_nan v o (finite_no_nan v V) O)
+        ∙ add_comm_fin v o V O in
+    (omega only (known.i.is, known.loop-i-test.is),
+      upto_store P L R (drop 8 (drop I L)) known.borrow-checked_subslice.new I known.i.result 8 inv.1
+        (omega only (in_y)) known.add-r.range-length lanes whole known.i.is,
+      kept_store y0 L R known.borrow-checked_subslice.new I known.i.result 8 inv.2 known.add-r.range-length in_y whole known.i.is)
+
+pub cpu-add_in_place-loop-i-2-preserved {𝓁} : cpu-add_in_place-loop-i-2-preserved-goal {𝓁}
+cpu-add_in_place-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let L = known.loop-i-2.y in
+    let x = known.args.x.now in
+    let y0 = known.args.y.old in
+    let r = known.add-y.result in
+    let inv = known.loop-i-2.invariant in
+    let P : ℕ → Float → Type 0 = λ j r. (o v : Float) → get_elem? y0 j ≡ some o → get_elem? x j ≡ some v → AddElement o v r in
+    let y_at : get_elem? y0 I ≡ some known.element-y.value = sym (inv.2 I (omega)) ∙ known.element-y.is in
+    let here : P I r = λ o v ho hv O V.
+      let os : known.element-y.value ≡ o = some_same _ _ (sym y_at ∙ ho) in
+      let vs : known.element-x.value ≡ v = some_same _ _ (sym known.element-x.is ∙ hv) in
+      let O' : IsFinite known.element-y.value = subst IsFinite (sym os) O in
+      let V' : IsFinite known.element-x.value = subst IsFinite (sym vs) V in
+      let sum : r ≡ F.add binary32 known.element-y.value known.element-x.value =
+        result_of_number r _
+          (known.add-y.ensures.value
+            ∙ ap₂ (F.add binary32) (operand_of _ known.ranges-y.value.0 O') (operand_of _ known.ranges-x.value.0 V'))
+          (add_no_nan _ _ (finite_no_nan _ O') V') in
+      sum ∙ ap₂ (F.add binary32) os vs in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      upto_set P L I known.i.result r inv.1 (some_lt L I _ known.element-y.is) here known.i.is,
+      kept_set y0 L I known.i.result r inv.2 known.i.is)
+
+pub cpu-add_in_place-returns {𝓁} : cpu-add_in_place-returns-goal {𝓁}
+cpu-add_in_place-returns known i o v r ho hv hr =
+    let P : ℕ → Float → Type 0 =
+      λ j r. (o v : Float) → get_elem? known.args.y.old j ≡ some o → get_elem? known.args.x.now j ≡ some v → AddElement o v r in
+    upto_all P known.loop-i-2.y known.loop-i-2.i known.loop-i-2.invariant.1
+      (omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.y-keeps_length, known.loop-i.y-keeps_length))
+      i r (sym (ap (λ l. get_elem? l i) known.end-y) ∙ hr) o v ho hv

@@ -51,6 +51,7 @@ pub mod NodesRows
 pub mod NodesFlow
 pub mod Attention
 pub mod AttentionBwd
+pub mod Elementwise
 
 -- -1.0
 abbrev pub minus_one : Float

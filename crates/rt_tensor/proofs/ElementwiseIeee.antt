@@ -1,0 +1,131 @@
+-- IEEE facts for the elementwise kernels. Addition is commutative, and so is the product inside a fused
+-- multiply-add, for finite operands: `add_in_place` adds x + y eight lanes at a time and y + x one at a
+-- time, and `axpy` computes x a + y eight lanes at a time and a x + y one at a time. A SIMD operation's
+-- lanes, with every NaN made canonical, are the IEEE operation on the operands' lanes; for finite
+-- operands that is no NaN, so the lane is the IEEE result itself.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌*◌, ◌<◌
+from RattleIeee.Arithmetic use add, mul_add, sum, unlike
+from RattleIeee.Float use Float, Format, binary32, canonicalize, down, fin, inf, nan, up
+from RattleIntegers.Integer use pos
+from Rattle.rt_tensor.specs use one
+from RattleIeee.Round use round
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Ieee.Class use is_infinite, is_zero
+from RattleSep.Proofs.Ieee.Nan use is_nan-mul_add
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use at_map, at_zip, some_same
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Decide use dec_lt
+from native.List use get_elem?
+from native.Nat use add_comm, mul_comm
+from std.Bool use Bool, false, true
+from std.List use List, map, zip_with
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ±a / c + ∓b / c in either order
+mixed : (f : Format) (a b c c' : ℕ) → c ≡ c' → sum f true a false b c ≡ sum f false b true a c'
+mixed f a b c c' cc = elim (dec_lt a b) [
+  | yes ab ↦ rw ((ltb-eq-true_iff a b).1 ab, (ltb-eq-false_iff b a).1 (omega only (ab))) (ap (round f false (b - a)) cc)
+  | no nab ↦ elim (dec_lt b a) [
+      | yes ba ↦ rw ((ltb-eq-false_iff a b).1 (omega only (nab)), (ltb-eq-true_iff b a).1 ba) (ap (round f true (a - b)) cc)
+      | no nba ↦
+          rw ((ltb-eq-false_iff a b).1 (omega only (nab)), (ltb-eq-false_iff b a).1 (omega only (nba)))
+            (ap₂ (round f false) (omega only (nab, nba)) cc)
+      ]
+  ]
+
+pub sum_comm : (f : Format) (s : Bool) (a : ℕ) (t : Bool) (b c c' : ℕ) → c ≡ c' → sum f s a t b c ≡ sum f t b s a c'
+sum_comm f true a true b c c' cc = ap₂ (round f true) (add_comm a b) cc
+sum_comm f false a false b c c' cc = ap₂ (round f false) (add_comm a b) cc
+sum_comm f true a false b c c' cc = mixed f a b c c' cc
+sum_comm f false a true b c c' cc = sym (mixed f b a c' c (sym cc))
+
+pub add_comm_fin : (x y : Float) → IsFinite x → IsFinite y → add binary32 x y ≡ add binary32 y x
+add_comm_fin (fin s m e) (fin t n d) _ _ =
+    sum_comm binary32 s (m * up e * down d) t (n * up d * down e) (down e * down d) (down d * down e) (mul_comm (down e) (down d))
+add_comm_fin (inf _) _ never _ = absurd never
+add_comm_fin (nan _ _ _) _ never _ = absurd never
+add_comm_fin (fin _ _ _) (inf _) _ never = absurd never
+add_comm_fin (fin _ _ _) (nan _ _ _) _ never = absurd never
+
+unlike_comm : (s t : Bool) → unlike s t ≡ unlike t s
+unlike_comm true true = refl
+unlike_comm true false = refl
+unlike_comm false true = refl
+unlike_comm false false = refl
+
+pub mul_add_comm : (a x z : Float) → IsFinite a → IsFinite x → mul_add binary32 a x z ≡ mul_add binary32 x a z
+mul_add_comm (fin s m e) (fin t n d) (fin u k g) _ _ =
+    let p1 : m * up e * (n * up d) * down g ≡ n * up d * (m * up e) * down g = ap (λ w. w * down g) (mul_comm (m * up e) (n * up d)) in
+    let p2 : k * up g * (down e * down d) ≡ k * up g * (down d * down e) = ap (λ w. k * up g * w) (mul_comm (down e) (down d)) in
+    let p3 : down e * down d * down g ≡ down d * down e * down g = ap (λ w. w * down g) (mul_comm (down e) (down d)) in
+    subst (λ w. sum binary32 (unlike s t) (m * up e * (n * up d) * down g) u (k * up g * (down e * down d)) (down e * down d * down g)
+                ≡ sum binary32 w (n * up d * (m * up e) * down g) u (k * up g * (down d * down e)) (down d * down e * down g))
+      (unlike_comm s t)
+      (subst (λ w. sum binary32 (unlike s t) (m * up e * (n * up d) * down g) u (k * up g * (down e * down d)) (down e * down d * down g)
+                ≡ sum binary32 (unlike s t) w u (k * up g * (down d * down e)) (down d * down e * down g)) p1
+        (subst (λ w. sum binary32 (unlike s t) (m * up e * (n * up d) * down g) u (k * up g * (down e * down d)) (down e * down d * down g)
+                ≡ sum binary32 (unlike s t) (m * up e * (n * up d) * down g) u w (down d * down e * down g)) p2
+          (ap (sum binary32 (unlike s t) (m * up e * (n * up d) * down g) u (k * up g * (down e * down d))) p3)))
+mul_add_comm (fin s m e) (fin t n d) (inf u) _ _ = refl
+mul_add_comm (fin s m e) (fin t n d) (nan _ _ _) _ _ = refl
+mul_add_comm (inf _) _ _ never _ = absurd never
+mul_add_comm (nan _ _ _) _ _ never _ = absurd never
+mul_add_comm (fin _ _ _) (inf _) _ _ never = absurd never
+mul_add_comm (fin _ _ _) (nan _ _ _) _ _ never = absurd never
+
+-- ---- a fused multiply-add by 1 is an addition, for any operands: `axpy` with a = 1.0, as `Graph::backward`
+-- accumulates gradients, writes the IEEE sum
+
+unlike_false : (t : Bool) → unlike false t ≡ t
+unlike_false true = refl
+unlike_false false = refl
+
+pub mul_add_one : (x y : Float) → mul_add binary32 one x y ≡ add binary32 x y
+mul_add_one (fin t n d) (fin u k g) =
+    let p1 : 1 * up (pos 0) * (n * up d) * down g ≡ n * up d * down g = omega in
+    let p2 : k * up g * (down (pos 0) * down d) ≡ k * up g * down d = omega in
+    let p3 : down (pos 0) * down d * down g ≡ down d * down g = omega in
+    subst (λ w. sum binary32 (unlike false t) (1 * up (pos 0) * (n * up d) * down g) u (k * up g * (down (pos 0) * down d)) (down (pos 0) * down d * down g)
+                ≡ sum binary32 w (n * up d * down g) u (k * up g * down d) (down d * down g))
+      (unlike_false t)
+      (subst (λ w. sum binary32 (unlike false t) (1 * up (pos 0) * (n * up d) * down g) u (k * up g * (down (pos 0) * down d)) (down (pos 0) * down d * down g)
+                ≡ sum binary32 (unlike false t) w u (k * up g * down d) (down d * down g)) p1
+        (subst (λ w. sum binary32 (unlike false t) (1 * up (pos 0) * (n * up d) * down g) u (k * up g * (down (pos 0) * down d)) (down (pos 0) * down d * down g)
+                ≡ sum binary32 (unlike false t) (1 * up (pos 0) * (n * up d) * down g) u w (down d * down g)) p2
+          (ap (sum binary32 (unlike false t) (1 * up (pos 0) * (n * up d) * down g) u (k * up g * (down (pos 0) * down d))) p3)))
+mul_add_one (fin t n d) (inf u) = refl
+mul_add_one (fin t n d) (nan _ _ _) = refl
+mul_add_one (inf t) y = ap (λ w. add binary32 w y) (ap inf (unlike_false t))
+mul_add_one (nan _ _ _) y = refl
+
+-- A fused multiply-add of finite operands is a number or an infinity.
+pub mul_add_no_nan : (a x z : Float) → IsFinite a → IsFinite x → IsFinite z → NotNan (mul_add binary32 a x z)
+unfolding is_infinite is_zero
+mul_add_no_nan (fin s m e) (fin t n d) (fin u k g) _ _ _ =
+    rw (is_nan-mul_add binary32 (fin s m e) (fin t n d) (fin u k g)) grind_qf
+mul_add_no_nan (inf _) _ _ never _ _ = absurd never
+mul_add_no_nan (nan _ _ _) _ _ never _ _ = absurd never
+mul_add_no_nan (fin _ _ _) (inf _) _ _ never _ = absurd never
+mul_add_no_nan (fin _ _ _) (nan _ _ _) _ _ never _ = absurd never
+mul_add_no_nan (fin _ _ _) (fin _ _ _) (inf _) _ _ never = absurd never
+mul_add_no_nan (fin _ _ _) (fin _ _ _) (nan _ _ _) _ _ never = absurd never
+
+-- ---- A lane of a SIMD operation
+
+-- `floats result ≡ zip_with op a b`: lane k of the result, made canonical, is op of the lanes k
+pub lane_of : (f : Float → Float → Float) (a b r : List Float) (k : ℕ) (x y v : Float)
+    → map canonicalize r ≡ zip_with f a b → get_elem? a k ≡ some x → get_elem? b k ≡ some y → get_elem? r k ≡ some v
+    → canonicalize v ≡ f x y
+lane_of f a b r k x y v same hx hy hv =
+    some_same _ _ (sym (at_map canonicalize r k v hv) ∙ ap (λ l. get_elem? l k) same ∙ at_zip f a b k x y hx hy)
+
+-- the same with three operands, `zip_with3 op a b c`
+pub lane3_of : (f : Float → Float → Float → Float) (a b c r : List Float) (k : ℕ) (x y z v : Float)
+    → map canonicalize r ≡ zip_with (λ (g : Float → Float) (w : Float). g w) (zip_with f a b) c
+    → get_elem? a k ≡ some x → get_elem? b k ≡ some y → get_elem? c k ≡ some z → get_elem? r k ≡ some v
+    → canonicalize v ≡ f x y z
+lane3_of f a b c r k x y z v same hx hy hz hv =
+    some_same _ _ (sym (at_map canonicalize r k v hv) ∙ ap (λ l. get_elem? l k) same
+      ∙ at_zip (λ (g : Float → Float) (w : Float). g w) (zip_with f a b) c k (f x y) z (at_zip f a b k x y hx hy) hz)

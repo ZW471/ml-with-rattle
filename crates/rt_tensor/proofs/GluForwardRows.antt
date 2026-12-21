@@ -1,0 +1,118 @@
+-- The loops of GLU's forward kernel: out[r, c] = glu_elem(x[r, c], x[r, cols + c]), row by row through the
+-- row's subslices, as in `glu_bwd` (`GluSlices.antt`). A turn of the inner loop sets orow[c], which no earlier
+-- turn wrote; at the end of a row the subslice orow goes back into out between r * cols and (r + 1) * cols,
+-- where the rows before it stay as they were.
+from RattleGenerated.Prelude use ThisTarget, Some, None
+mod GluForwardRows ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-glu-loop-c-preserved-goal, cpu-glu-loop-r-preserved-goal, cpu-glu-returns-goal
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use set_at, set_other, some_same
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Elementwise use GluForward
+from RattleLanguage.Target use address_space
+from RattleFloats.Ieee use Float
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-none, length, set, take
+from native.Nat use add-mul, mod-eq_of_lt, mul-le-mul_right, mul_assoc, one-mul
+from std.List use List, ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- the clause carried along equal floats
+glu_at : (a b g a' b' g' : Float) → a ≡ a' → b ≡ b' → g ≡ g' → GluForward a' b' g' → GluForward a b g
+glu_at a b g a' b' g' pa pb pg h =
+    subst (λ z. GluForward z b g) (sym pa) (subst (λ z. GluForward a' z g) (sym pb) (subst (λ z. GluForward a' b' z) (sym pg) h))
+
+-- turn c writes orow[c]
+pub cpu-glu-loop-c-preserved {𝓁} : cpu-glu-loop-c-preserved-goal {𝓁}
+cpu-glu-loop-c-preserved known c a b g c_lt a_is b_is g_is =
+    let C = known.loop-c.c in
+    let cols = known.args.cols in
+    let L = known.loop-c.orow in
+    let v = known.glu_elem-orow.result in
+    let row = known.checked_subslice-row.result.now in
+    let small : C + 1 < address_space known.target = omega only (known.loop-c-test.is, known.ranges.cols) in
+    let c_le : c < C + 1 = subst (λ k. c < k) (mod-eq_of_lt small) c_lt in
+    let C_in : C < length L = known.check_bound-3.ensures.value in
+    elim (dec_lt c C) [
+    | yes before ↦
+        known.loop-c.invariant c a b g before a_is b_is (sym (set_other L C c v (λ e. omega only (e, before))) ∙ g_is)
+    | no last ↦
+        let at_c : c ≡ C = omega only (c_le, last) in
+        let a_same : a ≡ known.element-row.value = some_same _ _ (sym a_is ∙ ap (λ k. get_elem? row k) at_c ∙ known.element-row.is) in
+        let b_same : b ≡ known.element-row-2.value =
+          some_same _ _ (sym b_is ∙ ap (λ k. get_elem? row (cols + k)) at_c ∙ known.element-row-2.is) in
+        let g_same : g ≡ v = some_same _ _ (sym g_is ∙ ap (λ k. get_elem? (set L C v) k) at_c ∙ set_at L C v C_in) in
+        glu_at a b g _ _ v a_same b_same g_same known.glu_elem-orow.ensures.value
+    ]
+
+-- the rows before r end before row r begins
+row_before : (r R w c : ℕ) → r < R → c < w → r * w + c < R * w
+row_before r R w c lt c_lt = omega only (mul-suc-le r R w lt, c_lt)
+
+-- row r comes back from the subslice orow; the rows before it are untouched
+pub cpu-glu-loop-r-preserved {𝓁} : cpu-glu-loop-r-preserved-goal {𝓁}
+cpu-glu-loop-r-preserved known r c a b g r_lt c_lt a_is b_is g_is =
+    let R = known.loop-r.r in
+    let cols = known.args.cols in
+    let w = known.width.result in
+    let L = known.loop-r.out in
+    let P = known.loop-c.orow in
+    let s = R * cols in
+    let e = (R + 1) * cols in
+    let small : R + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let r_le : r < R + 1 = subst (λ k. r < k) (mod-eq_of_lt small) r_lt in
+    let w_is : w ≡ 2 * cols = known.width.is in
+    let fits : (s ≤ e) × (e ≤ length L) = known.checked_subslice-orow.ensures.fits in
+    let part_is : known.checked_subslice-orow.result.old ≡ drop s (take e L) = known.checked_subslice-orow.ensures.picks.0 in
+    let whole : known.borrow-checked_subslice.new ≡ (take s (take e L) ++ P) ++ drop e L =
+      known.checked_subslice-orow.ensures.picks.1 ∙ ap (λ p. (take s (take e L) ++ p) ++ drop e L) known.end-orow in
+    let part_len : length P ≡ e - s =
+      known.loop-c.orow-keeps_length ∙ ap length part_is ∙ length_between L s e fits.0 fits.1 in
+    elim (dec_lt r R) [
+    | yes before ↦
+        let i1 : r * cols + c < s = row_before r R cols c before c_lt in
+        let at1 : get_elem? known.borrow-checked_subslice.new (r * cols + c) ≡ get_elem? L (r * cols + c) =
+          ap (λ l. get_elem? l (r * cols + c)) whole ∙ splice_left L P s e (r * cols + c) fits.0 fits.1 part_len i1 in
+        known.loop-r.invariant r c a b g before c_lt a_is b_is (sym at1 ∙ g_is)
+    | no last ↦
+        let at_r : r ≡ R = omega only (r_le, last) in
+        let rc : r * cols ≡ s = ap (λ k. k * cols) at_r in
+        let e_is : e ≡ s + cols = add-mul R 1 cols ∙ ap (λ k. R * cols + k) (one-mul cols) in
+        let off : r * cols + c - s ≡ c = omega only (rc) in
+        let g_row : get_elem? P c ≡ Some g =
+          sym (ap (λ k. get_elem? P k) off)
+          ∙ sym (splice_mid L P s e (r * cols + c) fits.0 fits.1 part_len (omega only (rc)) (omega only (rc, e_is, c_lt)))
+          ∙ sym (ap (λ l. get_elem? l (r * cols + c)) whole) ∙ g_is in
+        -- the row of x
+        let x = known.args.x.now in
+        let sx = R * w in
+        let ex = (R + 1) * w in
+        let row_fits : (sx ≤ ex) × (ex ≤ length x) = known.checked_subslice-row.ensures.fits in
+        let row_is : known.checked_subslice-row.result.now ≡ drop sx (take ex x) = known.checked_subslice-row.ensures.picks in
+        let ex_is : ex ≡ sx + w = add-mul R 1 w ∙ ap (λ k. R * w + k) (one-mul w) in
+        let rs : r * (2 * cols) ≡ sx = ap (λ k. k * (2 * cols)) at_r ∙ ap (λ k. R * k) (sym w_is) in
+        let a_row : get_elem? known.checked_subslice-row.result.now c ≡ Some a =
+          ap (λ l. get_elem? l c) row_is ∙ at_between x sx ex c (omega only (c_lt, ex_is, w_is)) row_fits.1
+            ∙ ap (λ k. get_elem? x k) (omega only (rs)) ∙ a_is in
+        let b_row : get_elem? known.checked_subslice-row.result.now (cols + c) ≡ Some b =
+          ap (λ l. get_elem? l (cols + c)) row_is ∙ at_between x sx ex (cols + c) (omega only (c_lt, ex_is, w_is)) row_fits.1
+            ∙ ap (λ k. get_elem? x k) (omega only (rs)) ∙ b_is in
+        known.loop-c.invariant c a b g (omega only (c_lt, known.loop-c-test.is)) a_row b_row g_row
+    ]
+
+-- after the rows: an element that is there is in a row below rows
+pub cpu-glu-returns {𝓁} : cpu-glu-returns-goal {𝓁}
+cpu-glu-returns known r c a b g c_lt a_is b_is g_is =
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    let r_lt : r < known.loop-r.r = elim (dec_lt r rows) [
+      | yes inside ↦ omega only (inside, known.loop-r-test.is)
+      | no past ↦
+          let big : rows * (2 * cols) ≤ r * (2 * cols) = mul-le-mul_right (2 * cols) (omega only (past)) in
+          let len : length known.args.x.now ≡ rows * (2 * cols) = known.requires.0 ∙ mul_assoc rows 2 cols in
+          let never : None ≡ Some a = sym (get_elem?-eq-none known.args.x.now (omega only (big, len))) ∙ a_is in
+          absurd (grind_qf only (never))
+    ] in
+    known.loop-r.invariant r c a b g r_lt c_lt a_is b_is (sym (ap (λ l. get_elem? l (r * cols + c)) known.end-out) ∙ g_is)

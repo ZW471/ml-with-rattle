@@ -1,0 +1,171 @@
+-- Lists for the elementwise kernels: the element of a list at an index through map, zip_with, replicate,
+-- a window take n (drop i l), a SIMD store take i l ++ (r ++ drop n (drop i l)) and set, and the two
+-- predicates the loops carry: the elements before i satisfy P (Upto), and the elements from i on are the
+-- old ones (KeptFrom).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleFloats.Ieee use Float, fin
+from RattleIntegers.Integer use pos
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop, length-replicate,
+    length-set, length-take_of_le, replicate, set, take
+from std.Bool use false
+from std.List use List, map, zip_with, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Elementwise use KeptFrom, Upto
+
+zf : Float
+zf = fin false 0 (pos 0)
+
+-- ---- Elements
+
+mod _ {A : Type 0} where
+  pub some_same : (a b : A) → some a ≡ some b → a ≡ b
+  some_same a b same = grind_qf
+
+  -- an element that is there is below the length
+  pub some_lt : (l : List A) (k : ℕ) (v : A) → get_elem? l k ≡ some v → k < length l
+  some_lt l k v is = elim (dec_lt k (length l)) [
+    | yes lt ↦ lt
+    | no ge ↦
+        let never : none ≡ some v = sym (get_elem?-eq-none l {n = k} (omega only (ge))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+  pub at_map : (f : A → A) (l : List A) (k : ℕ) (v : A) → get_elem? l k ≡ some v → get_elem? (map f l) k ≡ some (f v)
+  at_map f [] k v never = absurd (grind_qf only (never))
+  at_map f (x ∷ xs) zero v is = ap (λ w. some (f w)) (some_same x v is)
+  at_map f (x ∷ xs) (suc k) v is = at_map f xs k v is
+
+mod _ {A B C : Type 0} where
+  pub at_zip : (f : A → B → C) (a : List A) (b : List B) (k : ℕ) (x : A) (y : B)
+      → get_elem? a k ≡ some x → get_elem? b k ≡ some y → get_elem? (zip_with f a b) k ≡ some (f x y)
+  unfolding zip_with
+  at_zip f [] b k x y never _ = absurd (grind_qf only (never))
+  at_zip f (u ∷ us) [] k x y _ never = absurd (grind_qf only (never))
+  at_zip f (u ∷ us) (w ∷ ws) zero x y hx hy = ap₂ (λ p q. some (f p q)) (some_same u x hx) (some_same w y hy)
+  at_zip f (u ∷ us) (w ∷ ws) (suc k) x y hx hy = at_zip f us ws k x y hx hy
+
+pub at_replicate : (n k : ℕ) (v : Float) → k < n → get_elem? (replicate n v) k ≡ some v
+at_replicate n k v lt =
+    get_elem?-eq-get_or (replicate n v) v (omega only (lt, length-replicate n v)) ∙ ap some (get_or-replicate v v n lt)
+
+-- the lanes a SIMD load reads: take n (drop i l) at k is l at i + k
+pub at_window : (l : List Float) (i n k : ℕ) → k < n → i + n ≤ length l → get_elem? (take n (drop i l)) k ≡ get_elem? l (i + k)
+at_window l i n k kn le =
+    let ld : length (drop i l) ≡ length l - i = length-drop i l in
+    let lt : length (take n (drop i l)) ≡ n = length-take_of_le n (drop i l) (omega only (ld, le)) in
+    get_elem?-eq-get_or (take n (drop i l)) zf (omega only (lt, kn))
+    ∙ ap some (get_or-take n (drop i l) k zf kn ∙ get_or-drop i l k zf)
+    ∙ sym (get_elem?-eq-get_or l zf (omega only (kn, le)))
+
+-- ---- A SIMD store: take i l ++ (r ++ t)
+
+-- before the store, the old element
+pub store_before : (l t : List Float) (i j : ℕ) → j < i → i ≤ length l → get_elem? (take i l ++ t) j ≡ get_elem? l j
+store_before l t i j ji il =
+    let lT : length (take i l) ≡ i = length-take_of_le i l il in
+    let lW : length (take i l ++ t) ≡ length (take i l) + length t = length-append (take i l) t in
+    get_elem?-eq-get_or (take i l ++ t) zf (omega only (lW, lT, ji))
+    ∙ ap some (get_or-append (take i l) t zf j (omega only (lT, ji)) ∙ get_or-take i l j zf ji)
+    ∙ sym (get_elem?-eq-get_or l zf (omega only (ji, il)))
+
+-- in the store, the stored lane
+pub store_at : (l r t : List Float) (i k : ℕ) → k < length r → i ≤ length l → get_elem? (take i l ++ (r ++ t)) (i + k) ≡ get_elem? r k
+store_at l r t i k kr il =
+    let lT : length (take i l) ≡ i = length-take_of_le i l il in
+    let lRT : length (r ++ t) ≡ length r + length t = length-append r t in
+    let lW : length (take i l ++ (r ++ t)) ≡ length (take i l) + length (r ++ t) = length-append (take i l) (r ++ t) in
+    get_elem?-eq-get_or (take i l ++ (r ++ t)) zf (omega only (lW, lT, lRT, kr))
+    ∙ ap some (get_or-append_right (take i l) (r ++ t) zf (i + k) (omega only (lT))
+        ∙ ap (λ m. get_or (r ++ t) m zf) (omega only (lT))
+        ∙ get_or-append r t zf k kr)
+    ∙ sym (get_elem?-eq-get_or r zf kr)
+
+-- after the store, the old element (or none, past the end)
+pub store_after : (l r : List Float) (i n j : ℕ) → length r ≡ n → i + n ≤ length l → i + n ≤ j
+    → get_elem? (take i l ++ (r ++ drop n (drop i l))) j ≡ get_elem? l j
+store_after l r i n j lr le nj =
+    let lT : length (take i l) ≡ i = length-take_of_le i l (omega only (le)) in
+    let lD : length (drop n (drop i l)) ≡ length (drop i l) - n = length-drop n (drop i l) in
+    let lDi : length (drop i l) ≡ length l - i = length-drop i l in
+    let lRT : length (r ++ drop n (drop i l)) ≡ length r + length (drop n (drop i l)) = length-append r (drop n (drop i l)) in
+    let W = take i l ++ (r ++ drop n (drop i l)) in
+    let lW : length W ≡ length (take i l) + length (r ++ drop n (drop i l)) = length-append (take i l) (r ++ drop n (drop i l)) in
+    elim (dec_lt j (length l)) [
+    | yes jl ↦
+        get_elem?-eq-get_or W zf (omega only (lW, lT, lRT, lD, lDi, lr, le, jl))
+        ∙ ap some (get_or-append_right (take i l) (r ++ drop n (drop i l)) zf j (omega only (lT, le, nj))
+            ∙ get_or-append_right r (drop n (drop i l)) zf (j - length (take i l)) (omega only (lT, lr, nj))
+            ∙ get_or-drop n (drop i l) (j - length (take i l) - length r) zf
+            ∙ get_or-drop i l (n + (j - length (take i l) - length r)) zf
+            ∙ ap (λ m. get_or l m zf) (omega only (lT, lr, nj)))
+        ∙ sym (get_elem?-eq-get_or l zf jl)
+    | no jout ↦
+        get_elem?-eq-none W {n = j} (omega only (lW, lT, lRT, lD, lDi, lr, le, jout))
+        ∙ sym (get_elem?-eq-none l {n = j} (omega only (jout)))
+    ]
+
+-- ---- set
+
+pub set_at : (l : List Float) (i : ℕ) (v : Float) → i < length l → get_elem? (set l i v) i ≡ some v
+set_at l i v lt =
+    get_elem?-eq-get_or (set l i v) v (omega only (lt, length-set l i v)) ∙ ap some (get_or-set_same l i v v lt)
+
+pub set_other : (l : List Float) (i j : ℕ) (v : Float) → (i ≡ j → ⊥) → get_elem? (set l i v) j ≡ get_elem? l j
+set_other l i j v ne =
+    elim (dec_lt j (length l)) [
+    | yes jl ↦
+        get_elem?-eq-get_or (set l i v) zf (omega only (jl, length-set l i v))
+        ∙ ap some (get_or-set-ne l i j v zf ne)
+        ∙ sym (get_elem?-eq-get_or l zf jl)
+    | no jout ↦
+        get_elem?-eq-none (set l i v) {n = j} (omega only (jout, length-set l i v))
+        ∙ sym (get_elem?-eq-none l {n = j} (omega only (jout)))
+    ]
+
+-- ---- The loops' predicates
+
+-- a scalar turn writes element i
+pub upto_set : (P : ℕ → Float → Type 0) (l : List Float) (i i' : ℕ) (v : Float) → Upto P l i → i < length l → P i v
+    → i' ≡ i + 1 → Upto P (set l i v) i'
+upto_set P l i i' v done lt here next j r j_lt r_is =
+    elim (dec_lt j i) [
+    | yes before ↦ done j r before (sym (set_other l i j v (λ e. omega only (e, before))) ∙ r_is)
+    | no last ↦
+        let at_i : j ≡ i = omega only (j_lt, last, next) in
+        let same : v ≡ r = some_same v r (sym (set_at l i v lt) ∙ ap (λ m. get_elem? (set l i v) m) (sym at_i) ∙ r_is) in
+        subst (λ m. P m r) (sym at_i) (subst (P i) same here)
+    ]
+
+-- a SIMD turn stores the lanes of r from i on
+pub upto_store : (P : ℕ → Float → Type 0) (l r t new : List Float) (i i' n : ℕ) → Upto P l i → i ≤ length l → length r ≡ n
+    → ((k : ℕ) (v : Float) → k < n → get_elem? r k ≡ some v → P (i + k) v)
+    → new ≡ take i l ++ (r ++ t) → i' ≡ i + n → Upto P new i'
+upto_store P l r t new i i' n done il lr lanes is next j v j_lt v_is =
+    let v_at : get_elem? (take i l ++ (r ++ t)) j ≡ some v = sym (ap (λ w. get_elem? w j) is) ∙ v_is in
+    elim (dec_lt j i) [
+    | yes before ↦ done j v before (sym (store_before l (r ++ t) i j before il) ∙ v_at)
+    | no later ↦
+        let k = j - i in
+        let jk : j ≡ i + k = omega only (later) in
+        let k_lt : k < n = omega only (j_lt, later, next) in
+        let lane : get_elem? r k ≡ some v =
+          sym (store_at l r t i k (omega only (k_lt, lr)) il) ∙ ap (λ m. get_elem? (take i l ++ (r ++ t)) m) (sym jk) ∙ v_at in
+        subst (λ m. P m v) (sym jk) (lanes k v k_lt lane)
+    ]
+
+-- at the end every element that is there is below i
+pub upto_all : (P : ℕ → Float → Type 0) (l : List Float) (i : ℕ) → Upto P l i → length l ≤ i
+    → (j : ℕ) (r : Float) → get_elem? l j ≡ some r → P j r
+upto_all P l i done le j r is = done j r (omega only (some_lt l j r is, le)) is
+
+pub kept_set : (old l : List Float) (i i' : ℕ) (v : Float) → KeptFrom old l i → i' ≡ i + 1 → KeptFrom old (set l i v) i'
+kept_set old l i i' v kept next j le = set_other l i j v (λ e. omega only (e, le, next)) ∙ kept j (omega only (le, next))
+
+pub kept_store : (old l r new : List Float) (i i' n : ℕ) → KeptFrom old l i → length r ≡ n → i + n ≤ length l
+    → new ≡ take i l ++ (r ++ drop n (drop i l)) → i' ≡ i + n → KeptFrom old new i'
+kept_store old l r new i i' n kept lr le is next j ge =
+    ap (λ w. get_elem? w j) is ∙ store_after l r i n j lr le (omega only (ge, next)) ∙ kept j (omega only (ge, next))

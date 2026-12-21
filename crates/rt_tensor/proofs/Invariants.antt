@@ -2,6 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, AxpyFma, Upto, KeptFrom, GluForward
+from Rattle.rt_tensor.crate.given use cpu-binary_bcast_row-given, cpu-binary_bcast_col-given, cpu-binary_bcast_mid-given, cpu-glu-given
 from RattleIeee.Float use Float
 
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
@@ -107,21 +110,48 @@ cpu-attention_bwd = record {
             now.bi now.hi now.i 0 now.dtokens.old;
 }
 
--- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n.
+-- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n. The
+-- elementwise ones also carry their clause on the elements before i (and, where the output is also an
+-- input, that the elements from i on are still the old ones).
 abbrev pub cpu-binary {𝓁} : cpu-binary-given {𝓁, _}
-cpu-binary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-binary = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (x y : Float) → get_elem? now.a.now j ≡ Some x → get_elem? now.b.now j ≡ Some y → BinElement now.op x y r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (x y : Float) → get_elem? now.a.now j ≡ Some x → get_elem? now.b.now j ≡ Some y → BinElement now.op x y r) now.out.old now.i;
+}
 
 abbrev pub cpu-binary_scalar {𝓁} : cpu-binary_scalar-given {𝓁, _}
-cpu-binary_scalar = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-binary_scalar = record {
+  loop-i = λ now. (now.i ≤ now.n) × Upto (λ j r. (x : Float) → get_elem? now.a.now j ≡ Some x → BinElement now.op x now.scalar r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n) × Upto (λ j r. (x : Float) → get_elem? now.a.now j ≡ Some x → BinElement now.op x now.scalar r) now.out.old now.i;
+}
 
 abbrev pub cpu-unary {𝓁} : cpu-unary-given {𝓁, _}
-cpu-unary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-unary = record {
+  loop-i = λ now. (now.i ≤ now.n) × Upto (λ j r. (v : Float) → get_elem? now.x.now j ≡ Some v → ForwardModel now.op now.p0 now.p1 v r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n) × Upto (λ j r. (v : Float) → get_elem? now.x.now j ≡ Some v → ForwardModel now.op now.p0 now.p1 v r) now.out.old now.i;
+}
 
 abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
-cpu-axpy = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-axpy = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+}
 
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
-cpu-add_in_place = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-add_in_place = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+}
 
 abbrev pub cpu-sum_all {𝓁} : cpu-sum_all-given {𝓁, _}
 cpu-sum_all = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
@@ -250,4 +280,43 @@ abbrev pub cpu-softmax_rows_bwd {𝓁} : cpu-softmax_rows_bwd-given {𝓁, _}
 cpu-softmax_rows_bwd = record {
   loop-r = λ now. SoftmaxRowsHyp now.rows now.cols now.dout.now now.y.now now.scale
       → SoftmaxRowsGrad now.r now.cols now.dout.now now.y.now now.scale now.dx.old;
+}
+
+-- The broadcasts hand each row (each [o, m] row of a [outer, mid, inner] tensor) to `binary` or
+-- `binary_scalar`; the rows before r (before o, and in o those before m) hold their elements.
+abbrev pub cpu-binary_bcast_row {𝓁} : cpu-binary_bcast_row-given {𝓁, _}
+cpu-binary_bcast_row = record {
+  loop-r = λ now. (r c : ℕ) (x y z : Float) → r < now.r → c < now.cols → get_elem? now.a.now (r * now.cols + c) ≡ Some x
+      → get_elem? now.b.now c ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+}
+
+abbrev pub cpu-binary_bcast_col {𝓁} : cpu-binary_bcast_col-given {𝓁, _}
+cpu-binary_bcast_col = record {
+  loop-r = λ now. (r c : ℕ) (x y z : Float) → r < now.r → c < now.cols → get_elem? now.a.now (r * now.cols + c) ≡ Some x
+      → get_elem? now.b.now r ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+}
+
+abbrev pub cpu-binary_bcast_mid {𝓁} : cpu-binary_bcast_mid-given {𝓁, _}
+cpu-binary_bcast_mid = record {
+  loop-o = λ now. (o m i : ℕ) (x y z : Float) → o < now.o → m < now.mid → i < now.inner
+      → get_elem? now.a.now ((o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (o * now.inner + i) ≡ Some y
+      → get_elem? now.out.old ((o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z;
+  loop-m = λ now. ((o m i : ℕ) (x y z : Float) → o < now.o → m < now.mid → i < now.inner
+        → get_elem? now.a.now ((o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (o * now.inner + i) ≡ Some y
+        → get_elem? now.out.old ((o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z)
+      × ((m i : ℕ) (x y z : Float) → m < now.m → i < now.inner
+        → get_elem? now.a.now ((now.o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (now.o * now.inner + i) ≡ Some y
+        → get_elem? now.out.old ((now.o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z);
+}
+
+-- glu fills out row by row: the rows before r hold `GluForward` of their pairs, and within row r the
+-- columns before c do, read through the row's subslices.
+abbrev pub cpu-glu {𝓁} : cpu-glu-given {𝓁, _}
+cpu-glu = record {
+  loop-r = λ now. (r c : ℕ) (a b g : Float) → r < now.r → c < now.cols
+      → get_elem? now.x.now (r * (2 * now.cols) + c) ≡ Some a → get_elem? now.x.now (r * (2 * now.cols) + now.cols + c) ≡ Some b
+      → get_elem? now.out.old (r * now.cols + c) ≡ Some g → GluForward a b g;
+  loop-c = λ now. (c : ℕ) (a b g : Float) → c < now.c
+      → get_elem? now.row.now c ≡ Some a → get_elem? now.row.now (now.cols + c) ≡ Some b
+      → get_elem? now.orow.old c ≡ Some g → GluForward a b g;
 }

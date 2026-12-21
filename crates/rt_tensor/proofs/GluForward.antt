@@ -1,0 +1,87 @@
+-- One element of GLU's forward kernel: `cpu::glu_elem(a, b) = a * sigmoid(b)`. The kernel's sigmoid s is
+-- within a part in 2 ^ 22 of σ(b) (relatively) and in (0, 1], so a * s cannot overflow (|a s| ≤ |a|), and one
+-- more rounding brings the result within 2 ^ -21 |a| σ(b) of a σ(b), plus 2 ^ -150 for an underflow.
+-- `GluForwardRows.antt` lifts this to every element of `glu`.
+from RattleGenerated.Prelude use ThisTarget
+mod GluForward ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-glu_elem-returns-goal
+from Rattle.rt_tensor.crate.proofs.Chains use b22, sigmoid_close, zero_err
+from Rattle.rt_tensor.crate.proofs.CrossEntropyBwd use val_largest
+from Rattle.rt_tensor.crate.proofs.DerivCompound use sigma_facts
+from Rattle.rt_tensor.crate.proofs.Glue use budget, err_fl, err_mul
+from Rattle.rt_tensor.crate.proofs.Numerics use in_range
+from Rattle.rt_tensor.crate.proofs.Reals use sigmoid-le-one, sigmoid-pos
+from Rattle.rt_tensor.crate.proofs.Steps use mul_step
+from Rattle.rt_tensor.specs.Calculus use SigmoidModel, Tame
+from Rattle.rt_tensor.specs.Calculus.Elementwise use GluForward
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fits, rounded
+from RattleFloats.Proofs.Real use of_abs_le, rat-mul, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Results use Close
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, underflow_error, unit_error, val
+use reals.Solver.Order as Ord
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_of_<
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ℚ_algebra
+from native.Rat use ≤_refl as ≤ℚ_refl
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One element
+
+-- a s against a σ: s within b22 σ of σ, p = fl (a s)
+glu_fwd_err : (σ : ℝ) (aq s p : ℚ)
+    → 𝟘 < σ
+    → Close (budget binary32 22) σ s
+    → Q.◌≤◌ Q.𝟘 s
+    → p ≡ fl binary32 (Q.◌*◌ aq s)
+    → abs (rat p - rat aq * σ) ≤ rat (bit 21) * (abs (rat aq) * σ) + rat (bit 150)
+glu_fwd_err σ aq s p S0 c s0 pe =
+    let ρ = b22 in
+    let ue' = rat {R = ℝ} (unit_error binary32) in
+    let de' = rat {R = ℝ} (underflow_error binary32) in
+    let Ar = rat {R = ℝ} aq in
+    let A = abs Ar in
+    let An : 𝟘 ≤ A = Ord.abs_nonneg ℝ_algebra Ar in
+    let S0' : 𝟘 ≤ σ = ≤_of_< _ _ S0 in
+    let Sabs : abs σ ≡ σ = Ord.abs_of_nonneg ℝ_algebra σ S0' in
+    let AS : 𝟘 ≤ A * σ = lin (An ✕ S0') (reify atom) unfold follows in tt in
+    let cs : abs (rat {R = ℝ} s - σ) ≤ ρ * σ = sigmoid_close σ s S0' c in
+    let sr0 : 𝟘 ≤ rat {R = ℝ} s = rat_nonneg s s0 in
+    let abs_s : abs (rat {R = ℝ} s) ≡ rat s = Ord.abs_of_nonneg ℝ_algebra _ sr0 in
+    let s_size : abs (rat {R = ℝ} s) ≤ σ + ρ * σ = lin ((of_abs_le _ _ cs).1 & of_≡ abs_s) (reify atom) unfold follows in tt in
+    let e0 = err_mul Ar σ aq s 𝟘 (ρ * σ) (zero_err aq) cs in
+    let e1 : abs (rat {R = ℝ} (Q.◌*◌ aq s) - Ar * σ) ≤ ρ * (A * σ) = lin (e0 & of_≡ Sabs) (reify atom) unfold follows in tt in
+    let e2 = err_fl binary32 (Ar * σ) (Q.◌*◌ aq s) _ e1 in
+    let as_eq : abs (rat {R = ℝ} (Q.◌*◌ aq s)) ≡ A * abs (rat {R = ℝ} s) = ap abs (rat-mul aq s) ∙ Ord.abs-mul ℝ_algebra _ _ in
+    let as_bound : A * abs (rat {R = ℝ} s) ≤ A * (σ + ρ * σ) = lin (s_size ✕ An) (reify atom) unfold follows in tt in
+    subst (λ w. abs (rat {R = ℝ} w - Ar * σ) ≤ rat (bit 21) * (A * σ) + rat (bit 150)) (sym pe)
+      (lin (e2 & of_≡ as_eq & as_bound & AS) (reify atom) unfold follows in tt)
+
+-- a * s with s the kernel's sigmoid of b: |a s| ≤ |a| keeps the product in range
+glu_fwd_case : (a b s r : Float) → T (fits binary32 a) → T (fits binary32 s) → SigmoidModel b s
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 a) (rounded binary32 s)
+    → GluForward a b r
+glu_fwd_case a b s r ah sh model same A B lo =
+    let tame : Tame b = (B, lo) in
+    let (c, S, s0, s1) = sigma_facts b s sh model tame in
+    let aL : Q.◌≤◌ (Q.abs (val a)) (largest binary32) = val_largest a ah A in
+    let as1 : Q.◌≤◌ (Q.abs (val s)) Q.𝟙 = SR.lin (Ord.abs_of_nonneg ℚ_algebra (val s) s0 & s1) (reify SR.atom) unfold SR.follows in tt in
+    let size : Q.◌≤◌ (Q.abs (Q.◌*◌ (val a) (val s))) (largest binary32) =
+      SR.lin (Ord.abs-mul ℚ_algebra (val a) (val s) & aL & as1 ✕ Ord.abs_nonneg ℚ_algebra (val a)) (reify SR.atom) unfold SR.follows in tt in
+    let r_has = mul_step r a s ah A sh S same (in_range _ (largest binary32) size (≤ℚ_refl _)) in
+    (r_has.0, glu_fwd_err (sigmoid (real b)) (val a) (val s) (val r) (sigmoid-pos (real b)) c s0 r_has.1)
+
+pub cpu-glu_elem-returns {𝓁} : cpu-glu_elem-returns-goal {𝓁}
+cpu-glu_elem-returns known =
+    glu_fwd_case known.args.a known.args.b known.sigmoid.result known.mul.result known.ranges.a.0 known.sigmoid.range.0
+      known.sigmoid.ensures.value known.mul.ensures.value

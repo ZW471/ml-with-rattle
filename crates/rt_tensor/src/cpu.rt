@@ -9,6 +9,9 @@
 //! the two numeric clauses of `adam_step` and `row_loss` and the clauses of the unary and backward kernels
 //! (`un_scalar`, `un_deriv`, `unary_bwd`, `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`,
 //! `layernorm_rows_bwd`, `attention_bwd` and their helpers), which `docs/PROVING.md` describes.
+//! The elementwise kernels (`binary`, `binary_scalar`, the broadcasts, `unary`, `axpy`, `add_in_place`) also
+//! state, element by element and through their SIMD lanes, the IEEE operation they compute, and `glu` a
+//! bound against the real `a * sigmoid(b)` (`specs/Calculus/Elementwise.antt`).
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;
@@ -25,6 +28,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
+ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, simd_op, AxpyFma, GluForward };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -57,32 +61,40 @@ pub fn fill(x: &mut [f32], value: f32)
 
 // ---------------------------------------------------------------- elementwise
 
+/// `a op b`. The clause (`BinElement` in `specs/Calculus/Elementwise.antt`): for finite operands (and a
+/// divisor that is not 0) the result is the IEEE sum, difference, product or quotient.
 #[inline(always)]
 #[never_panics]
-fn bin_scalar(op: BinOp, a: f32, b: f32) -> f32 {
+fn bin_scalar(op: BinOp, a: f32, b: f32) -> f32
+    ensures { BinElement op a b result }
+{
     match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div => a / b,
+        BinOp::Add => return a + b,
+        BinOp::Sub => return a - b,
+        BinOp::Mul => return a * b,
+        BinOp::Div => return a / b,
     }
 }
 
+/// `a op b` in each of eight lanes; the clause is `bin_scalar`'s, lane by lane.
 #[inline(always)]
 #[never_panics]
-fn bin_simd(op: BinOp, a: F8, b: F8) -> F8 {
+fn bin_simd(op: BinOp, a: F8, b: F8) -> F8
+    ensures { (k : ℕ) (x y r : Float) → item_at a k ≡ Some x → item_at b k ≡ Some y → item_at result k ≡ Some r → BinElement op x y r }
+{
     match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div => a / b,
+        BinOp::Add => return a + b,
+        BinOp::Sub => return a - b,
+        BinOp::Mul => return a * b,
+        BinOp::Div => return a / b,
     }
 }
 
-/// out[i] = a[i] op b[i]
+/// out[i] = a[i] op b[i]. The clause: every element is `BinElement` of its operands.
 #[never_panics]
 pub fn binary(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32])
     requires { (length a.now ≡ length out.old) × (length b.now ≡ length out.old) }
+    ensures { (i : ℕ) (x y r : Float) → item_at a.now i ≡ Some x → item_at b.now i ≡ Some y → item_at out.new i ≡ Some r → BinElement op x y r }
 {
     let n = out.len();
     let mut i = 0;
@@ -97,10 +109,11 @@ pub fn binary(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32])
     }
 }
 
-/// out[i] = a[i] op scalar
+/// out[i] = a[i] op scalar. The clause: every element is `BinElement` of its operand and the scalar.
 #[never_panics]
 pub fn binary_scalar(op: BinOp, out: &mut [f32], a: &[f32], scalar: f32)
     requires { length a.now ≡ length out.old }
+    ensures { (i : ℕ) (x r : Float) → item_at a.now i ≡ Some x → item_at out.new i ≡ Some r → BinElement op x scalar r }
 {
     let n = out.len();
     let s = F8::splat(scalar);
@@ -116,10 +129,15 @@ pub fn binary_scalar(op: BinOp, out: &mut [f32], a: &[f32], scalar: f32)
     }
 }
 
-/// a is [rows, cols], b is [cols]
+/// a is [rows, cols], b is [cols]: out[r, c] = a[r, c] op b[c]. The clause: every element is `BinElement` of
+/// its operands.
 #[never_panics]
 pub fn binary_bcast_row(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: usize, cols: usize)
     requires { (length b.now ≡ cols) × (length a.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+    ensures {
+        (r c : ℕ) (x y z : Float) → r < rows → c < cols → item_at a.now (r * cols + c) ≡ Some x → item_at b.now c ≡ Some y
+        → item_at out.new (r * cols + c) ≡ Some z → BinElement op x y z
+    }
 {
     for r in 0..rows {
         let start = r * cols;
@@ -127,10 +145,15 @@ pub fn binary_bcast_row(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: 
     }
 }
 
-/// a is [rows, cols], b is [rows]
+/// a is [rows, cols], b is [rows]: out[r, c] = a[r, c] op b[r]. The clause: every element is `BinElement` of
+/// its operands.
 #[never_panics]
 pub fn binary_bcast_col(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: usize, cols: usize)
     requires { (length b.now ≡ rows) × (length a.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+    ensures {
+        (r c : ℕ) (x y z : Float) → r < rows → c < cols → item_at a.now (r * cols + c) ≡ Some x → item_at b.now r ≡ Some y
+        → item_at out.new (r * cols + c) ≡ Some z → BinElement op x y z
+    }
 {
     for r in 0..rows {
         let start = r * cols;
@@ -138,10 +161,15 @@ pub fn binary_bcast_col(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], rows: 
     }
 }
 
-/// a is [outer, mid, inner], b is [outer, inner]
+/// a is [outer, mid, inner], b is [outer, inner]: out[o, m, i] = a[o, m, i] op b[o, i]. The clause: every
+/// element is `BinElement` of its operands.
 #[never_panics]
 pub fn binary_bcast_mid(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], outer: usize, mid: usize, inner: usize)
     requires { (length b.now ≡ outer * inner) × (length a.now ≡ outer * mid * inner) × (length out.old ≡ outer * mid * inner) }
+    ensures {
+        (o m i : ℕ) (x y z : Float) → o < outer → m < mid → i < inner → item_at a.now ((o * mid + m) * inner + i) ≡ Some x
+        → item_at b.now (o * inner + i) ≡ Some y → item_at out.new ((o * mid + m) * inner + i) ≡ Some z → BinElement op x y z
+    }
 {
     if inner == 0 {
         return;
@@ -245,33 +273,44 @@ fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
     }
 }
 
-/// Whether `op` has a SIMD path below.
+/// Whether `op` has a SIMD path below (`simd_op` in `specs/Calculus/Elementwise.antt`).
 #[never_panics]
-fn simd_unary(op: UnOp) -> bool {
+fn simd_unary(op: UnOp) -> bool
+    ensures { result ≡ simd_op op }
+{
     match op {
         UnOp::Neg | UnOp::Square | UnOp::Relu | UnOp::Scale | UnOp::AddScalar | UnOp::Abs => true,
         _ => false,
     }
 }
 
+/// `f(x)` in each of eight lanes, for the ops of `simd_unary`. The clause is `un_scalar`'s, lane by lane:
+/// each lane of the result is what `ForwardModel` says of its lane of x and p0.
 #[inline(always)]
 #[never_panics]
-fn un_simd(op: UnOp, x: F8, p0: F8) -> F8 {
+fn un_simd(op: UnOp, x: F8, p0: F8) -> F8
+    ensures {
+        simd_op op ≡ true → (k : ℕ) (v q r p1 : Float) → item_at x k ≡ Some v → item_at p0 k ≡ Some q → item_at result k ≡ Some r
+        → ForwardModel op q p1 v r
+    }
+{
     match op {
-        UnOp::Neg => -x,
-        UnOp::Square => x * x,
-        UnOp::Relu => x.simd_max(F8::splat(0.0)),
-        UnOp::Scale => x * p0,
-        UnOp::AddScalar => x + p0,
-        UnOp::Abs => x.abs(),
+        UnOp::Neg => return -x,
+        UnOp::Square => return x * x,
+        UnOp::Relu => return x.simd_max(F8::splat(0.0)),
+        UnOp::Scale => return x * p0,
+        UnOp::AddScalar => return x + p0,
+        UnOp::Abs => return x.abs(),
         _ => x,
     }
 }
 
-/// out[i] = f(x[i])
+/// out[i] = f(x[i]). The clause: every element is what `un_scalar` returns for its input
+/// (`ForwardModel` in `specs/Calculus.antt`), the SIMD lanes included.
 #[never_panics]
 pub fn unary(op: UnOp, out: &mut [f32], x: &[f32], p0: f32, p1: f32)
     requires { length x.now ≡ length out.old }
+    ensures { (i : ℕ) (v r : Float) → item_at x.now i ≡ Some v → item_at out.new i ≡ Some r → ForwardModel op p0 p1 v r }
 {
     let n = out.len();
     let mut i = 0;
@@ -301,10 +340,27 @@ pub fn unary_bwd(op: UnOp, dx: &mut [f32], dout: &[f32], x: &[f32], p0: f32, p1:
     }
 }
 
-/// x is [rows, 2 * cols]: out[r, c] = x[r, c] * sigmoid(x[r, cols + c])
+/// One element of `glu`: a * sigmoid(b). The clause (`GluForward` in `specs/Calculus/Elementwise.antt`): for a
+/// finite a and a finite b of at least -64, the result is finite and within 2^-21 |a| sigma(b) + 2^-150 of
+/// a sigma(b).
+#[inline(always)]
+#[never_panics]
+fn glu_elem(a: f32, b: f32) -> f32
+    ensures { GluForward a b result }
+{
+    a * sigmoid(b)
+}
+
+/// x is [rows, 2 * cols]: out[r, c] = x[r, c] * sigmoid(x[r, cols + c]), through `glu_elem`. The clause says
+/// every element of out satisfies `GluForward` of its pair.
 #[never_panics]
 pub fn glu(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
     requires { (length x.now ≡ rows * 2 * cols) × (length out.old ≡ rows * cols) }
+    ensures {
+        (r c : ℕ) (a b g : Float) → c < cols
+        → item_at x.now (r * (2 * cols) + c) ≡ Some a → item_at x.now (r * (2 * cols) + cols + c) ≡ Some b
+        → item_at out.new (r * cols + c) ≡ Some g → GluForward a b g
+    }
 {
     if rows == 0 {
         return;
@@ -314,7 +370,7 @@ pub fn glu(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
         let row = &x[r * width..(r + 1) * width];
         let orow = &mut out[r * cols..(r + 1) * cols];
         for c in 0..cols {
-            orow[c] = row[c] * sigmoid(row[cols + c]);
+            orow[c] = glu_elem(row[c], row[cols + c]);
         }
     }
 }
@@ -363,10 +419,12 @@ pub fn glu_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], rows: usize, cols: usize
     }
 }
 
-/// y[i] = a * x[i] + y[i]
+/// y[i] = a * x[i] + y[i], one fused multiply-add. The clause (`AxpyFma`): for finite operands every
+/// element is the IEEE fused multiply-add of a, x[i] and the old y[i], rounded once.
 #[never_panics]
 pub fn axpy(a: f32, x: &[f32], y: &mut [f32])
     requires { length x.now ≡ length y.old }
+    ensures { (i : ℕ) (o v r : Float) → item_at y.old i ≡ Some o → item_at x.now i ≡ Some v → item_at y.new i ≡ Some r → AxpyFma a v o r }
 {
     let n = y.len();
     let av = F8::splat(a);
@@ -382,10 +440,12 @@ pub fn axpy(a: f32, x: &[f32], y: &mut [f32])
     }
 }
 
-/// y[i] += x[i]
+/// y[i] += x[i]. The clause (`AddElement`): for finite operands every element is the IEEE sum of the old
+/// y[i] and x[i].
 #[never_panics]
 fn add_in_place(y: &mut [f32], x: &[f32])
     requires { length x.now ≡ length y.old }
+    ensures { (i : ℕ) (o v r : Float) → item_at y.old i ≡ Some o → item_at x.now i ≡ Some v → item_at y.new i ≡ Some r → AddElement o v r }
 {
     let n = y.len();
     let mut i = 0;
