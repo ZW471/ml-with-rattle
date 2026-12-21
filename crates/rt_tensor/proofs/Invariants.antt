@@ -2,49 +2,41 @@ from RattleGenerated.Prelude use ThisTarget
 from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
-from Rattle.rt_tensor.specs.Calculus use ForwardModel
-from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, AxpyFma, Upto, KeptFrom, GluForward
-from Rattle.rt_tensor.crate.given use cpu-binary_bcast_row-given, cpu-binary_bcast_col-given, cpu-binary_bcast_mid-given, cpu-glu-given
 from RattleIeee.Float use Float
-
-from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV, MeanHyp, RowLossValue, SoftmaxFwdElement, SoftmaxFwdHyp, lab_of, prod_at
-from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
-from Rattle.rt_tensor.crate.given use cpu-softmax_row-given, cpu-softmax_rows-given, cpu-softmax_causal-given, cpu-cross_entropy-given
-from RattleIeee.Float use fin
-from RattleFloats.Ieee use canonicalize
-from Prim.Native.Nat use ◌%◌
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
-from Rattle.rt_tensor.crate.given use cpu-gather_rows-given, cpu-transpose_batched-given, cpu-patchify-given, cpu-patchify_image-given, cpu-patchify_plane-given, cpu-unpatchify-given, cpu-unpatchify_image-given, cpu-unpatchify_plane-given, cpu-permute4-given, cpu-scatter_add_row-given, cpu-scatter_add_rows-given
-from Rattle.rt_tensor.specs.Calculus.Movement use AddedTo, ScatterHyp, hits, sfold, sterm, odim, out4, Permuted4Below, Patchified, ImagePatched, PlanePatched, OthersKept, Unpatchified, ImageUnpatched, PlaneUnpatched
-from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given, cpu-gemm_batched_range-given
-from Rattle.rt_tensor.crate.given use cpu-layernorm_row-given, cpu-layernorm_rows-given, cpu-modulate_bwd_row-given, cpu-modulate_bwd_cond-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
-from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement, GemmCell, gacc, ginit, BatchFold
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
-from Rattle.rt_tensor.crate.given use cpu-reduce_rows-given, cpu-row_max-given, cpu-row_sumsq-given, cpu-reduce_cols_sum-given, cpu-reduce_mid_sum-given
-from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, LanesAt, MaxUpTo, ReduceModel, SumHyp, TermsHyp, MidSum, colv, qfold, row_at, tail
-from RattleFloats.Value use fl
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
 from std.Bool use false, true
 from reals.Rational.Rat use ℚ
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
-from RattleFloats.Ieee use binary32, canonicalize, rounded
+from RattleFloats.Ieee use binary32, rounded
 from std.Bool use true
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌, ◌<◌
-from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, Outside, OutsideShift, RowGrad, RowGradPart, ScaleGrad, ShiftGrad
-from RattleFloats.Ieee use of_bits
-from std.Logic use ◌⊎◌
-from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdClose, ln_y, sqdev
-from Rattle.core.specs.Numbers.Simd use floats
-from Rattle.rt_tensor.specs.Calculus.LaneSum use lanes8, reduced, tail_from
 use reals.Rational.Rat as Q
 from native.List use length, take, get_or, get_elem?
 from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
 from std.Path use ◌≡◌
+from Rattle.rt_tensor.crate.given use cpu-gather_rows-given, cpu-transpose_batched-given, cpu-patchify-given, cpu-patchify_image-given, cpu-patchify_plane-given, cpu-unpatchify-given, cpu-unpatchify_image-given, cpu-unpatchify_plane-given, cpu-permute4-given, cpu-scatter_add_row-given, cpu-scatter_add_rows-given
+from Rattle.rt_tensor.specs.Calculus.Movement use AddedTo, ScatterHyp, hits, sfold, sterm, odim, out4, Permuted4Below, Patchified, ImagePatched, PlanePatched, OthersKept, Unpatchified, ImageUnpatched, PlaneUnpatched
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, AxpyFma, Upto, KeptFrom, GluForward
+from Rattle.rt_tensor.crate.given use cpu-binary_bcast_row-given, cpu-binary_bcast_col-given, cpu-binary_bcast_mid-given, cpu-glu-given
+from Rattle.rt_tensor.crate.given use cpu-reduce_rows-given, cpu-row_max-given, cpu-row_sumsq-given, cpu-reduce_cols_sum-given, cpu-reduce_mid_sum-given
+from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, LanesAt, MaxUpTo, ReduceModel, SumHyp, TermsHyp, MidSum, colv, qfold, row_at, tail
+from RattleFloats.Value use fl
+from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given, cpu-gemm_batched_range-given
+from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement, GemmCell, gacc, ginit, BatchFold
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV, MeanHyp, RowLossValue, SoftmaxFwdElement, SoftmaxFwdHyp, lab_of, prod_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
+from Rattle.rt_tensor.crate.given use cpu-softmax_row-given, cpu-softmax_rows-given, cpu-softmax_causal-given, cpu-cross_entropy-given
+from RattleIeee.Float use fin
+from RattleFloats.Ieee use canonicalize
+from Prim.Native.Nat use ◌%◌
 from Rattle.rt_tensor.crate.given use cpu-attention_row-given, cpu-attention_fwd-given
 from Rattle.rt_tensor.specs.Calculus.AttentionFwd use RowFwdHyp, AttnFwdHyp, ORowDone, WRowDone, scoreF, wF
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use qv, vv
@@ -52,6 +44,14 @@ from RattleFloats.Rounds use RoundsWithin, real
 from reals.Analysis.Exp use exp
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from Rattle.rt_tensor.crate.given use cpu-layernorm_row-given, cpu-layernorm_rows-given, cpu-modulate_bwd_row-given, cpu-modulate_bwd_cond-given
+from RattleFloats.Ieee use binary32, canonicalize, rounded
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, Outside, OutsideShift, RowGrad, RowGradPart, ScaleGrad, ShiftGrad
+from RattleFloats.Ieee use of_bits
+from std.Logic use ◌⊎◌
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdClose, ln_y, sqdev
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.rt_tensor.specs.Calculus.LaneSum use lanes8, reduced, tail_from
 
 -- Shape::new copies the dimensions into `all` and multiplies them up; at turn i the first i entries are
 -- in place, numel is their product, and rows is the product of all but the last dimension seen so far.
@@ -216,8 +216,6 @@ cpu-rows_in_range = record {
   loop-i = λ now. (j : ℕ) (v : ℤ) → j < now.i → get_elem? now.idx.now j ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos now.rows);
 }
 
--- transpose2d fills a vector of rows * cols values; its length never changes, the rows of x before r are
--- in their columns of out, and within row r the elements before c.
 -- transpose2d fills a vector of rows * cols values: the rows of x before r, and the columns of row r before
 -- c, are in place; its length never changes.
 abbrev pub cpu-transpose2d {𝓁} : cpu-transpose2d-given {𝓁, _}
@@ -340,6 +338,7 @@ cpu-gather_rows = record {
   loop-i = λ now. (i c k : ℕ) → i < now.i → get_elem? now.idx.now i ≡ Some (pos k) → c < now.cols
       → get_elem? now.out.old (i * now.cols + c) ≡ get_elem? now.table.now (k * now.cols + c);
 }
+
 -- transpose_batched: the batch items before b are transposed; within item b, lent as ob, the rows of xb
 -- before i are in their columns of ob, and within row i the elements before j.
 abbrev pub cpu-transpose_batched {𝓁} : cpu-transpose_batched-given {𝓁, _}
@@ -350,16 +349,19 @@ cpu-transpose_batched = record {
   loop-j = λ now. ((i j : ℕ) → i < now.i → j < now.c → get_elem? now.ob.old (j * now.r + i) ≡ get_elem? now.xb.now (i * now.c + j))
       × ((j : ℕ) → j < now.j → get_elem? now.ob.old (j * now.r + now.i) ≡ get_elem? now.xb.now (now.i * now.c + j));
 }
+
 -- patchify: the batch items before b are in their patches.
 abbrev pub cpu-patchify {𝓁} : cpu-patchify-given {𝓁, _}
 cpu-patchify = record {
   loop-b = λ now. Patchified now.b now.channels now.hp now.wp now.p now.img.now now.out.old;
 }
+
 -- patchify_image: the channels before c are in their cells.
 abbrev pub cpu-patchify_image {𝓁} : cpu-patchify_image-given {𝓁, _}
 cpu-patchify_image = record {
   loop-c = λ now. ImagePatched now.channels now.hp now.wp now.p now.c now.imgb.now now.outb.old;
 }
+
 -- patchify_plane writes the cells of channel c: the rows of patches before py are done and the other
 -- channels' cells keep their floats; within row py (lent as prow) the pixel rows before oy are done, and in
 -- pixel row oy the patches before px; within a patch the line's pixels before ox. Positions inside prow
@@ -382,16 +384,19 @@ cpu-patchify_plane = record {
           ≡ get_elem? now.prow-initial.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox))));
   loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.line.old k ≡ get_elem? now.src.now k;
 }
+
 -- unpatchify: the batch items before b are in their images.
 abbrev pub cpu-unpatchify {𝓁} : cpu-unpatchify-given {𝓁, _}
 cpu-unpatchify = record {
   loop-b = λ now. Unpatchified now.b now.channels now.hp now.wp now.p now.patches.now now.out.old;
 }
+
 -- unpatchify_image: the planes before c hold their cells.
 abbrev pub cpu-unpatchify_image {𝓁} : cpu-unpatchify_image-given {𝓁, _}
 cpu-unpatchify_image = record {
   loop-c = λ now. ImageUnpatched now.channels now.hp now.wp now.p now.c now.inb.now now.outb.old;
 }
+
 -- unpatchify_plane fills one plane: the bands before py are done; within band py (lent as band) the rows
 -- before oy, within row oy (lent as row) the cells before px, within a cell (lent as dst) the pixels
 -- before ox.
@@ -404,6 +409,7 @@ cpu-unpatchify_plane = record {
       → get_elem? now.row.old (px * now.p + ox) ≡ get_elem? now.prow.now (px * now.patch_len + (now.c * now.cell + (now.oy * now.p + ox)));
   loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.dst.old k ≡ get_elem? now.line.now k;
 }
+
 -- permute4 writes the output in order, with a running index: at (o0, o1, o2, o3) the index is the
 -- output position of that element, and every element at a position below the index is in place.
 abbrev pub cpu-permute4 {𝓁} : cpu-permute4-given {𝓁, _}
@@ -417,6 +423,7 @@ cpu-permute4 = record {
   loop-o3 = λ now. (now.index ≡ out4 now.dims now.perm now.o0 now.o1 now.o2 now.o3)
       × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
 }
+
 -- scatter_add_row adds src into dst eight lanes at a time, then one at a time: the elements before i hold
 -- their sums, the others are as they were.
 abbrev pub cpu-scatter_add_row {𝓁} : cpu-scatter_add_row-given {𝓁, _}
@@ -430,6 +437,7 @@ cpu-scatter_add_row = record {
           → get_elem? now.dst.old k ≡ Some r → AddedTo a b r)
       × ((k : ℕ) → now.i ≤ k → get_elem? now.dst.old k ≡ get_elem? now.args.dst.old k);
 }
+
 -- scatter_add_rows: under the clause's hypotheses, every table element has the value of its fold over the
 -- source rows before i.
 abbrev pub cpu-scatter_add_rows {𝓁} : cpu-scatter_add_rows-given {𝓁, _}
@@ -437,15 +445,22 @@ cpu-scatter_add_rows = record {
   loop-i = λ now. ScatterHyp now.idx.now now.dout.now now.args.dtable.old
       → (r c : ℕ) (v : Float) → r < now.rows → c < now.cols → get_elem? now.dtable.old (r * now.cols + c) ≡ Some v
       → HasVal v (sfold (hits now.idx.now r) (sterm now.dout.now now.cols c) (val (entry now.args.dtable.old (r * now.cols + c))) now.i);
+}
+
 -- The broadcasts hand each row (each [o, m] row of a [outer, mid, inner] tensor) to `binary` or
 -- `binary_scalar`; the rows before r (before o, and in o those before m) hold their elements.
 abbrev pub cpu-binary_bcast_row {𝓁} : cpu-binary_bcast_row-given {𝓁, _}
 cpu-binary_bcast_row = record {
   loop-r = λ now. (r c : ℕ) (x y z : Float) → r < now.r → c < now.cols → get_elem? now.a.now (r * now.cols + c) ≡ Some x
       → get_elem? now.b.now c ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+}
+
 abbrev pub cpu-binary_bcast_col {𝓁} : cpu-binary_bcast_col-given {𝓁, _}
 cpu-binary_bcast_col = record {
+  loop-r = λ now. (r c : ℕ) (x y z : Float) → r < now.r → c < now.cols → get_elem? now.a.now (r * now.cols + c) ≡ Some x
       → get_elem? now.b.now r ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+}
+
 abbrev pub cpu-binary_bcast_mid {𝓁} : cpu-binary_bcast_mid-given {𝓁, _}
 cpu-binary_bcast_mid = record {
   loop-o = λ now. (o m i : ℕ) (x y z : Float) → o < now.o → m < now.mid → i < now.inner
@@ -457,6 +472,8 @@ cpu-binary_bcast_mid = record {
       × ((m i : ℕ) (x y z : Float) → m < now.m → i < now.inner
         → get_elem? now.a.now ((now.o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (now.o * now.inner + i) ≡ Some y
         → get_elem? now.out.old ((now.o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z);
+}
+
 -- glu fills out row by row: the rows before r hold `GluForward` of their pairs, and within row r the
 -- columns before c do, read through the row's subslices.
 abbrev pub cpu-glu {𝓁} : cpu-glu-given {𝓁, _}
@@ -467,31 +484,43 @@ cpu-glu = record {
   loop-c = λ now. (c : ℕ) (a b g : Float) → c < now.c
       → get_elem? now.row.now c ≡ Some a → get_elem? now.row.now (now.cols + c) ≡ Some b
       → get_elem? now.orow.old c ≡ Some g → GluForward a b g;
+}
+
 -- ---- the reductions
 -- reduce_rows: the rows before r hold their reductions.
 abbrev pub cpu-reduce_rows {𝓁} : cpu-reduce_rows-given {𝓁, _}
 cpu-reduce_rows = record {
   loop-r = λ now. (q : ℕ) (v : Float) → q < now.r → get_elem? now.out.old q ≡ Some v → ReduceModel now.op (row_at now.cols now.x.now q) v;
+}
+
 -- row_max: -inf before the first value, then the largest of the values so far, one of them.
 abbrev pub cpu-row_max {𝓁} : cpu-row_max-given {𝓁, _}
 cpu-row_max = record {
   loop-c = λ now. ((k : ℕ) (v : Float) → get_elem? now.row.now k ≡ Some v → IsFinite v)
       → (now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → MaxUpTo now.row.now now.c now.m);
+}
+
 -- row_sumsq: s has the value of the fold of the rounded squares so far.
 abbrev pub cpu-row_sumsq {𝓁} : cpu-row_sumsq-given {𝓁, _}
 cpu-row_sumsq = record {
   loop-c = λ now. SumHyp now.row.now
       → HasVal now.s (qfold Q.𝟘 (λ k. fl binary32 (Q.◌*◌ (val (entry now.row.now k)) (val (entry now.row.now k)))) now.c);
+}
+
 -- reduce_cols_sum: after r rows, every element has the value of its column's fold so far.
 abbrev pub cpu-reduce_cols_sum {𝓁} : cpu-reduce_cols_sum-given {𝓁, _}
 cpu-reduce_cols_sum = record {
   loop-r = λ now. TermsHyp now.rows now.x.now
       → (c : ℕ) (v : Float) → c < now.cols → get_elem? now.out.old c ≡ Some v
       → HasVal v (qfold Q.𝟘 (λ q. val (colv now.x.now now.cols c q)) now.r);
+}
+
 -- reduce_mid_sum: the blocks before o are done.
 abbrev pub cpu-reduce_mid_sum {𝓁} : cpu-reduce_mid_sum-given {𝓁, _}
 cpu-reduce_mid_sum = record {
   loop-o = λ now. TermsHyp now.mid now.x.now → MidSum now.o now.mid now.inner now.x.now now.out.old;
+}
+
 -- ---- the GEMM family
 -- scale_in_place: the SIMD loop and then the scalar loop; before j every element is the rounded product,
 -- from j on every element is as it was.
@@ -500,17 +529,24 @@ cpu-scale_in_place = record {
   loop-j = λ now. (now.j ≤ now.n) × Done (λ k o r. ScaleElement now.s o r) now.args.y.old now.y.old now.j
       × Kept now.args.y.old now.y.old now.j;
   loop-j-2 = λ now. (now.j ≤ now.n) × Done (λ k o r. ScaleElement now.s o r) now.args.y.old now.y.old now.j
+      × Kept now.args.y.old now.y.old now.j;
+}
+
 -- gemm_row: after p terms every element is its fold over the first p terms.
 abbrev pub cpu-gemm_row {𝓁} : cpu-gemm_row-given {𝓁, _}
 cpu-gemm_row = record {
   loop-p = λ now. (j : ℕ) (o r : Float) → get_elem? now.args.crow.old j ≡ Some o → get_elem? now.crow.old j ≡ Some r
       → F.canonicalize r ≡ F.canonicalize (gacc now.alpha (ginit now.beta o) (λ p. entry now.arow.now p) (λ p. entry now.b.now (p * now.n + j)) now.p);
+}
+
 -- gemm_batched_range's serial loop: the batch items before i hold their folds, and C from i stride_c on is as it was.
 abbrev pub cpu-gemm_batched_range {𝓁} : cpu-gemm_batched_range-given {𝓁, _}
 cpu-gemm_batched_range = record {
   loop-i = λ now. BatchFold now.trans_a now.trans_b now.alpha now.beta now.a.now now.stride_a now.b.now now.stride_b
           now.args.c.old now.c.old now.stride_c now.m now.n now.k now.i
       × ((x : ℕ) → now.i * now.stride_c ≤ x → get_elem? now.c.old x ≡ get_elem? now.args.c.old x);
+}
+
 -- softmax_row: the maximum loop keeps the largest product so far (-inf before the first); the
 -- exponential loop the fold of the exponentials written so far, each `ExpAt`; the scaling loop has
 -- multiplied the elements before c by inv and left the rest as the exponential loop wrote them.
@@ -526,12 +562,16 @@ cpu-softmax_row = record {
       ((k : ℕ) → k < now.c
         → canonicalize (entry now.orow.old k) ≡ F.mul binary32 (rounded binary32 (entry now.orow-initial.old k)) (rounded binary32 now.inv))
       × ((k : ℕ) → now.c ≤ k → entry now.orow.old k ≡ entry now.orow-initial.old k);
+}
+
 -- softmax_rows hands each row to softmax_row; the rows before r hold its elements.
 abbrev pub cpu-softmax_rows {𝓁} : cpu-softmax_rows-given {𝓁, _}
 cpu-softmax_rows = record {
   loop-r = λ now. (Z : ℚ) → ((q : ℕ) → q < now.args.rows → SoftmaxFwdHyp (row_of now.cols now.x.now q) now.scale Z)
       → (q c : ℕ) (v : Float) → q < now.r → c < now.cols → get_elem? now.out.old (q * now.cols + c) ≡ Some v
       → SoftmaxFwdElement (row_of now.cols now.x.now q) now.scale Z c v;
+}
+
 -- softmax_causal hands each row to softmax_causal_row; the rows before r are done.
 abbrev pub cpu-softmax_causal {𝓁} : cpu-softmax_causal-given {𝓁, _}
 cpu-softmax_causal = record {
@@ -542,6 +582,8 @@ cpu-softmax_causal = record {
         → (q c : ℕ) (v : Float) → q < now.r → c ≤ (q % now.cols)
         → get_elem? now.out.old (q * now.cols + c) ≡ Some v
         → SoftmaxFwdElement (take ((q % now.cols) + 1) (row_of now.cols now.x.now q)) now.scale Z c v);
+}
+
 -- cross_entropy sums the rows' losses: with the rows in range, the total is the fold of the losses of the
 -- rows before r, each with `row_loss`'s value clause (they are not kept, so the invariant names them).
 abbrev pub cpu-cross_entropy {𝓁} : cpu-cross_entropy-given {𝓁, _}
@@ -550,6 +592,8 @@ cpu-cross_entropy = record {
       → (Lf : ℕ → Float)
         × ((q : ℕ) → q < now.r → RowLossValue (row_of now.args.cols now.args.logits.now q) (pos (lab_of now.args.labels.now q)) (Lf q))
         × (rounded binary32 now.total ≡ fsum Lf now.r);
+}
+
 -- attention_row, one query row of one head, under the row's hypotheses: the first loop writes the scores of
 -- the tokens before j (`scoreF`) and keeps their maximum in m (-inf before the first); the second writes the
 -- exponentials of the scores less m below the limit, 0 above it, and folds the exponentials into sum; the third
@@ -581,6 +625,8 @@ cpu-attention_row = record {
   loop-j-4 = λ now. RowFwdHyp now.args.t (now.args.head_end - now.args.head) now.args.tokens.now now.args.scale
       → (c : ℕ) (r : Float) → c < now.args.head_end - now.args.head → get_elem? now.o.old c ≡ Some r
       → HasVal r (val (fsum (prods (entry now.wrow.old) (λ j. vv now.args.tokens.now now.args.d now.args.head j c)) now.j));
+}
+
 -- attention_fwd, under the kernel's hypotheses: the batch items before bi are done (their weights and output
 -- columns); within batch item bi, whose outputs are lent as outb, the heads before hi are done; within head hi,
 -- whose weights are lent as w, the rows before i are done.
@@ -599,15 +645,21 @@ cpu-attention_fwd = record {
         × ((hi i : ℕ) → hi < now.hi → i < now.args.t
           → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi hi i
               ((now.bi * now.args.h + hi) * (now.args.t * now.args.t) + i * now.args.t) now.weights.old)
+        × ((hi i : ℕ) → hi < now.hi → i < now.args.t
           → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi hi i
               (i * now.args.d) now.outb.old);
   loop-i = λ now. AttnFwdHyp now.args.t now.args.d now.args.qkv.now now.args.scale
       → ((i : ℕ) → i < now.i
           → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi now.hi i
               (i * now.args.t) now.w.old)
+        × ((hi i : ℕ) → hi < now.hi → i < now.args.t
+          → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi hi i
               (i * now.args.d) now.outb.old)
         × ((i : ℕ) → i < now.i
           → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi now.hi i
+              (i * now.args.d) now.outb.old);
+}
+
 -- layernorm_row: the variance so far is the fold of the squared deviations from the rounded mean, and the
 -- outputs before c are the products of their deviations with the rounded rstd (as IEEE results, up to a
 -- NaN's bits).
@@ -616,15 +668,20 @@ cpu-layernorm_row = record {
   loop-c = λ now. rounded binary32 now.var ≡ fsum (sqdev now.args.row.now (rounded binary32 now.mu)) now.c;
   loop-c-2 = λ now. (j : ℕ) (v : Float) → j < now.c → get_elem? now.orow.old j ≡ Some v
       → canonicalize v ≡ ln_y now.args.row.now (rounded binary32 now.mu) (rounded binary32 now.rs) j;
+}
+
 -- layernorm_rows hands each row to layernorm_row; the rows before r hold its clauses.
 abbrev pub cpu-layernorm_rows {𝓁} : cpu-layernorm_rows-given {𝓁, _}
 cpu-layernorm_rows = record {
+  loop-r = λ now.
     ((q : ℕ) (mu : Float) → q < now.r → get_elem? now.mean.old q ≡ Some mu
       → MeanClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols mu)
     × ((q : ℕ) (rs : Float) → q < now.r → get_elem? now.rstd.old q ≡ Some rs
       → RstdClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols now.args.eps rs)
     × ((q c : ℕ) (v : Float) → q < now.r → c < now.args.cols → get_elem? now.out.old (q * now.args.cols + c) ≡ Some v
       → OutClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols now.args.eps c v);
+}
+
 -- modulate_bwd_row: after the tokens before ti (and, in token ti, the positions before di) every position of one
 -- window holds the fold of its terms so far from its old value; the others keep theirs.
 abbrev pub cpu-modulate_bwd_row {𝓁} : cpu-modulate_bwd_row-given {𝓁, _}
@@ -632,6 +689,9 @@ cpu-modulate_bwd_row = record {
   loop-ti = λ now. RowGrad now.args.drow.old now.drow.old now.args.douts.now now.args.xs.now now.ti now.args.d now.args.c
       now.args.scale_at now.args.shift_at;
   loop-di = λ now. RowGradPart now.args.drow.old now.drow.old now.args.douts.now now.args.xs.now now.ti now.di now.args.d now.args.c
+      now.args.scale_at now.args.shift_at;
+}
+
 -- modulate_bwd_cond: the batch items before bi hold their gradients; the rows from bi on still hold the 0.0 of fill.
 abbrev pub cpu-modulate_bwd_cond {𝓁} : cpu-modulate_bwd_cond-given {𝓁, _}
 cpu-modulate_bwd_cond = record {
@@ -644,6 +704,8 @@ cpu-modulate_bwd_cond = record {
     × ((bi a di : ℕ) (v : Float) → bi < now.bi → now.args.shift_at ≡ Some a → di < now.args.d → Outside (a + di) now.args.scale_at now.args.d
         → get_elem? now.dcond.old (bi * now.args.c + (a + di)) ≡ Some v
         → ShiftGrad (between now.args.dout.now (bi * (now.args.t * now.args.d)) (bi * (now.args.t * now.args.d) + now.args.t * now.args.d))
+            (between now.args.x.now (bi * (now.args.t * now.args.d)) (bi * (now.args.t * now.args.d) + now.args.t * now.args.d))
+            now.args.t now.args.d di v)
     × ((bi p : ℕ) (v : Float) → bi < now.bi → p < now.args.c → Outside p now.args.scale_at now.args.d → OutsideShift now.args.shift_at p now.args.d
         → get_elem? now.dcond.old (bi * now.args.c + p) ≡ Some v → v ≡ of_bits binary32 0)
     × ((k : ℕ) (v : Float) → now.bi * now.args.c ≤ k → get_elem? now.dcond.old k ≡ Some v → v ≡ of_bits binary32 0);
