@@ -6,19 +6,23 @@
 -- stride of a). The two sums are the same four terms in another order (`perm4-sum`). The constructor unfolds
 -- only in NodesPermute.antt and the modules below it, so this is one of them.
 from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
-from RattleGenerated.Prelude use List
+from RattleGenerated.Prelude use List, length
+from native.List use get_elem?
+from RattleIntegers.Integer use pos
 from native.Decide use dec_lt
 from native.List use get_or
 from native.Nat use add-mul, mul_assoc, mul-one
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Value use IsFinite
+from std.Bool use false
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
 from reals.Field.CompleteField use 𝟘
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, odim, ostride, out4, src4, strides4
 from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, dig, dig-lt, enc, enc-dig, pdims, permute4_sem, pinv, pinv-left, pπ, vol
-from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, vals
-from Rattle.rt_tensor.specs.Calculus.ResidualLinear use near-exact, vals-move
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use AllFinite, moved-fin, near-exact, vals-move
 
 -- ---- 1. four terms in another order
 
@@ -151,3 +155,25 @@ permute4_res x d p dims perm ls os hd hp pm dm =
       let src : src4 dims perm (o 0) (o 1) (o 2) (o 3) ≡ pπ d p k = omega in
       vals-move os (ls 0) k _ _ _ (sym (out4-dig dims perm d p k ho)) (sym src)
         (pm (o 0) (o 1) (o 2) (o 3) (lt 0 omega) (lt 1 omega) (lt 2 omega) (lt 3 omega))
+
+-- the output finite: every position below its count holds one of the finite input's floats (the domain gives a
+-- permutation)
+pub permute4_fin : (x : ℕ) (d p : ℕ → ℕ) (dims perm : List ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((a : ℕ) → a <ℕ 4 → d a ≡ get_or dims a 0)
+    → ((j : ℕ) → j <ℕ 4 → p j ≡ get_or perm j 0)
+    → Permuted4 dims perm (ls 0) os
+    → (permute4_sem x d p).Dom (ins_of ls)
+    → length os ≡ vol (pdims d p) → AllFinite (ls 0)
+    → (k : ℕ) → k <ℕ vol (pdims d p) → IsFinite (get_or os k (fin false 0 (pos 0)))
+unfolding permute4_sem
+permute4_fin x d p dims perm ls os hd hp pm dm lo af =
+    let ok : PermOk p = dm.0 in
+    moved-fin (ls 0) os (vol (pdims d p)) lo af λ k l.
+      let o = dig (pdims d p) k in
+      let pd : (j : ℕ) → j <ℕ 4 → get_or perm j 0 ≡ p j = λ j lj. sym (hp j lj) in
+      let ho : (j : ℕ) → j <ℕ 4 → odim dims perm j ≡ pdims d p j =
+        λ j lj. ap (λ a. get_or dims a 0) (pd j lj) ∙ sym (hd (p j) (ok.0 j lj)) in
+      let lt : (j : ℕ) → j <ℕ 4 → o j <ℕ odim dims perm j =
+        λ j lj. subst (λ z. o j <ℕ z) (sym (ho j lj)) (dig-lt (pdims d p) k l j lj) in
+      (src4 dims perm (o 0) (o 1) (o 2) (o 3),
+       ap (get_elem? os) (sym (out4-dig dims perm d p k ho)) ∙ pm (o 0) (o 1) (o 2) (o 3) (lt 0 omega) (lt 1 omega) (lt 2 omega) (lt 3 omega))

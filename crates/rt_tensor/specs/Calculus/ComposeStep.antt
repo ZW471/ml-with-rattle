@@ -105,6 +105,79 @@ pub run_range_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) �
     → (K.P m).Range (K.B m + Din A K m) (K.M m - Din A K m) (fcins A fwdv m)
 run_range_f A C K fwdv E Q m above lm pos = run_range A C K (frun A fwdv) E m above lm pos (ins_close_f A C K fwdv E Q m lm)
 
+-- The forward half up to node top: the leaves exact, and every kernel below top within its residual (`FwdComputed`
+-- with `fres` asked below top only). The forward bounds then hold below top, and the run's inputs of every node up to
+-- top are within Din of the exact ones and so in range: what an induction over the nodes that proves a fact of each
+-- node from the range of its inputs (the run's values finite, say) has at node top.
+pub record FwdComputedTo (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) (top : ℕ) : Type 2 where
+  pub leaves : (m c : ℕ) → m <ℕ A.len → (m <ℕ A.persistent) ⊎ ((A.sem m).ar ≡ zero) → c <ℕ (A.sem m).n
+      → fwdv m c ≡ C.y m c C.t0
+  pub fres : (m : ℕ) → m <ℕ top → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar
+      → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+      → (d' : (A.sem m).Dom (fcins A fwdv m))
+      → Near (fwdv m) ((A.sem m).fwd (fcins A fwdv m) d') (A.sem m).n (K.kappa m (Din A K m))
+
+-- `fwd_below_f` below top
+fwd_below_to : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) (top : ℕ) → Exact A C K → FwdComputedTo A C K fwdv top
+    → (b m : ℕ) → m <ℕ b → m <ℕ top → m <ℕ A.len → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+fwd_below_to A C K fwdv top E Q zero m lt mt lm = absurd (not-le_of_lt lt omega)
+fwd_below_to A C K fwdv top E Q (suc b) m lt mt lm =
+    elim (le_or_lt A.persistent m) [
+      | inr param ↦ leaf (inl param) (leafb-param A m param)
+      | inl above ↦ elim (zero_or_pos (A.sem m).ar) [
+          | inl none ↦ leaf (inr none) (leafb-input A m none)
+          | inr pos ↦
+              op above pos
+                (ins_near A C K (frun A fwdv) E m lm (λ p pa.
+                  fwd_below_to A C K fwdv top E Q b ((A.sem m).inp p) (lt_of_lt_of_le (E.below m p lm pa) (le_of_suc-le-suc lt))
+                    (lt_trans (E.below m p lm pa) mt) (lt_trans (E.below m p lm pa) lm)))
+          ]
+      ]
+  where
+    leaf : (m <ℕ A.persistent) ⊎ ((A.sem m).ar ≡ zero) → leafb A m ≡ true
+        → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+    leaf why lt c cn =
+        subst (λ z. abs (C.y m c C.t0 - z) ≤ delta A K m) (sym (Q.leaves m c lm why cn))
+          (subst (λ z. abs (C.y m c C.t0 - C.y m c C.t0) ≤ z)
+            (sym (delta-eq A K E.below m lm ∙ cond-true (leafb A m) 𝟘 _ lt))
+            (near_self (C.y m c C.t0)))
+
+    op : A.persistent ≤ℕ m → zero <ℕ (A.sem m).ar → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+        → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+    op above pos near c cn =
+        let r = E.range m above lm pos in
+        let pm = E.margin_pos m above lm pos in
+        let mg = E.margin m above lm pos in
+        let D0 = maxp_nonneg (λ p. delta A K ((A.sem m).inp p)) (A.sem m).ar in
+        let r' = (K.P m).range_near (K.B m) (K.M m) (Din A K m) (ins_at A C m C.t0) (fcins A fwdv m) r D0
+                   (half_lt (Din A K m) (K.M m) mg pm) near in
+        let d' = (K.P m).dom (K.B m + Din A K m) (K.M m - Din A K m) (fcins A fwdv m) (half_pos (Din A K m) (K.M m) mg pm) r' in
+        let lip = (K.P m).fwd_lip (K.B m) (K.M m) (Din A K m) (ins_at A C m C.t0) (fcins A fwdv m) pm r d' D0 mg near c cn in
+        let res = Q.fres m mt above lm pos near d' c cn in
+        let same : C.y m c C.t0 ≡ (A.sem m).fwd (ins_at A C m C.t0) ((K.P m).dom (K.B m) (K.M m) (ins_at A C m C.t0) pm r) c =
+              E.consistent m c above lm pos cn
+                ∙ (A.sem m).fwd_cong (ins_at A C m C.t0) (ins_at A C m C.t0) (C.dom m C.t0) ((K.P m).dom (K.B m) (K.M m) (ins_at A C m C.t0) pm r)
+                    (λ p c' pa cp. refl) c cn in
+        subst (λ z. abs (C.y m c C.t0 - fwdv m c) ≤ z)
+          (sym (delta-eq A K E.below m lm ∙ cond-false (leafb A m) 𝟘 _ (leafb-op A m above pos)))
+          (subst (λ z. abs (z - fwdv m c) ≤ (K.P m).LF (K.B m) (K.M m) * Din A K m + K.kappa m (Din A K m)) (sym same)
+            (tri' _ _ _ _ _ lip res))
+
+-- the run's inputs of a node up to top within Din of the exact ones
+pub ins_close_to : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) (top : ℕ) → Exact A C K → FwdComputedTo A C K fwdv top
+    → (m : ℕ) → m ≤ℕ top → m <ℕ A.len → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+ins_close_to A C K fwdv top E Q m mt lm =
+    ins_near A C K (frun A fwdv) E m lm (λ p pa.
+      fwd_below_to A C K fwdv top E Q (suc ((A.sem m).inp p)) ((A.sem m).inp p) omega
+        (lt_of_lt_of_le (E.below m p lm pa) mt) (lt_trans (E.below m p lm pa) lm))
+
+-- and so in range at a node with inputs, with the bound raised and the margin lowered by Din
+pub run_range_to : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) (top : ℕ) → Exact A C K → FwdComputedTo A C K fwdv top
+    → (m : ℕ) → m ≤ℕ top → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar
+    → (K.P m).Range (K.B m + Din A K m) (K.M m - Din A K m) (fcins A fwdv m)
+run_range_to A C K fwdv top E Q m mt above lm pos =
+    run_range A C K (frun A fwdv) E m above lm pos (ins_close_to A C K fwdv top E Q m mt lm)
+
 -- ---- 2. one local gradient: the exact one bounded, the run's near it
 
 -- the exact local gradient (with the curve's domain proofs) is within JB g

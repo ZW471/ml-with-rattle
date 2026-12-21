@@ -483,6 +483,9 @@ Rel_cross_entropy logits labels res0 res1 =
          × SoftmaxRowsFwd logits.shape.rows (get_or logits.shape.dims (logits.shape.ndim - 1) 0) xs one ps
          × ((v : Float) → get_elem? ls 0 ≡ Some v
             → CrossEntropyMean logits.shape.rows (get_or logits.shape.dims (logits.shape.ndim - 1) 0) xs labels.values v))
+    × (length labels.values ≡ logits.shape.rows)
+    × ((i : ℕ) (v : ℤ) → i < length labels.values → get_elem? labels.values i ≡ Some v
+       → (pos 0 ≤ℤ v) × (v <ℤ pos (get_or logits.shape.dims (logits.shape.ndim - 1) 0)))
 
 -- ops::cross_entropy_bwd
 abbrev pub Rel_cross_entropy_bwd : Tensor → Tensor → Indices → Tensor → Type 0

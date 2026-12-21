@@ -8,7 +8,7 @@
 -- `BwdRes` of `Calculus/Residual.antt`). The family modules (`FloatFwd*.antt`, `FloatBwd*.antt`) prove them for every
 -- operation under the kernels' own hypotheses, and `FloatFinal.antt` assembles the concrete theorem from them.
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, eqb, false, length, true, ℕ, ◌<◌, ◌≡◌, ◌/◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, eqb, false, length, true, ℕ, ⊤, ◌<◌, ◌≡◌, ◌/◌
 from RattleIeee.Float use Float
 from RattleFloats.Value use val
 from RattleFloats.Rounds use real
@@ -16,7 +16,7 @@ use reals.Rational.Rat as Q
 from reals.Rational.RatLaws use ≤_dec
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use rat
+from reals.Field.CompleteField use rat, 𝟘, ◌<◌ as ◌<ℝ◌
 from reals.Field.FieldLaws use rat-pos
 from std.Logic use inl, inr, ◌⊎◌
 from Rattle.rt_nn.types use graph-Op as Op
@@ -137,14 +137,22 @@ perturb_of (Op.Unpatchify x p) d at = unpatchify_perturb x.field-0 d.d0 d.d1 (d.
 
 -- The facts the composed bound has on a node: its value t and its inputs' values x (first) and y (second; x again
 -- for one input) are on the CPU with the lists ts, ls 0 and ls 1 (the inputs by position), all finite, each of its
--- tensor's size, the sizes d and at as the shapes say, the node's size rule, and its forward clause.
-abbrev pub NodeFacts : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → (ℕ → List Float) → List Float → Type 0
-NodeFacts A0 op d at t x y ls ts =
+-- tensor's size, the sizes d and at as the shapes say, the node's size rule, and its forward clause. `NodeFactsP`
+-- has P in place of the output's finiteness: `NodeFacts` with it, `NodeFactsF` without it (⊤), the facts from which
+-- `FinOp` proves it.
+abbrev pub NodeFactsP : Type 0 → ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → (ℕ → List Float) → List Float → Type 0
+NodeFactsP P A0 op d at t x y ls ts =
     OpRel A0 op t x y × size_rule op d at
     × (cpu_values t.storage ≡ Some ts) × (cpu_values x.storage ≡ Some (ls 0)) × (cpu_values y.storage ≡ Some (ls 1))
-    × AllFinite ts × AllFinite (ls 0) × AllFinite (ls 1)
+    × P × AllFinite (ls 0) × AllFinite (ls 1)
     × (length ts ≡ t.shape.numel) × (length (ls 0) ≡ x.shape.numel) × (length (ls 1) ≡ y.shape.numel)
     × (d ≡ dims_of t.shape) × (at (in0 op) ≡ dims_of x.shape) × (at (in1 op) ≡ dims_of y.shape)
+
+abbrev pub NodeFacts : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → (ℕ → List Float) → List Float → Type 0
+NodeFacts A0 op d at t x y ls ts = NodeFactsP (AllFinite ts) A0 op d at t x y ls ts
+
+abbrev pub NodeFactsF : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → (ℕ → List Float) → List Float → Type 0
+NodeFactsF A0 op d at t x y ls ts = NodeFactsP ⊤ A0 op d at t x y ls ts
 
 -- The forward residual k at the range (B, M) of the node's data: the output list is within k of the node's formula
 -- on its input lists (`FwdRes`), when the inputs are in range.
@@ -153,6 +161,15 @@ FwdOp A0 op d at t x y B M k =
     (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 op d at t x y ls ts
     → (perturb_of op d at).Range B M (ins_of ls)
     → FwdRes (sem_of op d at) ls ts k
+
+-- The output's finiteness at the range (B, M) of the node's data, for a positive margin: from the facts without it,
+-- with the inputs finite and in range, every element of the output list is finite (the next nodes' inputs). The
+-- family modules prove it from the kernels' clauses under the forward conditions (`fin_<op>` beside `fwd_<op>`).
+abbrev pub FinOp : ℕ → (op : Op) → (d : Dims) → (at : ℕ → Dims) → Tensor → Tensor → Tensor → ℝ → ℝ → Type 1
+FinOp A0 op d at t x y B M =
+    (ls : ℕ → List Float) (ts : List Float) → NodeFactsF A0 op d at t x y ls ts
+    → 𝟘 <ℝ M → (perturb_of op d at).Range B M (ins_of ls)
+    → AllFinite ts
 
 -- The backward residual k' at the range (B, M) and an upstream gradient at most G: for an upstream gradient g of the
 -- node's shape (a finite CPU list gs of its size, every value at most G) and the gradient c that `local_gradients`

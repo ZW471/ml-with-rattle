@@ -53,7 +53,7 @@ from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdC
 from Rattle.core.specs.Numbers.Simd use floats
 from Rattle.rt_tensor.specs.Calculus.LaneSum use lanes8, reduced, tail_from
 from Rattle.rt_tensor.crate.given use ops-inverse_perm-given
-from Rattle.rt_tensor.crate.given use ops-permute4-given
+from Rattle.rt_tensor.crate.given use ops-permute4-given, ops-cross_entropy-given
 from native.List use drop
 
 -- Shape::new copies the dimensions into `all` and multiplies them up; at turn i the first i entries are
@@ -728,6 +728,13 @@ abbrev pub ops-inverse_perm {𝓁} : ops-inverse_perm-given {𝓁, _}
 ops-inverse_perm = record {
   loop-j = λ now. (jj : ℕ) → jj < now.j → ((k : ℕ) → k < 4 → get_or now.perm k 0 ≡ get_or now.perm jj 0 → k ≡ jj)
       → get_elem? now.inverse (get_or now.perm jj 0) ≡ Some jj;
+}
+
+-- cross_entropy's check of the labels: the k labels before the iterator are at least 0 and below cols.
+abbrev pub ops-cross_entropy {𝓁} : ops-cross_entropy-given {𝓁, _}
+ops-cross_entropy = record {
+  loop-l = λ now. (k : ℕ) × (drop k now.l-iterator-initial ≡ now.l-iterator) × (k ≤ length now.l-iterator-initial)
+      × ((j : ℕ) (v : ℤ) → j < k → get_elem? now.l-iterator-initial j ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos now.cols));
 }
 
 -- permute4's check of perm: the k entries before the iterator are below 4, distinct, and marked in seen.

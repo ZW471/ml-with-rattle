@@ -5,8 +5,8 @@
 -- terms K and K B² at most 2^120, with K at least 1 for `matmul` (its clause states the lengths of the lists, so with
 -- a term the node's sizes are the op's), and for `matmul_batched` the node's sizes as the op makes them (`BMMShape`:
 -- the op asserts that a is 3-d, that b is 2-d or 3-d with a's batch and that the inner dimensions agree, and makes the
--- result `Shape::d3(batch, m, n)`, but its clause states only the result's dimension count, rows and element count,
--- and a shared b's product reads a's items at the node's split). The constant is `mm_kappa K B`,
+-- result `Shape::d3(batch, m, n)`, and a shared b's product reads a's items at the node's split; its clause states all
+-- of it, and `FloatFinal.antt` reads the condition off the node's clause, `bmm_shape`). The constant is `mm_kappa K B`,
 -- (K + 1) 2^-23 K B² + 2^-149 (K + 1 + K B).
 from RattleGenerated.Prelude use Bool, List, Some, [], cond, eqb, false, length, true, ℕ, ◌*◌ as ◌*ℕ◌, ◌<◌, ◌≤◌, ◌≡◌, ◌^◌
 from native.Nat use eq_of_mul-eq-mul_left, eq_of_mul-eq-mul_right, mul_comm
@@ -22,13 +22,14 @@ from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
 from Rattle.rt_tensor.types use Tensor
 from Rattle.rt_tensor.specs use AllFinite
 from Rattle.rt_nn.specs.Chain use Dims, dims_of
-from Rattle.rt_nn.specs.FloatIface use FwdOp
+from Rattle.rt_nn.specs.FloatIface use FinOp, FwdOp
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of
 from Rattle.rt_tensor.specs.Calculus.Perturb use Within
 from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, GemmClose, one32, zero32
 from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, matmul_batched_sem
-from Rattle.rt_tensor.specs.Calculus.ResidualMatMul use cap120, matmul_fwd_res, matmul_batched_fwd_res, mm_kappa
+from Rattle.rt_tensor.specs.Calculus.ResidualMatMul use cap120, matmul_fwd_res, matmul_batched_fwd_res, matmul_out_finite, matmul_batched_out_finite, mm_kappa
+from Rattle.rt_tensor.specs.Calculus.ResidualRows use fin_of_elems
 from Rattle.rt_tensor.specs.Calculus.PerturbMatMul use matmul_perturb-within, matmul_batched_perturb-within
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use one32_finite, one32_val, some-entry, zero32_finite, zero32_val
 
@@ -190,4 +191,117 @@ fwd_matmul_batched A0 a b ta tb d at t x y B M cnd ls ts nf rng =
           one32_finite one32_val zero32_finite zero32_val cnd.1
           fa (fin_entry (ls 1) (bcount false d.d0 (K *ℕ d.d2)) nf.7 len1') B w.0 wb cnd.2 in
         subst (λ s. FwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 s) ls ts (mm_kappa K B)) (sym esh) res
+    ]
+
+-- ---- 5. the outputs finite (`FinOp`): `CellClose`'s finite result, under the same conditions
+
+pub fin_matmul : (A0 : ℕ) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_matmul a b ta tb d at B M
+    → FinOp A0 (Op.MatMul a b ta tb) d at t x y B M
+fin_matmul A0 a b ta tb d at t x y B M cnd ls ts nf pm rng =
+    let K = cond ta (at a.field-0).d0 (at a.field-0).d1 in
+    let rel = nf.0 in
+    let sr = nf.1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let vs = rel.5 (ls 0) (ls 1) ts [] nf.3 nf.4 nf.2 in
+    -- the lists' lengths, from the shapes and the size rule
+    let lent : length ts ≡ d.d0 *ℕ d.d1 = nf.8 ∙ sym (ap (λ (D : Dims). D.numel) ed) ∙ sym sr.0 in
+    let len0 : length (ls 0) ≡ d.d0 *ℕ K = nf.9 ∙ sym (ap (λ (X : Dims). X.numel) ex) ∙ sym sr.1.0 in
+    let len1 : length (ls 1) ≡ K *ℕ d.d1 = nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    -- the clause's sizes are the node's: K is a's inner size, and with K terms the lengths fix M and N
+    let Mx = cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 0 0) in
+    let Kx = cond ta (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) in
+    let Ny = cond tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) in
+    let eK : Kx ≡ K = sym (ap (λ (X : Dims). cond ta X.d0 X.d1) ex) in
+    let eM : Mx ≡ d.d0 = eq_of_mul-eq-mul_right K cnd.0 Mx d.d0 (ap (λ k. Mx *ℕ k) (sym eK) ∙ sym vs.1 ∙ len0) in
+    let eN : Ny ≡ d.d1 = eq_of_mul-eq-mul_left K cnd.0 Ny d.d1 (ap (λ k. k *ℕ Ny) (sym eK) ∙ sym vs.2 ∙ len1) in
+    let cl1 = subst (λ m. GemmClose ta tb one32 zero32 (ls 0) (ls 1) [] ts m Ny Kx) eM vs.4 in
+    let cl2 = subst (λ n. GemmClose ta tb one32 zero32 (ls 0) (ls 1) [] ts d.d0 n Kx) eN cl1 in
+    let cl : GemmClose ta tb one32 zero32 (ls 0) (ls 1) [] ts d.d0 d.d1 K =
+      subst (λ k. GemmClose ta tb one32 zero32 (ls 0) (ls 1) [] ts d.d0 d.d1 k) eK cl2 in
+    let w = matmul_perturb-within a.field-0 b.field-0 ta tb d.d0 K d.d1 B M (ins_of ls) rng in
+    fin_of_elems ts (d.d0 *ℕ d.d1) lent
+      (matmul_out_finite ta tb d.d0 K d.d1 one32 zero32 ls [] ts cl lent
+        one32_finite one32_val zero32_finite zero32_val cnd.1
+        (fin_entry (ls 0) (d.d0 *ℕ K) nf.6 len0) (fin_entry (ls 1) (K *ℕ d.d1) nf.7 len1)
+        B w.0 w.1 cnd.2)
+
+pub fin_matmul_batched : (A0 : ℕ) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_matmul_batched a b ta tb d at B M
+    → FinOp A0 (Op.MatMulBatched a b ta tb) d at t x y B M
+fin_matmul_batched A0 a b ta tb d at t x y B M cnd ls ts nf pm rng =
+    let K = cond ta (at a.field-0).d1 (at a.field-0).d2 in
+    let sh = eqb (at b.field-0).nd 2 in
+    let rel = nf.0 in
+    let sr = nf.1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let vs = rel.6 (ls 0) (ls 1) ts [] nf.3 nf.4 nf.2 in
+    let shp = cnd.0 in
+    let eB : get_or x.shape.dims 0 0 ≡ d.d0 = subst (λ (X : Dims). X.d0 ≡ d.d0) ex shp.1 in
+    let eM : cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) ≡ d.d1 =
+      subst (λ (X : Dims). cond ta X.d2 X.d1 ≡ d.d1) ex shp.2 in
+    let eK : cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) ≡ K = sym (ap (λ (X : Dims). cond ta X.d1 X.d2) ex) in
+    let lent : length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.8 ∙ sym (ap (λ (D : Dims). D.numel) ed) ∙ sym sr.0 in
+    let len0 : length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ K) = nf.9 ∙ sym (ap (λ (X : Dims). X.numel) ex) ∙ sym sr.1.0 in
+    let len1 : length (ls 1) ≡ bcount sh d.d0 (K *ℕ d.d2) = nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    let w = matmul_batched_perturb-within a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 sh B M (ins_of ls) rng in
+    let fa = fin_entry (ls 0) (d.d0 *ℕ (d.d1 *ℕ K)) nf.6 len0 in
+    -- the clause's sizes, as the node's
+    let sizes : (P : ℕ → ℕ → ℕ → ℕ → Type 0)
+        → P (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0)) (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+            (get_or x.shape.dims 0 0) d.d2
+        → P d.d1 K d.d0 d.d2 =
+      λ P h. subst (λ c. P d.d1 K c d.d2) eB (subst (λ k. P d.d1 k (get_or x.shape.dims 0 0) d.d2) eK
+        (subst (λ m. P m (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0)) (get_or x.shape.dims 0 0) d.d2) eM h)) in
+    elim shp.3 [
+    | inl s2 ↦
+        let e2 : y.shape.ndim ≡ 2 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s2.0 in
+        let esh : sh ≡ true = ap (λ n. eqb n 2) s2.0 in
+        let eN : cond tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) ≡ d.d2 =
+          subst (λ (Y : Dims). cond tb Y.d0 Y.d1 ≡ d.d2) ey s2.2 in
+        let cl0 = (vs.2 e2).3 in
+        let cl1 = subst (λ n. BatchClose ta tb one32 zero32 (ls 0)
+            (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) *ℕ cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+            (ls 1) 0 [] ts (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) *ℕ n)
+            (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0)) n (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+            (get_or x.shape.dims 0 0)) eN cl0 in
+        let cl : BatchClose ta tb one32 zero32 (ls 0) (d.d1 *ℕ K) (ls 1) 0 [] ts (d.d1 *ℕ d.d2) d.d1 d.d2 K d.d0 =
+          sizes (λ m k c n. BatchClose ta tb one32 zero32 (ls 0) (m *ℕ k) (ls 1) 0 [] ts (m *ℕ n) m n k c) cl1 in
+        let len1' : length (ls 1) ≡ bcount true d.d0 (K *ℕ d.d2) = subst (λ s. length (ls 1) ≡ bcount s d.d0 (K *ℕ d.d2)) esh len1 in
+        let wb = subst (λ s. Within (ins_of ls 1) (bcount s d.d0 (K *ℕ d.d2)) B) esh w.1 in
+        fin_of_elems ts (d.d0 *ℕ (d.d1 *ℕ d.d2)) lent
+          (matmul_batched_out_finite ta tb d.d0 d.d1 K d.d2 true one32 zero32 ls [] ts
+            (d.d1 *ℕ K) 0 (d.d1 *ℕ d.d2) cl refl refl refl lent one32_finite one32_val zero32_finite zero32_val cnd.1
+            fa (fin_entry (ls 1) (bcount true d.d0 (K *ℕ d.d2)) nf.7 len1') B w.0 wb cnd.2)
+    | inr s3 ↦
+        let e3 : y.shape.ndim ≡ 3 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s3.0 in
+        let esh : sh ≡ false = ap (λ n. eqb n 2) s3.0 in
+        let eN : cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0) ≡ d.d2 =
+          subst (λ (Y : Dims). cond tb Y.d1 Y.d2 ≡ d.d2) ey s3.3 in
+        let eKy : cond tb (get_or y.shape.dims 2 0) (get_or y.shape.dims 1 0) ≡ K =
+          subst (λ (Y : Dims). cond tb Y.d2 Y.d1 ≡ K) ey s3.2 in
+        let esb : get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0 ≡ K *ℕ d.d2 =
+          sym (cond_mul tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0))
+            ∙ ap (λ k. k *ℕ cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0)) eKy ∙ ap (λ n. K *ℕ n) eN in
+        let cl0 = (vs.1 e3).3 in
+        let cl1 = subst (λ n. BatchClose ta tb one32 zero32 (ls 0)
+            (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) *ℕ cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+            (ls 1) (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) [] ts (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) *ℕ n)
+            (cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0)) n (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+            (get_or x.shape.dims 0 0)) eN cl0 in
+        let cl : BatchClose ta tb one32 zero32 (ls 0) (d.d1 *ℕ K) (ls 1) (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) [] ts
+            (d.d1 *ℕ d.d2) d.d1 d.d2 K d.d0 =
+          sizes (λ m k c n. BatchClose ta tb one32 zero32 (ls 0) (m *ℕ k) (ls 1) (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) [] ts
+            (m *ℕ n) m n k c) cl1 in
+        let len1' : length (ls 1) ≡ bcount false d.d0 (K *ℕ d.d2) = subst (λ s. length (ls 1) ≡ bcount s d.d0 (K *ℕ d.d2)) esh len1 in
+        let wb = subst (λ s. Within (ins_of ls 1) (bcount s d.d0 (K *ℕ d.d2)) B) esh w.1 in
+        fin_of_elems ts (d.d0 *ℕ (d.d1 *ℕ d.d2)) lent
+          (matmul_batched_out_finite ta tb d.d0 d.d1 K d.d2 false one32 zero32 ls [] ts
+            (d.d1 *ℕ K) (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) (d.d1 *ℕ d.d2) cl refl esb refl lent
+            one32_finite one32_val zero32_finite zero32_val cnd.1
+            fa (fin_entry (ls 1) (bcount false d.d0 (K *ℕ d.d2)) nf.7 len1') B w.0 wb cnd.2)
     ]

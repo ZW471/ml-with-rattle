@@ -2,18 +2,21 @@
 from RattleGenerated.Prelude use ThisTarget
 mod OpsRows ⦃this_target : ThisTarget⦄ where
 
-from Rattle.rt_tensor.crate.needs use ops-cross_entropy-returns-goal
+from Rattle.rt_tensor.crate.needs use ops-cross_entropy-returns-goal, ops-cross_entropy-loop-l-preserved-goal
 from Rattle.rt_tensor.crate.proofs use default_tactic
 from Rattle.rt_tensor.crate.proofs.ElementwiseLists use set_at
-from Rattle.rt_tensor.crate.proofs.MoveLemmas use float_same
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use cast_index, float_same, int_same
 from Rattle.rt_tensor.specs use cpu_values, on_cpu
 from Rattle.rt_tensor.types use Storage, Cpu, Cuda
 from RattleIeee.Float use Float
-from native.List use get_elem?, length, length-set, set
-from std.List use List
+from native.List use drop, get_elem?, length, length-set, set
+from std.List use List, [], ◌∷◌
+from Prim.Native.Nat use suc, suc-le-suc, zero, ℕ, ◌<◌, ◌≤◌
+from native.Nat use eq-or-lt_of_le, le_of_suc-le-suc
+from RattleIntegers.Integer use pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
 from std.Option use Option, some, none
 from std.Logic use inl, inr
-from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 -- `some` is injective
 some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
@@ -53,4 +56,30 @@ ops-cross_entropy-returns known =
             let r_is : way.cross_entropy-deref_mut.result ≡ v = float_same _ _ (sym at0 ∙ hv) in
             grind default_tactic)
      | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value-field-0) ∙ hl))
+     ],
+   grind default_tactic, grind default_tactic)
+
+-- the list after its first k items is x ∷ rest: item k is x, and after k + 1 items comes rest
+drop_cons_z : (l : List ℤ) (k : ℕ) (x : ℤ) (rest : List ℤ) → drop k l ≡ x ∷ rest
+    → (suc k ≤ length l) × (get_elem? l k ≡ some x) × (drop (suc k) l ≡ rest)
+drop_cons_z [] zero x rest h = absurd (grind_qf only (h))
+drop_cons_z [] (suc k) x rest h = absurd (grind_qf only (h))
+drop_cons_z (a ∷ l) zero x rest h = (omega, ap (λ m. get_elem? m 0) h, ap (λ m. drop 1 m) h)
+drop_cons_z (a ∷ l) (suc k) x rest h =
+    let r = drop_cons_z l k x rest h in (suc-le-suc r.0, r.1, r.2)
+
+-- cross_entropy's check, one label more: the iterator gave l, at least 0 and below cols, which is label k
+pub ops-cross_entropy-loop-l-preserved {𝓁} : ops-cross_entropy-loop-l-preserved-goal {𝓁}
+ops-cross_entropy-loop-l-preserved known =
+  let inv = known.loop-l.invariant in
+  let step : known.loop-l.l-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+    (rw (known.in-Some.is) at known.next.ensures.value).lower in
+  let dc = drop_cons_z known.into_iter.result inv.0 known.in-Some.field-0.now known.borrow-next.new (inv.1 ∙ step) in
+  let lt : known.in-Some.field-0.now <ℤ pos known.cols-cols.result = grind default_tactic in
+  (suc inv.0, dc.2, dc.0,
+   λ j v hj e. elim (eq-or-lt_of_le (le_of_suc-le-suc hj)) [
+     | inl jk ↦
+         let vl : v ≡ known.in-Some.field-0.now = int_same _ _ (sym e ∙ ap (λ q. get_elem? known.into_iter.result q) jk ∙ dc.1) in
+         (subst (λ w. pos 0 ≤ℤ w) (sym vl) known.assert!if-l-ge0.is, subst (λ w. w <ℤ pos known.cols-cols.result) (sym vl) lt)
+     | inr jl ↦ inv.3 j v jl e
      ])
