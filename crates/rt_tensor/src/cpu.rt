@@ -668,7 +668,8 @@ pub fn softmax_rows(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale:
 /// orow[c] and into the sum from 0.0 in column order, then every element times 1 / sum. The clause
 /// (`SoftmaxRowFwd` in `specs/Calculus/SoftmaxFwd.antt`): with at most 2^20 columns, a finite scale and
 /// finite inputs whose products with the scale are at most Z <= 2^20 in magnitude, every element is
-/// finite and within (5 cols + 16 + 3 Z) 2^-24 of exp(scale x_c) / sum_k exp(scale x_k) (`Rows.softmax`).
+/// finite and within (5 cols + 16 + 3 Z) 2^-24 of exp(scale x_c) / sum_k exp(scale x_k) (`Rows.softmax`),
+/// and within (5 cols + 16) 2^-24 when the scale is exactly 1.
 #[never_panics]
 fn softmax_row(orow: &mut [f32], row: &[f32], cols: usize, scale: f32)
     requires { (length row.now ≡ cols) × (length orow.old ≡ cols) }

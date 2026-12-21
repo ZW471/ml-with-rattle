@@ -36,6 +36,7 @@ from Rattle.rt_tensor.crate.proofs.Numerics use div_has, in_range, one_mul, oper
 from native.Rat use inv-pos, mul-inv_of_pos
 use reals.Rational.RatLaws as QL
 from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Proofs.Exact use fl-val
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdReal use exp_small, pert_err, ratio_err
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use abs_tri, bigB, exp_term
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use eS, gam, sum_chain, sum_ge_term
@@ -123,8 +124,8 @@ sm_eps_real n Z =
 -- One element of the softmax row: the products P k = x k s rounded, their maximum m = P ks, the
 -- exponentials E k of the rounded P k - m, their fold S from +0, inv = 1 / S rounded and y = E c inv
 -- rounded. Then y is finite and within (5 n + 16 + 3 Z) 2 ^ -24 of exp (s x_c) / Σ_k exp (s x_k).
-pub softmax_core : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Float) (ks : ℕ) (E : ℕ → Float)
-    (one' inv y : Float) (c : ℕ) (cl : c <ℕ n)
+pub softmax_core_D : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Float) (ks : ℕ) (E : ℕ → Float)
+    (one' inv y : Float) (c : ℕ) (cl : c <ℕ n) (D : ℝ)
     → n ≤ℕ 2 ^ 20 → IsFinite s → Q.◌≤◌ Q.𝟘 Z → Q.◌≤◌ Z (Q.nat (2 ^ 20))
     → ((k : ℕ) → k <ℕ n → IsFinite (x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (x k)) (val s))) Z)
     → ks <ℕ n → m ≡ F.mul binary32 (x ks) s
@@ -134,9 +135,11 @@ pub softmax_core : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Floa
     → IsFinite one' → T (fits binary32 one') → val one' ≡ Q.𝟙
     → canonicalize inv ≡ F.div binary32 (rounded binary32 one') (fsum E n) → T (fits binary32 inv)
     → canonicalize y ≡ F.mul binary32 (rounded binary32 (E c)) (rounded binary32 inv)
+    → 𝟘 ≤ D → D ≤ rat (1 Q.// 8) → ((k : ℕ) → k <ℕ n → abs (real (F.mul binary32 (x k) s) - real s * real (x k)) ≤ D)
     → IsFinite y
-      × (abs (real y - softmax (real s) (λ k. real (x k)) n (pos_of cl) c) ≤ rat (sm_eps n Z) * 𝟙 + rat Q.𝟘)
-softmax_core x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE =
+      × (abs (real y - softmax (real s) (λ k. real (x k)) n (pos_of cl) c)
+          ≤ rat (63 Q.// 50) * rat (eS n) + rat (7 Q.// 1) * rat (unit_error binary32) + rat (13 Q.// 5) * D)
+softmax_core_D x s n Z m ks E one' inv y c cl D small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE D0 D1 Dk =
     let u = rat {R = ℝ} (unit_error binary32) in
     let η = rat {R = ℝ} (underflow_error binary32) in
     let P = λ (k : ℕ). F.mul binary32 (x k) s in
@@ -233,16 +236,10 @@ softmax_core x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 
     let r1 = ratio_err Γ IΓ (real S) W I Ec Gc (real y) (rat (eS n)) u η G1 GI IG0 e0 e1 SG WS W0 Gc0 GcG u0 u1 η0 η1
         EG' Ec0r Ec2r IW I0 YE in
     -- Gc / Γ against the softmax of the exact products
-    let Zr = rat {R = ℝ} Z in
-    let Zr0 : 𝟘 ≤ Zr = rat_mono _ _ Z0 in
-    let Zr1 : Zr ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ Zb in
-    let D = u * Zr + η in
-    let D0 : 𝟘 ≤ D = lin (Zr0 & η0) (reify atom) unfold follows in tt in
-    let D1 : D ≤ rat (1 Q.// 8) = lin Zr1 (reify atom) unfold follows in tt in
-    let D4 : D ≤ rat (1 Q.// 4) = lin Zr1 (reify atom) unfold follows in tt in
+    let D4 : D ≤ rat (1 Q.// 4) = lin D1 (reify atom) unfold follows in tt in
     let z = λ (k : ℕ). real s * real (x k) in
-    let (h2, h1) = pert_sums P z m D n D0 D4 (λ k l. (PF k l).2) in
-    let (g1, g2) = pert_term (P c) (z c) m D D0 D4 (PF c cl).2 in
+    let (h2, h1) = pert_sums P z m D n D0 D4 Dk in
+    let (g1, g2) = pert_term (P c) (z c) m D D0 D4 (Dk c cl) in
     let Δ = sum_exp (real s) (λ k. real (x k)) n in
     let Δpos : 𝟘 < Δ = sum_exp-pos (real s) (λ k. real (x k)) n (pos_of cl) in
     let IΔ = CF.inv Δ (inr Δpos) in
@@ -252,9 +249,70 @@ softmax_core x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 
     let EzD : Ez ≤ Δ = sum_ge_term (λ k. exp (z k)) n c (λ j l. exp_nonneg _) cl in
     let F1 : Ez * IΔ ≤ 𝟙 = lin (EzD ✕ ID0 & of_≡ DI) (reify atom) unfold follows in tt in
     let r2 = pert_err Gc Γ IΓ Ez Δ IΔ (exp (neg (real m))) D IG0 GI ID0 DI (exp_nonneg _) (exp_nonneg _) D0 D1 g1 g2 h1 h2 F1 in
+    let fin : abs (real y - Ez * IΔ)
+        ≤ rat (63 Q.// 50) * rat (eS n) + rat (7 Q.// 1) * rat (unit_error binary32) + rat (13 Q.// 5) * D =
+      lin (abs_tri (real y) (Gc * IΓ) (Ez * IΔ) & r1 & r2) (reify atom) unfold follows in tt in
+    (YF, fin)
+
+-- with the products' rounding bounded by u Z + η: within (5 n + 16 + 3 Z) 2 ^ -24
+pub softmax_core : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Float) (ks : ℕ) (E : ℕ → Float)
+    (one' inv y : Float) (c : ℕ) (cl : c <ℕ n)
+    → n ≤ℕ 2 ^ 20 → IsFinite s → Q.◌≤◌ Q.𝟘 Z → Q.◌≤◌ Z (Q.nat (2 ^ 20))
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (x k)) (val s))) Z)
+    → ks <ℕ n → m ≡ F.mul binary32 (x ks) s
+    → ((j : ℕ) → j <ℕ n → Q.◌≤◌ (val (F.mul binary32 (x j) s)) (val m))
+    → ((k : ℕ) → k <ℕ n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (F.mul binary32 (x k) s) m))) (E k))
+    → T (fits binary32 (E c))
+    → IsFinite one' → T (fits binary32 one') → val one' ≡ Q.𝟙
+    → canonicalize inv ≡ F.div binary32 (rounded binary32 one') (fsum E n) → T (fits binary32 inv)
+    → canonicalize y ≡ F.mul binary32 (rounded binary32 (E c)) (rounded binary32 inv)
+    → IsFinite y
+      × (abs (real y - softmax (real s) (λ k. real (x k)) n (pos_of cl) c) ≤ rat (sm_eps n Z) * 𝟙 + rat Q.𝟘)
+softmax_core x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE =
+    let u = rat {R = ℝ} (unit_error binary32) in
+    let η = rat {R = ℝ} (underflow_error binary32) in
+    let Zr = rat {R = ℝ} Z in
+    let Zr0 : 𝟘 ≤ Zr = rat_mono _ _ Z0 in
+    let Zr1 : Zr ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ Zb in
+    let D = u * Zr + η in
+    let D0 : 𝟘 ≤ D = lin Zr0 (reify atom) unfold follows in tt in
+    let D1 : D ≤ rat (1 Q.// 8) = lin Zr1 (reify atom) unfold follows in tt in
+    let Dk : (k : ℕ) → k <ℕ n → abs (real (F.mul binary32 (x k) s) - real s * real (x k)) ≤ D =
+      λ k l. (prod_facts (x k) s Z (X k l).0 S0 (X k l).1 Zb).2 in
+    let (YF, b) = softmax_core_D x s n Z m ks E one' inv y c cl D small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE D0 D1 Dk in
     let N = rat {R = ℝ} (Q.nat n) in
     let N0 : 𝟘 ≤ N = rat_mono _ _ (nat_mono 0 n omega) in
-    let fin : abs (real y - Ez * IΔ) ≤ rat (sm_eps n Z) * 𝟙 + rat Q.𝟘 =
-      lin (abs_tri (real y) (Gc * IΓ) (Ez * IΔ) & r1 & r2 & of_≡ (sm_eps_real n Z) & of_≡ (eS_real n) & N0 & Zr0)
-        (reify atom) unfold follows in tt in
-    (YF, fin)
+    (YF, lin (b & of_≡ (sm_eps_real n Z) & of_≡ (eS_real n) & N0 & Zr0) (reify atom) unfold follows in tt)
+
+-- with a scale of value 1 the products are the inputs: within (5 n + 16) 2 ^ -24
+pub softmax_exact : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Float) (ks : ℕ) (E : ℕ → Float)
+    (one' inv y : Float) (c : ℕ) (cl : c <ℕ n)
+    → n ≤ℕ 2 ^ 20 → IsFinite s → Q.◌≤◌ Q.𝟘 Z → Q.◌≤◌ Z (Q.nat (2 ^ 20))
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (x k)) (val s))) Z)
+    → ks <ℕ n → m ≡ F.mul binary32 (x ks) s
+    → ((j : ℕ) → j <ℕ n → Q.◌≤◌ (val (F.mul binary32 (x j) s)) (val m))
+    → ((k : ℕ) → k <ℕ n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (F.mul binary32 (x k) s) m))) (E k))
+    → T (fits binary32 (E c))
+    → IsFinite one' → T (fits binary32 one') → val one' ≡ Q.𝟙
+    → canonicalize inv ≡ F.div binary32 (rounded binary32 one') (fsum E n) → T (fits binary32 inv)
+    → canonicalize y ≡ F.mul binary32 (rounded binary32 (E c)) (rounded binary32 inv)
+    → ((k : ℕ) → k <ℕ n → T (fits binary32 (x k))) → val s ≡ Q.𝟙
+    → IsFinite y
+      × (abs (real y - softmax (real s) (λ k. real (x k)) n (pos_of cl) c) ≤ rat (sm_eps n Q.𝟘) * 𝟙 + rat Q.𝟘)
+softmax_exact x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE xf s1 =
+    let Dk : (k : ℕ) → k <ℕ n → abs (real (F.mul binary32 (x k) s) - real s * real (x k)) ≤ 𝟘 =
+      λ k l.
+        let h = (prod_facts (x k) s Z (X k l).0 S0 (X k l).1 Zb).0 in
+        let q1 : Q.◌*◌ (val (x k)) (val s) ≡ val (x k) =
+          ap (Q.◌*◌ (val (x k))) s1 ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+        let v : val (F.mul binary32 (x k) s) ≡ val (x k) = h.1 ∙ ap (fl binary32) q1 ∙ fl-val binary32 (x k) (xf k l) (X k l).0 in
+        let rs : real s ≡ 𝟙 = ap rat s1 ∙ to_≡ (lin tt (reify atom) unfold follows in tt) in
+        let z : real (F.mul binary32 (x k) s) - real s * real (x k) ≡ 𝟘 =
+          to_≡ (lin (of_≡ (ap rat v) & multiple (real (x k)) (of_≡ rs)) (reify atom) unfold follows in tt) in
+        subst (λ w. abs w ≤ 𝟘) (sym z) (lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra 𝟘 (lin tt (reify atom) unfold follows in tt))) (reify atom) unfold follows in tt) in
+    let D0 : 𝟘 ≤ 𝟘 {R = ℝ} = lin tt (reify atom) unfold follows in tt in
+    let D1 : 𝟘 {R = ℝ} ≤ rat (1 Q.// 8) = lin tt (reify atom) unfold follows in tt in
+    let (YF, b) = softmax_core_D x s n Z m ks E one' inv y c cl 𝟘 small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE D0 D1 Dk in
+    let N = rat {R = ℝ} (Q.nat n) in
+    let N0 : 𝟘 ≤ N = rat_mono _ _ (nat_mono 0 n omega) in
+    (YF, lin (b & of_≡ (sm_eps_real n Q.𝟘) & of_≡ (eS_real n) & N0) (reify atom) unfold follows in tt)

@@ -12,7 +12,7 @@ from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, MaxV, SoftmaxFwdEleme
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
 from Rattle.rt_tensor.specs use index2-lt, mul-suc-le
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMax use max_keep, max_take
-from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core, softmax_exact
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use bigB, diff_facts, exp_term, fits_of_RW
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
 from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
@@ -268,9 +268,14 @@ cpu-softmax_row-returns known Z hyp c r r_is cl =
     let (k, kn, mk, all) = mx in
     let invE : canonicalize inv ≡ F.div binary32 (rounded binary32 (of_bits binary32 1065353216)) (fsum (entry orow2) n) =
       known.div-inv.ensures.value ∙ ap (F.div binary32 (rounded binary32 (of_bits binary32 1065353216))) sum_eq' in
-    softmax_core (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+    let xf : (j : ℕ) → j < n → T (fits binary32 (entry row j)) =
+      λ j l. (known.ranges.row-items j (entry row j) (get_elem?-eq-get_or row (fin false 0 (pos 0)) l)).0 in
+    (softmax_core (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
       hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
-      lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE
+      lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE,
+      λ s1. softmax_exact (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+        hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
+        lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE xf s1)
 
 -- ---- the rows: the call on row r writes the slice r * cols .. r * cols + cols of out and leaves the rest;
 -- the row of x it reads is `row_of`

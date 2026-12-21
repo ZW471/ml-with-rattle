@@ -4,8 +4,6 @@ pub mod Numerics
 pub mod Adam
 pub mod Loss
 pub mod CrossEntropy
-pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use
-    cpu-row_loss-loop-c-preserved, cpu-row_loss-loop-c-2-init, cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns
 pub mod GlueInt
 pub mod GlueSqrt
 pub mod Glue
@@ -13,6 +11,8 @@ pub mod Reals
 pub mod Steps
 pub mod Chains
 pub from Rattle.rt_tensor.crate.proofs.Adam use cpu-adam_step-returns
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use
+    cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns, cpu-row_loss-loop-c-preserved, cpu-row_loss-loop-c-2-init
 pub mod ForwardExact
 pub from Rattle.rt_tensor.crate.proofs.ForwardExact use
     cpu-un_scalar-returns-in-Abs, cpu-un_scalar-returns-in-Clamp, cpu-un_scalar-returns-in-Neg, cpu-un_scalar-returns-in-Relu

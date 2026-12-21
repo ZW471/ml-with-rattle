@@ -64,11 +64,13 @@ SoftmaxFwdHyp x s Z =
 abbrev pub sm_eps : ℕ → ℚ → ℚ
 sm_eps n Z = Q.◌*◌ (Q.◌+◌ (Q.nat (N.◌+◌ (N.◌*◌ 5 n) 16)) (Q.◌*◌ (Q.nat 3) Z)) (bit 24)
 
--- the element c of the row's result: finite, and within the error of the softmax of the scaled row
+-- the element c of the row's result: finite, and within the error of the softmax of the scaled row; with a
+-- scale of value 1 (as `cross_entropy` passes) the products are the inputs and the part in Z goes
 abbrev pub SoftmaxFwdElement : List Float → Float → ℚ → ℕ → Float → Type 0
 SoftmaxFwdElement x s Z c r =
     (l : N.◌<◌ c (length x))
     → NearlyF (sm_eps (length x) Z) Q.𝟘 𝟙 (softmax (real s) (reals_of x) (length x) (pos_of l) c) r
+      × (val s ≡ Q.𝟙 → NearlyF (sm_eps (length x) Q.𝟘) Q.𝟘 𝟙 (softmax (real s) (reals_of x) (length x) (pos_of l) c) r)
 
 -- every element of the result row out is such an element
 abbrev pub SoftmaxRowFwd : List Float → Float → List Float → Type 0
