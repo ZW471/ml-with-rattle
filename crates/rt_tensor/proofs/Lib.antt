@@ -77,6 +77,30 @@ pub from Rattle.rt_tensor.crate.proofs.AttentionKernel use
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
     cpu-softmax_rows_bwd-loop-r-preserved, cpu-softmax_row_bwd-loop-c-init, cpu-softmax_row_bwd-loop-c-preserved,
     cpu-softmax_row_bwd-loop-c-2-preserved, cpu-softmax_row_bwd-returns
+pub mod MoveLemmas
+pub mod Gather
+pub from Rattle.rt_tensor.crate.proofs.Gather use cpu-gather_rows-loop-i-preserved, cpu-gather_rows-returns
+pub mod Transpose
+pub from Rattle.rt_tensor.crate.proofs.Transpose use
+    cpu-transpose2d-loop-c-preserved, cpu-transpose_batched-loop-j-preserved, cpu-transpose_batched-loop-b-preserved
+pub mod Patches
+pub mod Unpatchify
+pub from Rattle.rt_tensor.crate.proofs.Unpatchify use
+    cpu-unpatchify_plane-loop-ox-preserved, cpu-unpatchify_plane-loop-px-preserved, cpu-unpatchify_plane-loop-oy-preserved,
+    cpu-unpatchify_plane-loop-py-preserved, cpu-unpatchify_image-loop-c-preserved, cpu-unpatchify-loop-b-preserved
+pub mod Patchify
+pub from Rattle.rt_tensor.crate.proofs.Patchify use
+    cpu-patchify_plane-loop-ox-preserved, cpu-patchify_plane-loop-px-preserved, cpu-patchify_plane-loop-oy-preserved,
+    cpu-patchify_plane-loop-py-preserved, cpu-patchify_image-loop-c-preserved, cpu-patchify-loop-b-preserved
+pub mod Permute
+pub from Rattle.rt_tensor.crate.proofs.Permute use
+    cpu-permute4-loop-o3-preserved, cpu-permute4-loop-o2-preserved, cpu-permute4-loop-o1-preserved, cpu-permute4-loop-o0-preserved
+pub mod Lanes
+pub mod ScatterMath
+pub mod Scatter
+pub from Rattle.rt_tensor.crate.proofs.Scatter use
+    cpu-scatter_add_row-loop-i-preserved, cpu-scatter_add_row-loop-i-2-preserved, cpu-scatter_add_row-returns,
+    cpu-scatter_add_rows-loop-i-init, cpu-scatter_add_rows-loop-i-preserved, cpu-scatter_add_rows-returns
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

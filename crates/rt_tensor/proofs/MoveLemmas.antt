@@ -1,0 +1,136 @@
+-- Lemmas the data-movement proofs share: the positions of a row-major layout (the rows before row R end
+-- before it begins; a position r * w + c with c < w names one row and one column), an index cast to a
+-- usize, and the elements a list was read or written at.
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid, splice_right
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from native.Nat use add-mul, mod-eq_of_lt, mul-le-mul_right, one-mul
+from RattleIeee.Float use Float
+from RattleIntegers.Integer use modulo, pos, ℤ
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- the rows before R end before row R begins
+pub row_before : (r R w c : ℕ) → r < R → c < w → r * w + c < R * w
+row_before r R w c lt c_lt =
+    let top : (r + 1) * w ≤ R * w = mul-le-mul_right w (omega only (lt)) in
+    omega only (top, add-mul r 1 w, one-mul w, c_lt)
+
+-- a row's positions are below the next row's start
+pub row_within : (r w c : ℕ) → c < w → r * w + c < (r + 1) * w
+row_within r w c lt = omega only (add-mul r 1 w, one-mul w, lt)
+
+-- the next row starts w after this one
+pub row_next : (r w : ℕ) → (r + 1) * w ≡ r * w + w
+row_next r w = omega only (add-mul r 1 w, one-mul w)
+
+-- two positions r * w + c and r' * w + c', with columns below w, are one only in the same row and column
+pub same_row : (r c r' c' w : ℕ) → c < w → c' < w → r * w + c ≡ r' * w + c' → r ≡ r'
+same_row r c r' c' w hc hc' e = elim (dec_lt r r') [
+  | yes lt ↦ absurd (omega only (row_before r r' w c lt hc, e))
+  | no ge ↦ elim (dec_lt r' r) [
+      | yes lt ↦ absurd (omega only (row_before r' r w c' lt hc', e))
+      | no ge' ↦ omega only (ge, ge')
+      ]
+  ]
+
+pub same_col : (r c r' c' w : ℕ) → c < w → c' < w → r * w + c ≡ r' * w + c' → c ≡ c'
+same_col r c r' c' w hc hc' e =
+    let rr : r ≡ r' = same_row r c r' c' w hc hc' e in
+    let m : r * w ≡ r' * w = ap (λ q. q * w) rr in
+    omega only (m, e)
+
+-- two numbers are equal or not
+pub nat_dec_eq : (a b : ℕ) → (a ≡ b) ⊎ ¬ (a ≡ b)
+nat_dec_eq a b = elim (dec_lt a b) [
+  | yes lt ↦ inr (λ e. omega only (e, lt))
+  | no ge ↦ elim (dec_lt b a) [
+      | yes lt ↦ inr (λ e. omega only (e, lt))
+      | no ge' ↦ inl (omega only (ge, ge'))
+      ]
+  ]
+
+-- an index cast to a usize: a non-negative value below the address space is itself
+pub cast_index : (v : ℤ) (k A : ℕ) → v ≡ pos k → k < A → modulo v A ≡ k
+cast_index v k A e lt = ap (λ z. modulo z A) e ∙ mod-eq_of_lt lt
+
+pub float_same : (a b : Float) → some a ≡ some b → a ≡ b
+float_same a b same = grind_qf
+
+pub int_same : (a b : ℤ) → some a ≡ some b → a ≡ b
+int_same a b same = grind_qf
+
+mod _ {A : Type 0} where
+  pub some_inj : (a b : A) → some a ≡ some b → a ≡ b
+  some_inj a b same = grind_qf
+
+  -- an element that is there is below the length
+  pub some_below : (l : List A) (i : ℕ) (v : A) → get_elem? l i ≡ some v → i < length l
+  some_below l i v h = elim (dec_lt i (length l)) [
+    | yes lt ↦ lt
+    | no ge ↦
+        let never : Option.none ≡ some v = sym (get_elem?-eq-none l {n = i} (omega only (ge))) ∙ h in
+        absurd (grind_qf only (never))
+    ]
+
+  -- the element that is there, read with any default
+  pub get_or_some : (l : List A) (i : ℕ) (v d : A) → get_elem? l i ≡ some v → get_or l i d ≡ v
+  get_or_some l i v d h = some_inj _ _ (sym (get_elem?-eq-get_or l d (some_below l i v h)) ∙ h)
+
+  -- a write: at its position the new element, elsewhere the old one
+  pub set_here : (l : List A) (i : ℕ) (v : A) → i < length l → get_elem? (set l i v) i ≡ some v
+  set_here l i v lt =
+      get_elem?-eq-get_or (set l i v) v (omega only (length-set l i v, lt)) ∙ ap some (get_or-set_same l i v v lt)
+
+  pub set_other : (l : List A) (i j : ℕ) (v : A) → ¬ (i ≡ j) → get_elem? (set l i v) j ≡ get_elem? l j
+  set_other l i j v ne = elim (dec_lt j (length l)) [
+    | yes lt ↦
+        get_elem?-eq-get_or (set l i v) v (omega only (length-set l i v, lt))
+          ∙ ap some (get_or-set-ne l i j v v ne) ∙ sym (get_elem?-eq-get_or l v lt)
+    | no ge ↦
+        get_elem?-eq-none (set l i v) {n = j} (omega only (length-set l i v, ge)) ∙ sym (get_elem?-eq-none l {n = j} (omega only (ge)))
+    ]
+
+-- ---- Blocks: the slice `&x[k * S..(k + 1) * S]` of a list x, read or lent and given back
+
+-- what a read-only block holds: x at k * S + b
+pub block_read : (L R : List Float) (k S b : ℕ) → (k * S ≤ (k + 1) * S) × ((k + 1) * S ≤ length L)
+    → R ≡ drop (k * S) (take ((k + 1) * S) L) → b < S → get_elem? R b ≡ get_elem? L (k * S + b)
+block_read L R k S b fits picks lt =
+    ap (λ l. get_elem? l b) picks ∙ at_between L (k * S) ((k + 1) * S) b (row_within k S b lt) fits.1
+
+-- the length of a lent block that came back
+pub block_length : (L Pold Pnew : List Float) (k S : ℕ) → (k * S ≤ (k + 1) * S) × ((k + 1) * S ≤ length L)
+    → Pold ≡ drop (k * S) (take ((k + 1) * S) L) → length Pnew ≡ length Pold → length Pnew ≡ (k + 1) * S - k * S
+block_length L Pold Pnew k S fits part keeps = keeps ∙ ap length part ∙ length_between L (k * S) ((k + 1) * S) fits.0 fits.1
+
+-- a lent block that came back: at k * S + b, the block's element
+pub block_same : (L Lnew Pold Pnew : List Float) (k S b : ℕ) → (k * S ≤ (k + 1) * S) × ((k + 1) * S ≤ length L)
+    → (Pold ≡ drop (k * S) (take ((k + 1) * S) L)) × (Lnew ≡ (take (k * S) (take ((k + 1) * S) L) ++ Pnew) ++ drop ((k + 1) * S) L)
+    → length Pnew ≡ length Pold → b < S → get_elem? Lnew (k * S + b) ≡ get_elem? Pnew b
+block_same L Lnew Pold Pnew k S b fits picks keeps lt =
+    let lP = block_length L Pold Pnew k S fits picks.0 keeps in
+    let sb : k * S ≤ k * S + b = omega in
+    let off : k * S + b - k * S ≡ b = omega in
+    ap (λ l. get_elem? l (k * S + b)) picks.1
+      ∙ splice_mid L Pnew (k * S) ((k + 1) * S) (k * S + b) fits.0 fits.1 lP sb (row_within k S b lt)
+      ∙ ap (λ m. get_elem? Pnew m) off
+
+-- and in any other block k' the old element
+pub block_other : (L Lnew Pold Pnew : List Float) (k S k' b : ℕ) → (k * S ≤ (k + 1) * S) × ((k + 1) * S ≤ length L)
+    → (Pold ≡ drop (k * S) (take ((k + 1) * S) L)) × (Lnew ≡ (take (k * S) (take ((k + 1) * S) L) ++ Pnew) ++ drop ((k + 1) * S) L)
+    → length Pnew ≡ length Pold → b < S → ¬ (k' ≡ k) → get_elem? Lnew (k' * S + b) ≡ get_elem? L (k' * S + b)
+block_other L Lnew Pold Pnew k S k' b fits picks keeps lt ne =
+    let lP = block_length L Pold Pnew k S fits picks.0 keeps in
+    elim (dec_lt k' k) [
+    | yes before ↦
+        ap (λ l. get_elem? l (k' * S + b)) picks.1
+          ∙ splice_left L Pnew (k * S) ((k + 1) * S) (k' * S + b) fits.0 fits.1 lP (row_before k' k S b before lt)
+    | no after ↦
+        let past : (k + 1) * S ≤ k' * S = mul-le-mul_right S (omega only (after, ne)) in
+        ap (λ l. get_elem? l (k' * S + b)) picks.1
+          ∙ splice_right L Pnew (k * S) ((k + 1) * S) (k' * S + b) fits.0 fits.1 lP (omega only (past))
+    ]

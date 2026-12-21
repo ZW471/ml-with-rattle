@@ -1,0 +1,238 @@
+-- The goals of `cpu::permute4`. The kernel writes its output in order with a running index: at
+-- (o0, o1, o2, o3) the index is the output position `out4` of that element, and it reads the input at
+-- base + o3 * step, which is `src4`. Two positions `out4` with the last three coordinates in range are one
+-- only for the same four coordinates, so a write never lands on an element already in place. The sizes and
+-- strides the kernel reads out of its local arrays are the spec's `odim` and `ostride`.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod Permute ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-permute4-loop-o3-preserved-goal, cpu-permute4-loop-o2-preserved-goal, cpu-permute4-loop-o1-preserved-goal,
+    cpu-permute4-loop-o0-preserved-goal
+from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4Below, odim, ostride, out4, src4, strides4
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use row_next, same_col, same_row, set_here, set_other, some_below
+from RattleLanguage.Target use address_space
+from RattleIeee.Float use Float
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set
+from native.Nat use mod-eq_of_lt
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- the kernel's local arrays
+
+nat_same : (a b : ℕ) → some a ≡ some b → a ≡ b
+nat_same a b e = grind_qf
+
+get_or_of_some : (l : List ℕ) (i v d : ℕ) → get_elem? l i ≡ some v → get_or l i d ≡ v
+get_or_of_some l i v d h = nat_same _ _ (sym (get_elem?-eq-get_or l d (some_below l i v h)) ∙ h)
+
+lit_at : (a b c d : ℕ)
+    → (get_elem? (a ∷ (b ∷ (c ∷ (d ∷ [])))) 1 ≡ some b) × (get_elem? (a ∷ (b ∷ (c ∷ (d ∷ [])))) 2 ≡ some c)
+      × (get_elem? (a ∷ (b ∷ (c ∷ (d ∷ [])))) 3 ≡ some d)
+lit_at a b c d = (refl, refl, refl)
+
+strides4_is : (dims : List ℕ) (e1 e2 e3 : ℕ) → get_or dims 1 0 ≡ e1 → get_or dims 2 0 ≡ e2 → get_or dims 3 0 ≡ e3
+    → strides4 dims ≡ ((e1 * e2) * e3) ∷ ((e2 * e3) ∷ (e3 ∷ (1 ∷ [])))
+strides4_is dims e1 e2 e3 h1 h2 h3 =
+    ap (λ a. ((a * get_or dims 2 0) * get_or dims 3 0) ∷ ((get_or dims 2 0 * get_or dims 3 0) ∷ (get_or dims 3 0 ∷ (1 ∷ [])))) h1
+      ∙ ap (λ b. ((e1 * b) * get_or dims 3 0) ∷ ((b * get_or dims 3 0) ∷ (get_or dims 3 0 ∷ (1 ∷ [])))) h2
+      ∙ ap (λ c. ((e1 * e2) * c) ∷ ((e2 * c) ∷ (c ∷ (1 ∷ [])))) h3
+
+-- the size of output dimension j, as the kernel reads it out of odims
+odim_is : (dims perm : List ℕ) (j pj dj ej : ℕ) → get_elem? perm j ≡ some pj → get_elem? dims pj ≡ some dj → some dj ≡ some ej
+    → ej ≡ odim dims perm j
+odim_is dims perm j pj dj ej hp hd he =
+    sym (nat_same dj ej he) ∙ sym (get_or_of_some dims pj dj 0 hd) ∙ ap (λ k. get_or dims k 0) (sym (get_or_of_some perm j pj 0 hp))
+
+-- the input stride of output dimension j, as the kernel reads it out of in_stride
+ostride_is : (dims perm : List ℕ) (j pj e1 e2 e3 sj : ℕ) → get_elem? dims 1 ≡ some e1 → get_elem? dims 2 ≡ some e2
+    → get_elem? dims 3 ≡ some e3 → get_elem? perm j ≡ some pj
+    → get_elem? (((e1 * e2) * e3) ∷ ((e2 * e3) ∷ (e3 ∷ (1 ∷ [])))) pj ≡ some sj
+    → sj ≡ ostride dims perm j
+ostride_is dims perm j pj e1 e2 e3 sj h1 h2 h3 hp hs =
+    let S = ((e1 * e2) * e3) ∷ ((e2 * e3) ∷ (e3 ∷ (1 ∷ []))) in
+    let st : strides4 dims ≡ S =
+      strides4_is dims e1 e2 e3 (get_or_of_some dims 1 e1 0 h1) (get_or_of_some dims 2 e2 0 h2) (get_or_of_some dims 3 e3 0 h3) in
+    sym (get_or_of_some S pj sj 0 hs) ∙ ap (λ l. get_or l pj 0) (sym st) ∙ ap (λ k. get_or (strides4 dims) k 0) (sym (get_or_of_some perm j pj 0 hp))
+
+-- ---- positions
+
+-- two output positions with their last three coordinates in range are one only for the same coordinates
+out4_inj : (A1 A2 A3 a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → a1 < A1 → a2 < A2 → a3 < A3 → b1 < A1 → b2 < A2 → b3 < A3
+    → ((a0 * A1 + a1) * A2 + a2) * A3 + a3 ≡ ((b0 * A1 + b1) * A2 + b2) * A3 + b3
+    → (a0 ≡ b0) × (a1 ≡ b1) × (a2 ≡ b2) × (a3 ≡ b3)
+out4_inj A1 A2 A3 a0 a1 a2 a3 b0 b1 b2 b3 l1 l2 l3 m1 m2 m3 e =
+    let e3 : (a0 * A1 + a1) * A2 + a2 ≡ (b0 * A1 + b1) * A2 + b2 = same_row _ a3 _ b3 A3 l3 m3 e in
+    let c3 : a3 ≡ b3 = same_col _ a3 _ b3 A3 l3 m3 e in
+    let e2 : a0 * A1 + a1 ≡ b0 * A1 + b1 = same_row _ a2 _ b2 A2 l2 m2 e3 in
+    let c2 : a2 ≡ b2 = same_col _ a2 _ b2 A2 l2 m2 e3 in
+    (same_row a0 a1 b0 b1 A1 l1 m1 e2, same_col a0 a1 b0 b1 A1 l1 m1 e2, c2, c3)
+
+-- the input position the kernel reads, base + o3 * step, is src4
+src_from : (dims perm : List ℕ) (b0 b1 b2 b3 s0 s1 s2 s3 a0 a1 a2 a3 base : ℕ)
+    → base ≡ b0 * s0 + b1 * s1 + b2 * s2
+    → s0 ≡ ostride dims perm 0 → s1 ≡ ostride dims perm 1 → s2 ≡ ostride dims perm 2 → s3 ≡ ostride dims perm 3
+    → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3
+    → base + b3 * s3 ≡ src4 dims perm a0 a1 a2 a3
+src_from dims perm b0 b1 b2 b3 s0 s1 s2 s3 a0 a1 a2 a3 base hb h0 h1 h2 h3 e0 e1 e2 e3 =
+    let t0 = ostride dims perm 0 in
+    let t1 = ostride dims perm 1 in
+    let t2 = ostride dims perm 2 in
+    let t3 = ostride dims perm 3 in
+    ap (λ m. m + b3 * s3) hb
+      ∙ ap (λ m. b0 * m + b1 * s1 + b2 * s2 + b3 * s3) h0
+      ∙ ap (λ m. b0 * t0 + b1 * m + b2 * s2 + b3 * s3) h1
+      ∙ ap (λ m. b0 * t0 + b1 * t1 + b2 * m + b3 * s3) h2
+      ∙ ap (λ m. b0 * t0 + b1 * t1 + b2 * t2 + b3 * m) h3
+      ∙ ap (λ m. m * t0 + b1 * t1 + b2 * t2 + b3 * t3) (sym e0)
+      ∙ ap (λ m. a0 * t0 + m * t1 + b2 * t2 + b3 * t3) (sym e1)
+      ∙ ap (λ m. a0 * t0 + a1 * t1 + m * t2 + b3 * t3) (sym e2)
+      ∙ ap (λ m. a0 * t0 + a1 * t1 + a2 * t2 + m * t3) (sym e3)
+
+-- ---- the goals
+
+-- the innermost turn writes the element (o0, o1, o2, o3) at the index, which then moves on by one
+pub cpu-permute4-loop-o3-preserved {𝓁} : cpu-permute4-loop-o3-preserved-goal {𝓁}
+cpu-permute4-loop-o3-preserved known =
+    let dims = known.args.dims in
+    let perm = known.args.perm in
+    let x = known.args.x.now in
+    let O0 = known.loop-o0.o0 in
+    let O1 = known.loop-o1.o1 in
+    let O2 = known.loop-o2.o2 in
+    let O3 = known.loop-o3.o3 in
+    let I = known.loop-o3.index in
+    let O = known.loop-o3.out in
+    let v = known.element-x.value in
+    let A = address_space known.target in
+    let D1 = odim dims perm 1 in
+    let D2 = odim dims perm 2 in
+    let D3 = odim dims perm 3 in
+    let (idx0, below0) = known.loop-o3.invariant in
+    let (lit1, lit2, lit3) = lit_at known.element-dims-4.value known.element-dims-5.value known.element-dims-6.value known.element-dims-7.value in
+    let od1 : known.element-odims-2.value ≡ D1 =
+      odim_is dims perm 1 known.element-perm-2.value known.element-dims-5.value known.element-odims-2.value
+        known.element-perm-2.is known.element-dims-5.is (sym lit1 ∙ known.element-odims-2.is) in
+    let od2 : known.element-odims-3.value ≡ D2 =
+      odim_is dims perm 2 known.element-perm-3.value known.element-dims-6.value known.element-odims-3.value
+        known.element-perm-3.is known.element-dims-6.is (sym lit2 ∙ known.element-odims-3.is) in
+    let od3 : known.element-odims-4.value ≡ D3 =
+      odim_is dims perm 3 known.element-perm-4.value known.element-dims-7.value known.element-odims-4.value
+        known.element-perm-4.is known.element-dims-7.is (sym lit3 ∙ known.element-odims-4.is) in
+    let e1 = known.element-dims.value in
+    let e2 = known.element-dims-2.value in
+    let e3 = known.element-dims-3.value in
+    let s0 : known.element-in_stride.value ≡ ostride dims perm 0 =
+      ostride_is dims perm 0 known.element-perm.value e1 e2 e3 known.element-in_stride.value
+        known.element-dims.is known.element-dims-2.is known.element-dims-3.is known.element-perm.is known.element-in_stride.is in
+    let s1 : known.element-in_stride-2.value ≡ ostride dims perm 1 =
+      ostride_is dims perm 1 known.element-perm-2.value e1 e2 e3 known.element-in_stride-2.value
+        known.element-dims.is known.element-dims-2.is known.element-dims-3.is known.element-perm-2.is known.element-in_stride-2.is in
+    let s2 : known.element-in_stride-3.value ≡ ostride dims perm 2 =
+      ostride_is dims perm 2 known.element-perm-3.value e1 e2 e3 known.element-in_stride-3.value
+        known.element-dims.is known.element-dims-2.is known.element-dims-3.is known.element-perm-3.is known.element-in_stride-3.is in
+    let s3 : known.element-in_stride-4.value ≡ ostride dims perm 3 =
+      ostride_is dims perm 3 known.element-perm-4.value e1 e2 e3 known.element-in_stride-4.value
+        known.element-dims.is known.element-dims-2.is known.element-dims-3.is known.element-perm-4.is known.element-in_stride-4.is in
+    let lO1 : O1 < D1 = omega only (known.loop-o1-test.is, od1) in
+    let lO2 : O2 < D2 = omega only (known.loop-o2-test.is, od2) in
+    let lO3 : O3 < D3 = omega only (known.loop-o3-test.is, od3) in
+    let small : O3 + 1 < A = omega only (known.loop-o3-test.is, known.ranges-odims-4.o3-end) in
+    let o3_next : (O3 + 1) % A ≡ O3 + 1 = mod-eq_of_lt small in
+    let idx0' : I ≡ ((O0 * D1 + O1) * D2 + O2) * D3 + O3 = idx0 in
+    let idx1 : known.index.result ≡ ((O0 * D1 + O1) * D2 + O2) * D3 + (O3 + 1) % A = omega only (known.index.is, idx0', o3_next) in
+    let below1 : Permuted4Below dims perm known.index.result x (set O I v) =
+      λ a0 a1 a2 a3 l1 l2 l3 lt.
+        let pos : ℕ = out4 dims perm a0 a1 a2 a3 in
+        let pos_is : pos ≡ ((a0 * D1 + a1) * D2 + a2) * D3 + a3 = refl in
+        elim (dec_lt pos I) [
+        | yes before ↦ set_other O I pos v (λ e. omega only (e, before)) ∙ below0 a0 a1 a2 a3 l1 l2 l3 before
+        | no last ↦
+            let at : ((a0 * D1 + a1) * D2 + a2) * D3 + a3 ≡ ((O0 * D1 + O1) * D2 + O2) * D3 + O3 =
+              omega only (lt, last, known.index.is, idx0', pos_is) in
+            let (q0, q1, q2, q3) = out4_inj D1 D2 D3 a0 a1 a2 a3 O0 O1 O2 O3 l1 l2 l3 lO1 lO2 lO3 at in
+            ap (λ m. get_elem? (set O I v) m) (at ∙ sym idx0') ∙ set_here O I v known.check_bound-28.ensures.value
+              ∙ sym known.element-x.is
+              ∙ ap (λ m. get_elem? x m)
+                  (src_from dims perm O0 O1 O2 O3 known.element-in_stride.value known.element-in_stride-2.value known.element-in_stride-3.value
+                    known.element-in_stride-4.value a0 a1 a2 a3 known.base.result known.base.is s0 s1 s2 s3 q0 q1 q2 q3)
+        ] in
+    (idx1, below1)
+
+-- after the innermost loop: the index has moved on by a row of the last dimension
+pub cpu-permute4-loop-o2-preserved {𝓁} : cpu-permute4-loop-o2-preserved-goal {𝓁}
+cpu-permute4-loop-o2-preserved known =
+    let dims = known.args.dims in
+    let perm = known.args.perm in
+    let O0 = known.loop-o0.o0 in
+    let O1 = known.loop-o1.o1 in
+    let O2 = known.loop-o2.o2 in
+    let A = address_space known.target in
+    let D1 = odim dims perm 1 in
+    let D2 = odim dims perm 2 in
+    let D3 = odim dims perm 3 in
+    let (idx0, below0) = known.loop-o3.invariant in
+    let (_, _, lit3) = lit_at known.element-dims-4.value known.element-dims-5.value known.element-dims-6.value known.element-dims-7.value in
+    let od3 : known.element-odims-4.value ≡ D3 =
+      odim_is dims perm 3 known.element-perm-4.value known.element-dims-7.value known.element-odims-4.value
+        known.element-perm-4.is known.element-dims-7.is (sym lit3 ∙ known.element-odims-4.is) in
+    let end3 : known.loop-o3.o3 ≡ D3 = omega only (known.loop-o3.is-between, known.loop-o3-test.is, od3) in
+    let small : O2 + 1 < A = omega only (known.loop-o2-test.is, known.ranges-odims-3.o2-end) in
+    let o2_next : (O2 + 1) % A ≡ O2 + 1 = mod-eq_of_lt small in
+    let X = (O0 * D1 + O1) * D2 + O2 in
+    let idx : known.loop-o3.index ≡ X * D3 + known.loop-o3.o3 = idx0 in
+    let inner : X + 1 ≡ (O0 * D1 + O1) * D2 + (O2 + 1) % A = omega only (o2_next) in
+    let idx1 : known.loop-o3.index ≡ ((O0 * D1 + O1) * D2 + (O2 + 1) % A) * D3 =
+      idx ∙ ap (λ m. X * D3 + m) end3 ∙ sym (row_next X D3) ∙ ap (λ m. m * D3) inner in
+    (idx1, below0)
+
+pub cpu-permute4-loop-o1-preserved {𝓁} : cpu-permute4-loop-o1-preserved-goal {𝓁}
+cpu-permute4-loop-o1-preserved known =
+    let dims = known.args.dims in
+    let perm = known.args.perm in
+    let O0 = known.loop-o0.o0 in
+    let O1 = known.loop-o1.o1 in
+    let A = address_space known.target in
+    let D1 = odim dims perm 1 in
+    let D2 = odim dims perm 2 in
+    let D3 = odim dims perm 3 in
+    let (idx0, below0) = known.loop-o2.invariant in
+    let (_, lit2, _) = lit_at known.element-dims-4.value known.element-dims-5.value known.element-dims-6.value known.element-dims-7.value in
+    let od2 : known.element-odims-3.value ≡ D2 =
+      odim_is dims perm 2 known.element-perm-3.value known.element-dims-6.value known.element-odims-3.value
+        known.element-perm-3.is known.element-dims-6.is (sym lit2 ∙ known.element-odims-3.is) in
+    let end2 : known.loop-o2.o2 ≡ D2 = omega only (known.loop-o2.is-between, known.loop-o2-test.is, od2) in
+    let small : O1 + 1 < A = omega only (known.loop-o1-test.is, known.ranges-odims-2.o1-end) in
+    let o1_next : (O1 + 1) % A ≡ O1 + 1 = mod-eq_of_lt small in
+    let Y = O0 * D1 + O1 in
+    let idx : known.loop-o2.index ≡ (Y * D2 + known.loop-o2.o2) * D3 = idx0 in
+    let inner : Y + 1 ≡ O0 * D1 + (O1 + 1) % A = omega only (o1_next) in
+    let idx1 : known.loop-o2.index ≡ ((O0 * D1 + (O1 + 1) % A) * D2) * D3 =
+      idx ∙ ap (λ m. (Y * D2 + m) * D3) end2 ∙ ap (λ m. m * D3) (sym (row_next Y D2)) ∙ ap (λ m. (m * D2) * D3) inner in
+    (idx1, below0)
+
+pub cpu-permute4-loop-o0-preserved {𝓁} : cpu-permute4-loop-o0-preserved-goal {𝓁}
+cpu-permute4-loop-o0-preserved known =
+    let dims = known.args.dims in
+    let perm = known.args.perm in
+    let O0 = known.loop-o0.o0 in
+    let A = address_space known.target in
+    let D1 = odim dims perm 1 in
+    let D2 = odim dims perm 2 in
+    let D3 = odim dims perm 3 in
+    let (idx0, below0) = known.loop-o1.invariant in
+    let (lit1, _, _) = lit_at known.element-dims-4.value known.element-dims-5.value known.element-dims-6.value known.element-dims-7.value in
+    let od1 : known.element-odims-2.value ≡ D1 =
+      odim_is dims perm 1 known.element-perm-2.value known.element-dims-5.value known.element-odims-2.value
+        known.element-perm-2.is known.element-dims-5.is (sym lit1 ∙ known.element-odims-2.is) in
+    let end1 : known.loop-o1.o1 ≡ D1 = omega only (known.loop-o1.is-between, known.loop-o1-test.is, od1) in
+    let small : O0 + 1 < A = omega only (known.loop-o0-test.is, known.ranges-odims.o0-end) in
+    let o0_next : (O0 + 1) % A ≡ O0 + 1 = mod-eq_of_lt small in
+    let idx : known.loop-o1.index ≡ ((O0 * D1 + known.loop-o1.o1) * D2) * D3 = idx0 in
+    let idx1 : known.loop-o1.index ≡ ((((O0 + 1) % A) * D1) * D2) * D3 =
+      idx ∙ ap (λ m. ((O0 * D1 + m) * D2) * D3) end1 ∙ ap (λ m. (m * D2) * D3) (sym (row_next O0 D1))
+        ∙ ap (λ m. ((m * D1) * D2) * D3) (sym o0_next) in
+    (idx1, below0)

@@ -28,6 +28,7 @@ ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
+ghost { from Rattle.rt_tensor.specs.Calculus.Movement use Transposed, TransposedBatched, Permuted4, Patchified, Unpatchified, ImagePatched, PlanePatched, OthersKept, ImageUnpatched, PlaneUnpatched, Gathered, RowAdded, ScatterAdded };
 
 const LANES: usize = 8;
 type F8 = f32x8;
@@ -404,11 +405,11 @@ fn add_in_place(y: &mut [f32], x: &[f32])
 
 // ---------------------------------------------------------------- matrix products
 
-/// The transpose of a row-major `rows` x `cols` matrix.
+/// The transpose of a row-major `rows` x `cols` matrix. The clause (`Transposed`): out[c, r] is x[r, c], the same float.
 #[never_panics]
 pub fn transpose2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32>
     requires { length x.now ≡ rows * cols }
-    ensures { length result ≡ rows * cols }
+    ensures { (length result ≡ rows * cols) × Transposed rows cols x.now result }
 {
     let mut out = vec![0.0f32; rows * cols];
     for r in 0..rows {
@@ -777,10 +778,11 @@ pub fn layernorm_rows_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], mean: &[f32],
 
 // ---------------------------------------------------------------- layout
 
-/// x is [batch, r, c] -> out is [batch, c, r]
+/// x is [batch, r, c] -> out is [batch, c, r]. The clause (`TransposedBatched`): out[b, j, i] is x[b, i, j].
 #[never_panics]
 pub fn transpose_batched(out: &mut [f32], x: &[f32], batch: usize, r: usize, c: usize)
     requires { (length x.now ≡ batch * (r * c)) × (length out.old ≡ batch * (r * c)) }
+    ensures { TransposedBatched batch r c x.now out.new }
 {
     if batch == 0 {
         return;
@@ -799,12 +801,14 @@ pub fn transpose_batched(out: &mut [f32], x: &[f32], batch: usize, r: usize, c: 
 
 /// Output dimension j is input dimension perm[j]. `perm` must be a permutation of 0..4 (`ops::permute4`
 /// checks it); the lengths are a contract, the index bound inside rests on the permutation and stays a
-/// run-time check.
+/// run-time check. The clause (`Permuted4`), whenever the kernel returns: output (o0, o1, o2, o3), at its
+/// row-major position, is the input element whose dimension perm[j] is o_j.
 pub fn permute4(out: &mut [f32], x: &[f32], dims: [usize; 4], perm: [usize; 4])
     requires {
         (length x.now ≡ item_or dims 0 0 * item_or dims 1 0 * item_or dims 2 0 * item_or dims 3 0)
         × (length out.old ≡ item_or dims (item_or perm 0 0) 0 * item_or dims (item_or perm 1 0) 0 * item_or dims (item_or perm 2 0) 0 * item_or dims (item_or perm 3 0) 0)
     }
+    ensures { Permuted4 dims perm x.now out.new }
 {
     let in_stride = [dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1];
     let odims = [dims[perm[0]], dims[perm[1]], dims[perm[2]], dims[perm[3]]];
@@ -837,10 +841,11 @@ pub fn rows_in_range(idx: &[i32], rows: usize) -> bool
     true
 }
 
-/// out[i, :] = table[idx[i], :] for a table of `rows` rows
+/// out[i, :] = table[idx[i], :] for a table of `rows` rows. The clause (`Gathered`): out row i is table row idx[i].
 #[never_panics]
 pub fn gather_rows(out: &mut [f32], table: &[f32], idx: &[i32], rows: usize, cols: usize)
     requires { (length out.old ≡ length idx.now * cols) × (length table.now ≡ rows * cols) × ((i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows)) }
+    ensures { Gathered cols idx.now table.now out.new }
 {
     for i in 0..idx.len() {
         let row = idx[i] as usize;
@@ -848,14 +853,40 @@ pub fn gather_rows(out: &mut [f32], table: &[f32], idx: &[i32], rows: usize, col
     }
 }
 
-/// dtable[idx[i], :] += dout[i, :] for a table of `rows` rows
+/// dst[c] += src[c], eight lanes at a time and then one at a time: the body of `add_in_place`, the same
+/// operations in the same order, with the clause `scatter_add_rows` needs (`RowAdded`): every element whose
+/// operands are finite and whose exact sum is in range holds the rounded sum.
+#[never_panics]
+fn scatter_add_row(dst: &mut [f32], src: &[f32])
+    requires { length src.now ≡ length dst.old }
+    ensures { RowAdded dst.old src.now dst.new }
+{
+    let n = dst.len();
+    let mut i = 0;
+    while i + LANES <= n {
+        let r = F8::from_slice(&src[i..]) + F8::from_slice(&dst[i..]);
+        r.copy_to_slice(&mut dst[i..]);
+        i += LANES;
+    }
+    while i < n {
+        dst[i] += src[i];
+        i += 1;
+    }
+}
+
+/// dtable[idx[i], :] += dout[i, :] for a table of `rows` rows. The clause (`ScatterAdded`): with at most
+/// 2^20 indices and every element of dout and of the table finite and at most 2^64 in magnitude, every
+/// element of the table ends finite, with the value of the fold of rounded additions the kernel performs
+/// (its old value, then each source row that names its row, in order), within 2 n 2^-24 of the size of the
+/// terms plus 2 n 2^-150 of the exact sum, for n indices.
 #[never_panics]
 pub fn scatter_add_rows(dtable: &mut [f32], dout: &[f32], idx: &[i32], rows: usize, cols: usize)
     requires { (length dout.now ≡ length idx.now * cols) × (length dtable.old ≡ rows * cols) × ((i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows)) }
+    ensures { ScatterAdded rows cols idx.now dout.now dtable.old dtable.new }
 {
     for i in 0..idx.len() {
         let row = idx[i] as usize;
-        add_in_place(&mut dtable[row * cols..(row + 1) * cols], &dout[i * cols..(i + 1) * cols]);
+        scatter_add_row(&mut dtable[row * cols..(row + 1) * cols], &dout[i * cols..(i + 1) * cols]);
     }
 }
 
@@ -896,7 +927,8 @@ pub fn adam(p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32, b1:
 }
 
 /// img is [batch, channels, h, w] with h = hp * p and w = wp * p -> out is [batch, hp * wp, channels * p * p]:
-/// patches of p by p pixels, each holding its channels' cells one after another. One slice per level (image, plane, band
+/// patches of p by p pixels, each holding its channels' cells one after another. The clause (`Patchified`): every
+/// pixel of every image is in its patch, the same float. One slice per level (image, plane, band
 /// of p rows, row, patch, channel, line), so every index is a slice bound.
 #[never_panics]
 pub fn patchify(out: &mut [f32], img: &[f32], batch: usize, channels: usize, h: usize, w: usize, hp: usize, wp: usize, p: usize)
@@ -905,6 +937,7 @@ pub fn patchify(out: &mut [f32], img: &[f32], batch: usize, channels: usize, h: 
         × (length img.now ≡ batch * channels * h * w)
         × (length out.old ≡ batch * (hp * (wp * (channels * (p * p)))))
     }
+    ensures { Patchified batch channels hp wp p img.now out.new }
 {
     rows_as_bands(batch, channels, h, w, hp, p, img.len());
     cols_as_cells(batch, channels, w, hp, wp, p, img.len());
@@ -939,6 +972,7 @@ fn cols_as_cells(batch: usize, channels: usize, w: usize, hp: usize, wp: usize, 
 #[never_panics]
 fn patchify_image(outb: &mut [f32], imgb: &[f32], channels: usize, hp: usize, wp: usize, p: usize)
     requires { (length imgb.now ≡ channels * (hp * (p * (wp * p)))) × (length outb.old ≡ hp * (wp * (channels * (p * p)))) }
+    ensures { ImagePatched channels hp wp p channels imgb.now outb.new }
 {
     if channels == 0 || hp == 0 || wp == 0 || p == 0 {
         return;
@@ -949,10 +983,12 @@ fn patchify_image(outb: &mut [f32], imgb: &[f32], channels: usize, hp: usize, wp
     }
 }
 
-/// One plane (channel c of an image) into the cells of the patches of its batch item.
+/// One plane (channel c of an image) into the cells of the patches of its batch item; the cells of the other
+/// channels keep their floats (`OthersKept`).
 #[never_panics]
 fn patchify_plane(outb: &mut [f32], plane: &[f32], c: usize, channels: usize, hp: usize, wp: usize, p: usize)
     requires { (c < channels) × (length plane.now ≡ hp * (p * (wp * p))) × (length outb.old ≡ hp * (wp * (channels * (p * p)))) }
+    ensures { PlanePatched channels wp p c hp plane.now outb.new × OthersKept channels hp wp p c outb.old outb.new }
 {
     if hp == 0 || wp == 0 || p == 0 {
         return;
@@ -981,6 +1017,7 @@ fn patchify_plane(outb: &mut [f32], plane: &[f32], c: usize, channels: usize, hp
 }
 
 /// Patches [batch, hp * wp, channels * p * p] back to images [batch, channels, h, w] with h = hp * p and w = wp * p.
+/// The clause (`Unpatchified`): every pixel of every patch is back in its image, the same float.
 #[never_panics]
 pub fn unpatchify(out: &mut [f32], patches: &[f32], batch: usize, channels: usize, h: usize, w: usize, hp: usize, wp: usize, p: usize)
     requires {
@@ -988,6 +1025,7 @@ pub fn unpatchify(out: &mut [f32], patches: &[f32], batch: usize, channels: usiz
         × (length out.old ≡ batch * channels * h * w)
         × (length patches.now ≡ batch * (hp * (wp * (channels * (p * p)))))
     }
+    ensures { Unpatchified batch channels hp wp p patches.now out.new }
 {
     rows_as_bands(batch, channels, h, w, hp, p, out.len());
     cols_as_cells(batch, channels, w, hp, wp, p, out.len());
@@ -1005,6 +1043,7 @@ pub fn unpatchify(out: &mut [f32], patches: &[f32], batch: usize, channels: usiz
 #[never_panics]
 fn unpatchify_image(outb: &mut [f32], inb: &[f32], channels: usize, hp: usize, wp: usize, p: usize)
     requires { (length outb.old ≡ channels * (hp * (p * (wp * p)))) × (length inb.now ≡ hp * (wp * (channels * (p * p)))) }
+    ensures { ImageUnpatched channels hp wp p channels inb.now outb.new }
 {
     if channels == 0 || hp == 0 || wp == 0 || p == 0 {
         return;
@@ -1019,6 +1058,7 @@ fn unpatchify_image(outb: &mut [f32], inb: &[f32], channels: usize, hp: usize, w
 #[never_panics]
 fn unpatchify_plane(plane: &mut [f32], inb: &[f32], c: usize, channels: usize, hp: usize, wp: usize, p: usize)
     requires { (c < channels) × (length plane.old ≡ hp * (p * (wp * p))) × (length inb.now ≡ hp * (wp * (channels * (p * p)))) }
+    ensures { PlaneUnpatched channels wp p c hp inb.now plane.new }
 {
     if hp == 0 || wp == 0 || p == 0 {
         return;

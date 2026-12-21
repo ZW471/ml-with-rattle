@@ -1,0 +1,69 @@
+-- The goals of `cpu::gather_rows`: turn i copies table row idx[i] into out row i through the subslice
+-- `out[i * cols..(i + 1) * cols]`; the rows before it stay as they were.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod Gather ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-gather_rows-loop-i-preserved-goal, cpu-gather_rows-returns-goal
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use cast_index, int_same, row_before, row_within, some_below
+from RattleLanguage.Target use address_space
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, length, take
+from native.Nat use mod-eq_of_lt
+from std.List use ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub cpu-gather_rows-loop-i-preserved {𝓁} : cpu-gather_rows-loop-i-preserved-goal {𝓁}
+cpu-gather_rows-loop-i-preserved known i c k i_lt idx_is c_lt =
+    let I = known.loop-i.i in
+    let cols = known.args.cols in
+    let L = known.loop-i.out in
+    let T = known.args.table.now in
+    let A = address_space known.target in
+    let small : I + 1 < A = omega only (known.loop-i-test.is, known.len.range) in
+    let i_le : i < I + 1 = subst (λ m. i < m) (mod-eq_of_lt small) i_lt in
+    let s = I * cols in
+    let e = (I + 1) * cols in
+    let fits : (s ≤ e) × (e ≤ length L) = known.checked_subslice.ensures.fits in
+    let part_is : known.checked_subslice.result.old ≡ drop s (take e L) = known.checked_subslice.ensures.picks.0 in
+    let P = known.checked_subslice.result.new in
+    let back : known.borrow-checked_subslice.new ≡ (take s (take e L) ++ P) ++ drop e L = known.checked_subslice.ensures.picks.1 in
+    let lP : length P ≡ e - s = known.checked_subslice.range-last_length ∙ ap length part_is ∙ length_between L s e fits.0 fits.1 in
+    elim (dec_lt i I) [
+    | yes before ↦
+        let lt : i * cols + c < s = row_before i I cols c before c_lt in
+        ap (λ l. get_elem? l (i * cols + c)) back
+          ∙ splice_left L P s e (i * cols + c) fits.0 fits.1 lP lt
+          ∙ known.loop-i.invariant i c k before idx_is c_lt
+    | no last ↦
+        let at_i : i ≡ I = omega only (i_le, last) in
+        let v_is : known.element-idx.value ≡ pos k =
+          int_same _ _ (sym known.element-idx.is ∙ ap (λ j. get_elem? known.args.idx.now j) (sym at_i) ∙ idx_is) in
+        let in_range = known.requires.2 I (pos k) known.check_bound.ensures.value (known.element-idx.is ∙ ap Some v_is) in
+        let k_A : k < A = omega only (in_range.1, known.ranges.rows) in
+        let row_k : known.row.result ≡ k = known.row.is ∙ cast_index known.element-idx.value k A v_is k_A in
+        let s2 = known.row.result * cols in
+        let e2 = (known.row.result + 1) * cols in
+        let fits2 : (s2 ≤ e2) × (e2 ≤ length T) = known.checked_subslice-2.ensures.fits in
+        let src_is : known.checked_subslice-2.result.now ≡ drop s2 (take e2 T) = known.checked_subslice-2.ensures.picks in
+        let copy : P ≡ known.checked_subslice-2.result.now = known.copy_from_slice.ensures.value in
+        let idx1 : i * cols + c ≡ s + c = ap (λ j. j * cols + c) at_i in
+        let idx2 : s2 + c ≡ k * cols + c = ap (λ j. j * cols + c) row_k in
+        let inside : s + c < e = row_within I cols c c_lt in
+        let sc : s ≤ s + c = omega in
+        let off : s + c - s ≡ c = omega in
+        ap (λ l. get_elem? l (i * cols + c)) back
+          ∙ ap (λ j. get_elem? ((take s (take e L) ++ P) ++ drop e L) j) idx1
+          ∙ splice_mid L P s e (s + c) fits.0 fits.1 lP sc inside
+          ∙ ap (λ j. get_elem? P j) off
+          ∙ ap (λ l. get_elem? l c) (copy ∙ src_is)
+          ∙ at_between T s2 e2 c (row_within known.row.result cols c c_lt) fits2.1
+          ∙ ap (λ j. get_elem? T j) idx2
+    ]
+
+pub cpu-gather_rows-returns {𝓁} : cpu-gather_rows-returns-goal {𝓁}
+cpu-gather_rows-returns known i c k idx_is c_lt =
+    let i_lt : i < known.loop-i.i = omega only (some_below _ i _ idx_is, known.len.ensures.value, known.loop-i-test.is) in
+    ap (λ l. get_elem? l (i * known.args.cols + c)) known.end-out ∙ known.loop-i.invariant i c k i_lt idx_is c_lt

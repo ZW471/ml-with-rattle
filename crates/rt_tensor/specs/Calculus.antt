@@ -65,6 +65,7 @@ pub mod PerturbRowsInst
 pub mod NodesCausal
 pub mod NodesPermute
 pub mod PowExponent
+pub mod Movement
 
 -- -1.0
 abbrev pub minus_one : Float

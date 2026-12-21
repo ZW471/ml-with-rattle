@@ -1,0 +1,203 @@
+-- The fold of `scatter_add_rows` at one table element, on values: from the old value, every source row that
+-- hits adds its term with one rounding. By one induction over ℚ, as `Sums.sum_inv`: with G = (1 + u) ^ k, the
+-- fold stays within (G - 1) S + G k η of the exact sum, S the size of its terms; for n ≤ 2 ^ 20 that is
+-- 2 n u S + 2 n η, and with terms of at most 2 ^ 64 the fold stays below 2 ^ 90.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+from native.Rat use nat_mono
+from RattleFloats.Ieee use binary32
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Value use fl, underflow_error, unit_error
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Movement use sfold, ssize, ssum
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+use RattleFloats.Solve.Real as SRe
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+from reals.Field.Sum use sum
+from std.Path use refl, subst₂
+from Rattle.rt_tensor.crate.proofs.Sums use cnt, cnt_nat, cnt_nonneg, grow, grow_ge_one, grow_small
+
+-- ---- a step, by cases on whether the row hits
+
+cond_nonneg : (b : Bool) (t : ℚ) → 𝟘 ≤ cond b (abs t) 𝟘
+cond_nonneg true t = Ord.abs_nonneg ℚ_algebra t
+cond_nonneg false t = lin tt (reify atom) unfold follows in tt
+
+cond_le : (b : Bool) (t B : ℚ) → 𝟘 ≤ B → abs t ≤ B → cond b (abs t) 𝟘 ≤ B
+cond_le true t B _ h = h
+cond_le false t B B0 _ = B0
+
+abs_step : (b : Bool) (E A t : ℚ) → abs E ≤ A → abs (E + cond b t 𝟘) ≤ A + cond b (abs t) 𝟘
+abs_step true E A t h = let tri = Ord.abs-add ℚ_algebra E t in lin (h & tri) (reify atom) unfold follows in tt
+abs_step false E A t h =
+    let e0 : E + 𝟘 ≡ E = SR.ring (reify atom) unfold alike in tt in
+    subst (λ z. abs z ≤ A + 𝟘) (sym e0) (lin h (reify atom) unfold follows in tt)
+
+step_inv : (b : Bool) (s t E A G c : ℚ)
+    → abs (s - E) ≤ (G - 𝟙) * A + G * c * underflow_error binary32
+    → 𝟙 ≤ G → 𝟘 ≤ A → 𝟘 ≤ c → abs E ≤ A
+    → abs (cond b (fl binary32 (s + t)) s - (E + cond b t 𝟘))
+        ≤ (G * (𝟙 + unit_error binary32) - 𝟙) * (A + cond b (abs t) 𝟘)
+          + G * (𝟙 + unit_error binary32) * (c + 𝟙) * underflow_error binary32
+step_inv true s t E A G c I G1 A0 C0 EA =
+    let V0 : 𝟘 ≤ abs t = Ord.abs_nonneg ℚ_algebra t in
+    let d1 = Ord.≤-abs ℚ_algebra (s - E) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (s - E) in
+    let q1 = Ord.≤-abs ℚ_algebra E in
+    let q2 = Ord.neg-≤-abs ℚ_algebra E in
+    let sv : abs s ≤ A + ((G - 𝟙) * A + G * c * underflow_error binary32) =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (I & d1 & q1 & EA) (reify atom) unfold follows in tt)
+        (lin (I & d2 & q2 & EA) (reify atom) unfold follows in tt) in
+    let q = s + t in
+    let tri : abs q ≤ abs s + abs t = Ord.abs-add ℚ_algebra s t in
+    let (n1, n2) = fl_error binary32 q in
+    Ord.abs-≤ ℚ_algebra _ _
+      (lin (n1 & n2 & I & d1 & tri & sv & G1 & V0 & G1 ✕ V0 & G1 ✕ A0 & G1 ✕ C0 & A0 & C0) (reify atom) unfold follows in tt)
+      (lin (n1 & n2 & I & d2 & tri & sv & G1 & V0 & G1 ✕ V0 & G1 ✕ A0 & G1 ✕ C0 & A0 & C0) (reify atom) unfold follows in tt)
+step_inv false s t E A G c I G1 A0 C0 EA =
+    let e0 : E + 𝟘 ≡ E = SR.ring (reify atom) unfold alike in tt in
+    let a0 : A + 𝟘 ≡ A = SR.ring (reify atom) unfold alike in tt in
+    let r : abs (s - E) ≤ (G * (𝟙 + unit_error binary32) - 𝟙) * A + G * (𝟙 + unit_error binary32) * (c + 𝟙) * underflow_error binary32 =
+      lin (I & G1 & A0 & C0 & G1 ✕ A0 & G1 ✕ C0) (reify atom) unfold follows in tt in
+    subst (λ z. abs (s - z) ≤ (G * (𝟙 + unit_error binary32) - 𝟙) * (A + 𝟘) + G * (𝟙 + unit_error binary32) * (c + 𝟙) * underflow_error binary32)
+      (sym e0) (subst (λ z. abs (s - E) ≤ (G * (𝟙 + unit_error binary32) - 𝟙) * z + G * (𝟙 + unit_error binary32) * (c + 𝟙) * underflow_error binary32) (sym a0) r)
+
+-- ---- the fold
+
+-- one more source row, at k + 1 (the fold matches on suc)
+pub sfold-next : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (k : ℕ)
+    → sfold h t o (k +ℕ 1) ≡ cond (h k) (fl binary32 (sfold h t o k + t k)) (sfold h t o k)
+unfolding sfold
+sfold-next h t o k = let e : k +ℕ 1 ≡ suc k = omega in ap (sfold h t o) e
+
+pub ssize_nonneg : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ) → 𝟘 ≤ ssize h t o n
+unfolding ssize
+ssize_nonneg h t o zero = Ord.abs_nonneg ℚ_algebra o
+ssize_nonneg h t o (suc k) =
+    let a = ssize_nonneg h t o k in
+    let b = cond_nonneg (h k) (t k) in
+    lin (a & b) (reify atom) unfold follows in tt
+
+pub abs_ssum : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ) → abs (ssum h t o n) ≤ ssize h t o n
+unfolding ssum ssize
+abs_ssum h t o zero = lin tt (reify atom) unfold follows in tt
+abs_ssum h t o (suc k) = abs_step (h k) (ssum h t o k) (ssize h t o k) (t k) (abs_ssum h t o k)
+
+pub sfold_err : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ)
+    → abs (sfold h t o n - ssum h t o n) ≤ (grow n - 𝟙) * ssize h t o n + grow n * cnt n * underflow_error binary32
+unfolding sfold ssum ssize grow cnt
+sfold_err h t o zero =
+    Ord.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+sfold_err h t o (suc k) =
+    step_inv (h k) (sfold h t o k) (t k) (ssum h t o k) (ssize h t o k) (grow k) (cnt k)
+      (sfold_err h t o k) (grow_ge_one k) (ssize_nonneg h t o k) (cnt_nonneg k) (abs_ssum h t o k)
+
+-- for at most 2 ^ 20 rows: within 2 n u S + 2 n η
+pub sfold_simple : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
+    → abs (sfold h t o n - ssum h t o n)
+      ≤ nat 2 * nat n * unit_error binary32 * ssize h t o n + nat 2 * nat n * underflow_error binary32
+sfold_simple h t o n small =
+    let E = sfold_err h t o n in
+    let E' : abs (sfold h t o n - ssum h t o n) ≤ (grow n - 𝟙) * ssize h t o n + grow n * nat n * underflow_error binary32 =
+      subst (λ z. abs (sfold h t o n - ssum h t o n) ≤ (grow n - 𝟙) * ssize h t o n + grow n * z * underflow_error binary32) (cnt_nat n) E in
+    let g = grow_small n small in
+    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
+    let A0 = ssize_nonneg h t o n in
+    let G2 : grow n ≤ 2 // 1 = lin (g & m) (reify atom) unfold follows in tt in
+    lin (E' & g ✕ A0 & G2 ✕ N0) (reify atom) unfold follows in tt
+
+-- the size of the terms, with every term at most B
+pub ssize_le : (h : ℕ → Bool) (t : ℕ → ℚ) (o B : ℚ) (n : ℕ) → 𝟘 ≤ B → abs o ≤ B → ((i : ℕ) → i <ℕ n → abs (t i) ≤ B)
+    → ssize h t o n ≤ (cnt n + 𝟙) * B
+unfolding ssize cnt
+ssize_le h t o B zero B0 ob _ = lin ob (reify atom) unfold follows in tt
+ssize_le h t o B (suc k) B0 ob tb =
+    let a = ssize_le h t o B k B0 ob (λ i l. tb i omega) in
+    let b = cond_le (h k) (t k) B B0 (tb k omega) in
+    lin (a & b) (reify atom) unfold follows in tt
+
+-- with at most 2 ^ 20 rows and terms of at most 2 ^ 64, the fold stays below 2 ^ 90
+pub sfold_small : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
+    → abs o ≤ nat (2 ^ℕ 64) → ((i : ℕ) → i <ℕ n → abs (t i) ≤ nat (2 ^ℕ 64))
+    → abs (sfold h t o n) ≤ nat (2 ^ℕ 90)
+sfold_small h t o n small ob tb =
+    let B0 : 𝟘 ≤ nat (2 ^ℕ 64) = nat_mono 0 (2 ^ℕ 64) omega in
+    let S = ssize_le h t o (nat (2 ^ℕ 64)) n B0 ob tb in
+    let e = cnt_nat n in
+    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
+    let S' : ssize h t o n ≤ (nat n + 𝟙) * nat (2 ^ℕ 64) = subst (λ z. ssize h t o n ≤ (z + 𝟙) * nat (2 ^ℕ 64)) e S in
+    let Sb : ssize h t o n ≤ nat (2 ^ℕ 85) = lin (S' & m) (reify atom) unfold follows in tt in
+    let A0 = ssize_nonneg h t o n in
+    let err = sfold_simple h t o n small in
+    let errb : abs (sfold h t o n - ssum h t o n) ≤ nat (2 ^ℕ 86) = lin (err & Sb & m & N0 & A0 & m ✕ A0 & N0 ✕ A0) (reify atom) unfold follows in tt in
+    let q = abs_ssum h t o n in
+    let d1 = Ord.≤-abs ℚ_algebra (sfold h t o n - ssum h t o n) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (sfold h t o n - ssum h t o n) in
+    let q1 = Ord.≤-abs ℚ_algebra (ssum h t o n) in
+    let q2 = Ord.neg-≤-abs ℚ_algebra (ssum h t o n) in
+    Ord.abs-≤ ℚ_algebra _ _ (lin (errb & d1 & q1 & q & Sb) (reify atom) unfold follows in tt)
+      (lin (errb & d2 & q2 & q & Sb) (reify atom) unfold follows in tt)
+
+-- ---- the same over ℝ: the exact sum and the size as sums of reals
+
+cond_rat : (b : Bool) (q : ℚ) → rat {R = ℝ} (cond b q 𝟘) ≡ cond b (rat q) R.𝟘
+cond_rat true q = refl
+cond_rat false q = SRe.to_≡ (SRe.lin tt (reify SRe.atom) unfold SRe.follows in tt)
+
+cond_rat_abs : (b : Bool) (q : ℚ) → rat {R = ℝ} (cond b (abs q) 𝟘) ≡ cond b (R.abs (rat q)) R.𝟘
+cond_rat_abs true q = rat-abs ℝ_algebra q
+cond_rat_abs false q = SRe.to_≡ (SRe.lin tt (reify SRe.atom) unfold SRe.follows in tt)
+
+pub ssum_real : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ)
+    → rat {R = ℝ} (ssum h t o n) ≡ R.◌+◌ (rat o) (sum (λ i. cond (h i) (rat (t i)) R.𝟘) n)
+unfolding ssum sum
+ssum_real h t o zero = SRe.to_≡ (SRe.lin tt (reify SRe.atom) unfold SRe.follows in tt)
+ssum_real h t o (suc k) =
+    let ih = ssum_real h t o k in
+    let c = cond_rat (h k) (t k) in
+    let a = rat-add (ssum h t o k) (cond (h k) (t k) 𝟘) in
+    SRe.to_≡ (SRe.lin (SRe.of_≡ a & SRe.of_≡ ih & SRe.of_≡ c) (reify SRe.atom) unfold SRe.follows in tt)
+
+pub ssize_real : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ)
+    → rat {R = ℝ} (ssize h t o n) ≡ R.◌+◌ (R.abs (rat o)) (sum (λ i. cond (h i) (R.abs (rat (t i))) R.𝟘) n)
+unfolding ssize sum
+ssize_real h t o zero =
+    let a = rat-abs ℝ_algebra o in
+    SRe.to_≡ (SRe.lin (SRe.of_≡ a) (reify SRe.atom) unfold SRe.follows in tt)
+ssize_real h t o (suc k) =
+    let ih = ssize_real h t o k in
+    let c = cond_rat_abs (h k) (t k) in
+    let a = rat-add (ssize h t o k) (cond (h k) (abs (t k)) 𝟘) in
+    SRe.to_≡ (SRe.lin (SRe.of_≡ a & SRe.of_≡ ih & SRe.of_≡ c) (reify SRe.atom) unfold SRe.follows in tt)
+
+-- a value w of the fold, for at most 2 ^ 20 rows: within 2 n u of the size of the terms, plus 2 n η, of the
+-- exact sum, over ℝ
+pub scatter_real : (h : ℕ → Bool) (t : ℕ → ℚ) (o : ℚ) (n : ℕ) (w : ℚ) → w ≡ sfold h t o n → n ≤ℕ 2 ^ℕ 20
+    → R.◌≤◌ (R.abs (R.◌-◌ (rat {R = ℝ} w) (R.◌+◌ (rat o) (sum (λ i. cond (h i) (rat (t i)) R.𝟘) n))))
+        (R.◌+◌ (R.◌*◌ (rat (nat 2 * nat n * unit_error binary32)) (R.◌+◌ (R.abs (rat o)) (sum (λ i. cond (h i) (R.abs (rat (t i))) R.𝟘) n)))
+          (rat (nat 2 * nat n * underflow_error binary32)))
+scatter_real h t o n w we small =
+    let errq = sfold_simple h t o n small in
+    let bq : abs (w - ssum h t o n) ≤ nat 2 * nat n * unit_error binary32 * ssize h t o n + nat 2 * nat n * underflow_error binary32 =
+      subst (λ q. abs (q - ssum h t o n) ≤ nat 2 * nat n * unit_error binary32 * ssize h t o n + nat 2 * nat n * underflow_error binary32)
+        (sym we) errq in
+    let eqL : rat {R = ℝ} (abs (w - ssum h t o n)) ≡ R.abs (R.◌-◌ (rat w) (R.◌+◌ (rat o) (sum (λ i. cond (h i) (rat (t i)) R.𝟘) n))) =
+      rat-abs ℝ_algebra _ ∙ ap R.abs (rat-sub w (ssum h t o n) ∙ ap (λ z. R.◌-◌ (rat w) z) (ssum_real h t o n)) in
+    let eqR : rat {R = ℝ} (nat 2 * nat n * unit_error binary32 * ssize h t o n + nat 2 * nat n * underflow_error binary32)
+        ≡ R.◌+◌ (R.◌*◌ (rat (nat 2 * nat n * unit_error binary32)) (R.◌+◌ (R.abs (rat o)) (sum (λ i. cond (h i) (R.abs (rat (t i))) R.𝟘) n)))
+            (rat (nat 2 * nat n * underflow_error binary32)) =
+      rat-add _ _
+        ∙ ap (λ z. R.◌+◌ z (rat (nat 2 * nat n * underflow_error binary32)))
+            (rat-mul _ _ ∙ ap (λ z. R.◌*◌ (rat (nat 2 * nat n * unit_error binary32)) z) (ssize_real h t o n)) in
+    subst₂ R.◌≤◌ eqL eqR (rat_mono _ _ bq)

@@ -1,0 +1,207 @@
+-- What the data-movement kernels write where. Each clause names, for every position of the output, the
+-- position of the input whose float it holds: the same float, bit for bit, since these kernels only copy.
+-- The positions are written as the kernels' slices count them (a row-major index, nested the way the
+-- kernel takes its subslices). `scatter_add_rows` adds instead of copying; its clause is a fold of rounded
+-- additions with a bound (section 5).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from RattleIeee.Float use Float
+from RattleFloats.Ieee use binary32
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from RattleIntegers.Integer use pos, positive_part, ℤ
+from std.Bool use Bool, cond
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from RattleFloats.Rounds use real
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+from reals.Field.Sum use sum
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- 1. transposes
+
+-- out is the transpose of the rows x cols matrix x: out[c, r] = x[r, c]
+abbrev pub Transposed : ℕ → ℕ → List Float → List Float → Type 0
+Transposed rows cols x out =
+    (r c : ℕ) → r < rows → c < cols → get_elem? out (c * rows + r) ≡ get_elem? x (r * cols + c)
+
+-- out [batch, c, r] is x [batch, r, c] with its last two dimensions swapped: out[b, j, i] = x[b, i, j]
+abbrev pub TransposedBatched : ℕ → ℕ → ℕ → List Float → List Float → Type 0
+TransposedBatched batch r c x out =
+    (b i j : ℕ) → b < batch → i < r → j < c
+    → get_elem? out (b * (r * c) + (j * r + i)) ≡ get_elem? x (b * (r * c) + (i * c + j))
+
+-- ---- 2. permute4
+
+-- the strides of the row-major layout of a tensor of four dimensions: dimension k advances by stride4 dims k
+abbrev pub strides4 : List ℕ → List ℕ
+strides4 dims = (get_or dims 1 0 * get_or dims 2 0 * get_or dims 3 0) ∷ (get_or dims 2 0 * get_or dims 3 0) ∷ get_or dims 3 0 ∷ 1 ∷ []
+
+-- output dimension j is input dimension perm[j]: its size, and its stride in the input
+abbrev pub odim : List ℕ → List ℕ → ℕ → ℕ
+odim dims perm j = get_or dims (get_or perm j 0) 0
+
+abbrev pub ostride : List ℕ → List ℕ → ℕ → ℕ
+ostride dims perm j = get_or (strides4 dims) (get_or perm j 0) 0
+
+-- where output (o0, o1, o2, o3) is in the output, row-major, and where it reads the input: the input index
+-- whose dimension perm[j] is o_j
+abbrev pub out4 : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+out4 dims perm o0 o1 o2 o3 = ((o0 * odim dims perm 1 + o1) * odim dims perm 2 + o2) * odim dims perm 3 + o3
+
+abbrev pub src4 : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+src4 dims perm o0 o1 o2 o3 =
+    o0 * ostride dims perm 0 + o1 * ostride dims perm 1 + o2 * ostride dims perm 2 + o3 * ostride dims perm 3
+
+-- every output element is the input element it reads
+abbrev pub Permuted4 : List ℕ → List ℕ → List Float → List Float → Type 0
+Permuted4 dims perm x out =
+    (o0 o1 o2 o3 : ℕ) → o0 < odim dims perm 0 → o1 < odim dims perm 1 → o2 < odim dims perm 2 → o3 < odim dims perm 3
+    → get_elem? out (out4 dims perm o0 o1 o2 o3) ≡ get_elem? x (src4 dims perm o0 o1 o2 o3)
+
+-- the outputs at positions below n are in place: every (o0, o1, o2, o3) whose position is below n (the
+-- loop invariant of the kernel, which writes the output in order)
+abbrev pub Permuted4Below : List ℕ → List ℕ → ℕ → List Float → List Float → Type 0
+Permuted4Below dims perm n x out =
+    (o0 o1 o2 o3 : ℕ) → o1 < odim dims perm 1 → o2 < odim dims perm 2 → o3 < odim dims perm 3 → out4 dims perm o0 o1 o2 o3 < n
+    → get_elem? out (out4 dims perm o0 o1 o2 o3) ≡ get_elem? x (src4 dims perm o0 o1 o2 o3)
+
+-- ---- 3. patches
+
+-- In one batch item: the position of pixel (oy, ox) of channel c of patch (py, px) among the patches
+-- [hp * wp, channels * p * p], and the position of that pixel, (py * p + oy, px * p + ox), in the plane
+-- [hp * p, wp * p] of channel c.
+abbrev pub cell_at : (channels wp p py px c oy ox : ℕ) → ℕ
+cell_at channels wp p py px c oy ox = py * (wp * (channels * (p * p))) + (px * (channels * (p * p)) + (c * (p * p) + (oy * p + ox)))
+
+abbrev pub plane_at : (wp p py oy px ox : ℕ) → ℕ
+plane_at wp p py oy px ox = py * (p * (wp * p)) + (oy * (wp * p) + (px * p + ox))
+
+-- the same with the batch item b and, for the image, the channel c in front: patches [batch, hp * wp,
+-- channels * p * p] and images [batch, channels, hp * p, wp * p]
+abbrev pub patch_at : (channels hp wp p b py px c oy ox : ℕ) → ℕ
+patch_at channels hp wp p b py px c oy ox = b * (hp * (wp * (channels * (p * p)))) + cell_at channels wp p py px c oy ox
+
+abbrev pub pixel_at : (channels hp wp p b c py oy px ox : ℕ) → ℕ
+pixel_at channels hp wp p b c py oy px ox = b * (channels * (hp * (p * (wp * p)))) + (c * (hp * (p * (wp * p))) + plane_at wp p py oy px ox)
+
+-- patchify: every pixel of every image in its patch
+abbrev pub Patchified : (batch channels hp wp p : ℕ) → List Float → List Float → Type 0
+Patchified batch channels hp wp p img out =
+    (b c py oy px ox : ℕ) → b < batch → c < channels → py < hp → oy < p → px < wp → ox < p
+    → get_elem? out (patch_at channels hp wp p b py px c oy ox) ≡ get_elem? img (pixel_at channels hp wp p b c py oy px ox)
+
+-- unpatchify: every pixel of every patch back in its image
+abbrev pub Unpatchified : (batch channels hp wp p : ℕ) → List Float → List Float → Type 0
+Unpatchified batch channels hp wp p patches out =
+    (b c py oy px ox : ℕ) → b < batch → c < channels → py < hp → oy < p → px < wp → ox < p
+    → get_elem? out (pixel_at channels hp wp p b c py oy px ox) ≡ get_elem? patches (patch_at channels hp wp p b py px c oy ox)
+
+-- One batch item, channels before cmax: the patches out hold the planes of img (channels * hp * p * wp * p)
+abbrev pub ImagePatched : (channels hp wp p cmax : ℕ) → List Float → List Float → Type 0
+ImagePatched channels hp wp p cmax img out =
+    (c py oy px ox : ℕ) → c < cmax → py < hp → oy < p → px < wp → ox < p
+    → get_elem? out (cell_at channels wp p py px c oy ox) ≡ get_elem? img (c * (hp * (p * (wp * p))) + plane_at wp p py oy px ox)
+
+-- One plane, channel c, rows of patches before ymax: its pixels are in their cells
+abbrev pub PlanePatched : (channels wp p c ymax : ℕ) → List Float → List Float → Type 0
+PlanePatched channels wp p c ymax plane out =
+    (py oy px ox : ℕ) → py < ymax → oy < p → px < wp → ox < p
+    → get_elem? out (cell_at channels wp p py px c oy ox) ≡ get_elem? plane (plane_at wp p py oy px ox)
+
+-- and the cells of the other channels keep their floats
+abbrev pub OthersKept : (channels hp wp p c : ℕ) → List Float → List Float → Type 0
+OthersKept channels hp wp p c old new =
+    (py px c' oy ox : ℕ) → py < hp → px < wp → c' < channels → oy < p → ox < p → ¬ (c' ≡ c)
+    → get_elem? new (cell_at channels wp p py px c' oy ox) ≡ get_elem? old (cell_at channels wp p py px c' oy ox)
+
+-- One batch item, channels before cmax: the planes out hold the cells of the patches
+abbrev pub ImageUnpatched : (channels hp wp p cmax : ℕ) → List Float → List Float → Type 0
+ImageUnpatched channels hp wp p cmax patches out =
+    (c py oy px ox : ℕ) → c < cmax → py < hp → oy < p → px < wp → ox < p
+    → get_elem? out (c * (hp * (p * (wp * p))) + plane_at wp p py oy px ox) ≡ get_elem? patches (cell_at channels wp p py px c oy ox)
+
+-- One plane, channel c, bands before ymax: its pixels come from their cells
+abbrev pub PlaneUnpatched : (channels wp p c ymax : ℕ) → List Float → List Float → Type 0
+PlaneUnpatched channels wp p c ymax patches plane =
+    (py oy px ox : ℕ) → py < ymax → oy < p → px < wp → ox < p
+    → get_elem? plane (plane_at wp p py oy px ox) ≡ get_elem? patches (cell_at channels wp p py px c oy ox)
+
+-- ---- 4. gather, and a row added in place
+
+-- out row i is the table row idx[i]
+abbrev pub Gathered : ℕ → List ℤ → List Float → List Float → Type 0
+Gathered cols idx table out =
+    (i c k : ℕ) → get_elem? idx i ≡ Some (pos k) → c < cols → get_elem? out (i * cols + c) ≡ get_elem? table (k * cols + c)
+
+-- one element added in place: with finite operands whose exact sum is at most 2 ^ 127 in magnitude, the new
+-- float r is finite and its value is the rounded sum (whichever operand comes first)
+abbrev pub AddedTo : Float → Float → Float → Type 0
+AddedTo a b r =
+    IsFinite a → IsFinite b → Q.◌≤◌ (Q.abs (Q.◌+◌ (val a) (val b))) (Q.nat (2 ^ 127)) → HasVal r (fl binary32 (Q.◌+◌ (val a) (val b)))
+
+-- every element of a row added in place: the old row plus the source row
+abbrev pub RowAdded : List Float → List Float → List Float → Type 0
+RowAdded old src new =
+    (k : ℕ) (a b r : Float) → get_elem? old k ≡ Some a → get_elem? src k ≡ Some b → get_elem? new k ≡ Some r → AddedTo a b r
+
+-- ---- 5. scatter_add_rows: a fold of rounded additions
+
+-- the table row that source row i adds into, idx[i] as a natural number, and whether that is row r
+abbrev pub irow : List ℤ → ℕ → ℕ
+irow idx i = positive_part (get_or idx i (pos 0))
+
+abbrev pub hits : List ℤ → ℕ → ℕ → Bool
+hits idx r i = eqb (irow idx i) r
+
+-- column c of source row i, as a rational (0 past the end)
+abbrev pub sterm : List Float → ℕ → ℕ → ℕ → ℚ
+sterm src cols c i = val (entry src (i * cols + c))
+
+-- the fold at one table element, on values: from the old value o, each source row i before n, in order, adds its
+-- term t i with one rounding when it hits (h i), and leaves the value alone when it does not
+unfoldable pub sfold : (ℕ → Bool) → (ℕ → ℚ) → ℚ → ℕ → ℚ
+sfold h t o zero = o
+sfold h t o (suc i) = cond (h i) (fl binary32 (Q.◌+◌ (sfold h t o i) (t i))) (sfold h t o i)
+
+-- the exact sum the fold computes, the old value plus the terms that hit, and the size of those terms
+unfoldable pub ssum : (ℕ → Bool) → (ℕ → ℚ) → ℚ → ℕ → ℚ
+ssum h t o zero = o
+ssum h t o (suc i) = Q.◌+◌ (ssum h t o i) (cond (h i) (t i) Q.𝟘)
+
+unfoldable pub ssize : (ℕ → Bool) → (ℕ → ℚ) → ℚ → ℕ → ℚ
+ssize h t o zero = Q.abs o
+ssize h t o (suc i) = Q.◌+◌ (ssize h t o i) (cond (h i) (Q.abs (t i)) Q.𝟘)
+
+-- the hypotheses: at most 2 ^ 20 source rows, and every element of the source rows and of the table finite and
+-- at most 2 ^ 64 in magnitude
+abbrev pub ScatterHyp : List ℤ → List Float → List Float → Type 0
+ScatterHyp idx src old =
+    N.◌≤◌ (length idx) (2 ^ 20)
+    × ((k : ℕ) (v : Float) → get_elem? src k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 64)))
+    × ((k : ℕ) (v : Float) → get_elem? old k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 64)))
+
+-- table element (r, c) afterwards, v, after n = length idx source rows: finite, with the value of the kernel's
+-- fold, and within 2 n 2 ^ -24 of the size of the terms, plus 2 n 2 ^ -150, of the exact sum over ℝ, the old
+-- element plus the elements in column c of the source rows that add into row r (the form of `scatter_add_sem`)
+abbrev pub ScatterElement : (cols : ℕ) (idx : List ℤ) (src old : List Float) (r c : ℕ) (v : Float) → Type 0
+ScatterElement cols idx src old r c v =
+    HasVal v (sfold (hits idx r) (sterm src cols c) (val (entry old (r * cols + c))) (length idx))
+    × R.◌≤◌ (R.abs (R.◌-◌ (real v) (R.◌+◌ (real (entry old (r * cols + c)))
+          (sum (λ i. cond (hits idx r i) (real (entry src (i * cols + c))) R.𝟘) (length idx)))))
+        (R.◌+◌ (R.◌*◌ (rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat (length idx))) (unit_error binary32)))
+            (R.◌+◌ (R.abs (real (entry old (r * cols + c))))
+              (sum (λ i. cond (hits idx r i) (R.abs (real (entry src (i * cols + c)))) R.𝟘) (length idx))))
+          (rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat (length idx))) (underflow_error binary32))))
+
+-- every element of the rows of the table is such an element
+abbrev pub ScatterAdded : (rows cols : ℕ) (idx : List ℤ) (src old new : List Float) → Type 0
+ScatterAdded rows cols idx src old new =
+    ScatterHyp idx src old → (r c : ℕ) (v : Float) → r < rows → c < cols → get_elem? new (r * cols + c) ≡ Some v
+    → ScatterElement cols idx src old r c v
