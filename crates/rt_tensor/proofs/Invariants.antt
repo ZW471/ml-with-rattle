@@ -9,7 +9,7 @@ from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-giv
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
-from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, GemmCell, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement, GemmCell, gacc, ginit
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
@@ -122,13 +122,11 @@ cpu-unary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i 
 abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
 cpu-axpy = record {
   loop-i = λ now. (now.i ≤ now.n)
-      × ((k : ℕ) (o v r : Float) → k < now.i → get_elem? now.args.y.old k ≡ Some o → get_elem? now.x.now k ≡ Some v
-          → get_elem? now.y.old k ≡ Some r → FmaElement now.a v o r)
-      × ((k : ℕ) → now.i ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+      × Done (λ k o r. (v : Float) → get_elem? now.x.now k ≡ Some v → FmaElement now.a v o r) now.args.y.old now.y.old now.i
+      × Kept now.args.y.old now.y.old now.i;
   loop-i-2 = λ now. (now.i ≤ now.n)
-      × ((k : ℕ) (o v r : Float) → k < now.i → get_elem? now.args.y.old k ≡ Some o → get_elem? now.x.now k ≡ Some v
-          → get_elem? now.y.old k ≡ Some r → FmaElement now.a v o r)
-      × ((k : ℕ) → now.i ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+      × Done (λ k o r. (v : Float) → get_elem? now.x.now k ≡ Some v → FmaElement now.a v o r) now.args.y.old now.y.old now.i
+      × Kept now.args.y.old now.y.old now.i;
 }
 
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
@@ -268,14 +266,10 @@ cpu-softmax_rows_bwd = record {
 -- from j on every element is as it was.
 abbrev pub cpu-scale_in_place {𝓁} : cpu-scale_in_place-given {𝓁, _}
 cpu-scale_in_place = record {
-  loop-j = λ now. (now.j ≤ now.n)
-      × ((k : ℕ) (o r : Float) → k < now.j → get_elem? now.args.y.old k ≡ Some o → get_elem? now.y.old k ≡ Some r
-          → ScaleElement now.s o r)
-      × ((k : ℕ) → now.j ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
-  loop-j-2 = λ now. (now.j ≤ now.n)
-      × ((k : ℕ) (o r : Float) → k < now.j → get_elem? now.args.y.old k ≡ Some o → get_elem? now.y.old k ≡ Some r
-          → ScaleElement now.s o r)
-      × ((k : ℕ) → now.j ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+  loop-j = λ now. (now.j ≤ now.n) × Done (λ k o r. ScaleElement now.s o r) now.args.y.old now.y.old now.j
+      × Kept now.args.y.old now.y.old now.j;
+  loop-j-2 = λ now. (now.j ≤ now.n) × Done (λ k o r. ScaleElement now.s o r) now.args.y.old now.y.old now.j
+      × Kept now.args.y.old now.y.old now.j;
 }
 
 -- gemm_row: after p terms every element is its fold over the first p terms.

@@ -1,0 +1,54 @@
+-- One lane of the SIMD steps of `axpy` and `scale_in_place`: the lanes read the eight elements from i,
+-- and the operation's canonical lane l is the IEEE operation on the elements at i + l.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, get_or, get_or-drop, get_or-replicate, get_or-take, length, length-drop, length-replicate, length-take_of_le, replicate, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize
+from std.List use List, map, zip_with
+from std.Option use some
+from std.Path use ap, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement
+from Rattle.rt_tensor.crate.proofs.GemmLists use lane2, lane3, read_at, zf
+from Rattle.rt_tensor.crate.proofs.GemmFloats use mul_add_comm
+
+-- element l of the eight read from i
+pub read8 : (X : List Float) (i l : ℕ) (v : Float) → l < 8 → get_elem? X (i + l) ≡ some v → get_or (take 8 (drop i X)) l zf ≡ v
+read8 X i l v ll v_is = get_or-take 8 (drop i X) l zf ll ∙ get_or-drop i X l zf ∙ (read_at X (i + l) v v_is).1
+
+pub length8 : (X : List Float) (i : ℕ) → i + 8 ≤ length X → length (take 8 (drop i X)) ≡ 8
+length8 X i fits = length-take_of_le 8 (drop i X) (omega only (fits, length-drop i X))
+
+-- lane l of axpy's x a + y
+pub axpy_lane : (a : Float) (X Y R XS AS YS : List Float) (i l : ℕ) (o r v : Float)
+    → map canonicalize R ≡ zip_with (λ (g : Float → Float) (z : Float). g z) (zip_with (F.mul_add binary32) XS AS) YS
+    → XS ≡ take 8 (drop i X) → AS ≡ replicate 8 a → YS ≡ take 8 (drop i Y)
+    → i + 8 ≤ length X → i + 8 ≤ length Y → l < 8
+    → get_elem? Y (i + l) ≡ some o → get_elem? R l ≡ some r → get_elem? X (i + l) ≡ some v
+    → FmaElement a v o r
+axpy_lane a X Y R XS AS YS i l o r v lanes xs avs ys fx fy ll o_is r_is v_is =
+    let lx : l < length XS = omega only (ap length xs ∙ length8 X i fx, ll) in
+    let la : l < length AS = omega only (ap length avs ∙ length-replicate 8 a, ll) in
+    let ly : l < length YS = omega only (ap length ys ∙ length8 Y i fy, ll) in
+    let c = lane3 (F.mul_add binary32) XS AS YS R l r lanes lx la ly r_is in
+    let gx : get_or XS l zf ≡ v = ap (λ L. get_or L l zf) xs ∙ read8 X i l v ll v_is in
+    let ga : get_or AS l zf ≡ a = ap (λ L. get_or L l zf) avs ∙ get_or-replicate a zf {i = l} 8 ll in
+    let gy : get_or YS l zf ≡ o = ap (λ L. get_or L l zf) ys ∙ read8 Y i l o ll o_is in
+    c ∙ ap (λ w. F.mul_add binary32 w (get_or AS l zf) (get_or YS l zf)) gx
+      ∙ ap (λ w. F.mul_add binary32 v w (get_or YS l zf)) ga
+      ∙ ap (λ w. F.mul_add binary32 v a w) gy
+      ∙ mul_add_comm binary32 v a o
+
+-- lane l of scale_in_place's y s
+pub scale_lane : (s : Float) (Y R YS SS : List Float) (i l : ℕ) (o r : Float)
+    → map canonicalize R ≡ zip_with (F.mul binary32) YS SS
+    → YS ≡ take 8 (drop i Y) → SS ≡ replicate 8 s
+    → i + 8 ≤ length Y → l < 8
+    → get_elem? Y (i + l) ≡ some o → get_elem? R l ≡ some r
+    → ScaleElement s o r
+scale_lane s Y R YS SS i l o r lanes ys ss fy ll o_is r_is =
+    let ly : l < length YS = omega only (ap length ys ∙ length8 Y i fy, ll) in
+    let ls : l < length SS = omega only (ap length ss ∙ length-replicate 8 s, ll) in
+    let c = lane2 (F.mul binary32) YS SS R l r lanes ly ls r_is in
+    let gy : get_or YS l zf ≡ o = ap (λ L. get_or L l zf) ys ∙ read8 Y i l o ll o_is in
+    let gs : get_or SS l zf ≡ s = ap (λ L. get_or L l zf) ss ∙ get_or-replicate s zf {i = l} 8 ll in
+    c ∙ ap (λ w. F.mul binary32 w (get_or SS l zf)) gy ∙ ap (λ w. F.mul binary32 o w) gs

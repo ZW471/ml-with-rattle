@@ -1,0 +1,147 @@
+-- The goals of `axpy` and `scale_in_place`: a SIMD step stores eight lanes, lane l the IEEE operation on
+-- the elements at i + l (`GemmLanes`), and a scalar step sets one element; the loops keep `Done` below i
+-- and `Kept` from i on (`GemmLists`).
+from RattleGenerated.Prelude use ThisTarget, Some, ◌++◌
+mod GemmSimd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-axpy-loop-i-preserved-goal, cpu-axpy-loop-i-2-preserved-goal, cpu-axpy-returns-goal,
+    cpu-scale_in_place-loop-j-preserved-goal, cpu-scale_in_place-loop-j-2-preserved-goal, cpu-scale_in_place-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement
+from Rattle.rt_tensor.crate.proofs.GemmLists use loop_end, scalar_step, simd_step, some_same
+from Rattle.rt_tensor.crate.proofs.GemmLanes use axpy_lane, scale_lane
+from Rattle.rt_tensor.crate.proofs.GemmFloats use mul_rounded
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, length, set, take
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- axpy's SIMD loop: eight fused multiply-adds a step
+pub cpu-axpy-loop-i-preserved {𝓁} : cpu-axpy-loop-i-preserved-goal {𝓁}
+cpu-axpy-loop-i-preserved known =
+    let Y = known.loop-i.y in
+    let X = known.args.x.now in
+    let Y0 = known.args.y.old in
+    let a = known.args.a in
+    let i = known.loop-i.i in
+    let R = known.mul_add-r.result in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. (v : Float) → get_elem? X k ≡ Some v → FmaElement a v o r in
+    let (_, done, kept) = known.loop-i.invariant in
+    let fy : i + 8 ≤ length Y = omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.y-keeps_length) in
+    let fx : i + 8 ≤ length X = omega only (fy, known.loop-i.y-keeps_length, known.requires) in
+    let (part_old, whole_new) = known.checked_subslice-3.ensures.picks in
+    let new_is : known.borrow-checked_subslice.new ≡ take i Y ++ (R ++ drop 8 (drop i Y)) =
+      whole_new ∙ ap (λ L. take i Y ++ L) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ L. R ++ drop 8 L) part_old) in
+    let xs : known.from_slice.result ≡ take 8 (drop i X) =
+      known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let ys : known.from_slice-2.result ≡ take 8 (drop i Y) =
+      known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let lane : (l : ℕ) (o r : Float) → l < 8 → get_elem? Y0 (i + l) ≡ Some o → get_elem? R l ≡ Some r → P (i + l) o r =
+      λ l o r ll o_is r_is v v_is.
+        axpy_lane a X Y R known.from_slice.result known.splat-av.result known.from_slice-2.result i l o r v
+          known.mul_add-r.ensures.value xs known.splat-av.ensures.value ys fx fy ll (kept (i + l) omega ∙ o_is) r_is v_is in
+    let (D, K) = simd_step P Y0 Y R i fy known.mul_add-r.range-length done kept lane in
+    (omega only (known.i.is, known.loop-i-test.is),
+      subst₂ (λ L m. Done P Y0 L m) (sym new_is) (sym known.i.is) D,
+      subst₂ (λ L m. Kept Y0 L m) (sym new_is) (sym known.i.is) K)
+
+-- axpy's scalar loop: one fused multiply-add a step
+pub cpu-axpy-loop-i-2-preserved {𝓁} : cpu-axpy-loop-i-2-preserved-goal {𝓁}
+cpu-axpy-loop-i-2-preserved known =
+    let Y = known.loop-i-2.y in
+    let X = known.args.x.now in
+    let Y0 = known.args.y.old in
+    let a = known.args.a in
+    let i = known.loop-i-2.i in
+    let r0 = known.mul_add-y.result in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. (v : Float) → get_elem? X k ≡ Some v → FmaElement a v o r in
+    let (_, done, kept) = known.loop-i-2.invariant in
+    let il : i < length Y =
+      omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.y-keeps_length, known.loop-i.y-keeps_length) in
+    let here : (o : Float) → get_elem? Y0 i ≡ Some o → P i o r0 =
+      λ o o_is v v_is.
+        let ev : known.element-x.value ≡ v = some_same _ _ (sym known.element-x.is ∙ v_is) in
+        let eo : known.element-y.value ≡ o = some_same _ _ (sym known.element-y.is ∙ kept i omega ∙ o_is) in
+        known.mul_add-y.ensures.value
+          ∙ ap (λ w. F.mul_add binary32 a w known.element-y.value) ev ∙ ap (λ w. F.mul_add binary32 a v w) eo in
+    let (D, K) = scalar_step P Y0 Y r0 i il done kept here in
+    (omega only (known.i.is, known.loop-i-2-test.is),
+      subst (λ m. Done P Y0 (set Y i r0) m) (sym known.i.is) D,
+      subst (λ m. Kept Y0 (set Y i r0) m) (sym known.i.is) K)
+
+-- after both loops every element is below i
+pub cpu-axpy-returns {𝓁} : cpu-axpy-returns-goal {𝓁}
+cpu-axpy-returns known =
+    let Y = known.loop-i-2.y in
+    let X = known.args.x.now in
+    let Y0 = known.args.y.old in
+    let a = known.args.a in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. (v : Float) → get_elem? X k ≡ Some v → FmaElement a v o r in
+    let (_, done, _) = known.loop-i-2.invariant in
+    let li : length Y ≤ known.loop-i-2.i =
+      omega only (known.loop-i-2-test.is, known.len-n.ensures.value, known.loop-i-2.y-keeps_length, known.loop-i.y-keeps_length) in
+    (ap length known.end-y ∙ known.loop-i-2.y-keeps_length ∙ known.loop-i.y-keeps_length,
+      λ e o v r o_is v_is r_is.
+        loop_end P Y0 Y known.loop-i-2.i li done e o r o_is (sym (ap (λ L. get_elem? L e) known.end-y) ∙ r_is) v v_is)
+
+-- scale_in_place's SIMD loop: eight rounded products a step
+pub cpu-scale_in_place-loop-j-preserved {𝓁} : cpu-scale_in_place-loop-j-preserved-goal {𝓁}
+cpu-scale_in_place-loop-j-preserved known =
+    let Y = known.loop-j.y in
+    let Y0 = known.args.y.old in
+    let s = known.args.s in
+    let j = known.loop-j.j in
+    let R = known.mul.result in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. ScaleElement s o r in
+    let (_, done, kept) = known.loop-j.invariant in
+    let fy : j + 8 ≤ length Y = omega only (known.loop-j-test.is, known.len-n.ensures.value, known.loop-j.y-keeps_length) in
+    let (part_old, whole_new) = known.checked_subslice-2.ensures.picks in
+    let new_is : known.borrow-checked_subslice.new ≡ take j Y ++ (R ++ drop 8 (drop j Y)) =
+      whole_new ∙ ap (λ L. take j Y ++ L) (known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ L. R ++ drop 8 L) part_old) in
+    let ys : known.from_slice.result ≡ take 8 (drop j Y) =
+      known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let lane : (l : ℕ) (o r : Float) → l < 8 → get_elem? Y0 (j + l) ≡ Some o → get_elem? R l ≡ Some r → P (j + l) o r =
+      λ l o r ll o_is r_is.
+        scale_lane s Y R known.from_slice.result known.splat-sv.result j l o r
+          known.mul.ensures.value ys known.splat-sv.ensures.value fy ll (kept (j + l) omega ∙ o_is) r_is in
+    let (D, K) = simd_step P Y0 Y R j fy known.mul.range-length done kept lane in
+    (omega only (known.j.is, known.loop-j-test.is),
+      subst₂ (λ L m. Done P Y0 L m) (sym new_is) (sym known.j.is) D,
+      subst₂ (λ L m. Kept Y0 L m) (sym new_is) (sym known.j.is) K)
+
+-- scale_in_place's scalar loop: one rounded product a step
+pub cpu-scale_in_place-loop-j-2-preserved {𝓁} : cpu-scale_in_place-loop-j-2-preserved-goal {𝓁}
+cpu-scale_in_place-loop-j-2-preserved known =
+    let Y = known.loop-j-2.y in
+    let Y0 = known.args.y.old in
+    let s = known.args.s in
+    let j = known.loop-j-2.j in
+    let r0 = known.mul-y.result in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. ScaleElement s o r in
+    let (_, done, kept) = known.loop-j-2.invariant in
+    let jl : j < length Y =
+      omega only (known.loop-j-2-test.is, known.len-n.ensures.value, known.loop-j-2.y-keeps_length, known.loop-j.y-keeps_length) in
+    let here : (o : Float) → get_elem? Y0 j ≡ Some o → P j o r0 =
+      λ o o_is.
+        let eo : known.element-y.value ≡ o = some_same _ _ (sym known.element-y.is ∙ kept j omega ∙ o_is) in
+        known.mul-y.ensures.value
+          ∙ mul_rounded known.element-y.value s known.ranges-y.value.0 known.ranges.s.0
+          ∙ ap (λ w. F.mul binary32 w s) eo in
+    let (D, K) = scalar_step P Y0 Y r0 j jl done kept here in
+    (omega only (known.j.is, known.loop-j-2-test.is),
+      subst (λ m. Done P Y0 (set Y j r0) m) (sym known.j.is) D,
+      subst (λ m. Kept Y0 (set Y j r0) m) (sym known.j.is) K)
+
+-- after both loops every element is below j
+pub cpu-scale_in_place-returns {𝓁} : cpu-scale_in_place-returns-goal {𝓁}
+cpu-scale_in_place-returns known =
+    let Y = known.loop-j-2.y in
+    let Y0 = known.args.y.old in
+    let s = known.args.s in
+    let P : ℕ → Float → Float → Type 0 = λ k o r. ScaleElement s o r in
+    let (_, done, _) = known.loop-j-2.invariant in
+    let li : length Y ≤ known.loop-j-2.j =
+      omega only (known.loop-j-2-test.is, known.len-n.ensures.value, known.loop-j-2.y-keeps_length, known.loop-j.y-keeps_length) in
+    (ap length known.end-y ∙ known.loop-j-2.y-keeps_length ∙ known.loop-j.y-keeps_length,
+      λ e o r o_is r_is. loop_end P Y0 Y known.loop-j-2.j li done e o r o_is (sym (ap (λ L. get_elem? L e) known.end-y) ∙ r_is))

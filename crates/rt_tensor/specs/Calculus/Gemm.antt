@@ -5,7 +5,8 @@
 -- `axpy` are independent, so every element sees exactly this sequence.
 use Prim.Native.Nat as N
 from Prim.Native.Nat use suc, zero, ℕ
-from RattleGenerated.Prelude use List
+from RattleGenerated.Prelude use List, Some
+from native.List use get_elem?
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, binary32
 from std.Bool use cond, false, true
@@ -27,6 +28,14 @@ FmaElement a v o r = F.canonicalize r ≡ F.mul_add binary32 a v o
 -- one element of `scale_in_place`: o s rounded once
 abbrev pub ScaleElement : Float → Float → Float → Type 0
 ScaleElement s o r = F.canonicalize r ≡ F.mul binary32 o s
+
+-- a loop that rewrites a list element by element: below i, P holds of the old element of Y0 and the new
+-- one of Y; from i on, Y is still Y0
+abbrev pub Done : (ℕ → Float → Float → Type 0) → List Float → List Float → ℕ → Type 0
+Done P Y0 Y i = (k : ℕ) (o r : Float) → N.◌<◌ k i → get_elem? Y0 k ≡ Some o → get_elem? Y k ≡ Some r → P k o r
+
+abbrev pub Kept : List Float → List Float → ℕ → Type 0
+Kept Y0 Y i = (k : ℕ) → N.◌≤◌ i k → get_elem? Y k ≡ get_elem? Y0 k
 
 -- one term of an element's sum: skipped when the rounded factor f is 0 (of either sign), else f v + s
 -- rounded once
