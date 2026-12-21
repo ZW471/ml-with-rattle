@@ -1,0 +1,135 @@
+-- The fold of one element of C, step by step: its start from beta, a skipped term, a fused term, and the
+-- facts the loops need to move between a float and its canonical form.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.Nat use add-mul, mul-le-mul_right, one-mul
+from Rattle.rt_tensor.crate.proofs.Splices use splice_left, splice_mid, splice_right
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, inf, nan
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use gacc, ginit, gstep, one32, zero32
+from Rattle.rt_tensor.crate.proofs.GemmFloats use mul_add_canon_x, mul_add_canon_z
+from Rattle.rt_tensor.crate.proofs.GemmLists use read_at, same_at, zf
+
+pub canon_idem : (x : Float) → canonicalize (canonicalize x) ≡ canonicalize x
+canon_idem (nan _ _ _) = refl
+canon_idem (inf _) = refl
+canon_idem (fin _ _ _) = refl
+
+-- a float known up to its canonical form is that form's canonical form too
+pub canon_of : (r m : Float) → canonicalize r ≡ m → canonicalize r ≡ canonicalize m
+canon_of r m e = sym (canon_idem r) ∙ ap canonicalize e
+
+-- ---- the start
+
+pub ginit_zero : (beta c : Float) → F.eq beta zero32 ≡ true → ginit beta c ≡ zero32
+ginit_zero beta c e = ap (λ t. cond t zero32 (cond (F.eq beta one32) c (F.mul binary32 c beta))) e
+
+pub ginit_one : (beta c : Float) → F.eq beta zero32 ≡ false → F.eq beta one32 ≡ true → ginit beta c ≡ c
+ginit_one beta c e0 e1 = ap₂ (λ t u. cond t zero32 (cond u c (F.mul binary32 c beta))) e0 e1
+
+pub ginit_other : (beta c : Float) → F.eq beta zero32 ≡ false → F.eq beta one32 ≡ false → ginit beta c ≡ F.mul binary32 c beta
+ginit_other beta c e0 e1 = ap₂ (λ t u. cond t zero32 (cond u c (F.mul binary32 c beta))) e0 e1
+
+-- ---- the steps
+
+pub gacc_zero : (alpha c0 : Float) (a b : ℕ → Float) → gacc alpha c0 a b 0 ≡ c0
+unfolding gacc
+gacc_zero alpha c0 a b = refl
+
+pub gacc_next : (alpha c0 : Float) (a b : ℕ → Float) (p : ℕ)
+    → gacc alpha c0 a b (p + 1) ≡ gstep (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p)
+unfolding gacc
+gacc_next alpha c0 a b p = let e : p + 1 ≡ suc p = omega in ap (gacc alpha c0 a b) e
+
+pub gacc_skip : (alpha c0 : Float) (a b : ℕ → Float) (p : ℕ)
+    → F.eq (F.mul binary32 alpha (a p)) zero32 ≡ true → gacc alpha c0 a b (p + 1) ≡ gacc alpha c0 a b p
+gacc_skip alpha c0 a b p e =
+    gacc_next alpha c0 a b p
+    ∙ ap (λ t. cond t (gacc alpha c0 a b p) (F.mul_add binary32 (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p))) e
+
+pub gacc_fma : (alpha c0 : Float) (a b : ℕ → Float) (p : ℕ)
+    → F.eq (F.mul binary32 alpha (a p)) zero32 ≡ false
+    → gacc alpha c0 a b (p + 1) ≡ F.mul_add binary32 (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p)
+gacc_fma alpha c0 a b p e =
+    gacc_next alpha c0 a b p
+    ∙ ap (λ t. cond t (gacc alpha c0 a b p) (F.mul_add binary32 (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p))) e
+
+-- the fold reads its terms only below p
+pub gacc_ext : (alpha c0 : Float) (a a' b b' : ℕ → Float) (p : ℕ)
+    → ((q : ℕ) → q < p → a q ≡ a' q) → ((q : ℕ) → q < p → b q ≡ b' q)
+    → gacc alpha c0 a b p ≡ gacc alpha c0 a' b' p
+unfolding gacc
+gacc_ext alpha c0 a a' b b' zero _ _ = refl
+gacc_ext alpha c0 a a' b b' (suc p) ea eb =
+    let g = gacc_ext alpha c0 a a' b b' p (λ q l. ea q omega) (λ q l. eb q omega) in
+    let ak = ea p omega in
+    let bk = eb p omega in
+    ap (λ s. gstep (F.mul binary32 alpha (a p)) (b p) s) g
+    ∙ ap₂ (λ x y. gstep (F.mul binary32 alpha x) y (gacc alpha c0 a' b' p)) ak bk
+
+-- one fused multiply-add on floats known up to their canonical forms: the factor g is f, the old element
+-- c is G
+pub fma_canon : (f g v c G r : Float)
+    → canonicalize g ≡ f → canonicalize c ≡ canonicalize G → canonicalize r ≡ F.mul_add binary32 g v c
+    → canonicalize r ≡ F.mul_add binary32 f v G
+fma_canon f g v c G r eg ec er =
+    er ∙ sym (mul_add_canon_x binary32 g v c) ∙ ap (λ w. F.mul_add binary32 w v c) eg
+      ∙ sym (mul_add_canon_z binary32 f v c) ∙ ap (λ w. F.mul_add binary32 f v w) ec ∙ mul_add_canon_z binary32 f v G
+
+-- ---- rows of a row-major list
+
+-- element j of the range s .. e
+pub between_get : (xs : List Float) (s e j : ℕ) → s + j < e → e ≤ length xs
+    → get_elem? (drop s (take e xs)) j ≡ get_elem? xs (s + j)
+between_get xs s e j inside fits =
+    let lt : length (take e xs) ≡ e = length-take_of_le e xs fits in
+    let ld : length (drop s (take e xs)) ≡ length (take e xs) - s = length-drop s (take e xs) in
+    get_elem?-eq-get_or (drop s (take e xs)) zf (omega only (lt, ld, inside))
+    ∙ ap some (get_or-drop s (take e xs) j zf ∙ get_or-take e xs (s + j) zf inside)
+    ∙ sym (get_elem?-eq-get_or xs zf (omega only (inside, fits)))
+
+pub between_entry : (xs : List Float) (s e j : ℕ) → s + j < e → e ≤ length xs
+    → get_or (drop s (take e xs)) j zf ≡ get_or xs (s + j) zf
+between_entry xs s e j inside fits = get_or-drop s (take e xs) j zf ∙ get_or-take e xs (s + j) zf inside
+
+-- ---- a row of a row-major list, written through a lent part
+
+-- (i + 1) n is i n + n
+pub next_row : (i n : ℕ) → (i + 1) * n ≡ i * n + n
+next_row i n = add-mul i 1 n ∙ ap (λ m. i * n + m) (one-mul n)
+
+-- row i written as Pn: the rows before i keep what they held, row i is Pn, the rest of C is still C0
+pub row_lift : (Q : ℕ → ℕ → Float → Type 0) (C C0 Pn : List Float) (i n : ℕ)
+    → (i + 1) * n ≤ length C → length Pn ≡ n
+    → ((i' j : ℕ) (r : Float) → i' < i → j < n → get_elem? C (i' * n + j) ≡ some r → Q i' j r)
+    → ((x : ℕ) → i * n ≤ x → get_elem? C x ≡ get_elem? C0 x)
+    → ((j : ℕ) (r : Float) → j < n → get_elem? Pn j ≡ some r → Q i j r)
+    → ((i' j : ℕ) (r : Float) → i' < i + 1 → j < n
+        → get_elem? ((take (i * n) (take ((i + 1) * n) C) ++ Pn) ++ drop ((i + 1) * n) C) (i' * n + j) ≡ some r → Q i' j r)
+      × ((x : ℕ) → (i + 1) * n ≤ x
+        → get_elem? ((take (i * n) (take ((i + 1) * n) C) ++ Pn) ++ drop ((i + 1) * n) C) x ≡ get_elem? C0 x)
+row_lift Q C C0 Pn i n fits lp done kept row =
+    let e = next_row i n in
+    let se : i * n ≤ (i + 1) * n = omega only (e) in
+    let lp' : length Pn ≡ (i + 1) * n - i * n = omega only (lp, e) in
+    (λ i' j r l jl r_is.
+        elim (dec_lt i' i) [
+        | yes before ↦
+            let e' = next_row i' n in
+            let m : (i' + 1) * n ≤ i * n = mul-le-mul_right n (omega only (before)) in
+            let left = splice_left C Pn (i * n) ((i + 1) * n) (i' * n + j) se fits lp' (omega only (e', m, jl)) in
+            done i' j r before jl (sym left ∙ r_is)
+        | no at ↦
+            let ii : i' ≡ i = omega only (at, l) in
+            let mid = splice_mid C Pn (i * n) ((i + 1) * n) (i * n + j) se fits lp' (omega) (omega only (e, jl)) in
+            let ej : j ≡ i * n + j - i * n = omega in
+            let r_at : get_elem? Pn j ≡ some r =
+              ap (get_elem? Pn) ej ∙ sym mid ∙ ap (λ t. get_elem? ((take (i * n) (take ((i + 1) * n) C) ++ Pn) ++ drop ((i + 1) * n) C) (t * n + j)) (sym ii) ∙ r_is in
+            subst (λ t. Q t j r) (sym ii) (row j r jl r_at)
+        ],
+      λ x l. splice_right C Pn (i * n) ((i + 1) * n) x se fits lp' l ∙ kept x (omega only (se, l)))

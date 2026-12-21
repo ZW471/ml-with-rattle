@@ -1,0 +1,152 @@
+-- The goals of `gemm_row` and `gemm_nn_serial`: a row starts from `ginit` in each of the three branches on
+-- beta, every term is either skipped (a zero factor) or one fused multiply-add (`GemmFold`), and the serial
+-- product writes the rows one after another through the lent row (`GemmFold.row_lift`).
+from RattleGenerated.Prelude use ThisTarget, Some, ◌++◌, inl, inr, true, false
+mod GemmRow ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-gemm_row-loop-p-init-goal, cpu-gemm_row-loop-p-preserved-goal, cpu-gemm_row-loop-p-preserved-2-goal,
+    cpu-gemm_nn_serial-loop-i-preserved-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmCell, gacc, ginit, zero32
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.GemmFloats use eq_canon, mul_rounded
+from Rattle.rt_tensor.crate.proofs.GemmLists use read_at, some_same, zf
+from Rattle.rt_tensor.crate.proofs.GemmFold use
+    between_entry, canon_of, fma_canon, gacc_ext, gacc_fma, gacc_skip, gacc_zero, ginit_one, ginit_other, ginit_zero,
+    next_row, row_lift
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between
+from Rattle.core.specs.Traits.Clone use all_equal
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-replicate, length, length-replicate, replicate
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- the start: +0 when beta is 0, the rounded product when beta is neither 0 nor 1, the old element when it is 1
+pub cpu-gemm_row-loop-p-init {𝓁} : cpu-gemm_row-loop-p-init-goal {𝓁}
+cpu-gemm_row-loop-p-init known j o r o_is r_is =
+    let beta = known.args.beta in
+    let C0 = known.args.crow.old in
+    let A = λ (q : ℕ). entry known.args.arow.now q in
+    let B = λ (q : ℕ). entry known.args.b.now (q * known.args.n + j) in
+    let (jl, _) = read_at C0 j o o_is in
+    let start : canonicalize r ≡ canonicalize (ginit beta o) =
+      elim known.if-beta-eq0.branch [
+      | inl way ↦
+          let filled : way.borrow-fill.new ≡ replicate (length C0) zero32 =
+            all_equal (λ x y h. elim h [ | inl e ↦ e | inr e ↦ e ]) _ _ way.fill.ensures.value in
+          let at : get_elem? (replicate (length C0) zero32) j ≡ Some r =
+            sym (ap (λ L. get_elem? L j) (way.crow-is ∙ filled)) ∙ r_is in
+          let z_at : get_elem? (replicate (length C0) zero32) j ≡ Some zero32 =
+            get_elem?-eq-get_or (replicate (length C0) zero32) zf (omega only (length-replicate (length C0) zero32, jl))
+            ∙ ap Some (get_or-replicate zero32 zf {i = j} (length C0) jl) in
+          ap canonicalize (some_same _ _ (sym at ∙ z_at) ∙ sym (ginit_zero beta o way.if-beta-eq0.is))
+      | inr way ↦
+          elim way.if-beta-ne.branch [
+          | inl way2 ↦
+              let at : get_elem? way2.borrow-scale_in_place.new j ≡ Some r =
+                sym (ap (λ L. get_elem? L j) (way.crow-is ∙ way2.crow-is)) ∙ r_is in
+              canon_of r (F.mul binary32 o beta) (way2.scale_in_place.ensures.value.1 j o r o_is at)
+              ∙ ap canonicalize (sym (ginit_other beta o way.if-beta-eq0.is way2.if-beta-ne.is))
+          | inr way2 ↦
+              let at : get_elem? C0 j ≡ Some r = sym (ap (λ L. get_elem? L j) (way.crow-is ∙ way2.crow-is)) ∙ r_is in
+              ap canonicalize (some_same _ _ (sym at ∙ o_is) ∙ sym (ginit_one beta o way.if-beta-eq0.is way2.if-beta-ne.is))
+          ]
+      ] in
+    start ∙ ap canonicalize (sym (gacc_zero known.args.alpha (ginit beta o) A B))
+
+-- a term whose rounded factor is 0 is skipped
+pub cpu-gemm_row-loop-p-preserved {𝓁} : cpu-gemm_row-loop-p-preserved-goal {𝓁}
+cpu-gemm_row-loop-p-preserved known j o r o_is r_is =
+    let alpha = known.args.alpha in
+    let p = known.loop-p.p in
+    let A = λ (q : ℕ). entry known.args.arow.now q in
+    let B = λ (q : ℕ). entry known.args.b.now (q * known.args.n + j) in
+    let c0 = ginit known.args.beta o in
+    let small : p + 1 < address_space known.target = omega only (known.loop-p-test.is, known.ranges.k) in
+    let (_, av) = read_at known.args.arow.now p known.element-arow.value known.element-arow.is in
+    let f_is : canonicalize known.mul-aip.result ≡ F.mul binary32 alpha (A p) =
+      known.mul-aip.ensures.value ∙ mul_rounded alpha known.element-arow.value known.ranges.alpha.0 known.ranges-arow.value.0
+      ∙ ap (F.mul binary32 alpha) (sym av) in
+    let zero_f : F.eq (F.mul binary32 alpha (A p)) zero32 ≡ true =
+      ap (λ w. F.eq w zero32) (sym f_is) ∙ eq_canon known.mul-aip.result zero32 ∙ known.if-aip-eq0.is in
+    subst (λ m. canonicalize r ≡ canonicalize (gacc alpha c0 A B m)) (sym (mod-eq_of_lt small))
+      (known.loop-p.invariant j o r o_is r_is ∙ ap canonicalize (sym (gacc_skip alpha c0 A B p zero_f)))
+
+-- every other term is one fused multiply-add into the element
+pub cpu-gemm_row-loop-p-preserved-2 {𝓁} : cpu-gemm_row-loop-p-preserved-2-goal {𝓁}
+cpu-gemm_row-loop-p-preserved-2 known j o r o_is r_is =
+    let alpha = known.args.alpha in
+    let n = known.args.n in
+    let p = known.loop-p.p in
+    let Bm = known.args.b.now in
+    let A = λ (q : ℕ). entry known.args.arow.now q in
+    let B = λ (q : ℕ). entry Bm (q * n + j) in
+    let c0 = ginit known.args.beta o in
+    let small : p + 1 < address_space known.target = omega only (known.loop-p-test.is, known.ranges.k) in
+    let (_, av) = read_at known.args.arow.now p known.element-arow.value known.element-arow.is in
+    let f_is : canonicalize known.mul-aip.result ≡ F.mul binary32 alpha (A p) =
+      known.mul-aip.ensures.value ∙ mul_rounded alpha known.element-arow.value known.ranges.alpha.0 known.ranges-arow.value.0
+      ∙ ap (F.mul binary32 alpha) (sym av) in
+    let nonzero_f : F.eq (F.mul binary32 alpha (A p)) zero32 ≡ false =
+      ap (λ w. F.eq w zero32) (sym f_is) ∙ eq_canon known.mul-aip.result zero32 ∙ known.if-aip-eq0.is in
+    let Cp = known.loop-p.crow in
+    let (jl, _) = read_at known.args.crow.old j o o_is in
+    let jc : j < length Cp = omega only (jl, known.loop-p.crow-keeps_length, known.if-beta-eq0.crow-keeps_length) in
+    let c_is : get_elem? Cp j ≡ Some (get_or Cp j zf) = get_elem?-eq-get_or Cp zf jc in
+    let inv = known.loop-p.invariant j o (get_or Cp j zf) o_is c_is in
+    let jn : j < n = omega only (jl, known.requires.0) in
+    let e = next_row p n in
+    let fits : (p + 1) * n ≤ length Bm = known.checked_subslice.ensures.fits.1 in
+    let b_at : get_elem? known.checked_subslice.result.now j ≡ Some (B p) =
+      ap (λ L. get_elem? L j) known.checked_subslice.ensures.picks
+      ∙ at_between Bm (p * n) ((p + 1) * n) j (omega only (e, jn)) fits
+      ∙ get_elem?-eq-get_or Bm zf (omega only (e, jn, fits)) in
+    let fe = known.axpy.ensures.value.1 j (get_or Cp j zf) (B p) r c_is b_at r_is in
+    let step = fma_canon (F.mul binary32 alpha (A p)) known.mul-aip.result (B p) (get_or Cp j zf) (gacc alpha c0 A B p) r f_is inv fe in
+    subst (λ m. canonicalize r ≡ canonicalize (gacc alpha c0 A B m)) (sym (mod-eq_of_lt small))
+      (canon_of r _ step ∙ ap canonicalize (sym (gacc_fma alpha c0 A B p nonzero_f)))
+
+-- row i of C is written through the lent row; the rows before stay, the rest is still the old C
+pub cpu-gemm_nn_serial-loop-i-preserved {𝓁} : cpu-gemm_nn_serial-loop-i-preserved-goal {𝓁}
+cpu-gemm_nn_serial-loop-i-preserved known =
+    let C = known.loop-i.c in
+    let C0 = known.args.c.old in
+    let Am = known.args.a.now in
+    let Bm = known.args.b.now in
+    let n = known.args.n in
+    let k = known.args.k in
+    let i = known.loop-i.i in
+    let alpha = known.args.alpha in
+    let beta = known.args.beta in
+    let (done, kept) = known.loop-i.invariant in
+    let (part_old, whole_new) = known.checked_subslice.ensures.picks in
+    let Pn = known.checked_subslice.result.new in
+    let e = next_row i n in
+    let fits : (i + 1) * n ≤ length C = known.checked_subslice.ensures.fits.1 in
+    let lb = length_between C (i * n) ((i + 1) * n) (omega only (e)) fits in
+    let l1 : length Pn ≡ length known.borrow.new = ap length known.end-value in
+    let l3 = ap length part_old in
+    let lp : length Pn ≡ n = omega only (l1, known.gemm_row.ensures.value.0, l3, lb, e) in
+    let rowQ : (j : ℕ) (r : Float) → j < n → get_elem? Pn j ≡ Some r → GemmCell alpha beta Am Bm C0 n k i j r =
+      λ j r jn r_is.
+        let o = get_or C0 (i * n + j) zf in
+        let o_at : get_elem? known.checked_subslice.result.old j ≡ Some o =
+          ap (λ L. get_elem? L j) part_old ∙ at_between C (i * n) ((i + 1) * n) j (omega only (e, jn)) fits
+          ∙ kept (i * n + j) omega
+          ∙ get_elem?-eq-get_or C0 zf (omega only (e, jn, fits, known.loop-i.c-keeps_length)) in
+        let rc = known.gemm_row.ensures.value.1 j o r o_at (sym (ap (λ L. get_elem? L j) known.end-value) ∙ r_is) in
+        let ek = next_row i k in
+        let fa : (i + 1) * k ≤ length Am = known.checked_subslice-2.ensures.fits.1 in
+        let ext = gacc_ext alpha (ginit beta o) (λ p. entry known.checked_subslice-2.result.now p) (λ p. entry Am (i * k + p))
+            (λ p. entry Bm (p * n + j)) (λ p. entry Bm (p * n + j)) k
+            (λ q l. ap (λ L. get_or L q zf) known.checked_subslice-2.ensures.picks
+                ∙ between_entry Am (i * k) ((i + 1) * k) q (omega only (ek, l)) fa)
+            (λ q l. refl) in
+        rc ∙ ap canonicalize ext in
+    let (D, K) = row_lift (λ i' j r. GemmCell alpha beta Am Bm C0 n k i' j r) C C0 Pn i n fits lp done kept rowQ in
+    let m = mod-eq_of_lt known.add.passed in
+    (λ i' j r l jl r_is. D i' j r (subst (λ t. i' < t) m l) jl (sym (ap (λ L. get_elem? L (i' * n + j)) whole_new) ∙ r_is),
+      λ x l. ap (λ L. get_elem? L x) whole_new ∙ K x (subst (λ t. t * n ≤ x) m l))

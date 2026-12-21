@@ -276,5 +276,5 @@ cpu-scale_in_place = record {
 abbrev pub cpu-gemm_row {𝓁} : cpu-gemm_row-given {𝓁, _}
 cpu-gemm_row = record {
   loop-p = λ now. (j : ℕ) (o r : Float) → get_elem? now.args.crow.old j ≡ Some o → get_elem? now.crow.old j ≡ Some r
-      → F.canonicalize r ≡ gacc now.alpha (ginit now.beta o) (λ p. entry now.arow.now p) (λ p. entry now.b.now (p * now.n + j)) now.p;
+      → F.canonicalize r ≡ F.canonicalize (gacc now.alpha (ginit now.beta o) (λ p. entry now.arow.now p) (λ p. entry now.b.now (p * now.n + j)) now.p);
 }

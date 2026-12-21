@@ -12,3 +12,8 @@
 5. gemm_batched_range/gemm_batched, 6. numeric bound of the fold (pure AnTT, scratch project).
 
 ## Status
+- DONE (dev loop passes --only cpu-): axpy (FmaElement), scale_in_place (ScaleElement), gemm_row (RowCell),
+  gemm_nn_serial (GemmCell = canonicalize r ≡ canonicalize (cell ...)). Files: specs/Calculus/Gemm.antt,
+  proofs/GemmFloats|GemmLists|GemmLanes|GemmSimd|GemmFold|GemmRow.antt. Scratch: ~/..scratchpad/gemm_scratch (mirror).
+- Code restructure: gemm_nn_serial -> loop calling gemm_row(crow, arow, b, n, k, alpha, beta); beta scaling -> scale_in_place.
+- NEXT: numeric bound on gacc (scratch, pure Q), gemm_nn_rows (join closures with ensures), transpose2d + gemm, batched.

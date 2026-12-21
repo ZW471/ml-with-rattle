@@ -42,9 +42,10 @@ Kept Y0 Y i = (k : ℕ) → N.◌≤◌ i k → get_elem? Y k ≡ get_elem? Y0 k
 abbrev pub gstep : Float → Float → Float → Float
 gstep f v s = cond (F.eq f zero32) s (F.mul_add binary32 f v s)
 
--- the element after p terms, from the start c0, with the factors alpha a q rounded
+-- the element after p terms, from the start c0, with the factors alpha a q rounded (the clauses compare
+-- canonical forms, so the start may be any float)
 unfoldable pub gacc : Float → Float → (ℕ → Float) → (ℕ → Float) → ℕ → Float
-gacc alpha c0 a b zero = F.canonicalize c0
+gacc alpha c0 a b zero = c0
 gacc alpha c0 a b (suc p) = gstep (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p)
 
 -- the start of an element from its old value c: +0 when beta is 0, c when beta is 1, else c beta rounded
@@ -60,8 +61,8 @@ cell alpha beta a b c n k i j =
 -- element j of a row of `gemm_row`: o its old value, r its new one, arow the row of A and B [k, n]
 abbrev pub RowCell : Float → Float → List Float → List Float → ℕ → ℕ → ℕ → Float → Float → Type 0
 RowCell alpha beta arow b n k j o r =
-    F.canonicalize r ≡ gacc alpha (ginit beta o) (λ p. entry arow p) (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k
+    F.canonicalize r ≡ F.canonicalize (gacc alpha (ginit beta o) (λ p. entry arow p) (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k)
 
 -- element (i, j) of `gemm_nn_serial`'s result r, for the old C c
 abbrev pub GemmCell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
-GemmCell alpha beta a b c n k i j r = F.canonicalize r ≡ cell alpha beta a b c n k i j
+GemmCell alpha beta a b c n k i j r = F.canonicalize r ≡ F.canonicalize (cell alpha beta a b c n k i j)

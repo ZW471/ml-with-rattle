@@ -85,6 +85,10 @@ pub mod GemmSimd
 pub from Rattle.rt_tensor.crate.proofs.GemmSimd use
     cpu-axpy-loop-i-preserved, cpu-axpy-loop-i-2-preserved, cpu-axpy-returns,
     cpu-scale_in_place-loop-j-preserved, cpu-scale_in_place-loop-j-2-preserved, cpu-scale_in_place-returns
+pub mod GemmFold
+pub mod GemmRow
+pub from Rattle.rt_tensor.crate.proofs.GemmRow use
+    cpu-gemm_row-loop-p-init, cpu-gemm_row-loop-p-preserved, cpu-gemm_row-loop-p-preserved-2, cpu-gemm_nn_serial-loop-i-preserved
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
 from native.List use take-suc, take-set_of_le, get_or-set_same, take-length, length-set, take-take, length-take_of_le, get_elem?-eq-get_or, get_or-take
