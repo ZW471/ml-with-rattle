@@ -1,0 +1,689 @@
+-- The backward residuals of the matrix products at the op level: `BwdOp` of `FloatIface.antt` for `Op.MatMul` in its
+-- four layouts and `Op.MatMulBatched` with a shared or a batched second operand, from the clauses of the products
+-- `local_gradients` runs (`GradRel` of `Values.antt`: `MatGradA`, `MatGradB`, `BatGradA`, `BatGradB`, each a
+-- `Rel_matmul` or `Rel_matmul_batched` of dout with the other operand, and for a shared b the per-item products
+-- reshaped, summed over the items by `sum_cols` and reshaped back) through `Calculus/ResidualBwdLinear.antt`. The
+-- conditions: at most 2^20 terms per element (N for a's gradient, M for b's), the operands and dout at most 2^40 in
+-- size (the cap `Capped` the GEMM lemmas take); for `matmul` M and N at least 1 (then the clauses' lengths fix the
+-- products' sizes), for `matmul_batched` the node's sizes as the op makes them (`BMMShape` of `FloatFwdMatMul.antt`),
+-- and for a shared b at least one and at most 2^20 batch items, the per-item gradients at most 2^50 in size (the cap
+-- of `sum_cols`), and no transposed a: that arm transposes a product whose dimensions no clause states. Every
+-- gradient is a finite list (each GEMM element is finite under `CellHyp`, each column sum under `TermsHyp`). The
+-- constants: N terms for a's gradient and M for b's, `kappa_mm`, and for a shared b the column sum on top, `kappa_mmb`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, eqb, false, length, not, true, ℕ, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌, ◌≤◌, ◌≡◌, ◌^◌
+from native.Nat use div-add-mod', eq_of_mul-eq-mul_left, eq_of_mul-eq-mul_right, mul_comm
+from native.List use get_elem?, get_or
+from native.Rat use nat_mono
+from RattleIeee.Float use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_nonneg
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Field.FieldLaws use ≤_trans
+from reals.Field.Size use whole_nonneg
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Storage, Cpu, Cuda, Tensor, shape-Shape as Shape
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs.Chain use Dims, dims_of
+from Rattle.rt_nn.specs.Values use GradRel, MatGradA, MatGradB, BatGradA, BatGradB, BatProdB, Rel_matmul, Rel_matmul_batched
+from Rattle.rt_nn.specs.FloatIface use BwdOp, NodeFacts
+from Rattle.rt_nn.specs.FloatRun use list_of, cpu_of_on
+from Rattle.rt_nn.specs.FloatFwdMatMul use BMMShape, BShape, cond_mul, fin_entry
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, true_ne_false
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Gemm use CellHyp, GemmClose, BatchClose, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, bmm_db, lay_at, lay-lt, pos2, matmul_sem, matmul_sem-ar, matmul_sem-n, matmul_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem, matmul_batched_sem-ar, matmul_batched_sem-n, matmul_batched_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.PerturbMatMul use le_add_left, le_add_right, matmul_perturb-within, matmul_batched_perturb-within
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, abs-le-near, cap-of-real, entry-of, len-lt, lt-of-some, near-weaken, one32_finite, some-entry, zero32_finite, zero32_val
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use kappa_mm, one_mul_cap
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinear use matmul_bwd_a, matmul_bwd_b, matmul_batched_bwd_a, matmul_batched_bwd_b, matmul_batched_bwd_b_shared
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearBatch use BatchA, BatchB, bA1, bA2, bmm_db_bound, kappa_mmb, mmb_b_item
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, TermsHyp, eps_fold, tau_fold
+
+-- ---- 1. the conditions and the constants
+
+-- MatMul: the node's M and N from 1 to 2^20 (the terms of b's gradient and of a's), the operands and dout at most
+-- 2^40 in size; with at least one row and one column the clauses' lengths fix the sizes of the products
+abbrev pub BwdCond_matmul : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_matmul a b ta tb d at B M G =
+    (0 < d.d0) × (d.d0 ≤ 2 ^ 20) × (0 < d.d1) × (d.d1 ≤ 2 ^ 20)
+    × (𝟘 ≤ℝ B) × (𝟘 ≤ℝ G) × (B ≤ℝ rat (Q.nat (2 ^ 40))) × (G ≤ℝ rat (Q.nat (2 ^ 40)))
+
+-- a's gradient sums N terms, b's M: the larger of the two residuals is at most their sum
+abbrev pub kappa'_matmul : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_matmul a b ta tb d at B M G = kappa_mm d.d1 B G +ℝ kappa_mm d.d0 B G
+
+-- ---- 2. lists and floats
+
+-- a storage that holds a CPU list is on the CPU, and a storage on the CPU holds its list
+pub on_of_cpu : (s : Storage) (xs : List Float) → cpu_values s ≡ Some xs → on_cpu s ≡ true
+on_of_cpu (Cpu v) xs e = refl
+on_of_cpu (Cuda u) xs e = absurd (grind_qf only (e))
+
+pub cpu_from : (s s' : Storage) (xs : List Float) → on_cpu s ≡ on_cpu s' → cpu_values s' ≡ Some xs
+    → cpu_values s ≡ Some (list_of (cpu_values s))
+cpu_from s s' xs e h = cpu_of_on s (e ∙ on_of_cpu s' xs h)
+
+-- a finite list of n values at most B ≤ 2^40 in size is capped at 2^40
+pub capped_of : (xs : List Float) (n : ℕ) (B : ℝ) → AllFinite xs → length xs ≡ n → Within (vals xs) n B
+    → B ≤ℝ rat (Q.nat (2 ^ 40)) → Capped xs 40
+capped_of xs n B f e w hB k v hv =
+    let lk : k < length xs = lt-of-some xs k v hv in
+    let kn : k < n = subst (λ z. k < z) e lk in
+    let ev : entry xs k ≡ v = entry-of xs k v lk hv in
+    (f k v lk hv, cap-of-real v 40 (subst (λ u. abs (real u) ≤ℝ rat (Q.nat (2 ^ 40))) ev (≤_trans _ _ _ (w k kn) hB)))
+
+-- a list of nb items of S elements whose every element is finite
+pub items_finite : (nb S : ℕ) (gs : List Float) → length gs ≡ nb *ℕ S
+    → ((q x : ℕ) (r : Float) → q < nb → x < S → get_elem? gs (q *ℕ S +ℕ x) ≡ Some r → IsFinite r)
+    → AllFinite gs
+items_finite nb S gs lg h e r le hr =
+    let le' : e < nb *ℕ S = subst (λ z. e < z) lg le in
+    h (e /ℕ S) (e %ℕ S) r (col_lt nb S e le') (row_lt nb S e le') (subst (λ w. get_elem? gs w ≡ Some r) (sym (div-add-mod' e S)) hr)
+
+-- the hypotheses of one GEMM element at alpha 1.0 and beta 0.0, with at most 2^20 terms and factors capped at 2^40
+pub hyp40 : (c : Float) (fa fb : ℕ → Float) (k : ℕ) → k ≤ 2 ^ 20
+    → ((p : ℕ) → p < k → IsFinite (fa p) × Q.◌≤◌ (Q.abs (val (fa p))) (Q.nat (2 ^ 40)))
+    → ((p : ℕ) → p < k → IsFinite (fb p) × Q.◌≤◌ (Q.abs (val (fb p))) (Q.nat (2 ^ 40)))
+    → CellHyp (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘 one32 zero32 c fa fb k
+hyp40 c fa fb k hk af bf =
+    let nk : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) hk in
+    (hk, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+     SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+     SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+     SR.lin nk (reify SR.atom) unfold SR.follows in tt, one32_finite, zero32_finite, (λ nz. absurd (nz zero32_val)),
+     (λ p lp. ((af p lp).0, one_mul_cap (val (fa p)) (Q.nat (2 ^ 40)) (af p lp).1)), bf)
+
+-- every element of op(A) op(B) at alpha 1.0 and beta 0.0, with at most 2^20 terms of factors capped at 2^40, is finite
+pub gemm_all_finite : (ta tb : Bool) (m n k : ℕ) (a b c0 c : List Float)
+    → GemmClose ta tb one32 zero32 a b c0 c m n k
+    → k ≤ 2 ^ 20 → length a ≡ m *ℕ k → length b ≡ k *ℕ n → length c ≡ m *ℕ n → Capped a 40 → Capped b 40
+    → AllFinite c
+gemm_all_finite ta tb m n k a b c0 c cl hk la lb lc ca cb =
+    items_finite m n c lc (λ i j r li lj hr.
+      (cl i j r li lj hr (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘
+        (hyp40 (entry c0 (i *ℕ n +ℕ j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k hk
+          (λ p lp. ca (lay_at ta m k i p) (entry a (lay_at ta m k i p))
+            (some-entry a (lay_at ta m k i p) (len-lt a (m *ℕ k) la (lay_at ta m k i p) (lay-lt ta m k i p li lp))))
+          (λ p lp. cb (lay_at tb k n p j) (entry b (lay_at tb k n p j))
+            (some-entry b (lay_at tb k n p j) (len-lt b (k *ℕ n) lb (lay_at tb k n p j) (lay-lt tb k n p j lp lj)))))).0)
+
+-- the residual constant is not negative
+pub kappa_mm_nonneg : (k : ℕ) (B G : ℝ) → 𝟘 ≤ℝ B → 𝟘 ≤ℝ G → 𝟘 ≤ℝ kappa_mm k B G
+kappa_mm_nonneg k B G b0 g0 =
+    let z1 : 0 ≤ k +ℕ 1 = omega in
+    let e0 : 𝟘 ≤ℝ rat {R = ℝ} (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) =
+      rat_nonneg _ (SR.lin (nat_mono 0 (k +ℕ 1) z1) (reify SR.atom) unfold SR.follows in tt) in
+    let t0 : 𝟘 ≤ℝ rat {R = ℝ} (bit 149) = lin tt (reify atom) unfold follows in tt in
+    let w0 : 𝟘 ≤ℝ whole k = whole_nonneg ℝ k in
+    let w1 : 𝟘 ≤ℝ whole (k +ℕ 1) = whole_nonneg ℝ (k +ℕ 1) in
+    lin (e0 ✕ (w0 ✕ (b0 ✕ g0)) & t0 ✕ w1 & t0 ✕ (w0 ✕ b0) & t0 ✕ (w0 ✕ g0)) (reify atom) unfold follows in tt
+
+-- a backward residual holds for any larger constant
+pub bwdres-weaken : (S : NodeSem) (ls : ℕ → List Float) (dout : List Float) (p : ℕ) (gs : List Float) (k k' : ℝ)
+    → BwdRes S ls dout p gs k → k ≤ℝ k' → BwdRes S ls dout p gs k'
+bwdres-weaken S ls dout p gs k k' h e dm sm = near-weaken _ _ _ _ _ (h dm sm) e
+
+-- reading a layout through `not`
+pub cond_not : (t : Bool) (u v : ℕ) → cond (not t) u v ≡ cond t v u
+cond_not true u v = refl
+cond_not false u v = refl
+
+-- ---- 3. MatMul
+
+-- a's gradient: `matmul(dout, b, false, !tb)` when not ta, `matmul(b, dout, tb, true)` when ta
+pub bwd_mm_a : (ta tb : Bool) (A0 : ℕ) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMul a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 1) (cond ta (at a.field-0).d0 (at a.field-0).d1 *ℕ d.d1) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ d.d1 → Within (vals gs) (d.d0 *ℕ d.d1) G
+    → (c : Tensor) → MatGradA ta tb y g c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ d.d0 *ℕ cond ta (at a.field-0).d0 (at a.field-0).d1)
+      × BwdRes (matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ls gs 0 cs
+          (kappa_mm d.d1 B G)
+bwd_mm_a false tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel =
+    let K = (at a.field-0).d1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let sr = nf.1 in
+    let len1 : length (ls 1) ≡ K *ℕ d.d1 = nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    let eg0 : get_or g.shape.dims 0 0 ≡ d.d0 = ap (λ (sh : Shape). get_or sh.dims 0 0) gsh ∙ sym (ap (λ (D : Dims). D.d0) ed) in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let cs = list_of (cpu_values c.storage) in
+    let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage g.storage gs rel.3 gcv in
+    let vs = rel.5 gs (ls 1) cs [] gcv nf.4 ccv in
+    -- b's inner size, from b's length with N columns
+    let Ky = cond (not tb) (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) in
+    let eK : Ky ≡ K =
+      eq_of_mul-eq-mul_left d.d1 cnd.2 Ky K (ap (λ u. u *ℕ Ky) (sym eg1) ∙ sym vs.2 ∙ len1 ∙ mul_comm K d.d1) in
+    let P = λ (m k n : ℕ). GemmClose false (not tb) one32 zero32 gs (ls 1) [] cs m k n in
+    let cl : GemmClose false (not tb) one32 zero32 gs (ls 1) [] cs d.d0 K d.d1 =
+      subst (λ n. P d.d0 K n) eg1 (subst (λ k. P d.d0 k (get_or g.shape.dims 1 0)) eK
+        (subst (λ m. P m (cond (not tb) (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0)) (get_or g.shape.dims 1 0)) eg0 vs.4)) in
+    let lcs : length cs ≡ d.d0 *ℕ K = vs.0 ∙ ap (λ m. m *ℕ cond (not tb) (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0)) eg0 ∙ ap (λ k. d.d0 *ℕ k) eK in
+    let cd = capped_of gs (d.d0 *ℕ d.d1) G gfin glen gw cnd.7 in
+    let cb = capped_of (ls 1) (K *ℕ d.d1) B nf.7 len1 wb cnd.6 in
+    (cs, ccv,
+     gemm_all_finite false (not tb) d.d0 K d.d1 gs (ls 1) [] cs cl cnd.3 glen (len1 ∙ mul_comm K d.d1) lcs cd cb,
+     lcs,
+     matmul_bwd_a a.field-0 b.field-0 false tb d.d0 K d.d1 ls gs [] cs B G cl cnd.3 glen len1 lcs cd cb gw wb cnd.4 cnd.5)
+bwd_mm_a true tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel =
+    let K = (at a.field-0).d0 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let sr = nf.1 in
+    let len1 : length (ls 1) ≡ K *ℕ d.d1 = nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    let eg0 : get_or g.shape.dims 0 0 ≡ d.d0 = ap (λ (sh : Shape). get_or sh.dims 0 0) gsh ∙ sym (ap (λ (D : Dims). D.d0) ed) in
+    let cs = list_of (cpu_values c.storage) in
+    let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage y.storage (ls 1) rel.3 nf.4 in
+    let vs = rel.5 (ls 1) gs cs [] nf.4 gcv ccv in
+    -- b's sizes, from dout's length with M rows and b's with N columns
+    let Ky = cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 0 0) in
+    let Ny = cond tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) in
+    let eN : Ny ≡ d.d1 =
+      eq_of_mul-eq-mul_right d.d0 cnd.0 Ny d.d1 (ap (λ u. Ny *ℕ u) (sym eg0) ∙ sym vs.2 ∙ glen ∙ mul_comm d.d0 d.d1) in
+    let eK : Ky ≡ K = eq_of_mul-eq-mul_right d.d1 cnd.2 Ky K (ap (λ u. Ky *ℕ u) (sym eN) ∙ sym vs.1 ∙ len1) in
+    let P = λ (k m n : ℕ). GemmClose tb true one32 zero32 (ls 1) gs [] cs k m n in
+    let cl : GemmClose tb true one32 zero32 (ls 1) gs [] cs K d.d0 d.d1 =
+      subst (λ n. P K d.d0 n) eN (subst (λ m. P K m (cond tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0))) eg0
+        (subst (λ k. P k (get_or g.shape.dims 0 0) (cond tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0))) eK vs.4)) in
+    let lcs' : length cs ≡ K *ℕ d.d0 = vs.0 ∙ ap (λ k. k *ℕ get_or g.shape.dims 0 0) eK ∙ ap (λ m. K *ℕ m) eg0 in
+    let cd = capped_of gs (d.d0 *ℕ d.d1) G gfin glen gw cnd.7 in
+    let cb = capped_of (ls 1) (K *ℕ d.d1) B nf.7 len1 wb cnd.6 in
+    (cs, ccv,
+     gemm_all_finite tb true K d.d0 d.d1 (ls 1) gs [] cs cl cnd.3 len1 (glen ∙ mul_comm d.d0 d.d1) lcs' cb cd,
+     lcs' ∙ mul_comm K d.d0,
+     matmul_bwd_a a.field-0 b.field-0 true tb d.d0 K d.d1 ls gs [] cs B G cl cnd.3 glen len1 (lcs' ∙ mul_comm K d.d0) cd cb gw wb
+       cnd.4 cnd.5)
+
+-- b's gradient: `matmul(a, dout, !ta, false)` when not tb, `matmul(dout, a, true, ta)` when tb
+pub bwd_mm_b : (ta tb : Bool) (A0 : ℕ) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMul a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 0) (d.d0 *ℕ cond ta (at a.field-0).d0 (at a.field-0).d1) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ d.d1 → Within (vals gs) (d.d0 *ℕ d.d1) G
+    → (c : Tensor) → MatGradB ta tb x g c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ cond ta (at a.field-0).d0 (at a.field-0).d1 *ℕ d.d1)
+      × BwdRes (matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ls gs 1 cs
+          (kappa_mm d.d0 B G)
+bwd_mm_b ta false A0 a b d at t x y B M G cnd ls ts nf wa g gs gsh gcv gfin glen gw c rel =
+    let K = cond ta (at a.field-0).d0 (at a.field-0).d1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let sr = nf.1 in
+    let len0 : length (ls 0) ≡ d.d0 *ℕ K = nf.9 ∙ sym (ap (λ (X : Dims). X.numel) ex) ∙ sym sr.1.0 in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eK : cond (not ta) (get_or x.shape.dims 1 0) (get_or x.shape.dims 0 0) ≡ K =
+      cond_not ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 0 0) ∙ sym (ap (λ (X : Dims). cond ta X.d0 X.d1) ex) in
+    let cs = list_of (cpu_values c.storage) in
+    let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage x.storage (ls 0) rel.3 nf.3 in
+    let vs = rel.5 (ls 0) gs cs [] nf.3 gcv ccv in
+    -- a's outer size, from dout's length with N columns
+    let Mx = cond (not ta) (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) in
+    let eM : Mx ≡ d.d0 = eq_of_mul-eq-mul_right d.d1 cnd.2 Mx d.d0 (ap (λ u. Mx *ℕ u) (sym eg1) ∙ sym vs.2 ∙ glen) in
+    let P = λ (k n m : ℕ). GemmClose (not ta) false one32 zero32 (ls 0) gs [] cs k n m in
+    let cl : GemmClose (not ta) false one32 zero32 (ls 0) gs [] cs K d.d1 d.d0 =
+      subst (λ m. P K d.d1 m) eM (subst (λ n. P K n (cond (not ta) (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0))) eg1
+        (subst (λ k. P k (get_or g.shape.dims 1 0) (cond (not ta) (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0))) eK vs.4)) in
+    let lcs : length cs ≡ K *ℕ d.d1 = vs.0 ∙ ap (λ k. k *ℕ get_or g.shape.dims 1 0) eK ∙ ap (λ n. K *ℕ n) eg1 in
+    let cd = capped_of gs (d.d0 *ℕ d.d1) G gfin glen gw cnd.7 in
+    let ca = capped_of (ls 0) (d.d0 *ℕ K) B nf.6 len0 wa cnd.6 in
+    (cs, ccv,
+     gemm_all_finite (not ta) false K d.d1 d.d0 (ls 0) gs [] cs cl cnd.1 (len0 ∙ mul_comm d.d0 K) glen lcs ca cd,
+     lcs,
+     matmul_bwd_b a.field-0 b.field-0 ta false d.d0 K d.d1 ls gs [] cs B G cl cnd.1 glen len0 lcs cd ca gw wa cnd.4 cnd.5)
+bwd_mm_b ta true A0 a b d at t x y B M G cnd ls ts nf wa g gs gsh gcv gfin glen gw c rel =
+    let K = cond ta (at a.field-0).d0 (at a.field-0).d1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let sr = nf.1 in
+    let len0 : length (ls 0) ≡ d.d0 *ℕ K = nf.9 ∙ sym (ap (λ (X : Dims). X.numel) ex) ∙ sym sr.1.0 in
+    let eg0 : get_or g.shape.dims 0 0 ≡ d.d0 = ap (λ (sh : Shape). get_or sh.dims 0 0) gsh ∙ sym (ap (λ (D : Dims). D.d0) ed) in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eK : cond ta (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) ≡ K = sym (ap (λ (X : Dims). cond ta X.d0 X.d1) ex) in
+    let cs = list_of (cpu_values c.storage) in
+    let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage g.storage gs rel.3 gcv in
+    let vs = rel.5 gs (ls 0) cs [] gcv nf.3 ccv in
+    let P = λ (n k m : ℕ). GemmClose true ta one32 zero32 gs (ls 0) [] cs n k m in
+    let cl : GemmClose true ta one32 zero32 gs (ls 0) [] cs d.d1 K d.d0 =
+      subst (λ m. P d.d1 K m) eg0 (subst (λ k. P d.d1 k (get_or g.shape.dims 0 0)) eK
+        (subst (λ n. P n (cond ta (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0)) (get_or g.shape.dims 0 0)) eg1 vs.4)) in
+    let lcs' : length cs ≡ d.d1 *ℕ K = vs.0 ∙ ap (λ n. n *ℕ cond ta (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0)) eg1 ∙ ap (λ k. d.d1 *ℕ k) eK in
+    let cd = capped_of gs (d.d0 *ℕ d.d1) G gfin glen gw cnd.7 in
+    let ca = capped_of (ls 0) (d.d0 *ℕ K) B nf.6 len0 wa cnd.6 in
+    (cs, ccv,
+     gemm_all_finite true ta d.d1 K d.d0 gs (ls 0) [] cs cl cnd.1 (glen ∙ mul_comm d.d0 d.d1) len0 lcs' cd ca,
+     lcs' ∙ mul_comm d.d1 K,
+     matmul_bwd_b a.field-0 b.field-0 ta true d.d0 K d.d1 ls gs [] cs B G cl cnd.1 glen len0 (lcs' ∙ mul_comm d.d1 K) cd ca gw wa
+       cnd.4 cnd.5)
+
+-- the gradient handed to position p, at the larger constant
+pub bwd_mm_at : (p A0 : ℕ) (dev : Device) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMul a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 0) (d.d0 *ℕ cond ta (at a.field-0).d0 (at a.field-0).d1) B
+    → Within (ins_of ls 1) (cond ta (at a.field-0).d0 (at a.field-0).d1 *ℕ d.d1) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ d.d1 → Within (vals gs) (d.d0 *ℕ d.d1) G
+    → p < 2 → (c : Tensor) → GradRel A0 dev (Op.MatMul a b ta tb) t x y g p c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ pos2 p (d.d0 *ℕ cond ta (at a.field-0).d0 (at a.field-0).d1) (cond ta (at a.field-0).d0 (at a.field-0).d1 *ℕ d.d1))
+      × BwdRes (matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ls gs p cs
+          (kappa'_matmul a b ta tb d at B M G)
+bwd_mm_at zero A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel =
+    let r = bwd_mm_a ta tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel in
+    (r.0, r.1, r.2, r.3,
+     bwdres-weaken (matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ls gs 0 r.0 (kappa_mm d.d1 B G) (kappa'_matmul a b ta tb d at B M G) r.4 (le_add_left (kappa_mm d.d1 B G) (kappa_mm d.d0 B G) (kappa_mm_nonneg d.d0 B G cnd.4 cnd.5)))
+bwd_mm_at (suc zero) A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel =
+    let r = bwd_mm_b ta tb A0 a b d at t x y B M G cnd ls ts nf wa g gs gsh gcv gfin glen gw c rel in
+    (r.0, r.1, r.2, r.3,
+     bwdres-weaken (matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ls gs 1 r.0 (kappa_mm d.d0 B G) (kappa'_matmul a b ta tb d at B M G) r.4 (le_add_right (kappa_mm d.d1 B G) (kappa_mm d.d0 B G) (kappa_mm_nonneg d.d1 B G cnd.4 cnd.5)))
+bwd_mm_at (suc (suc q)) A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel = absurd (omega)
+
+pub bwd_matmul : (A0 : ℕ) (dev : Device) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul a b ta tb d at B M G
+    → BwdOp A0 dev (Op.MatMul a b ta tb) d at t x y B M G (kappa'_matmul a b ta tb d at B M G)
+bwd_matmul A0 dev a b ta tb d at t x y B M G cnd ls ts nf rng g gs gsh gcv gfin glen gw dcpu p lp c rel =
+    let K = cond ta (at a.field-0).d0 (at a.field-0).d1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let glen' : length gs ≡ d.d0 *ℕ d.d1 = glen ∙ sym (ap (λ (D : Dims). D.numel) ed) ∙ sym nf.1.0 in
+    let en = matmul_sem-n a.field-0 b.field-0 ta tb d.d0 K d.d1 in
+    let gw' : Within (vals gs) (d.d0 *ℕ d.d1) G = subst (λ n. Within (vals gs) n G) en gw in
+    let lp' : p < 2 = subst (λ n. p < n) (matmul_sem-ar a.field-0 b.field-0 ta tb d.d0 K d.d1) lp in
+    let w = matmul_perturb-within a.field-0 b.field-0 ta tb d.d0 K d.d1 B M (ins_of ls) rng in
+    let r = bwd_mm_at p A0 dev a b ta tb d at t x y B M G cnd ls ts nf w.0 w.1 g gs gsh gcv gfin glen' gw' lp' c rel in
+    (r.0, r.1, r.2, r.3 ∙ sym (matmul_sem-nin a.field-0 b.field-0 ta tb d.d0 K d.d1 p), r.4)
+
+-- ---- 4. MatMulBatched
+
+-- MatMulBatched: the sizes, at most 2^20 terms (N for a's gradient, M for b's), the operands and dout at most 2^40 in
+-- size, and for a shared b: a not transposed, one to 2^20 batch items, and the per-item gradients (M B G plus their
+-- residual) at most 2^50 in size, as `sum_cols` asks
+abbrev pub BwdCond_matmul_batched : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_matmul_batched a b ta tb d at B M G =
+    BMMShape ta tb d (at a.field-0) (at b.field-0)
+    × (d.d1 ≤ 2 ^ 20) × (d.d2 ≤ 2 ^ 20)
+    × (𝟘 ≤ℝ B) × (𝟘 ≤ℝ G) × (B ≤ℝ rat (Q.nat (2 ^ 40))) × (G ≤ℝ rat (Q.nat (2 ^ 40)))
+    × ((at b.field-0).nd ≡ 2 → (ta ≡ false) × (0 < d.d0) × (d.d0 ≤ 2 ^ 20)
+        × (whole d.d1 * (B * G) +ℝ kappa_mm d.d1 B G ≤ℝ rat (Q.nat (2 ^ 50))))
+
+-- a's gradient sums N terms; b's sums M per item, and for a shared b the items' gradients are summed
+abbrev pub kappa'_matmul_batched : Var → Var → Bool → Bool → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_matmul_batched a b ta tb d at B M G =
+    kappa_mm d.d2 B G +ℝ cond (eqb (at b.field-0).nd 2) (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G)
+
+pub kappa_mmb_nonneg : (nb M : ℕ) (B G : ℝ) → 𝟘 ≤ℝ B → 𝟘 ≤ℝ G → 𝟘 ≤ℝ kappa_mmb nb M B G
+kappa_mmb_nonneg nb M B G b0 g0 =
+    let z1 : 0 ≤ nb = omega in
+    let e0 : 𝟘 ≤ℝ rat {R = ℝ} (eps_fold nb) = rat_nonneg _ (SR.lin (nat_mono 0 nb z1) (reify SR.atom) unfold SR.follows in tt) in
+    let t0 : 𝟘 ≤ℝ rat {R = ℝ} (tau_fold nb) = rat_nonneg _ (SR.lin (nat_mono 0 nb z1) (reify SR.atom) unfold SR.follows in tt) in
+    let wn : 𝟘 ≤ℝ whole nb = whole_nonneg ℝ nb in
+    let wm : 𝟘 ≤ℝ whole M = whole_nonneg ℝ M in
+    let k0 = kappa_mm_nonneg M B G b0 g0 in
+    lin (e0 ✕ (wn ✕ (wm ✕ (b0 ✕ g0))) & e0 ✕ (wn ✕ k0) & t0 & wn ✕ k0) (reify atom) unfold follows in tt
+
+-- either of the two constants of b's gradient is not negative
+pub kappa_b_nonneg : (sh : Bool) (nb M : ℕ) (B G : ℝ) → 𝟘 ≤ℝ B → 𝟘 ≤ℝ G
+    → 𝟘 ≤ℝ cond sh (kappa_mmb nb M B G) (kappa_mm M B G)
+kappa_b_nonneg true nb M B G b0 g0 = kappa_mmb_nonneg nb M B G b0 g0
+kappa_b_nonneg false nb M B G b0 g0 = kappa_mm_nonneg M B G b0 g0
+
+-- a 2-d b is not 3-d
+pub not3 : (n : ℕ) → n ≡ 2 → n ≡ 3 → ⊥
+not3 n e2 e3 = omega only (e2, e3)
+
+-- a's gradient: `matmul_batched(dout, b, false, !tb)` when not ta, `matmul_batched(b, dout, tb, true)` when ta (a
+-- shared b with ta is excluded by the condition)
+pub bwd_bmm_a : (ta tb : Bool) (A0 : ℕ) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul_batched a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMulBatched a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 1) (bcount (eqb (at b.field-0).nd 2) d.d0 (cond ta (at a.field-0).d1 (at a.field-0).d2 *ℕ d.d2)) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) → Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G
+    → (c : Tensor) → BatGradA ta tb y g c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ d.d0 *ℕ (d.d1 *ℕ cond ta (at a.field-0).d1 (at a.field-0).d2))
+      × BwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2
+          (eqb (at b.field-0).nd 2)) ls gs 0 cs (kappa_mm d.d2 B G)
+bwd_bmm_a false tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel =
+    let K = (at a.field-0).d2 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let sr = nf.1 in
+    let len1 : length (ls 1) ≡ bcount (eqb (at b.field-0).nd 2) d.d0 (K *ℕ d.d2) =
+      nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    let eg0 : get_or g.shape.dims 0 0 ≡ d.d0 = ap (λ (sh : Shape). get_or sh.dims 0 0) gsh ∙ sym (ap (λ (D : Dims). D.d0) ed) in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eg2 : get_or g.shape.dims 2 0 ≡ d.d2 = ap (λ (sh : Shape). get_or sh.dims 2 0) gsh ∙ sym (ap (λ (D : Dims). D.d2) ed) in
+    let cs = list_of (cpu_values c.storage) in
+    let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage g.storage gs rel.4 gcv in
+    let vs = rel.6 gs (ls 1) cs [] gcv nf.4 ccv in
+    let cd = capped_of gs (d.d0 *ℕ (d.d1 *ℕ d.d2)) G gfin glen gw cnd.6 in
+    -- the item sizes of the clause, as the node's
+    let P = λ (sb : ℕ) (k : ℕ). BatchClose false (not tb) one32 zero32 gs (d.d1 *ℕ d.d2) (ls 1) sb [] cs (d.d1 *ℕ k) d.d1 k d.d2 d.d0 in
+    let gsz : (sb k : ℕ)
+        → BatchClose false (not tb) one32 zero32 gs (get_or g.shape.dims 1 0 *ℕ get_or g.shape.dims 2 0) (ls 1) sb [] cs
+            (get_or g.shape.dims 1 0 *ℕ k) (get_or g.shape.dims 1 0) k (get_or g.shape.dims 2 0) (get_or g.shape.dims 0 0)
+        → P sb k =
+      λ sb k h. subst (λ c0. BatchClose false (not tb) one32 zero32 gs (d.d1 *ℕ d.d2) (ls 1) sb [] cs (d.d1 *ℕ k) d.d1 k d.d2 c0) eg0
+        (subst (λ n. BatchClose false (not tb) one32 zero32 gs (d.d1 *ℕ n) (ls 1) sb [] cs (d.d1 *ℕ k) d.d1 k n (get_or g.shape.dims 0 0)) eg2
+          (subst (λ m. BatchClose false (not tb) one32 zero32 gs (m *ℕ get_or g.shape.dims 2 0) (ls 1) sb [] cs (m *ℕ k) m k
+              (get_or g.shape.dims 2 0) (get_or g.shape.dims 0 0)) eg1 h)) in
+    let glcs : (k : ℕ) → length cs ≡ get_or g.shape.dims 0 0 *ℕ (get_or g.shape.dims 1 0 *ℕ k) → length cs ≡ d.d0 *ℕ (d.d1 *ℕ k) =
+      λ k h. h ∙ ap (λ u. u *ℕ (get_or g.shape.dims 1 0 *ℕ k)) eg0 ∙ ap (λ u. d.d0 *ℕ (u *ℕ k)) eg1 in
+    elim cnd.0.3 [
+    | inl s2 ↦
+        let e2 : y.shape.ndim ≡ 2 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s2.0 in
+        let esh : eqb (at b.field-0).nd 2 ≡ true = ap (λ n. eqb n 2) s2.0 in
+        let eK : cond (not tb) (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) ≡ K =
+          cond_not tb (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0) ∙ subst (λ (Y : Dims). cond tb Y.d1 Y.d0 ≡ K) ey s2.1 in
+        let v2 = vs.2 e2 in
+        let cl : P 0 K = subst (λ k. P 0 k) eK (gsz 0 (cond (not tb) (get_or y.shape.dims 0 0) (get_or y.shape.dims 1 0)) v2.3) in
+        let lcs : length cs ≡ d.d0 *ℕ (d.d1 *ℕ K) =
+          glcs K (v2.0 ∙ ap (λ k. get_or g.shape.dims 0 0 *ℕ (get_or g.shape.dims 1 0 *ℕ k)) eK) in
+        let lb : length (ls 1) ≡ bcount true d.d0 (K *ℕ d.d2) = subst (λ s. length (ls 1) ≡ bcount s d.d0 (K *ℕ d.d2)) esh len1 in
+        let wb' : Within (vals (ls 1)) (bcount true d.d0 (K *ℕ d.d2)) B = subst (λ s. Within (ins_of ls 1) (bcount s d.d0 (K *ℕ d.d2)) B) esh wb in
+        let cb = capped_of (ls 1) (bcount true d.d0 (K *ℕ d.d2)) B nf.7 lb wb' cnd.5 in
+        let res = matmul_batched_bwd_a a.field-0 b.field-0 false tb true d.d0 d.d1 K d.d2 ls gs [] cs B G cl cnd.2 glen lb lcs cd cb gw wb'
+          cnd.3 cnd.4 in
+        (cs, ccv,
+         items_finite d.d0 (d.d1 *ℕ K) cs lcs (λ q i r lq li hr.
+           (bA1 tb true d.d0 d.d1 K d.d2 (ls 1) gs [] cs B G cl cnd.2 glen lb cd cb gw wb' q i r lq li hr).0),
+         lcs,
+         subst (λ s. BwdRes (matmul_batched_sem a.field-0 b.field-0 false tb d.d0 d.d1 K d.d2 s) ls gs 0 cs (kappa_mm d.d2 B G)) (sym esh) res)
+    | inr s3 ↦
+        let e3 : y.shape.ndim ≡ 3 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s3.0 in
+        let esh : eqb (at b.field-0).nd 2 ≡ false = ap (λ n. eqb n 2) s3.0 in
+        let eK : cond (not tb) (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0) ≡ K =
+          cond_not tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0) ∙ subst (λ (Y : Dims). cond tb Y.d2 Y.d1 ≡ K) ey s3.2 in
+        let eKy : cond tb (get_or y.shape.dims 2 0) (get_or y.shape.dims 1 0) ≡ K = subst (λ (Y : Dims). cond tb Y.d2 Y.d1 ≡ K) ey s3.2 in
+        let eN : cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0) ≡ d.d2 = subst (λ (Y : Dims). cond tb Y.d1 Y.d2 ≡ d.d2) ey s3.3 in
+        let esb : get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0 ≡ K *ℕ d.d2 =
+          sym (cond_mul tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0))
+            ∙ ap (λ k. k *ℕ cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0)) eKy ∙ ap (λ n. K *ℕ n) eN in
+        let v3 = vs.1 e3 in
+        let cl : P (K *ℕ d.d2) K =
+          subst (λ sb. P sb K) esb (subst (λ k. P (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) k) eK
+            (gsz (get_or y.shape.dims 1 0 *ℕ get_or y.shape.dims 2 0) (cond (not tb) (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0)) v3.3)) in
+        let lcs : length cs ≡ d.d0 *ℕ (d.d1 *ℕ K) =
+          glcs K (v3.0 ∙ ap (λ k. get_or g.shape.dims 0 0 *ℕ (get_or g.shape.dims 1 0 *ℕ k)) eK) in
+        let lb : length (ls 1) ≡ bcount false d.d0 (K *ℕ d.d2) = subst (λ s. length (ls 1) ≡ bcount s d.d0 (K *ℕ d.d2)) esh len1 in
+        let wb' : Within (vals (ls 1)) (bcount false d.d0 (K *ℕ d.d2)) B = subst (λ s. Within (ins_of ls 1) (bcount s d.d0 (K *ℕ d.d2)) B) esh wb in
+        let cb = capped_of (ls 1) (bcount false d.d0 (K *ℕ d.d2)) B nf.7 lb wb' cnd.5 in
+        let res = matmul_batched_bwd_a a.field-0 b.field-0 false tb false d.d0 d.d1 K d.d2 ls gs [] cs B G cl cnd.2 glen lb lcs cd cb gw wb'
+          cnd.3 cnd.4 in
+        (cs, ccv,
+         items_finite d.d0 (d.d1 *ℕ K) cs lcs (λ q i r lq li hr.
+           (bA1 tb false d.d0 d.d1 K d.d2 (ls 1) gs [] cs B G cl cnd.2 glen lb cd cb gw wb' q i r lq li hr).0),
+         lcs,
+         subst (λ s. BwdRes (matmul_batched_sem a.field-0 b.field-0 false tb d.d0 d.d1 K d.d2 s) ls gs 0 cs (kappa_mm d.d2 B G)) (sym esh) res)
+    ]
+bwd_bmm_a true tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel =
+    let K = (at a.field-0).d1 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let sr = nf.1 in
+    let len1 : length (ls 1) ≡ bcount (eqb (at b.field-0).nd 2) d.d0 (K *ℕ d.d2) =
+      nf.10 ∙ sym (ap (λ (Y : Dims). Y.numel) ey) ∙ sym sr.1.1 in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eg2 : get_or g.shape.dims 2 0 ≡ d.d2 = ap (λ (sh : Shape). get_or sh.dims 2 0) gsh ∙ sym (ap (λ (D : Dims). D.d2) ed) in
+    let gnd : g.shape.ndim ≡ 3 = ap (λ (sh : Shape). sh.ndim) gsh ∙ nf.0.0 in
+    let cd = capped_of gs (d.d0 *ℕ (d.d1 *ℕ d.d2)) G gfin glen gw cnd.6 in
+    elim cnd.0.3 [
+    | inl s2 ↦ absurd (true_ne_false (cnd.7 s2.0).0)
+    | inr s3 ↦
+        let e3 : y.shape.ndim ≡ 3 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s3.0 in
+        let esh : eqb (at b.field-0).nd 2 ≡ false = ap (λ n. eqb n 2) s3.0 in
+        let eB : get_or y.shape.dims 0 0 ≡ d.d0 = subst (λ (Y : Dims). Y.d0 ≡ d.d0) ey s3.1 in
+        let eK : cond tb (get_or y.shape.dims 2 0) (get_or y.shape.dims 1 0) ≡ K = subst (λ (Y : Dims). cond tb Y.d2 Y.d1 ≡ K) ey s3.2 in
+        let eN : cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0) ≡ d.d2 = subst (λ (Y : Dims). cond tb Y.d1 Y.d2 ≡ d.d2) ey s3.3 in
+        let rl = rel.0 e3 in
+        let cs = list_of (cpu_values c.storage) in
+        let ccv : cpu_values c.storage ≡ Some cs = cpu_from c.storage y.storage (ls 1) rl.4 nf.4 in
+        let v3 = (rl.6 (ls 1) gs cs [] nf.4 gcv ccv).1 gnd in
+        let Q3 = λ (k n m c0 : ℕ). BatchClose tb true one32 zero32 (ls 1) (k *ℕ n) gs (m *ℕ get_or g.shape.dims 2 0) [] cs (k *ℕ m) k m n c0 in
+        let cl0 : Q3 K d.d2 d.d1 d.d0 =
+          subst (λ c0. Q3 K d.d2 d.d1 c0) eB (subst (λ m. Q3 K d.d2 m (get_or y.shape.dims 0 0)) eg1
+            (subst (λ n. Q3 K n (get_or g.shape.dims 1 0) (get_or y.shape.dims 0 0)) eN
+              (subst (λ k. Q3 k (cond tb (get_or y.shape.dims 1 0) (get_or y.shape.dims 2 0)) (get_or g.shape.dims 1 0) (get_or y.shape.dims 0 0)) eK v3.3))) in
+        let cl : BatchClose tb true one32 zero32 (ls 1) (K *ℕ d.d2) gs (d.d1 *ℕ d.d2) [] cs (K *ℕ d.d1) K d.d1 d.d2 d.d0 =
+          subst (λ n. BatchClose tb true one32 zero32 (ls 1) (K *ℕ d.d2) gs (d.d1 *ℕ n) [] cs (K *ℕ d.d1) K d.d1 d.d2 d.d0) eg2 cl0 in
+        let lcs' : length cs ≡ d.d0 *ℕ (K *ℕ d.d1) =
+          v3.0 ∙ ap (λ u. u *ℕ (cond tb (get_or y.shape.dims 2 0) (get_or y.shape.dims 1 0) *ℕ get_or g.shape.dims 1 0)) eB
+            ∙ ap (λ k. d.d0 *ℕ (k *ℕ get_or g.shape.dims 1 0)) eK ∙ ap (λ m. d.d0 *ℕ (K *ℕ m)) eg1 in
+        let lcs : length cs ≡ d.d0 *ℕ (d.d1 *ℕ K) = lcs' ∙ ap (λ u. d.d0 *ℕ u) (mul_comm K d.d1) in
+        let lb : length (ls 1) ≡ d.d0 *ℕ (K *ℕ d.d2) = subst (λ s. length (ls 1) ≡ bcount s d.d0 (K *ℕ d.d2)) esh len1 in
+        let wb' : Within (vals (ls 1)) (d.d0 *ℕ (K *ℕ d.d2)) B = subst (λ s. Within (ins_of ls 1) (bcount s d.d0 (K *ℕ d.d2)) B) esh wb in
+        let cb = capped_of (ls 1) (d.d0 *ℕ (K *ℕ d.d2)) B nf.7 lb wb' cnd.5 in
+        let res = matmul_batched_bwd_a a.field-0 b.field-0 true tb false d.d0 d.d1 K d.d2 ls gs [] cs B G cl cnd.2 glen lb lcs cd cb gw wb'
+          cnd.3 cnd.4 in
+        (cs, ccv,
+         items_finite d.d0 (d.d1 *ℕ K) cs lcs (λ q i r lq li hr.
+           (bA2 tb d.d0 d.d1 K d.d2 (ls 1) gs [] cs B G cl cnd.2 glen lb cd cb gw wb' q i r lq li hr).0),
+         lcs,
+         subst (λ s. BwdRes (matmul_batched_sem a.field-0 b.field-0 true tb d.d0 d.d1 K d.d2 s) ls gs 0 cs (kappa_mm d.d2 B G)) (sym esh) res)
+    ]
+
+-- b's per-item products: `matmul_batched(a, dout, !ta, false)` when not tb, `matmul_batched(dout, a, true, ta)` when tb
+pub prod_b : (ta tb : Bool) (A0 : ℕ) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul_batched a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMulBatched a b ta tb) d at t x y ls ts
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs
+    → (p : Tensor) → BatProdB ta tb x g p
+    → (ps : List Float) × (cpu_values p.storage ≡ Some ps)
+      × (length ps ≡ d.d0 *ℕ (cond ta (at a.field-0).d1 (at a.field-0).d2 *ℕ d.d2))
+      × BatchB ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (ls 0) gs [] ps
+prod_b ta false A0 a b d at t x y B M G cnd ls ts nf g gs gsh gcv p rel =
+    let K = cond ta (at a.field-0).d1 (at a.field-0).d2 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eg2 : get_or g.shape.dims 2 0 ≡ d.d2 = ap (λ (sh : Shape). get_or sh.dims 2 0) gsh ∙ sym (ap (λ (D : Dims). D.d2) ed) in
+    let gnd : g.shape.ndim ≡ 3 = ap (λ (sh : Shape). sh.ndim) gsh ∙ nf.0.0 in
+    let eK : cond (not ta) (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) ≡ K =
+      cond_not ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) ∙ sym (ap (λ (X : Dims). cond ta X.d1 X.d2) ex) in
+    let eM : cond (not ta) (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) ≡ d.d1 =
+      cond_not ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) ∙ subst (λ (X : Dims). cond ta X.d2 X.d1 ≡ d.d1) ex cnd.0.2 in
+    let eB : get_or x.shape.dims 0 0 ≡ d.d0 = subst (λ (X : Dims). X.d0 ≡ d.d0) ex cnd.0.1 in
+    let ps = list_of (cpu_values p.storage) in
+    let pcv : cpu_values p.storage ≡ Some ps = cpu_from p.storage x.storage (ls 0) rel.4 nf.3 in
+    let v3 = (rel.6 (ls 0) gs ps [] nf.3 gcv pcv).1 gnd in
+    let R = λ (k m u n c0 : ℕ). BatchClose (not ta) false one32 zero32 (ls 0) (k *ℕ m) gs (u *ℕ n) [] ps (k *ℕ n) k n m c0 in
+    let cl0 : R K d.d1 d.d1 d.d2 d.d0 =
+      subst (λ c0. R K d.d1 d.d1 d.d2 c0) eB
+        (subst (λ n. R K d.d1 d.d1 n (get_or x.shape.dims 0 0)) eg2
+          (subst (λ u. R K d.d1 u (get_or g.shape.dims 2 0) (get_or x.shape.dims 0 0)) eg1
+            (subst (λ m. R K m (get_or g.shape.dims 1 0) (get_or g.shape.dims 2 0) (get_or x.shape.dims 0 0)) eM
+              (subst (λ k. R k (cond (not ta) (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0)) (get_or g.shape.dims 1 0)
+                  (get_or g.shape.dims 2 0) (get_or x.shape.dims 0 0)) eK v3.3)))) in
+    let cl : BatchClose (not ta) false one32 zero32 (ls 0) (d.d1 *ℕ K) gs (d.d1 *ℕ d.d2) [] ps (K *ℕ d.d2) K d.d2 d.d1 d.d0 =
+      subst (λ sa. BatchClose (not ta) false one32 zero32 (ls 0) sa gs (d.d1 *ℕ d.d2) [] ps (K *ℕ d.d2) K d.d2 d.d1 d.d0)
+        (mul_comm K d.d1) cl0 in
+    let lps : length ps ≡ d.d0 *ℕ (K *ℕ d.d2) =
+      v3.0 ∙ ap (λ u. u *ℕ (cond (not ta) (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) *ℕ get_or g.shape.dims 2 0)) eB
+        ∙ ap (λ k. d.d0 *ℕ (k *ℕ get_or g.shape.dims 2 0)) eK ∙ ap (λ n. d.d0 *ℕ (K *ℕ n)) eg2 in
+    (ps, pcv, lps, cl)
+prod_b ta true A0 a b d at t x y B M G cnd ls ts nf g gs gsh gcv p rel =
+    let K = cond ta (at a.field-0).d1 (at a.field-0).d2 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let eg0 : get_or g.shape.dims 0 0 ≡ d.d0 = ap (λ (sh : Shape). get_or sh.dims 0 0) gsh ∙ sym (ap (λ (D : Dims). D.d0) ed) in
+    let eg1 : get_or g.shape.dims 1 0 ≡ d.d1 = ap (λ (sh : Shape). get_or sh.dims 1 0) gsh ∙ sym (ap (λ (D : Dims). D.d1) ed) in
+    let eg2 : get_or g.shape.dims 2 0 ≡ d.d2 = ap (λ (sh : Shape). get_or sh.dims 2 0) gsh ∙ sym (ap (λ (D : Dims). D.d2) ed) in
+    let xnd : x.shape.ndim ≡ 3 = sym (ap (λ (X : Dims). X.nd) ex) ∙ cnd.0.0 in
+    let eK : cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) ≡ K = sym (ap (λ (X : Dims). cond ta X.d1 X.d2) ex) in
+    let eM : cond ta (get_or x.shape.dims 2 0) (get_or x.shape.dims 1 0) ≡ d.d1 =
+      subst (λ (X : Dims). cond ta X.d2 X.d1 ≡ d.d1) ex cnd.0.2 in
+    let esb : get_or x.shape.dims 1 0 *ℕ get_or x.shape.dims 2 0 ≡ d.d1 *ℕ K =
+      sym (cond_mul ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))
+        ∙ ap (λ m. m *ℕ cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0)) eM ∙ ap (λ k. d.d1 *ℕ k) eK in
+    let ps = list_of (cpu_values p.storage) in
+    let pcv : cpu_values p.storage ≡ Some ps = cpu_from p.storage g.storage gs rel.4 gcv in
+    let v3 = (rel.6 gs (ls 0) ps [] gcv nf.3 pcv).1 xnd in
+    let R = λ (n m k c0 : ℕ). BatchClose true ta one32 zero32 gs (n *ℕ m) (ls 0) (get_or x.shape.dims 1 0 *ℕ get_or x.shape.dims 2 0) [] ps
+        (n *ℕ k) n k m c0 in
+    let cl0 : R d.d2 d.d1 K d.d0 =
+      subst (λ c0. R d.d2 d.d1 K c0) eg0
+        (subst (λ k. R d.d2 d.d1 k (get_or g.shape.dims 0 0)) eK
+          (subst (λ m. R d.d2 m (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0)) (get_or g.shape.dims 0 0)) eg1
+            (subst (λ n. R n (get_or g.shape.dims 1 0) (cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0)) (get_or g.shape.dims 0 0))
+              eg2 v3.3))) in
+    let cl1 : BatchClose true ta one32 zero32 gs (d.d1 *ℕ d.d2) (ls 0) (get_or x.shape.dims 1 0 *ℕ get_or x.shape.dims 2 0) [] ps
+        (d.d2 *ℕ K) d.d2 K d.d1 d.d0 =
+      subst (λ sa. BatchClose true ta one32 zero32 gs sa (ls 0) (get_or x.shape.dims 1 0 *ℕ get_or x.shape.dims 2 0) [] ps
+        (d.d2 *ℕ K) d.d2 K d.d1 d.d0) (mul_comm d.d2 d.d1) cl0 in
+    let cl : BatchClose true ta one32 zero32 gs (d.d1 *ℕ d.d2) (ls 0) (d.d1 *ℕ K) [] ps (d.d2 *ℕ K) d.d2 K d.d1 d.d0 =
+      subst (λ sb. BatchClose true ta one32 zero32 gs (d.d1 *ℕ d.d2) (ls 0) sb [] ps (d.d2 *ℕ K) d.d2 K d.d1 d.d0) esb cl1 in
+    let lps : length ps ≡ d.d0 *ℕ (K *ℕ d.d2) =
+      v3.0 ∙ ap (λ u. u *ℕ (get_or g.shape.dims 2 0 *ℕ cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))) eg0
+        ∙ ap (λ n. d.d0 *ℕ (n *ℕ cond ta (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0))) eg2
+        ∙ ap (λ k. d.d0 *ℕ (d.d2 *ℕ k)) eK ∙ ap (λ u. d.d0 *ℕ u) (mul_comm d.d2 K) in
+    (ps, pcv, lps, cl)
+
+-- the per-item products of a shared b's gradient are finite and at most 2^50 in size, as `sum_cols` asks
+pub shared_terms : (ta tb : Bool) (nb M K N : ℕ) (al dout c0 pb : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N al dout c0 pb → length pb ≡ nb *ℕ (K *ℕ N)
+    → nb ≤ 2 ^ 20 → M ≤ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K)
+    → Capped dout 40 → Capped al 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B
+    → 𝟘 ≤ℝ B → 𝟘 ≤ℝ G → whole M * (B * G) +ℝ kappa_mm M B G ≤ℝ rat (Q.nat (2 ^ 50))
+    → TermsHyp nb pb
+shared_terms ta tb nb M K N al dout c0 pb B G cl lpb hnb hM ld la cd ca hG hA b0 g0 h50 =
+    (hnb, λ k v hv.
+      let lk : k < nb *ℕ (K *ℕ N) = subst (λ w. k < w) lpb (lt-of-some pb k v hv) in
+      let q = k /ℕ (K *ℕ N) in
+      let i = k %ℕ (K *ℕ N) in
+      let lq : q < nb = col_lt nb (K *ℕ N) k lk in
+      let li : i < K *ℕ N = row_lt nb (K *ℕ N) k lk in
+      let hv' : get_elem? pb (q *ℕ (K *ℕ N) +ℕ i) ≡ Some v = subst (λ w. get_elem? pb w ≡ Some v) (sym (div-add-mod' k (K *ℕ N))) hv in
+      let it = mmb_b_item ta tb nb M K N al dout c0 pb B G cl hM ld la cd ca hG hA b0 g0 q i v lq li hv' in
+      let tq = bmm_db_bound ta tb nb M K N al dout B G b0 hG hA q i lq li in
+      let near = abs-le-near (real v) (bmm_db ta tb M K N (vals al) (vals dout) q i) (kappa_mm M B G) it.1 in
+      let sz : abs (real v) ≤ℝ rat (Q.nat (2 ^ 50)) =
+        ≤_trans _ _ _ near (≤_trans _ _ _ (lin tq (reify atom) unfold follows in tt) h50) in
+      (it.0, cap-of-real v 50 sz))
+
+-- b's gradient: the per-item products for a batched b; for a shared b, those products reshaped to [nb, K N], summed
+-- over the items by `sum_cols` and reshaped to b's shape
+pub bwd_bmm_b : (A0 : ℕ) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul_batched a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMulBatched a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 0) (d.d0 *ℕ (d.d1 *ℕ cond ta (at a.field-0).d1 (at a.field-0).d2)) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) → Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G
+    → (c : Tensor) → BatGradB ta tb x y g c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ bcount (eqb (at b.field-0).nd 2) d.d0 (cond ta (at a.field-0).d1 (at a.field-0).d2 *ℕ d.d2))
+      × BwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2
+          (eqb (at b.field-0).nd 2)) ls gs 1 cs (cond (eqb (at b.field-0).nd 2) (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))
+bwd_bmm_b A0 a b ta tb d at t x y B M G cnd ls ts nf wa g gs gsh gcv gfin glen gw c rel =
+    let K = cond ta (at a.field-0).d1 (at a.field-0).d2 in
+    let ex : at a.field-0 ≡ dims_of x.shape = nf.12 in
+    let ey : at b.field-0 ≡ dims_of y.shape = nf.13 in
+    let sr = nf.1 in
+    let len0 : length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ K) = nf.9 ∙ sym (ap (λ (X : Dims). X.numel) ex) ∙ sym sr.1.0 in
+    let cd = capped_of gs (d.d0 *ℕ (d.d1 *ℕ d.d2)) G gfin glen gw cnd.6 in
+    let ca = capped_of (ls 0) (d.d0 *ℕ (d.d1 *ℕ K)) B nf.6 len0 wa cnd.5 in
+    elim cnd.0.3 [
+    | inl s2 ↦
+        let e2 : y.shape.ndim ≡ 2 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s2.0 in
+        let esh : eqb (at b.field-0).nd 2 ≡ true = ap (λ n. eqb n 2) s2.0 in
+        let sc = cnd.7 s2.0 in
+        let h = rel.1 (λ h3. not3 y.shape.ndim e2 h3) in
+        let pr = prod_b ta tb A0 a b d at t x y B M G cnd ls ts nf g gs gsh gcv h.0 h.3 in
+        let ps = pr.0 in
+        let qcv : cpu_values h.1.storage ≡ Some ps = h.5.3 ∙ pr.1 in
+        let ss = list_of (cpu_values h.2.storage) in
+        let scv : cpu_values h.2.storage ≡ Some ss = cpu_from h.2.storage h.1.storage ps h.6.3 qcv in
+        let ccv : cpu_values c.storage ≡ Some ss = h.8.3 ∙ scv in
+        let sv = h.6.4 ps ss qcv scv in
+        let qc = get_or h.1.shape.dims (h.1.shape.ndim - 1) 0 in
+        let eqr : h.1.shape.rows ≡ d.d0 = h.4.2 ∙ subst (λ (X : Dims). X.d0 ≡ d.d0) ex cnd.0.1 in
+        let eqc : qc ≡ K *ℕ d.d2 =
+          eq_of_mul-eq-mul_left d.d0 sc.1 qc (K *ℕ d.d2) (ap (λ r. r *ℕ qc) (sym eqr) ∙ sym sv.1 ∙ pr.2) in
+        let lss : length ss ≡ K *ℕ d.d2 = sv.0 ∙ eqc in
+        let colsum : TermsHyp d.d0 ps → ColsSum d.d0 (K *ℕ d.d2) ps ss =
+          subst (λ k. TermsHyp d.d0 ps → ColsSum d.d0 k ps ss) eqc
+            (subst (λ r. TermsHyp r ps → ColsSum r qc ps ss) eqr sv.2) in
+        let terms = shared_terms ta tb d.d0 d.d1 K d.d2 (ls 0) gs [] ps B G pr.3 pr.2 sc.2 cnd.1 glen len0 cd ca gw wa cnd.3 cnd.4 sc.3 in
+        let res = matmul_batched_bwd_b_shared a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 ls gs [] ps ss B G pr.3 pr.2 colsum sc.2 cnd.1
+          glen len0 lss cd ca gw wa cnd.3 cnd.4 sc.3 in
+        (ss, ccv,
+         (λ i v li hv. (colsum terms i v (subst (λ z. i < z) lss li) hv).0),
+         subst (λ s. length ss ≡ bcount s d.d0 (K *ℕ d.d2)) (sym esh) lss,
+         subst (λ s. BwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 s) ls gs 1 ss
+             (cond s (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))) (sym esh) res)
+    | inr s3 ↦
+        let e3 : y.shape.ndim ≡ 3 = sym (ap (λ (Y : Dims). Y.nd) ey) ∙ s3.0 in
+        let esh : eqb (at b.field-0).nd 2 ≡ false = ap (λ n. eqb n 2) s3.0 in
+        let pr = prod_b ta tb A0 a b d at t x y B M G cnd ls ts nf g gs gsh gcv c (rel.0 e3) in
+        let res = matmul_batched_bwd_b a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 ls gs [] pr.0 B G pr.3 cnd.1 glen len0 pr.2 cd ca gw wa
+          cnd.3 cnd.4 in
+        (pr.0, pr.1,
+         items_finite d.d0 (K *ℕ d.d2) pr.0 pr.2 (λ q i r lq li hr.
+           (mmb_b_item ta tb d.d0 d.d1 K d.d2 (ls 0) gs [] pr.0 B G pr.3 cnd.1 glen len0 cd ca gw wa cnd.3 cnd.4 q i r lq li hr).0),
+         subst (λ s. length pr.0 ≡ bcount s d.d0 (K *ℕ d.d2)) (sym esh) pr.2,
+         subst (λ s. BwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 s) ls gs 1 pr.0
+             (cond s (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))) (sym esh) res)
+    ]
+
+-- the gradient handed to position p, at the larger constant
+pub bwd_bmm_at : (p A0 : ℕ) (dev : Device) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul_batched a b ta tb d at B M G
+    → (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.MatMulBatched a b ta tb) d at t x y ls ts
+    → Within (ins_of ls 0) (d.d0 *ℕ (d.d1 *ℕ cond ta (at a.field-0).d1 (at a.field-0).d2)) B
+    → Within (ins_of ls 1) (bcount (eqb (at b.field-0).nd 2) d.d0 (cond ta (at a.field-0).d1 (at a.field-0).d2 *ℕ d.d2)) B
+    → (g : Tensor) (gs : List Float) → g.shape ≡ t.shape → cpu_values g.storage ≡ Some gs → AllFinite gs
+    → length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) → Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G
+    → p < 2 → (c : Tensor) → GradRel A0 dev (Op.MatMulBatched a b ta tb) t x y g p c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs
+      × (length cs ≡ pos2 p (d.d0 *ℕ (d.d1 *ℕ cond ta (at a.field-0).d1 (at a.field-0).d2))
+          (bcount (eqb (at b.field-0).nd 2) d.d0 (cond ta (at a.field-0).d1 (at a.field-0).d2 *ℕ d.d2)))
+      × BwdRes (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2
+          (eqb (at b.field-0).nd 2)) ls gs p cs (kappa'_matmul_batched a b ta tb d at B M G)
+bwd_bmm_at zero A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel =
+    let r = bwd_bmm_a ta tb A0 a b d at t x y B M G cnd ls ts nf wb g gs gsh gcv gfin glen gw c rel in
+    (r.0, r.1, r.2, r.3,
+     bwdres-weaken (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2
+         (eqb (at b.field-0).nd 2)) ls gs 0 r.0 (kappa_mm d.d2 B G) (kappa'_matmul_batched a b ta tb d at B M G) r.4
+       (le_add_left (kappa_mm d.d2 B G) (cond (eqb (at b.field-0).nd 2) (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))
+         (kappa_b_nonneg (eqb (at b.field-0).nd 2) d.d0 d.d1 B G cnd.3 cnd.4)))
+bwd_bmm_at (suc zero) A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel =
+    let r = bwd_bmm_b A0 a b ta tb d at t x y B M G cnd ls ts nf wa g gs gsh gcv gfin glen gw c rel in
+    (r.0, r.1, r.2, r.3,
+     bwdres-weaken (matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2
+         (eqb (at b.field-0).nd 2)) ls gs 1 r.0 (cond (eqb (at b.field-0).nd 2) (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))
+         (kappa'_matmul_batched a b ta tb d at B M G) r.4
+       (le_add_right (kappa_mm d.d2 B G) (cond (eqb (at b.field-0).nd 2) (kappa_mmb d.d0 d.d1 B G) (kappa_mm d.d1 B G))
+         (kappa_mm_nonneg d.d2 B G cnd.3 cnd.4)))
+bwd_bmm_at (suc (suc q)) A0 dev a b ta tb d at t x y B M G cnd ls ts nf wa wb g gs gsh gcv gfin glen gw lp c rel = absurd (omega)
+
+pub bwd_matmul_batched : (A0 : ℕ) (dev : Device) (a b : Var) (ta tb : Bool) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_matmul_batched a b ta tb d at B M G
+    → BwdOp A0 dev (Op.MatMulBatched a b ta tb) d at t x y B M G (kappa'_matmul_batched a b ta tb d at B M G)
+bwd_matmul_batched A0 dev a b ta tb d at t x y B M G cnd ls ts nf rng g gs gsh gcv gfin glen gw dcpu p lp c rel =
+    let K = cond ta (at a.field-0).d1 (at a.field-0).d2 in
+    let sh = eqb (at b.field-0).nd 2 in
+    let ed : d ≡ dims_of t.shape = nf.11 in
+    let glen' : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = glen ∙ sym (ap (λ (D : Dims). D.numel) ed) ∙ sym nf.1.0 in
+    let en = matmul_batched_sem-n a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 sh in
+    let gw' : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ n. Within (vals gs) n G) en gw in
+    let lp' : p < 2 = subst (λ n. p < n) (matmul_batched_sem-ar a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 sh) lp in
+    let w = matmul_batched_perturb-within a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 sh B M (ins_of ls) rng in
+    let r = bwd_bmm_at p A0 dev a b ta tb d at t x y B M G cnd ls ts nf w.0 w.1 g gs gsh gcv gfin glen' gw' lp' c rel in
+    (r.0, r.1, r.2, r.3 ∙ sym (matmul_batched_sem-nin a.field-0 b.field-0 ta tb d.d0 d.d1 K d.d2 sh p), r.4)

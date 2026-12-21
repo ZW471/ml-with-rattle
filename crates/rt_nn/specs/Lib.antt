@@ -17,6 +17,8 @@ pub mod FloatBound
 pub mod FloatFwdUnary
 pub mod FloatBwdUnary
 pub mod FloatBwdBinary
+pub mod FloatFwdMatMul
+pub mod FloatBwdMatMul
 
 -- Whether every input of an operation is a node below `i`: what node `i` may refer to.
 abbrev pub inputs_below : Op → ℕ → Type 0
