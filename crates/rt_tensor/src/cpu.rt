@@ -869,6 +869,7 @@ pub fn sum_all(x: &[f32]) -> f32
 /// The same sum as `sum_all`, operation for operation, with its clause stated as the fold `simd_sum` of
 /// `specs/Calculus/LaneSum.antt`: eight lanes of every eighth element, folded in order, then the elements past
 /// the last block of eight one by one. `layernorm_rows` reads its row means through this clause.
+#[never_panics]
 fn sum_all_lanes(x: &[f32]) -> f32
     ensures { rounded binary32 result ≡ simd_sum x.now }
 {

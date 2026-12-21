@@ -44,7 +44,7 @@ from RattleFloats.Rounds use RoundsWithin, real
 from reals.Analysis.Exp use exp
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from Rattle.rt_tensor.crate.given use cpu-layernorm_row-given, cpu-layernorm_rows-given, cpu-modulate_bwd_row-given, cpu-modulate_bwd_cond-given
+from Rattle.rt_tensor.crate.given use cpu-layernorm_row-given, cpu-layernorm_rows-given, cpu-modulate_bwd_row-given, cpu-modulate_bwd_cond-given, cpu-sum_all_lanes-given
 from RattleFloats.Ieee use binary32, canonicalize, rounded
 from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, Outside, OutsideShift, RowGrad, RowGradPart, ScaleGrad, ShiftGrad
 from RattleFloats.Ieee use of_bits
