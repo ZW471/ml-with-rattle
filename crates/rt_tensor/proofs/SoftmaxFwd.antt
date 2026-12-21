@@ -19,7 +19,7 @@ from Rattle.rt_tensor.crate.proofs.Steps use exp_case
 from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
 from RattleLanguage.Target use address_space
 use RattleFloats.Ieee as F
-from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, rounded
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_bits, rounded
 from RattleFloats.Rounds use RoundsWithin, real
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
@@ -221,3 +221,50 @@ cpu-softmax_row-loop-c-3-preserved known =
               (known.mul-orow.ensures.value ∙ ap (λ w. F.mul binary32 (rounded binary32 w) (rounded binary32 inv)) el_is))
       ],
       λ k l. get_or-set-ne orow c k r z (λ q. omega only (q, cc, l)) ∙ rest k (omega only (cc, l)))
+
+-- ---- the result
+
+-- the literal 1.0 of `1.0 / sum`
+lit1_fin : IsFinite (of_bits binary32 1065353216)
+lit1_fin = tt
+
+lit1_fits : T (fits binary32 (of_bits binary32 1065353216))
+unfolding fits
+lit1_fits = tt
+
+lit1_val : val (of_bits binary32 1065353216) ≡ Q.𝟙
+unfolding val
+lit1_val = refl
+
+-- after the three loops: the maximum is the largest product, the exponentials are `ExpAt` and folded into the
+-- sum, inv is 1 / sum rounded, and each element is the rounded product of its exponential with inv
+pub cpu-softmax_row-returns {𝓁} : cpu-softmax_row-returns-goal {𝓁}
+cpu-softmax_row-returns known Z hyp c r r_is cl =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let n = length row in
+    let m = known.loop-c.m in
+    let orow2 = known.loop-c-2.orow in
+    let orow3 = known.loop-c-3.orow in
+    let inv = known.div-inv.result in
+    let P = prod_at row s in
+    let c1 : known.loop-c.c ≡ n = omega only (known.loop-c.is-between, known.loop-c-test.is, known.requires.0) in
+    let c2 : known.loop-c-2.c ≡ n = omega only (known.loop-c-2.is-between, known.loop-c-2-test.is, known.requires.0) in
+    let c3 : known.loop-c-3.c ≡ n = omega only (known.loop-c-3.is-between, known.loop-c-3-test.is, known.requires.0) in
+    let (_, mxc) = known.loop-c.invariant Z hyp in
+    let mx : MaxV P n m = subst (λ k. MaxV P k m) c1 (mxc (omega only (c1, cl))) in
+    let (sum_eq, exps) = known.loop-c-2.invariant Z hyp mx in
+    let sum_eq' : rounded binary32 known.loop-c-2.sum ≡ fsum (entry orow2) n =
+      subst (λ k. rounded binary32 known.loop-c-2.sum ≡ fsum (entry orow2) k) c2 sum_eq in
+    let exps' : (k : ℕ) → k < n → ExpAt P m k (entry orow2 k) = λ k l. exps k (omega only (l, c2)) in
+    let (done, _) = known.loop-c-3.invariant in
+    let r_at : get_elem? orow3 c ≡ Some r = sym (ap (λ l. get_elem? l c) known.end-orow) ∙ r_is in
+    let (_, rv) = entry_of orow3 c r r_at in
+    let yE : canonicalize r ≡ F.mul binary32 (rounded binary32 (entry orow2 c)) (rounded binary32 inv) =
+      ap canonicalize rv ∙ done c (omega only (cl, c3)) in
+    let (k, kn, mk, all) = mx in
+    let invE : canonicalize inv ≡ F.div binary32 (rounded binary32 (of_bits binary32 1065353216)) (fsum (entry orow2) n) =
+      known.div-inv.ensures.value ∙ ap (F.div binary32 (rounded binary32 (of_bits binary32 1065353216))) sum_eq' in
+    softmax_core (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+      hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
+      lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE
