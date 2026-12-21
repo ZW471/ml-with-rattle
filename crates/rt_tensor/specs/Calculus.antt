@@ -62,6 +62,8 @@ pub mod PerturbLinear
 pub mod PerturbFlow
 pub mod PerturbRows
 pub mod PerturbRowsInst
+pub mod NodesCausal
+pub mod NodesPermute
 
 -- -1.0
 abbrev pub minus_one : Float

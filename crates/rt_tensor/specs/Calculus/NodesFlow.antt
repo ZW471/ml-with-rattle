@@ -1057,3 +1057,37 @@ unpatchify_sem-ar x B C hp wp p = refl
 pub unpatchify_sem-inp : (x B C hp wp p : ℕ) (q : ℕ) → (unpatchify_sem x B C hp wp p).inp q ≡ x
 unfolding unpatchify_sem index_map_sem
 unpatchify_sem-inp x B C hp wp p q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub modulate_sem-n : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) → (modulate_sem x cond B T D C scale_at shift base).n ≡ B *ℕ (T *ℕ D)
+unfolding modulate_sem
+modulate_sem-n x cond B T D C scale_at shift base = refl
+
+pub modulate_sem-nin : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) (q : ℕ) → (modulate_sem x cond B T D C scale_at shift base).nin q ≡ pickN q (B *ℕ (T *ℕ D)) (B *ℕ C)
+unfolding modulate_sem
+modulate_sem-nin x cond B T D C scale_at shift base q = refl
+
+pub attention_sem-n : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) → (attention_sem qkv B T D H s causal).n ≡ B *ℕ (T *ℕ D)
+unfolding attention_sem
+attention_sem-n qkv B T D H s causal = refl
+
+pub attention_sem-nin : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) (q : ℕ) → (attention_sem qkv B T D H s causal).nin q ≡ B *ℕ (T *ℕ (3 *ℕ D))
+unfolding attention_sem
+attention_sem-nin qkv B T D H s causal q = refl
+
+pub patchify_sem-n : (x B C hp wp p : ℕ) → (patchify_sem x B C hp wp p).n ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+unfolding patchify_sem index_map_sem
+patchify_sem-n x B C hp wp p = refl
+
+pub patchify_sem-nin : (x B C hp wp p : ℕ) (q : ℕ) → (patchify_sem x B C hp wp p).nin q ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+unfolding patchify_sem index_map_sem
+patchify_sem-nin x B C hp wp p q = refl
+
+pub unpatchify_sem-n : (x B C hp wp p : ℕ) → (unpatchify_sem x B C hp wp p).n ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-n x B C hp wp p = refl
+
+pub unpatchify_sem-nin : (x B C hp wp p : ℕ) (q : ℕ) → (unpatchify_sem x B C hp wp p).nin q ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-nin x B C hp wp p q = refl

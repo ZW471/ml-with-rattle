@@ -1,0 +1,278 @@
+-- The node semantics of `permute4` for any permutation of the four axes (`Graph::permute4`; the
+-- kernel `permute4` forward, and backward with `ops::inverse_perm`): an input x [d 0, d 1, d 2, d 3]
+-- and a permutation p of 0..3 give out [d (p 0), d (p 1), d (p 2), d (p 3)], whose axis j is the
+-- input's axis p j. A flat index is read as four digits (`dig`, most significant first) and written
+-- back from them (`enc`); out k is x at the index whose digit a is the output's digit `pinv p a`, and
+-- the gradient at an input index is dout at the index whose digit j is the input's digit p j. The two
+-- maps are inverse bijections (`perm-πσ`, `perm-σπ`), so the chain-rule lemma is a reindexing of the
+-- dot product (`sum-perm2`, the two counts written apart). That p is a permutation (every entry below
+-- 4, no two equal: what `ops::permute4` checks) is the node's domain condition.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use div-lt_iff_lt-mul, mod-lt
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-true_iff
+from reals.Analysis.Partial use DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use dm-div, dm-lt, dm-mod, dm-split, pos-r
+from Rattle.rt_tensor.specs.Calculus.Sums use DerivAt-dot, sum-ext-lt, sum-pick, sum-swap
+from std.Bool use Bool, cond, false, true
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. four digits: a flat index of a [r 0, r 1, r 2, r 3] tensor read as digits and written back
+
+-- the element count
+abbrev pub vol : (ℕ → ℕ) → ℕ
+vol r = r 0 *ℕ r 1 *ℕ r 2 *ℕ r 3
+
+-- digit a of the flat index k (digit 0 the most significant)
+abbrev pub dig : (ℕ → ℕ) → ℕ → ℕ → ℕ
+dig r k zero = k /ℕ r 3 /ℕ r 2 /ℕ r 1
+dig r k (suc zero) = (k /ℕ r 3 /ℕ r 2) %ℕ r 1
+dig r k (suc (suc zero)) = (k /ℕ r 3) %ℕ r 2
+dig r k (suc (suc (suc a))) = k %ℕ r 3
+
+-- the flat index of the digits o
+abbrev pub enc : (ℕ → ℕ) → (ℕ → ℕ) → ℕ
+enc r o = ((o 0 *ℕ r 1 +ℕ o 1) *ℕ r 2 +ℕ o 2) *ℕ r 3 +ℕ o 3
+
+-- writing back the digits of k gives k
+pub enc-dig : (r : ℕ → ℕ) (k : ℕ) → enc r (dig r k) ≡ k
+enc-dig r k = rw (dm-split (k /ℕ r 3 /ℕ r 2) (r 1), dm-split (k /ℕ r 3) (r 2), dm-split k (r 3)) refl
+
+-- the digits of an index written from digits in range are those digits
+pub dig-enc : (r o : ℕ → ℕ) → o 1 <ℕ r 1 → o 2 <ℕ r 2 → o 3 <ℕ r 3 → (a : ℕ) → a <ℕ 4 → dig r (enc r o) a ≡ o a
+dig-enc r o l1 l2 l3 zero _ =
+    rw (dm-div ((o 0 *ℕ r 1 +ℕ o 1) *ℕ r 2 +ℕ o 2) (r 3) (o 3) l3, dm-div (o 0 *ℕ r 1 +ℕ o 1) (r 2) (o 2) l2, dm-div (o 0) (r 1) (o 1) l1) refl
+dig-enc r o l1 l2 l3 (suc zero) _ =
+    rw (dm-div ((o 0 *ℕ r 1 +ℕ o 1) *ℕ r 2 +ℕ o 2) (r 3) (o 3) l3, dm-div (o 0 *ℕ r 1 +ℕ o 1) (r 2) (o 2) l2, dm-mod (o 0) (r 1) (o 1) l1) refl
+dig-enc r o l1 l2 l3 (suc (suc zero)) _ =
+    rw (dm-div ((o 0 *ℕ r 1 +ℕ o 1) *ℕ r 2 +ℕ o 2) (r 3) (o 3) l3, dm-mod (o 0 *ℕ r 1 +ℕ o 1) (r 2) (o 2) l2) refl
+dig-enc r o l1 l2 l3 (suc (suc (suc zero))) _ = dm-mod ((o 0 *ℕ r 1 +ℕ o 1) *ℕ r 2 +ℕ o 2) (r 3) (o 3) l3
+dig-enc r o l1 l2 l3 (suc (suc (suc (suc a)))) l = absurd omega
+
+-- the digits of an index in range are in range
+pub dig-lt : (r : ℕ → ℕ) (k : ℕ) → k <ℕ vol r → (a : ℕ) → a <ℕ 4 → dig r k a <ℕ r a
+dig-lt r k l a la = go a la
+  where
+    p3 : 0 <ℕ r 3
+    p3 = pos-r k (r 0 *ℕ r 1 *ℕ r 2) (r 3) l
+
+    l3 : k /ℕ r 3 <ℕ r 0 *ℕ r 1 *ℕ r 2
+    l3 = (div-lt_iff_lt-mul p3).1 l
+
+    p2 : 0 <ℕ r 2
+    p2 = pos-r (k /ℕ r 3) (r 0 *ℕ r 1) (r 2) l3
+
+    l2 : k /ℕ r 3 /ℕ r 2 <ℕ r 0 *ℕ r 1
+    l2 = (div-lt_iff_lt-mul p2).1 l3
+
+    p1 : 0 <ℕ r 1
+    p1 = pos-r (k /ℕ r 3 /ℕ r 2) (r 0) (r 1) l2
+
+    l1 : k /ℕ r 3 /ℕ r 2 /ℕ r 1 <ℕ r 0
+    l1 = (div-lt_iff_lt-mul p1).1 l2
+
+    go : (a : ℕ) → a <ℕ 4 → dig r k a <ℕ r a
+    go zero _ = l1
+    go (suc zero) _ = mod-lt (k /ℕ r 3 /ℕ r 2) p1
+    go (suc (suc zero)) _ = mod-lt (k /ℕ r 3) p2
+    go (suc (suc (suc zero))) _ = mod-lt k p3
+    go (suc (suc (suc (suc a)))) h = absurd omega
+
+-- an index written from digits in range is in range
+pub enc-lt : (r o : ℕ → ℕ) → ((a : ℕ) → a <ℕ 4 → o a <ℕ r a) → enc r o <ℕ vol r
+enc-lt r o h =
+    dm-lt _ (r 0 *ℕ r 1 *ℕ r 2) (r 3) (o 3)
+      (dm-lt _ (r 0 *ℕ r 1) (r 2) (o 2) (dm-lt (o 0) (r 0) (r 1) (o 1) (h 0 omega) (h 1 omega)) (h 2 omega))
+      (h 3 omega)
+
+-- the index reads only the four digits
+pub enc-ext : (r o o' : ℕ → ℕ) → ((a : ℕ) → a <ℕ 4 → o a ≡ o' a) → enc r o ≡ enc r o'
+enc-ext r o o' h = rw (h 0 omega, h 1 omega, h 2 omega, h 3 omega) refl
+
+-- ---- 2. a permutation of the four axes and its inverse
+
+-- every entry below 4, no two equal (what `ops::permute4` checks)
+abbrev pub PermOk : (ℕ → ℕ) → Type 0
+PermOk p = ((j : ℕ) → j <ℕ 4 → p j <ℕ 4) × ((i j : ℕ) → i <ℕ 4 → j <ℕ 4 → p i ≡ p j → i ≡ j)
+
+-- the inverse: the first j with p j = a
+abbrev pub pinv : (ℕ → ℕ) → ℕ → ℕ
+pinv p a = cond (eqb (p 0) a) 0 (cond (eqb (p 1) a) 1 (cond (eqb (p 2) a) 2 3))
+
+pub pinv-lt : (p : ℕ → ℕ) (a : ℕ) → pinv p a <ℕ 4
+pinv-lt p a = sel (eqb (p 0) a) (eqb (p 1) a) (eqb (p 2) a)
+  where
+    sel : (b0 b1 b2 : Bool) → cond b0 0 (cond b1 1 (cond b2 2 3)) <ℕ 4
+    sel true b1 b2 = omega
+    sel false true b2 = omega
+    sel false false true = omega
+    sel false false false = omega
+
+-- p takes its inverse back: every a below 4 is some entry (four distinct entries below 4)
+pub pinv-right : (p : ℕ → ℕ) → PermOk p → (a : ℕ) → a <ℕ 4 → p (pinv p a) ≡ a
+pinv-right p ok a la = go0 (eqb (p 0) a) refl
+  where
+    ne : (i j : ℕ) → i <ℕ 4 → j <ℕ 4 → i ≢ j → p i ≢ p j
+    ne i j li lj d e = d (ok.1 i j li lj e)
+
+    go2 : (b2 : Bool) → eqb (p 0) a ≡ false → eqb (p 1) a ≡ false → eqb (p 2) a ≡ b2
+        → p (cond false 0 (cond false 1 (cond b2 2 3))) ≡ a
+    go2 true e0 e1 e2 = (eqb-eq-true_iff (p 2) a).0 e2
+    go2 false e0 e1 e2 =
+        let n0 = (eqb-eq-false_iff (p 0) a).0 e0 in
+        let n1 = (eqb-eq-false_iff (p 1) a).0 e1 in
+        let n2 = (eqb-eq-false_iff (p 2) a).0 e2 in
+        let q0 = ok.0 0 omega in let q1 = ok.0 1 omega in let q2 = ok.0 2 omega in let q3 = ok.0 3 omega in
+        let d01 = ne 0 1 omega omega omega in let d02 = ne 0 2 omega omega omega in let d03 = ne 0 3 omega omega omega in
+        let d12 = ne 1 2 omega omega omega in let d13 = ne 1 3 omega omega omega in let d23 = ne 2 3 omega omega omega in
+        omega
+
+    go1 : (b1 : Bool) → eqb (p 0) a ≡ false → eqb (p 1) a ≡ b1 → p (cond false 0 (cond b1 1 (cond (eqb (p 2) a) 2 3))) ≡ a
+    go1 true e0 e1 = (eqb-eq-true_iff (p 1) a).0 e1
+    go1 false e0 e1 = go2 (eqb (p 2) a) e0 e1 refl
+
+    go0 : (b0 : Bool) → eqb (p 0) a ≡ b0 → p (cond b0 0 (cond (eqb (p 1) a) 1 (cond (eqb (p 2) a) 2 3))) ≡ a
+    go0 true e0 = (eqb-eq-true_iff (p 0) a).0 e0
+    go0 false e0 = go1 (eqb (p 1) a) e0 refl
+
+-- the inverse takes p back: an entry is found at its own position (no two entries equal)
+pub pinv-left : (p : ℕ → ℕ) → PermOk p → (j : ℕ) → j <ℕ 4 → pinv p (p j) ≡ j
+pinv-left p ok j lj = go0 (eqb (p 0) (p j)) refl
+  where
+    go2 : (b2 : Bool) → eqb (p 0) (p j) ≡ false → eqb (p 1) (p j) ≡ false → eqb (p 2) (p j) ≡ b2
+        → cond false 0 (cond false 1 (cond b2 2 3)) ≡ j
+    go2 true e0 e1 e2 = ok.1 2 j omega lj ((eqb-eq-true_iff (p 2) (p j)).0 e2)
+    go2 false e0 e1 e2 =
+        let n0 : j ≢ 0 = λ e. (eqb-eq-false_iff (p 0) (p j)).0 e0 (ap p (sym e)) in
+        let n1 : j ≢ 1 = λ e. (eqb-eq-false_iff (p 1) (p j)).0 e1 (ap p (sym e)) in
+        let n2 : j ≢ 2 = λ e. (eqb-eq-false_iff (p 2) (p j)).0 e2 (ap p (sym e)) in
+        omega
+
+    go1 : (b1 : Bool) → eqb (p 0) (p j) ≡ false → eqb (p 1) (p j) ≡ b1 → cond false 0 (cond b1 1 (cond (eqb (p 2) (p j)) 2 3)) ≡ j
+    go1 true e0 e1 = ok.1 1 j omega lj ((eqb-eq-true_iff (p 1) (p j)).0 e1)
+    go1 false e0 e1 = go2 (eqb (p 2) (p j)) e0 e1 refl
+
+    go0 : (b0 : Bool) → eqb (p 0) (p j) ≡ b0 → cond b0 0 (cond (eqb (p 1) (p j)) 1 (cond (eqb (p 2) (p j)) 2 3)) ≡ j
+    go0 true e0 = ok.1 0 j omega lj ((eqb-eq-true_iff (p 0) (p j)).0 e0)
+    go0 false e0 = go1 (eqb (p 1) (p j)) e0 refl
+
+-- ---- 3. the index maps of the node and their inverse laws
+
+-- the output's sizes: axis j is the input's axis p j
+abbrev pub pdims : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+pdims d p j = d (p j)
+
+-- an output index to the input index it reads: input digit a is output digit pinv p a
+abbrev pub pπ : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+pπ d p k = enc d (λ a. dig (pdims d p) k (pinv p a))
+
+-- an input index to the output index that reads it: output digit j is input digit p j
+abbrev pub pσ : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+pσ d p c = enc (pdims d p) (λ j. dig d c (p j))
+
+-- the output digits read back at pinv p a are in the input's range at a
+pub pdig-lt : (d p : ℕ → ℕ) → PermOk p → (k : ℕ) → k <ℕ vol (pdims d p) → (a : ℕ) → a <ℕ 4 → dig (pdims d p) k (pinv p a) <ℕ d a
+pdig-lt d p ok k l a la = subst (λ z. dig (pdims d p) k (pinv p a) <ℕ d z) (pinv-right p ok a la) (dig-lt (pdims d p) k l (pinv p a) (pinv-lt p a))
+
+pub pπ-lt : (d p : ℕ → ℕ) → PermOk p → (k : ℕ) → k <ℕ vol (pdims d p) → pπ d p k <ℕ vol d
+pπ-lt d p ok k l = enc-lt d _ (pdig-lt d p ok k l)
+
+pub pσ-lt : (d p : ℕ → ℕ) → PermOk p → (c : ℕ) → c <ℕ vol d → pσ d p c <ℕ vol (pdims d p)
+pσ-lt d p ok c l = enc-lt (pdims d p) _ (λ j lj. dig-lt d c l (p j) (ok.0 j lj))
+
+pub perm-πσ : (d p : ℕ → ℕ) → PermOk p → (c : ℕ) → c <ℕ vol d → pπ d p (pσ d p c) ≡ c
+perm-πσ d p ok c l =
+    enc-ext d _ _ (λ a la.
+        dig-enc (pdims d p) (λ j. dig d c (p j)) (dig-lt d c l (p 1) (ok.0 1 omega)) (dig-lt d c l (p 2) (ok.0 2 omega))
+          (dig-lt d c l (p 3) (ok.0 3 omega)) (pinv p a) (pinv-lt p a)
+        ∙ ap (dig d c) (pinv-right p ok a la))
+      ∙ enc-dig d c
+
+pub perm-σπ : (d p : ℕ → ℕ) → PermOk p → (k : ℕ) → k <ℕ vol (pdims d p) → pσ d p (pπ d p k) ≡ k
+perm-σπ d p ok k l =
+    enc-ext (pdims d p) _ _ (λ j lj.
+        dig-enc d (λ a. dig (pdims d p) k (pinv p a)) (pdig-lt d p ok k l 1 omega) (pdig-lt d p ok k l 2 omega)
+          (pdig-lt d p ok k l 3 omega) (p j) (ok.0 j lj)
+        ∙ ap (dig (pdims d p) k) (pinv-left p ok j lj))
+      ∙ enc-dig (pdims d p) k
+
+-- ---- 4. reindexing a sum by inverse bijections between n and m indices
+
+pub eqb-perm2 : (n m : ℕ) (π σ : ℕ → ℕ) → ((c : ℕ) → c <ℕ m → π (σ c) ≡ c) → ((k : ℕ) → k <ℕ n → σ (π k) ≡ k)
+    → (c k : ℕ) → c <ℕ m → k <ℕ n → eqb c (π k) ≡ eqb k (σ c)
+eqb-perm2 n m π σ πσ σπ c k lc lk = go (eqb c (π k)) refl
+  where
+    go : (b : Bool) → eqb c (π k) ≡ b → eqb c (π k) ≡ eqb k (σ c)
+    go true e = e ∙ sym ((eqb-eq-true_iff k (σ c)).1 (sym (σπ k lk) ∙ ap σ (sym ((eqb-eq-true_iff c (π k)).0 e))))
+    go false e = e ∙ sym ((eqb-eq-false_iff k (σ c)).1 (λ q. (eqb-eq-false_iff c (π k)).0 e (sym (πσ c lc) ∙ ap π (sym q))))
+
+-- sum_k g k f (π k) over the n output indices is sum_c f c g (σ c) over the m input indices
+pub sum-perm2 : (n m : ℕ) (π σ : ℕ → ℕ) → ((k : ℕ) → k <ℕ n → π k <ℕ m) → ((c : ℕ) → c <ℕ m → σ c <ℕ n)
+    → ((c : ℕ) → c <ℕ m → π (σ c) ≡ c) → ((k : ℕ) → k <ℕ n → σ (π k) ≡ k)
+    → (f g : ℕ → ℝ) → sum (λ k. g k * f (π k)) n ≡ sum (λ c. f c * g (σ c)) m
+sum-perm2 n m π σ hπ hσ πσ σπ f g =
+    sum-ext-lt (λ k. g k * f (π k)) (λ k. sum (λ c. cond (eqb c (π k)) (f c * g k) 𝟘) m) n
+        (λ k l. comm (g k) (f (π k))
+          ∙ sym (sum-pick (λ c. f c * g k) (π k) m ∙ rw ((ltb-eq-true_iff (π k) m).1 (hπ k l)) refl))
+      ∙ sum-swap (λ k c. cond (eqb c (π k)) (f c * g k) 𝟘) n m
+      ∙ sum-ext-lt _ _ m (λ c lc.
+          sum-ext-lt _ (λ k. cond (eqb k (σ c)) (f c * g k) 𝟘) n (λ k lk. rw (eqb-perm2 n m π σ πσ σπ c k lc lk) refl)
+            ∙ sum-pick (λ k. f c * g k) (σ c) n
+            ∙ rw ((ltb-eq-true_iff (σ c) n).1 (hσ c lc)) refl)
+  where
+    comm : (a b : ℝ) → a * b ≡ b * a
+    comm = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 5. the node: x [d 0, d 1, d 2, d 3] (input 0) to out [d (p 0), ..., d (p 3)], p a permutation
+
+pub permute4_sem : (x : ℕ) (d p : ℕ → ℕ) → NodeSem
+unfolding sum
+permute4_sem x d p = record {
+  ar = 1;
+  inp = λ q. x;
+  n = vol (pdims d p);
+  nin = λ q. vol d;
+  Dom = λ ins. PermOk p × Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins dm k. ins 0 (pπ d p k);
+  vjp = λ ins dm sm dout q c. dout (pσ d p c);
+  fwd_cong = λ ins ins' dm dm' e k l. e 0 (pπ d p k) omega (pπ-lt d p dm.0 k l);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _
+      (sum-perm2 (vol (pdims d p)) (vol d) (pπ d p) (pσ d p) (pπ-lt d p (dom t0).0) (pσ-lt d p (dom t0).0)
+          (perm-πσ d p (dom t0).0) (perm-σπ d p (dom t0).0) (v 0) dout
+        ∙ zero_plus _)
+      (DerivAt-dot dout (λ k t. ins 0 (pπ d p k) t) (λ k. v 0 (pπ d p k)) t0 (vol (pdims d p))
+        (λ k l. dv 0 (pπ d p k) omega (pπ-lt d p (dom t0).0 k l))); }
+  where
+    zero_plus : (q : ℝ) → q ≡ 𝟘 + q
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- the input positions, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub permute4_sem-ar : (x : ℕ) (d p : ℕ → ℕ) → (permute4_sem x d p).ar ≡ 1
+unfolding permute4_sem
+permute4_sem-ar x d p = refl
+
+pub permute4_sem-inp : (x : ℕ) (d p : ℕ → ℕ) (q : ℕ) → (permute4_sem x d p).inp q ≡ x
+unfolding permute4_sem
+permute4_sem-inp x d p q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub permute4_sem-n : (x : ℕ) (d p : ℕ → ℕ) → (permute4_sem x d p).n ≡ vol (pdims d p)
+unfolding permute4_sem
+permute4_sem-n x d p = refl
+
+pub permute4_sem-nin : (x : ℕ) (d p : ℕ → ℕ) (q : ℕ) → (permute4_sem x d p).nin q ≡ vol d
+unfolding permute4_sem
+permute4_sem-nin x d p q = refl

@@ -2,7 +2,7 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], length, take, true, false, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌||◌
 from native.Nat use add-zero, add-suc, suc-add, zero-add, not-suc-le-zero, le_of_suc-le-suc, lt_of_lt_of_le, le-add_right, min-le_left
-from native.List use get_elem?, length-take, set
+from native.List use get_elem?, get_or, length-take, set
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
 
@@ -297,3 +297,64 @@ pub needs_below-take : (k : ℕ) (l : List Node) → needs_below k l → needs_b
 needs_below-take zero l _ = tt
 needs_below-take (suc k) [] _ = tt
 needs_below-take (suc k) (x ∷ rest) (here, more) = (here, needs_below-take k rest more)
+
+-- ---- The parameters are leaves: `param` appends a leaf, and no method replaces a node's operation.
+
+-- The operation of node i (a leaf past the end).
+abbrev pub op_of? : Option Node → Op
+op_of? (Some n) = n.op
+op_of? None = Op.Leaf
+
+abbrev pub op_at : List Node → ℕ → Op
+op_at l i = op_of? (get_elem? l i)
+
+-- The first k nodes are leaves: the parameters.
+abbrev pub leaves_below : ℕ → List Node → Type 0
+leaves_below zero l = ⊤
+leaves_below (suc k) [] = ⊤
+leaves_below (suc k) (n ∷ rest) = (n.op ≡ Op.Leaf) × leaves_below k rest
+
+-- The operation of a node appended last.
+pub op_at-snoc : (l : List Node) (n : Node) → op_at (l ++ [ n ]) (length l) ≡ n.op
+op_at-snoc [] n = refl
+op_at-snoc (m ∷ rest) n = op_at-snoc rest n
+
+-- One more leaf extends the prefix.
+pub leaves_below-grow : (k : ℕ) (l : List Node) → leaves_below k l → op_at l k ≡ Op.Leaf → leaves_below (suc k) l
+leaves_below-grow zero [] _ at = tt
+leaves_below-grow zero (n ∷ rest) _ at = (at, tt)
+leaves_below-grow (suc k) [] _ _ = tt
+leaves_below-grow (suc k) (n ∷ rest) (here, more) at = (here, leaves_below-grow k rest more at)
+
+-- Appending past the prefix, replacing a node by one with the same operation, and keeping the prefix
+-- keep it leaves.
+pub leaves_below-snoc : (k : ℕ) (l : List Node) (n : Node) → k ≤ length l → leaves_below k l → leaves_below k (l ++ [ n ])
+leaves_below-snoc zero l n _ _ = tt
+leaves_below-snoc (suc k) [] n le _ = absurd (not-suc-le-zero le)
+leaves_below-snoc (suc k) (m ∷ rest) n le (here, more) = (here, leaves_below-snoc k rest n (le_of_suc-le-suc le) more)
+
+pub leaves_below-set_same : (k j : ℕ) (l : List Node) (m n : Node) → leaves_below k l → get_elem? l j ≡ Some m → n.op ≡ m.op → leaves_below k (set l j n)
+leaves_below-set_same zero j l m n _ _ _ = tt
+leaves_below-set_same (suc k) j [] m n _ eq _ = absurd (grind_qf only eq)
+leaves_below-set_same (suc k) zero (x ∷ rest) m n (here, more) eq same =
+    let is_m : x ≡ m = grind_qf only eq in
+    (same ∙ ap (λ (y : Node). y.op) (sym is_m) ∙ here, more)
+leaves_below-set_same (suc k) (suc j) (x ∷ rest) m n (here, more) eq same = (here, leaves_below-set_same k j rest m n more eq same)
+
+pub leaves_below-take : (k : ℕ) (l : List Node) → leaves_below k l → leaves_below k (take k l)
+leaves_below-take zero l _ = tt
+leaves_below-take (suc k) [] _ = tt
+leaves_below-take (suc k) (x ∷ rest) (here, more) = (here, leaves_below-take k rest more)
+
+-- A node in the prefix is a leaf.
+pub leaves_below-at : (k : ℕ) (l : List Node) (a : ℕ) → leaves_below k l → a < k → op_at l a ≡ Op.Leaf
+leaves_below-at zero l a _ lt = absurd (not-suc-le-zero lt)
+leaves_below-at (suc k) [] a _ _ = refl
+leaves_below-at (suc k) (x ∷ rest) zero (here, _) _ = here
+leaves_below-at (suc k) (x ∷ rest) (suc a) (_, more) lt = leaves_below-at k rest a more (le_of_suc-le-suc lt)
+
+-- An entry read by index is the entry `get_or` gives (a permutation's entries, read by `permute4`'s size check).
+pub get_or-some : (l : List ℕ) (i v d : ℕ) → get_elem? l i ≡ Some v → get_or l i d ≡ v
+get_or-some [] i v d e = absurd (grind_qf only e)
+get_or-some (x ∷ rest) zero v d e = grind_qf only e
+get_or-some (x ∷ rest) (suc i) v d e = get_or-some rest i v d e

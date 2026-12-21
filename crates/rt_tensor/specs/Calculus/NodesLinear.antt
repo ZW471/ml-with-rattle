@@ -496,3 +496,49 @@ pub unfolding linear_sems = (sum_all_sem, mean_all_sem, sum_rows_sem, sum_cols_s
     gather_sem, scatter_add_sem, sum_all-id, lin_node, mean_all-id, whole_pos, mean_all-cong, sum_rows-id, lt-rect, sum_cols-id,
     sum_mid-id, dec2-col, dec2-row, lt-rect3, transpose-id, gather-id, scatter_add-id, cond-true, rect2R, rect3R, rect2L, rect3L,
     cond-mul-r, sum-mul-r, pick3, cond-mul-l, sum3, dm3, dm2, regroup3, alike, follows)
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+pub sum_all_sem-n : (x n : ℕ) → (sum_all_sem x n).n ≡ 1
+unfolding sum_all_sem
+sum_all_sem-n x n = refl
+pub sum_all_sem-nin : (x n : ℕ) (q : ℕ) → (sum_all_sem x n).nin q ≡ n
+sum_all_sem-nin x n q = refl
+pub mean_all_sem-n : (x n : ℕ) → (mean_all_sem x n).n ≡ 1
+unfolding mean_all_sem
+mean_all_sem-n x n = refl
+pub mean_all_sem-nin : (x n : ℕ) (q : ℕ) → (mean_all_sem x n).nin q ≡ n
+mean_all_sem-nin x n q = refl
+pub sum_rows_sem-n : (x rows cols : ℕ) → (sum_rows_sem x rows cols).n ≡ rows
+unfolding sum_rows_sem
+sum_rows_sem-n x rows cols = refl
+pub sum_rows_sem-nin : (x rows cols : ℕ) (q : ℕ) → (sum_rows_sem x rows cols).nin q ≡ rows *ℕ cols
+sum_rows_sem-nin x rows cols q = refl
+pub sum_cols_sem-n : (x rows cols : ℕ) → (sum_cols_sem x rows cols).n ≡ cols
+unfolding sum_cols_sem
+sum_cols_sem-n x rows cols = refl
+pub sum_cols_sem-nin : (x rows cols : ℕ) (q : ℕ) → (sum_cols_sem x rows cols).nin q ≡ rows *ℕ cols
+sum_cols_sem-nin x rows cols q = refl
+pub sum_mid_sem-n : (x O M I : ℕ) → (sum_mid_sem x O M I).n ≡ O *ℕ I
+unfolding sum_mid_sem
+sum_mid_sem-n x O M I = refl
+pub sum_mid_sem-nin : (x O M I : ℕ) (q : ℕ) → (sum_mid_sem x O M I).nin q ≡ O *ℕ (M *ℕ I)
+sum_mid_sem-nin x O M I q = refl
+pub reshape_sem-n : (x n : ℕ) → (reshape_sem x n).n ≡ n
+unfolding reshape_sem
+reshape_sem-n x n = refl
+pub reshape_sem-nin : (x n : ℕ) (q : ℕ) → (reshape_sem x n).nin q ≡ n
+reshape_sem-nin x n q = refl
+pub transpose_sem-n : (x B R C : ℕ) → (transpose_sem x B R C).n ≡ B *ℕ (C *ℕ R)
+unfolding transpose_sem
+transpose_sem-n x B R C = refl
+pub transpose_sem-nin : (x B R C : ℕ) (q : ℕ) → (transpose_sem x B R C).nin q ≡ B *ℕ (R *ℕ C)
+transpose_sem-nin x B R C q = refl
+pub gather_sem-n : (table : ℕ) (V D count : ℕ) (idx : ℕ → ℕ) → (gather_sem table V D count idx).n ≡ count *ℕ D
+unfolding gather_sem
+gather_sem-n table V D count idx = refl
+pub gather_sem-nin : (table : ℕ) (V D count : ℕ) (idx : ℕ → ℕ) (q : ℕ) → (gather_sem table V D count idx).nin q ≡ V *ℕ D
+gather_sem-nin table V D count idx q = refl
+pub scatter_add_sem-n : (src : ℕ) (count D rows : ℕ) (idx : ℕ → ℕ) → (scatter_add_sem src count D rows idx).n ≡ rows *ℕ D
+unfolding scatter_add_sem
+scatter_add_sem-n src count D rows idx = refl
+pub scatter_add_sem-nin : (src : ℕ) (count D rows : ℕ) (idx : ℕ → ℕ) (q : ℕ) → (scatter_add_sem src count D rows idx).nin q ≡ count *ℕ D
+scatter_add_sem-nin src count D rows idx q = refl
