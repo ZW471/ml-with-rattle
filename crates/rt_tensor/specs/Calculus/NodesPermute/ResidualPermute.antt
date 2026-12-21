@@ -1,0 +1,153 @@
+-- The forward residual (`FwdRes`, Residual.antt) of `permute4_sem` from the clause of the kernel `permute4`
+-- (`Permuted4`, Movement.antt), for any permutation: the kernel copies floats, so kappa = 0. The clause names
+-- output (o0, o1, o2, o3) at its row-major position `out4` and the input element at `src4`, the sum over the
+-- output axes j of o_j times the input stride of axis perm[j]; the semantics reads the digits of a flat index
+-- (`dig`) and writes the input index from them (`pπ`, the sum over the input axes a of digit pinv a times the
+-- stride of a). The two sums are the same four terms in another order (`perm4-sum`). The constructor unfolds
+-- only in NodesPermute.antt and the modules below it, so this is one of them.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from RattleGenerated.Prelude use List
+from native.Decide use dec_lt
+from native.List use get_or
+from native.Nat use add-mul, mul_assoc, mul-one
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, odim, ostride, out4, src4, strides4
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, dig, dig-lt, enc, enc-dig, pdims, permute4_sem, pinv, pinv-left, pπ, vol
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use near-exact, vals-move
+
+-- ---- 1. four terms in another order
+
+-- two numbers are equal or not
+pub nat-dec : (a b : ℕ) → (a ≡ b) ⊎ ¬ (a ≡ b)
+nat-dec a b = elim (dec_lt a b) [
+  | yes lt ↦ inr (λ e. omega only (e, lt))
+  | no ge ↦ elim (dec_lt b a) [
+      | yes lt ↦ inr (λ e. omega only (e, lt))
+      | no ge' ↦ inl (omega only (ge, ge'))
+      ]
+  ]
+
+-- two distinct values from 2 to 3
+psum2 : (H : ℕ → ℕ) (c e : ℕ) → 2 ≤ℕ c → c <ℕ 4 → 2 ≤ℕ e → e <ℕ 4 → ¬ (c ≡ e) → H c +ℕ H e ≡ H 2 +ℕ H 3
+psum2 H c e c0 c1 e0 e1 ce = elim (nat-dec c 2) [
+  | inl x ↦ let y : e ≡ 3 = omega in let hx = ap H x in let hy = ap H y in omega
+  | inr x ↦ let x' : c ≡ 3 = omega in let y : e ≡ 2 = omega in let hx = ap H x' in let hy = ap H y in omega
+  ]
+
+-- three distinct values from 1 to 3
+psum3 : (H : ℕ → ℕ) (b c e : ℕ) → 1 ≤ℕ b → b <ℕ 4 → 1 ≤ℕ c → c <ℕ 4 → 1 ≤ℕ e → e <ℕ 4
+    → ¬ (b ≡ c) → ¬ (b ≡ e) → ¬ (c ≡ e) → H b +ℕ H c +ℕ H e ≡ H 1 +ℕ H 2 +ℕ H 3
+psum3 H b c e b0 b1 c0 c1 e0 e1 bc be ce = elim (nat-dec b 1) [
+  | inl x ↦ let hx = ap H x in let r = psum2 H c e omega c1 omega e1 ce in omega
+  | inr x ↦ elim (nat-dec c 1) [
+      | inl y ↦ let hy = ap H y in let r = psum2 H b e omega b1 omega e1 be in omega
+      | inr y ↦ let z : e ≡ 1 = omega in let hz = ap H z in let r = psum2 H b c omega b1 omega c1 bc in omega
+      ]
+  ]
+
+-- four distinct values below 4 are 0, 1, 2 and 3 in some order
+pub perm4-sum : (H : ℕ → ℕ) (a0 a1 a2 a3 : ℕ) → a0 <ℕ 4 → a1 <ℕ 4 → a2 <ℕ 4 → a3 <ℕ 4
+    → ¬ (a0 ≡ a1) → ¬ (a0 ≡ a2) → ¬ (a0 ≡ a3) → ¬ (a1 ≡ a2) → ¬ (a1 ≡ a3) → ¬ (a2 ≡ a3)
+    → H a0 +ℕ H a1 +ℕ H a2 +ℕ H a3 ≡ H 0 +ℕ H 1 +ℕ H 2 +ℕ H 3
+perm4-sum H a0 a1 a2 a3 l0 l1 l2 l3 d01 d02 d03 d12 d13 d23 = elim (nat-dec a0 0) [
+  | inl x ↦ let hx = ap H x in let r = psum3 H a1 a2 a3 omega l1 omega l2 omega l3 d12 d13 d23 in omega
+  | inr x ↦ elim (nat-dec a1 0) [
+      | inl y ↦ let hy = ap H y in let r = psum3 H a0 a2 a3 omega l0 omega l2 omega l3 d02 d03 d23 in omega
+      | inr y ↦ elim (nat-dec a2 0) [
+          | inl z ↦ let hz = ap H z in let r = psum3 H a0 a1 a3 omega l0 omega l1 omega l3 d01 d03 d13 in omega
+          | inr z ↦
+              let w : a3 ≡ 0 = omega in
+              let hw = ap H w in
+              let r = psum3 H a0 a1 a2 omega l0 omega l1 omega l2 d01 d02 d12 in
+              omega
+          ]
+      ]
+  ]
+
+-- the same for the entries of a permutation
+pub perm4-sum-of : (p : ℕ → ℕ) → PermOk p → (H : ℕ → ℕ) → H (p 0) +ℕ H (p 1) +ℕ H (p 2) +ℕ H (p 3) ≡ H 0 +ℕ H 1 +ℕ H 2 +ℕ H 3
+perm4-sum-of p ok H =
+    let ne : (i j : ℕ) → i <ℕ 4 → j <ℕ 4 → ¬ (i ≡ j) → ¬ (p i ≡ p j) = λ i j li lj n e. n (ok.1 i j li lj e) in
+    perm4-sum H (p 0) (p 1) (p 2) (p 3) (ok.0 0 omega) (ok.0 1 omega) (ok.0 2 omega) (ok.0 3 omega)
+      (ne 0 1 omega omega omega) (ne 0 2 omega omega omega) (ne 0 3 omega omega omega)
+      (ne 1 2 omega omega omega) (ne 1 3 omega omega omega) (ne 2 3 omega omega omega)
+
+-- ---- 2. the two index formulas
+
+-- the input index from its digits y, as the sum of each digit times its stride
+pub enc-strides : (dims : List ℕ) (d y : ℕ → ℕ) → ((a : ℕ) → a <ℕ 4 → d a ≡ get_or dims a 0)
+    → enc d y ≡ y 0 *ℕ get_or (strides4 dims) 0 0 +ℕ y 1 *ℕ get_or (strides4 dims) 1 0 +ℕ y 2 *ℕ get_or (strides4 dims) 2 0
+        +ℕ y 3 *ℕ get_or (strides4 dims) 3 0
+enc-strides dims d y hd =
+    let g1 = get_or dims 1 0 in
+    let g2 = get_or dims 2 0 in
+    let g3 = get_or dims 3 0 in
+    let ev : y 0 *ℕ get_or (strides4 dims) 0 0 +ℕ y 1 *ℕ get_or (strides4 dims) 1 0 +ℕ y 2 *ℕ get_or (strides4 dims) 2 0
+          +ℕ y 3 *ℕ get_or (strides4 dims) 3 0
+        ≡ y 0 *ℕ (g1 *ℕ g2 *ℕ g3) +ℕ y 1 *ℕ (g2 *ℕ g3) +ℕ y 2 *ℕ g3 +ℕ y 3 *ℕ 1 = refl in
+    let h1 : d 1 ≡ g1 = hd 1 omega in
+    let h2 : d 2 ≡ g2 = hd 2 omega in
+    let h3 : d 3 ≡ g3 = hd 3 omega in
+    let A = y 0 *ℕ g1 +ℕ y 1 in
+    let f1 = add-mul (A *ℕ g2) (y 2) g3 in
+    let f2 = mul_assoc A g2 g3 in
+    let f3 = add-mul (y 0 *ℕ g1) (y 1) (g2 *ℕ g3) in
+    let f4 = mul_assoc (y 0) g1 (g2 *ℕ g3) in
+    let f5 = ap (λ z. y 0 *ℕ z) (mul_assoc g1 g2 g3) in
+    let f6 = mul-one (y 3) in
+    let base : enc d y ≡ ((y 0 *ℕ g1 +ℕ y 1) *ℕ g2 +ℕ y 2) *ℕ g3 +ℕ y 3 = rw (h1, h2, h3) refl in
+    omega
+
+-- the output position of the digits of k is k
+out4-dig : (dims perm : List ℕ) (d p : ℕ → ℕ) (k : ℕ)
+    → ((j : ℕ) → j <ℕ 4 → odim dims perm j ≡ pdims d p j)
+    → out4 dims perm (dig (pdims d p) k 0) (dig (pdims d p) k 1) (dig (pdims d p) k 2) (dig (pdims d p) k 3) ≡ k
+out4-dig dims perm d p k ho =
+    let o = dig (pdims d p) k in
+    let e1 = ho 1 omega in
+    let e2 = ho 2 omega in
+    let e3 = ho 3 omega in
+    let base : out4 dims perm (o 0) (o 1) (o 2) (o 3) ≡ enc (pdims d p) o = rw (e1, e2, e3) refl in
+    base ∙ enc-dig (pdims d p) k
+
+-- ---- 3. the residual
+
+-- permute4 x [d 0, ..., d 3] by p: out k is x at pπ d p k; the kernel's dims and perm are lists that hold d and p
+pub permute4_res : (x : ℕ) (d p : ℕ → ℕ) (dims perm : List ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((a : ℕ) → a <ℕ 4 → d a ≡ get_or dims a 0)
+    → ((j : ℕ) → j <ℕ 4 → p j ≡ get_or perm j 0)
+    → Permuted4 dims perm (ls 0) os
+    → FwdRes (permute4_sem x d p) ls os 𝟘
+unfolding permute4_sem
+permute4_res x d p dims perm ls os hd hp pm dm =
+    let ok : PermOk p = dm.0 in
+    near-exact (vals os) _ (vol (pdims d p)) λ k l.
+      let o = dig (pdims d p) k in
+      let st : ℕ → ℕ = λ a. get_or (strides4 dims) a 0 in
+      let pd : (j : ℕ) → j <ℕ 4 → get_or perm j 0 ≡ p j = λ j lj. sym (hp j lj) in
+      let ho : (j : ℕ) → j <ℕ 4 → odim dims perm j ≡ pdims d p j =
+        λ j lj. ap (λ a. get_or dims a 0) (pd j lj) ∙ sym (hd (p j) (ok.0 j lj)) in
+      let hs : (j : ℕ) → j <ℕ 4 → o j *ℕ ostride dims perm j ≡ o j *ℕ st (p j) =
+        λ j lj. ap (λ a. o j *ℕ get_or (strides4 dims) a 0) (pd j lj) in
+      let hpi : (j : ℕ) → j <ℕ 4 → o (pinv p (p j)) *ℕ st (p j) ≡ o j *ℕ st (p j) =
+        λ j lj. ap (λ i. o i *ℕ st (p j)) (pinv-left p ok j lj) in
+      let lt : (j : ℕ) → j <ℕ 4 → o j <ℕ odim dims perm j =
+        λ j lj. subst (λ z. o j <ℕ z) (sym (ho j lj)) (dig-lt (pdims d p) k l j lj) in
+      let s0 = hs 0 omega in
+      let s1 = hs 1 omega in
+      let s2 = hs 2 omega in
+      let s3 = hs 3 omega in
+      let q0 = hpi 0 omega in
+      let q1 = hpi 1 omega in
+      let q2 = hpi 2 omega in
+      let q3 = hpi 3 omega in
+      let P = perm4-sum-of p ok (λ a. o (pinv p a) *ℕ st a) in
+      let Q = enc-strides dims d (λ a. o (pinv p a)) hd in
+      let src : src4 dims perm (o 0) (o 1) (o 2) (o 3) ≡ pπ d p k = omega in
+      vals-move os (ls 0) k _ _ _ (sym (out4-dig dims perm d p k ho)) (sym src)
+        (pm (o 0) (o 1) (o 2) (o 3) (lt 0 omega) (lt 1 omega) (lt 2 omega) (lt 3 omega))

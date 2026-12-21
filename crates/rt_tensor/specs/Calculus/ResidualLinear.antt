@@ -1,0 +1,704 @@
+-- The forward residuals (`FwdRes`, Residual.antt) of the reductions and the index maps of NodesLinear.antt,
+-- from the clauses of their kernels: the hypotheses `fres` of Compose.antt for those nodes, with the node's
+-- lists as `cpu_values` gives them and every input coordinate at most B in size (`Within`, the bound of
+-- `InsRange` that `run_range` hands on). An index map copies floats, so its output list is its formula on the
+-- input list exactly (kappa = 0) once the clause's positions are read as the semantics' flat indices
+-- (sections 1 and 2): transpose (`TransposedBatched`, the clause of `transpose_batched`, which `ops::transpose`
+-- calls; `Transposed` of `transpose2d` in section 9), reshape (an alias: the same list) and gather (`Gathered`).
+-- A sum is within its kernel's bound (`SumNear`, Reductions.antt) of the exact sum, and with n terms at most B
+-- in size that bound is ε n B + τ (section 4: sum_rows, sum_cols, sum_mid); sum_all's result goes through one
+-- product with the op layer's factor, exact for 1.0 (section 5) and rounded for the mean's 1.0 / n (section 7,
+-- whose error is bounded over the reals in `mean-real`); scatter_add is a fold of rounded additions into a
+-- table of zeros (section 6). The permutations and the patches are in NodesPermute/ResidualPermute.antt and
+-- NodesFlow/ResidualMove.antt, below the constructors they read. Hypotheses the bounds do not give stay
+-- explicit: the inputs finite (`AllFinite`), the lengths, the op layer's product (`MulTo`) and the index lists.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from native.Nat use add-mul, mul-le-mul_right, mul_assoc, mul_comm, one-mul, zero-mul
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Proofs.FloatOps use mul_val, val-zero
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl-fl, fl_error, fl_error_normal
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Value use HasVal, IsFinite, fl, least_normal, underflow_error, unit_error, val
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, ≤_trans
+from reals.Field.Size use whole_nonneg, ≤_of_≡
+from reals.Field.Sum use abs-sum, sum, sum-const, sum_mono
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from native.Rat use inv-pos, mul-inv_of_pos, mul-one, mul_comm as qmul_comm, nat_mono
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from native.Bool use eqb
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Movement use Gathered, ScatterAdded, ScatterElement, ScatterHyp, TransposedBatched, hits, irow
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use dm-split
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use
+    gather_sem, linear_sems, mean_all_sem, reshape_sem, scatter_add_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem, transpose_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use dec2-col, dec2-row, lt-rect, lt-rect3, sum-le
+from Rattle.rt_tensor.specs.Calculus.Reductions use
+    ColsSum, MidSum, SumAllNear, SumAllValue, SumHyp, SumNear, TermsHyp, colv, eps_all, eps_fold, midv, qfold, row_at, tail, tau_all,
+    tau_fold
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.types use ops-ReduceOp as ReduceOp
+from Rattle.rt_tensor.specs.Calculus.Gemm use Transposed
+from Rattle.rt_tensor.specs.Calculus.Reductions use ReduceModel
+
+-- ---- 1. elements read by position
+
+-- what get_or reads: the element get_elem? holds, or the default past the end
+abbrev pub opt_or : {A : Type 0} → Option A → A → A
+opt_or (some v) d = v
+opt_or none d = d
+
+pub get_or-opt : {A : Type 0} (l : List A) (i : ℕ) (d : A) → get_or l i d ≡ opt_or (get_elem? l i) d
+get_or-opt [] i d = refl
+get_or-opt (x ∷ xs) zero d = refl
+get_or-opt (x ∷ xs) (suc i) d = get_or-opt xs i d
+
+-- two positions that hold the same element, or are both past the end, read the same
+pub get_or-same : (a b : List Float) (i j : ℕ) (d : Float) → get_elem? a i ≡ get_elem? b j → get_or a i d ≡ get_or b j d
+get_or-same a b i j d e = get_or-opt a i d ∙ ap (λ o. opt_or o d) e ∙ sym (get_or-opt b j d)
+
+-- the same for their real values, at positions named by two equations
+pub vals-move : (a b : List Float) (i i' j j' : ℕ) → i ≡ i' → j ≡ j' → get_elem? a i' ≡ get_elem? b j' → vals a i ≡ vals b j
+vals-move a b i i' j j' ei ej e =
+    ap (λ k. vals a k) ei ∙ ap real (get_or-same a b i' j' (fin false 0 (pos 0)) e) ∙ ap (λ k. vals b k) (sym ej)
+
+-- a real is within 0 of itself
+pub abs-sub-self : (a : ℝ) → abs (a - a) ≤ 𝟘
+abs-sub-self a = Ord.abs-≤ ℝ_algebra (a - a) 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- coordinates that agree are within 0
+pub near-exact : (x y : RT) (n : ℕ) → ((c : ℕ) → c <ℕ n → x c ≡ y c) → Near x y n 𝟘
+near-exact x y n e c l = subst (λ w. abs (x c - w) ≤ 𝟘) (e c l) (abs-sub-self (x c))
+
+-- ---- 2. the index maps: kappa = 0
+
+-- reshape: the output holds the input's floats at the same positions (on the CPU an alias is a copy of the list)
+pub reshape_res : (x n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((k : ℕ) → k <ℕ n → get_elem? os k ≡ get_elem? (ls 0) k)
+    → FwdRes (reshape_sem x n) ls os 𝟘
+unfolding linear_sems
+reshape_res x n ls os same d = near-exact (vals os) (λ k. vals (ls 0) k) n (λ k l. vals-move os (ls 0) k k k k refl refl (same k l))
+
+-- the same from the lists themselves
+pub reshape_res-eq : (x n : ℕ) (ls : ℕ → List Float) (os : List Float) → os ≡ ls 0 → FwdRes (reshape_sem x n) ls os 𝟘
+reshape_res-eq x n ls os e = reshape_res x n ls os (λ k l. ap (λ w. get_elem? w k) e)
+
+-- a flat index of [Bt, C, R] as its batch b, its row j below C and its column i below R
+tr-split : (k Bt R C : ℕ) → k <ℕ Bt *ℕ (C *ℕ R)
+    → (k /ℕ (C *ℕ R) <ℕ Bt) × ((k %ℕ (C *ℕ R)) /ℕ R <ℕ C) × ((k %ℕ (C *ℕ R)) %ℕ R <ℕ R)
+      × (k ≡ k /ℕ (C *ℕ R) *ℕ (R *ℕ C) +ℕ ((k %ℕ (C *ℕ R)) /ℕ R *ℕ R +ℕ (k %ℕ (C *ℕ R)) %ℕ R))
+tr-split k Bt R C l =
+    let q = k %ℕ (C *ℕ R) in
+    let hq : q <ℕ C *ℕ R = dec2-col k Bt (C *ℕ R) l in
+    let e1 = dm-split k (C *ℕ R) in
+    let e2 = dm-split q R in
+    let e3 = ap (λ z. k /ℕ (C *ℕ R) *ℕ z) (mul_comm C R) in
+    (dec2-row k Bt (C *ℕ R) l, dec2-row q C R hq, dec2-col q C R hq, omega)
+
+-- transpose: out [b, j, i] is x [b, i, j], for x [Bt, R, C] (the clause of `transpose_batched`)
+pub transpose_res : (x Bt R C : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → TransposedBatched Bt R C (ls 0) os
+    → FwdRes (transpose_sem x Bt R C) ls os 𝟘
+unfolding linear_sems
+transpose_res x Bt R C ls os tb d =
+    near-exact (vals os) _ (Bt *ℕ (C *ℕ R)) λ k l.
+      let s = tr-split k Bt R C l in
+      let b = k /ℕ (C *ℕ R) in
+      let j = (k %ℕ (C *ℕ R)) /ℕ R in
+      let i = (k %ℕ (C *ℕ R)) %ℕ R in
+      let e1 = add-mul (b *ℕ R) i C in
+      let e2 = mul_assoc b R C in
+      let src : (b *ℕ R +ℕ i) *ℕ C +ℕ j ≡ b *ℕ (R *ℕ C) +ℕ (i *ℕ C +ℕ j) = omega in
+      vals-move os (ls 0) k _ _ _ s.3 src (tb b i j s.0 s.2 s.1)
+
+-- gather: out row i is the table row ix i, where the index list holds ix i at i
+pub gather_res : (table V D count : ℕ) (ix : ℕ → ℕ) (idxs : List ℤ) (ls : ℕ → List Float) (os : List Float)
+    → Gathered D idxs (ls 0) os
+    → ((i : ℕ) → i <ℕ count → get_elem? idxs i ≡ Some (pos (ix i)))
+    → FwdRes (gather_sem table V D count ix) ls os 𝟘
+unfolding linear_sems
+gather_res table V D count ix idxs ls os g at d =
+    near-exact (vals os) _ (count *ℕ D) λ k l.
+      let i = k /ℕ D in
+      let c = k %ℕ D in
+      vals-move os (ls 0) k (i *ℕ D +ℕ c) _ _ (sym (dm-split k D)) refl
+        (g i c (ix i) (at i (dec2-row k count D l)) (dec2-col k count D l))
+
+-- ---- 3. lists: an element get_elem? holds, and the rows of a row-major list
+
+-- every element of a list is finite
+abbrev pub AllFinite : List Float → Type 0
+AllFinite xs = (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v
+
+abbrev pub isnone : Option Float → Type 0
+isnone none = Unit {0}
+isnone (some v) = ⊥
+
+-- an element that get_elem? holds is at a position below the length, where get_or reads it
+pub elem-at : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v
+    → (k <ℕ length xs) × (get_or xs k (fin false 0 (pos 0)) ≡ v)
+elem-at [] k v e = absurd (subst isnone e tt)
+elem-at (x ∷ xs) zero v e = let L : length (x ∷ xs) ≡ suc (length xs) = refl in (omega, ap (λ o. opt_or o x) e)
+elem-at (x ∷ xs) (suc k) v e =
+    let r = elem-at xs k v e in
+    let L : length (x ∷ xs) ≡ suc (length xs) = refl in
+    let h : k <ℕ length xs = r.0 in
+    (omega, r.1)
+
+-- a position below the length holds the element get_or reads there
+pub elem-of : (xs : List Float) (k : ℕ) → k <ℕ length xs → get_elem? xs k ≡ Some (get_or xs k (fin false 0 (pos 0)))
+elem-of xs k l = get_elem?-eq-get_or xs (fin false 0 (pos 0)) l
+
+-- row r of a rows x cols list (`row_at`): cols elements, the c-th the element r cols + c of the list
+pub row_at-get : (xs : List Float) (cols r c : ℕ) (d : Float) → c <ℕ cols → get_or (row_at cols xs r) c d ≡ get_or xs (r *ℕ cols +ℕ c) d
+row_at-get xs cols r c d lc =
+    let e1 = add-mul r 1 cols in
+    let e2 = one-mul cols in
+    let lt : r *ℕ cols +ℕ c <ℕ (r +ℕ 1) *ℕ cols = omega in
+    get_or-drop (r *ℕ cols) (take ((r +ℕ 1) *ℕ cols) xs) c d ∙ get_or-take ((r +ℕ 1) *ℕ cols) xs (r *ℕ cols +ℕ c) d lt
+
+pub row_at-len : (xs : List Float) (rows cols r : ℕ) → length xs ≡ rows *ℕ cols → r <ℕ rows → length (row_at cols xs r) ≡ cols
+row_at-len xs rows cols r len lr =
+    let e1 = add-mul r 1 cols in
+    let e2 = one-mul cols in
+    let m : (r +ℕ 1) *ℕ cols ≤ℕ rows *ℕ cols = mul-le-mul_right {m = r +ℕ 1} {n = rows} cols omega in
+    let t : length (take ((r +ℕ 1) *ℕ cols) xs) ≡ (r +ℕ 1) *ℕ cols = length-take_of_le ((r +ℕ 1) *ℕ cols) xs omega in
+    let dr = length-drop (r *ℕ cols) (take ((r +ℕ 1) *ℕ cols) xs) in
+    omega
+
+-- a row of finite elements is finite
+pub row_at-finite : (xs : List Float) (rows cols r : ℕ) → length xs ≡ rows *ℕ cols → r <ℕ rows → AllFinite xs
+    → AllFinite (row_at cols xs r)
+row_at-finite xs rows cols r len lr af k v g =
+    let a = elem-at (row_at cols xs r) k v g in
+    let rl = row_at-len xs rows cols r len lr in
+    let lk : k <ℕ cols = subst (λ z. k <ℕ z) rl a.0 in
+    let li : r *ℕ cols +ℕ k <ℕ length xs = subst (λ z. r *ℕ cols +ℕ k <ℕ z) (sym len) (lt-rect r k rows cols lr lk) in
+    af (r *ℕ cols +ℕ k) v (elem-of xs (r *ℕ cols +ℕ k) li ∙ ap Some (sym (row_at-get xs cols r k (fin false 0 (pos 0)) lk) ∙ a.1))
+
+-- ---- 4. the sums
+
+-- the terms of a list of N values at most B ≤ 2 ^ e in size, every one finite: finite, and at most 2 ^ e in magnitude
+pub terms-small : (xs : List Float) (N e : ℕ) (B : ℝ) → length xs ≡ N → Within (vals xs) N B → B ≤ rat (Q.nat (2 ^ e))
+    → AllFinite xs → (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ e))
+terms-small xs N e B len W Bb af k v g =
+    let a = elem-at xs k v g in
+    let kN : k <ℕ N = subst (λ z. k <ℕ z) len a.0 in
+    let w : abs (real v) ≤ B = subst (λ z. abs (real z) ≤ B) a.1 (W k kN) in
+    (af k v g,
+      rat_reflects _ _ (subst (λ z. z ≤ rat (Q.nat (2 ^ e))) (sym (rat-abs ℝ_algebra (val v))) (≤_trans _ _ _ w Bb)))
+
+-- 2 ^ -e is not negative
+pub bit-nonneg : (e : ℕ) → 𝟘 ≤ rat {R = ℝ} (bit e)
+bit-nonneg e = rat_nonneg (bit e) (//_nonneg 1 (2 ^ e))
+
+-- n q is not negative for q ≥ 0
+pub nat-mul-nonneg : (n : ℕ) (q : ℚ) → 𝟘 ≤ rat {R = ℝ} q → 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.nat n) q)
+nat-mul-nonneg n q h = lin (of_≡ (rat-mul (Q.nat n) q) & whole_nonneg ℝ n ✕ h) (reify atom) unfold follows in tt
+
+-- a sum within ε of the sum of the magnitudes, plus τ (`SumNear`), of n terms at most B in size: within ε n B + τ
+pub sum-near-le : (t : ℕ → Float) (n : ℕ) (ε τ : ℚ) (r : Float) (B : ℝ) → SumNear t n ε τ r → 𝟘 ≤ rat {R = ℝ} ε
+    → ((k : ℕ) → k <ℕ n → abs (real (t k)) ≤ B)
+    → abs (real r - sum (λ k. real (t k)) n) ≤ rat ε * (whole n * B) + rat τ
+sum-near-le t n ε τ r B sn e0 tb =
+    let AB : sum (λ k. abs (real (t k))) n ≤ whole n * B = ≤_trans _ _ _ (sum_mono _ _ n tb) (≤_of_≡ _ _ (sum-const B n)) in
+    lin (sn.1 & e0 ✕ AB) (reify atom) unfold follows in tt
+
+-- sum_cols: column c of x [rows, cols], added from 0 over the rows (`ColsSum` of `reduce_cols_sum`):
+-- kappa = rows 2 ^ -24 rows B + rows 2 ^ -149
+pub sum_cols_res : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → (TermsHyp rows (ls 0) → ColsSum rows cols (ls 0) os)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ cols → rows ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_cols_sem x rows cols).ar → Within (ins_of ls p) ((sum_cols_sem x rows cols).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (sum_cols_sem x rows cols) ls os (rat (eps_fold rows) * (whole rows * B) + rat (tau_fold rows))
+unfolding linear_sems
+sum_cols_res x rows cols ls os cl len lo small af B W Bb d c lc =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (rows *ℕ cols) B = W 0 omega in
+    let th : TermsHyp rows xs = (small, terms-small xs (rows *ℕ cols) 50 B len W0 Bb af) in
+    let lc' : c <ℕ length os = subst (λ z. c <ℕ z) (sym lo) lc in
+    let v = get_or os c (fin false 0 (pos 0)) in
+    let sn = cl th c v lc (elem-of os c lc') in
+    sum-near-le (colv xs cols c) rows (eps_fold rows) (tau_fold rows) v B sn
+      (nat-mul-nonneg rows (bit 24) (bit-nonneg 24))
+      (λ r lr. W0 (r *ℕ cols +ℕ c) (lt-rect r c rows cols lr lc))
+
+-- sum_mid: x [O, M, I] summed over M, added from 0 (`MidSum` of `reduce_mid_sum`): kappa = M 2 ^ -24 M B + M 2 ^ -149
+pub sum_mid_res : (x O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → (TermsHyp M (ls 0) → MidSum O M I (ls 0) os)
+    → length (ls 0) ≡ O *ℕ (M *ℕ I) → length os ≡ O *ℕ I → M ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_mid_sem x O M I).ar → Within (ins_of ls p) ((sum_mid_sem x O M I).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (sum_mid_sem x O M I) ls os (rat (eps_fold M) * (whole M * B) + rat (tau_fold M))
+unfolding linear_sems
+sum_mid_res x O M I ls os cl len lo small af B W Bb d k lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (O *ℕ (M *ℕ I)) B = W 0 omega in
+    let th : TermsHyp M xs = (small, terms-small xs (O *ℕ (M *ℕ I)) 50 B len W0 Bb af) in
+    let o = k /ℕ I in
+    let i = k %ℕ I in
+    let ho : o <ℕ O = dec2-row k O I lk in
+    let hi : i <ℕ I = dec2-col k O I lk in
+    let lk' : k <ℕ length os = subst (λ z. k <ℕ z) (sym lo) lk in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let g : get_elem? os (o *ℕ I +ℕ i) ≡ Some v = subst (λ j. get_elem? os j ≡ Some v) (sym (dm-split k I)) (elem-of os k lk') in
+    let sn = cl th o i v ho hi g in
+    sum-near-le (midv xs M I o i) M (eps_fold M) (tau_fold M) v B sn
+      (nat-mul-nonneg M (bit 24) (bit-nonneg 24))
+      (λ m lm. W0 ((o *ℕ M +ℕ m) *ℕ I +ℕ i) (lt-rect3 o m i O M I ho lm hi))
+
+-- sum_rows: row r of x [rows, cols] summed as `sum_all` sums (the clause of `reduce_rows` with `ReduceOp::Sum`):
+-- kappa = (cols + 136) 2 ^ -27 cols B + (cols + 10) 2 ^ -149
+pub sum_rows_res : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((r : ℕ) (v : Float) → r <ℕ rows → get_elem? os r ≡ Some v
+        → SumHyp (row_at cols (ls 0) r) → SumAllValue (row_at cols (ls 0) r) v × SumAllNear (row_at cols (ls 0) r) v)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows → cols ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_rows_sem x rows cols).ar → Within (ins_of ls p) ((sum_rows_sem x rows cols).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (sum_rows_sem x rows cols) ls os (rat (eps_all cols) * (whole cols * B) + rat (tau_all cols))
+unfolding linear_sems
+sum_rows_res x rows cols ls os cl len lo small af B W Bb d r lr =
+    let xs = ls 0 in
+    let z = fin false 0 (pos 0) in
+    let row = row_at cols xs r in
+    let W0 : Within (vals xs) (rows *ℕ cols) B = W 0 omega in
+    let rl : length row ≡ cols = row_at-len xs rows cols r len lr in
+    let Wr : Within (vals row) cols B =
+      λ c lc. subst (λ w. abs (real w) ≤ B) (sym (row_at-get xs cols r c z lc)) (W0 (r *ℕ cols +ℕ c) (lt-rect r c rows cols lr lc)) in
+    let sh : SumHyp row =
+      (subst (λ L. L ≤ℕ 2 ^ 20) (sym rl) small, terms-small row cols 50 B rl Wr Bb (row_at-finite xs rows cols r len lr af)) in
+    let lr' : r <ℕ length os = subst (λ L. r <ℕ L) (sym lo) lr in
+    let v = get_or os r z in
+    let sn0 : SumAllNear row v = (cl r v lr (elem-of os r lr') sh).1 in
+    let sn : SumNear (entry row) cols (eps_all cols) (tau_all cols) v =
+      subst (λ L. SumNear (entry row) L (eps_all L) (tau_all L) v) rl sn0 in
+    let bnd = sum-near-le (entry row) cols (eps_all cols) (tau_all cols) v B sn
+      (nat-mul-nonneg (cols +ℕ 136) (bit 27) (bit-nonneg 27)) Wr in
+    let se : sum (λ k. real (entry row k)) cols ≡ sum (λ c. vals xs (r *ℕ cols +ℕ c)) cols =
+      sum-ext-lt _ _ cols (λ c lc. ap real (row_at-get xs cols r c z lc)) in
+    subst (λ s. abs (real v - s) ≤ rat (eps_all cols) * (whole cols * B) + rat (tau_all cols)) se bnd
+
+-- ---- 5. sum_all, and the product that the op layer takes of its result
+
+-- the product of a and b rounded once to binary32, for finite a and b whose exact product is at most 2 ^ 127 in
+-- magnitude: what `o[0] = cpu::sum_all(v) * factor` stores (`ops::sum_all_dev`)
+abbrev pub MulTo : Float → Float → Float → Type 0
+MulTo a b r =
+    IsFinite a → IsFinite b → Q.◌≤◌ (Q.abs (Q.◌*◌ (val a) (val b))) (Q.nat (2 ^ 127))
+    → HasVal r (fl binary32 (Q.◌*◌ (val a) (val b)))
+
+-- the IEEE product is such a result
+pub MulTo-mul : (a b : Float) → MulTo a b (F.mul binary32 a b)
+MulTo-mul a b fa fb small =
+    let x = Q.◌*◌ (val a) (val b) in
+    mul_val binary32 a b fa fb
+      (SR.lin (small & Ord.neg-≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt,
+        SR.lin (small & Ord.≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt)
+
+-- the value of sum_all's result is a value of binary32: it rounds to itself
+pub tail-fl : (xs : List Float) (k t : ℕ) → fl binary32 (tail xs k t) ≡ tail xs k t
+unfolding qfold
+tail-fl xs k zero = fl-fl binary32 _
+tail-fl xs k (suc t) = fl-fl binary32 _
+
+-- sum_all's budget is at most 1: (n + 136) 2 ^ -27 and (n + 10) 2 ^ -149 for n ≤ 2 ^ 20
+pub eps_all-le : (n : ℕ) → n ≤ℕ 2 ^ 20 → rat {R = ℝ} (eps_all n) ≤ 𝟙
+eps_all-le n small =
+    let h : Q.◌≤◌ (Q.nat (n +ℕ 136)) (Q.nat (2 ^ 27)) = nat_mono (n +ℕ 136) (2 ^ 27) omega in
+    let b : Q.◌≤◌ Q.𝟘 (bit 27) = //_nonneg 1 (2 ^ 27) in
+    rat_mono _ _ (SR.lin (h ✕ b) (reify SR.atom) unfold SR.follows in tt)
+
+pub tau_all-le : (n : ℕ) → n ≤ℕ 2 ^ 20 → rat {R = ℝ} (tau_all n) ≤ 𝟙
+tau_all-le n small =
+    let h : Q.◌≤◌ (Q.nat (n +ℕ 10)) (Q.nat (2 ^ 27)) = nat_mono (n +ℕ 10) (2 ^ 27) omega in
+    let b : Q.◌≤◌ Q.𝟘 (bit 149) = //_nonneg 1 (2 ^ 149) in
+    rat_mono _ _ (SR.lin (h ✕ b) (reify SR.atom) unfold SR.follows in tt)
+
+-- a result within sum_all's bound of the sum of n ≤ 2 ^ 20 terms at most 2 ^ 50 in size is at most 2 ^ 72 in size
+pub sum-small : (t : ℕ → Float) (n : ℕ) (r : Float) → SumNear t n (eps_all n) (tau_all n) r → n ≤ℕ 2 ^ 20
+    → ((k : ℕ) → k <ℕ n → abs (real (t k)) ≤ rat (Q.nat (2 ^ 50)))
+    → Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72))
+sum-small t n r sn small tb =
+    let S = sum (λ k. real (t k)) n in
+    let A = sum (λ k. abs (real (t k))) n in
+    let SA : abs S ≤ A = abs-sum (λ k. real (t k)) n in
+    let A0 : 𝟘 ≤ A = ≤_trans _ _ _ (Ord.abs_nonneg ℝ_algebra S) SA in
+    let AB : A ≤ whole n * rat (Q.nat (2 ^ 50)) = ≤_trans _ _ _ (sum_mono _ _ n tb) (≤_of_≡ _ _ (sum-const _ n)) in
+    let nb : whole {R = ℝ} n ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ (nat_mono n (2 ^ 20) small) in
+    let eb = eps_all-le n small in
+    let tb' = tau_all-le n small in
+    let e0 : 𝟘 ≤ rat {R = ℝ} (eps_all n) = nat-mul-nonneg (n +ℕ 136) (bit 27) (bit-nonneg 27) in
+    let d = real r - S in
+    let up : real r ≤ rat (Q.nat (2 ^ 72)) =
+      lin (sn.1 & Ord.≤-abs ℝ_algebra d & Ord.≤-abs ℝ_algebra S & SA & AB & nb & tb' & eb ✕ A0) (reify atom) unfold follows in tt in
+    let lo : neg (real r) ≤ rat (Q.nat (2 ^ 72)) =
+      lin (sn.1 & Ord.neg-≤-abs ℝ_algebra d & Ord.neg-≤-abs ℝ_algebra S & SA & AB & nb & tb' & eb ✕ A0) (reify atom) unfold follows in tt in
+    rat_reflects _ _ (subst (λ z. z ≤ rat (Q.nat (2 ^ 72))) (sym (rat-abs ℝ_algebra (val r))) (Ord.abs-≤ ℝ_algebra _ _ up lo))
+
+-- a bound of 2 ^ 72 is one of 2 ^ 127 (the solvers stay out of the declarations that unfold `linear_sems`, which opens
+-- the solvers' own `follows` and `alike`)
+pub le-72-127 : (q : ℚ) → Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 72)) → Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 127))
+le-72-127 q h = SR.lin h (reify SR.atom) unfold SR.follows in tt
+
+-- sum_all: the n input coordinates summed as `sum_all` sums, then multiplied by the factor 1.0 (`ops::sum_all_dev`, which
+-- graph.rt's `sum_all` calls with 1.0): kappa = (n + 136) 2 ^ -27 n B + (n + 10) 2 ^ -149, the kernel's own bound, since
+-- the product with 1 is exact
+pub sum_all_res : (x n : ℕ) (ls : ℕ → List Float) (os : List Float) (r f o : Float)
+    → (SumHyp (ls 0) → SumAllValue (ls 0) r × SumAllNear (ls 0) r)
+    → get_elem? os 0 ≡ Some o → MulTo r f o → HasVal f Q.𝟙
+    → length (ls 0) ≡ n → n ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_all_sem x n).ar → Within (ins_of ls p) ((sum_all_sem x n).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (sum_all_sem x n) ls os (rat (eps_all n) * (whole n * B) + rat (tau_all n))
+unfolding linear_sems
+sum_all_res x n ls os r f o cl g mt one len small af B W Bb d zero lc =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) n B = W 0 omega in
+    let sh : SumHyp xs = (subst (λ L. L ≤ℕ 2 ^ 20) (sym len) small, terms-small xs n 50 B len W0 Bb af) in
+    let cr = cl sh in
+    let sv : SumAllValue xs r = cr.0 in
+    let sn : SumNear (entry xs) n (eps_all n) (tau_all n) r = subst (λ L. SumNear (entry xs) L (eps_all L) (tau_all L) r) len cr.1 in
+    let bnd = sum-near-le (entry xs) n (eps_all n) (tau_all n) r B sn (nat-mul-nonneg (n +ℕ 136) (bit 27) (bit-nonneg 27)) W0 in
+    let r72 : Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72)) = sum-small (entry xs) n r sn small (λ k lk. ≤_trans _ _ _ (W0 k lk) Bb) in
+    let e1 : Q.◌*◌ (val r) (val f) ≡ val r =
+      ap (Q.◌*◌ (val r)) one.1 ∙ mul-one (val r) in
+    let r127 : Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 127)) = le-72-127 (val r) r72 in
+    let rng : Q.◌≤◌ (Q.abs (Q.◌*◌ (val r) (val f))) (Q.nat (2 ^ 127)) = subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 127))) (sym e1) r127 in
+    let ho = mt sn.0 one.0 rng in
+    let fv : fl binary32 (val r) ≡ val r = ap (fl binary32) sv.4.1 ∙ tail-fl xs sv.0 sv.1 ∙ sym sv.4.1 in
+    let vo : val o ≡ val r = ho.1 ∙ ap (fl binary32) e1 ∙ fv in
+    let go : get_or os 0 (fin false 0 (pos 0)) ≡ o = (elem-at os 0 o g).1 in
+    subst (λ w. abs (real w - sum (λ k. vals xs k) n) ≤ rat (eps_all n) * (whole n * B) + rat (tau_all n)) (sym go)
+      (subst (λ q. abs (rat q - sum (λ k. vals xs k) n) ≤ rat (eps_all n) * (whole n * B) + rat (tau_all n)) (sym vo) bnd)
+sum_all_res x n ls os r f o cl g mt one len small af B W Bb d (suc c) lc = absurd omega
+
+-- ---- 6. scatter_add: a fold of rounded additions into a table of zeros
+
+-- the table `ops::scatter_add_rows` adds into: `Tensor::zeros`, every element finite and of value 0
+abbrev pub Zeros : List Float → Type 0
+Zeros old = (k : ℕ) (v : Float) → get_elem? old k ≡ Some v → HasVal v Q.𝟘
+
+-- every element of such a table, and the default past its end, has the value 0
+pub zeros-entry : (old : List Float) → Zeros old → (j : ℕ) → val (entry old j) ≡ Q.𝟘
+zeros-entry old zs j = go (get_elem? old j) refl
+  where
+    go : (o : Option Float) → get_elem? old j ≡ o → val (entry old j) ≡ Q.𝟘
+    go none e = ap val (get_or-opt old j (fin false 0 (pos 0)) ∙ ap (λ w. opt_or w (fin false 0 (pos 0))) e) ∙ val-zero false (pos 0)
+    go (some v) e = ap val (get_or-opt old j (fin false 0 (pos 0)) ∙ ap (λ w. opt_or w (fin false 0 (pos 0))) e) ∙ (zs j v e).1
+
+pub zero-small : (e : ℕ) → Q.◌≤◌ (Q.abs Q.𝟘) (Q.nat (2 ^ e))
+zero-small e =
+    let h : Q.◌≤◌ (Q.nat 0) (Q.nat (2 ^ e)) = nat_mono 0 (2 ^ e) omega in
+    Ord.abs-≤ ℚ_algebra Q.𝟘 _ (SR.lin h (reify SR.atom) unfold SR.follows in tt) (SR.lin h (reify SR.atom) unfold SR.follows in tt)
+
+-- the elements of a table of zeros are finite and small
+pub zeros-small : (old : List Float) → Zeros old
+    → (k : ℕ) (v : Float) → get_elem? old k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 64))
+zeros-small old zs k v e = ((zs k v e).0, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 64))) (sym (zs k v e).1) (zero-small 64))
+
+-- the table row that source row i adds into is ix i, when the index list holds ix i at i
+pub irow-is : (idxs : List ℤ) (ix : ℕ → ℕ) (i : ℕ) → get_elem? idxs i ≡ Some (pos (ix i)) → irow idxs i ≡ ix i
+irow-is idxs ix i e = ap positive_part (get_or-opt idxs i (pos 0) ∙ ap (λ o. opt_or o (pos 0)) e)
+
+-- a term that is the magnitude y or 0, for |y| ≤ B, is at most B
+pub cond-abs-le : (b : Bool) (y B : ℝ) → abs y ≤ B → cond b (abs y) 𝟘 ≤ B
+cond-abs-le true y B h = h
+cond-abs-le false y B h = ≤_trans _ _ _ (Ord.abs_nonneg ℝ_algebra y) h
+
+pub abs-zero-le : abs {R = ℝ} 𝟘 ≤ 𝟘
+abs-zero-le = Ord.abs-≤ ℝ_algebra 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- 2 n q is not negative for q ≥ 0
+pub nat2-mul-nonneg : (n : ℕ) (q : ℚ) → 𝟘 ≤ rat {R = ℝ} q → 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) q)
+nat2-mul-nonneg n q h =
+    lin (of_≡ (rat-mul (Q.◌*◌ (Q.nat 2) (Q.nat n)) q) & multiple (rat q) (of_≡ (rat-mul (Q.nat 2) (Q.nat n))) & whole_nonneg ℝ n ✕ h)
+      (reify atom) unfold follows in tt
+
+-- one element (r, c) of the table, from the kernel's bound with the old value 0 and every source term at most B: within
+-- 2 n 2 ^ -24 n B + 2 n 2 ^ -150 of the sum over the n source rows that add into row r
+pub scatter-elem : (cols n r c : ℕ) (ix : ℕ → ℕ) (idxs : List ℤ) (xs old : List Float) (v : Float) (B : ℝ)
+    → ScatterElement cols idxs xs old r c v → length idxs ≡ n → ((i : ℕ) → i <ℕ n → get_elem? idxs i ≡ Some (pos (ix i)))
+    → Zeros old → ((i : ℕ) → i <ℕ n → abs (vals xs (i *ℕ cols +ℕ c)) ≤ B)
+    → abs (real v - sum (λ i. cond (eqb (ix i) r) (vals xs (i *ℕ cols +ℕ c)) 𝟘) n)
+        ≤ rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (unit_error binary32)) * (whole n * B)
+          + rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (underflow_error binary32))
+scatter-elem cols n r c ix idxs xs old v B se lidx at zs tb =
+    let j = r *ℕ cols +ℕ c in
+    let ro = real (entry old j) in
+    let SH : ℕ → ℝ = λ L. sum (λ i. cond (hits idxs r i) (real (entry xs (i *ℕ cols +ℕ c))) 𝟘) L in
+    let SA : ℕ → ℝ = λ L. sum (λ i. cond (hits idxs r i) (abs (real (entry xs (i *ℕ cols +ℕ c)))) 𝟘) L in
+    let ε' : ℕ → ℝ = λ L. rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat L)) (unit_error binary32)) in
+    let τ' : ℕ → ℝ = λ L. rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat L)) (underflow_error binary32)) in
+    let b0 : abs (real v - (ro + SH n)) ≤ ε' n * (abs ro + SA n) + τ' n =
+      subst (λ L. abs (real v - (ro + SH L)) ≤ ε' L * (abs ro + SA L) + τ' L) lidx se.1 in
+    let S = sum (λ i. cond (eqb (ix i) r) (vals xs (i *ℕ cols +ℕ c)) 𝟘) n in
+    let hs : SH n ≡ S =
+      sum-ext-lt _ _ n (λ i li. ap (λ b. cond b (real (entry xs (i *ℕ cols +ℕ c))) 𝟘) (ap (λ k. eqb k r) (irow-is idxs ix i (at i li)))) in
+    let o0 : ro ≡ 𝟘 = ap rat (zeros-entry old zs j) in
+    let E1 : real v - (ro + SH n) ≡ real v - S = to_≡ (lin (of_≡ o0 & of_≡ hs) (reify atom) unfold follows in tt) in
+    let b1 : abs (real v - S) ≤ ε' n * (abs ro + SA n) + τ' n = subst (λ w. abs w ≤ ε' n * (abs ro + SA n) + τ' n) E1 b0 in
+    let a0 : abs ro ≤ 𝟘 = subst (λ w. abs w ≤ 𝟘) (sym o0) abs-zero-le in
+    let hA : SA n ≤ whole n * B =
+      ≤_trans _ _ _ (sum_mono _ _ n (λ i li. cond-abs-le (hits idxs r i) _ B (tb i li))) (≤_of_≡ _ _ (sum-const B n)) in
+    let e0 : 𝟘 ≤ ε' n = nat2-mul-nonneg n (unit_error binary32) (rat_nonneg _ (//_nonneg 1 (2 ^ 24))) in
+    lin (b1 & e0 ✕ a0 & e0 ✕ hA) (reify atom) unfold follows in tt
+
+-- scatter_add: the rows of src [count, D] added into a [rows, D] table of zeros at the rows the indices name (the clause
+-- of `scatter_add_rows`, which `ops::scatter_add_rows` calls on `Tensor::zeros`): kappa = 2 n 2 ^ -24 n B + 2 n 2 ^ -150
+-- for n = count source rows
+pub scatter_add_res : (src count D rows : ℕ) (ix : ℕ → ℕ) (idxs : List ℤ) (ls : ℕ → List Float) (old os : List Float)
+    → ScatterAdded rows D idxs (ls 0) old os
+    → ((i : ℕ) → i <ℕ count → get_elem? idxs i ≡ Some (pos (ix i)))
+    → length idxs ≡ count → count ≤ℕ 2 ^ 20 → Zeros old → length os ≡ rows *ℕ D
+    → length (ls 0) ≡ count *ℕ D → AllFinite (ls 0)
+    → (B : ℝ)
+    → ((p : ℕ) → p <ℕ (scatter_add_sem src count D rows ix).ar → Within (ins_of ls p) ((scatter_add_sem src count D rows ix).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 64))
+    → FwdRes (scatter_add_sem src count D rows ix) ls os
+        (rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat count)) (unit_error binary32)) * (whole count * B)
+          + rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat count)) (underflow_error binary32)))
+unfolding linear_sems
+scatter_add_res src count D rows ix idxs ls old os sa at lidx small zs lo len af B W Bb d k lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (count *ℕ D) B = W 0 omega in
+    let r = k /ℕ D in
+    let c = k %ℕ D in
+    let hr : r <ℕ rows = dec2-row k rows D lk in
+    let hc : c <ℕ D = dec2-col k rows D lk in
+    let lk' : k <ℕ length os = subst (λ L. k <ℕ L) (sym lo) lk in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let g : get_elem? os (r *ℕ D +ℕ c) ≡ Some v = subst (λ j. get_elem? os j ≡ Some v) (sym (dm-split k D)) (elem-of os k lk') in
+    let sh : ScatterHyp idxs xs old =
+      (subst (λ L. L ≤ℕ 2 ^ 20) (sym lidx) small, terms-small xs (count *ℕ D) 64 B len W0 Bb af, zeros-small old zs) in
+    scatter-elem D count r c ix idxs xs old v B (sa sh r c v hr hc g) lidx at zs (λ i li. W0 (i *ℕ D +ℕ c) (lt-rect i c count D li hc))
+
+-- ---- 7. mean_all: sum_all's result times the factor 1.0 / n as f32
+
+-- |a b| ≤ A Bb for |a| ≤ A and |b| ≤ Bb
+pub abs-mul-le : (a b A Bb : ℝ) → abs a ≤ A → abs b ≤ Bb → abs (a * b) ≤ A * Bb
+abs-mul-le a b A Bb ha hb =
+    let e = Ord.abs-mul ℝ_algebra a b in
+    let b0 = Ord.abs_nonneg ℝ_algebra b in
+    let A0 : 𝟘 ≤ A = ≤_trans _ _ _ (Ord.abs_nonneg ℝ_algebra a) ha in
+    lin (of_≡ e & ha ✕ b0 & A0 ✕ hb) (reify atom) unfold follows in tt
+
+-- the residual of a mean
+abbrev pub mean_kappa : ℕ → ℝ → ℝ
+mean_kappa n B =
+    (rat (eps_all n) + rat (Q.◌*◌ (Q.nat 3) (unit_error binary32))) * B + rat (Q.nat 2) * rat (tau_all n) + rat (underflow_error binary32)
+
+-- The error of a mean over the reals: R within E = ε N B + τ of the sum S of N terms at most B in size (so the mean
+-- S q, with N q = 1, is at most B in size), F within u q of q, and O within u |R F| + η of R F, with u = 2 ^ -24. Then O
+-- is within u (2 + u) ((1 + ε) B + τ) + ε B + τ + η of S q, at most (ε + 3 u) B + 2 τ + η for ε ≤ 1 / 64.
+pub mean-real : (O R F S q N B ε τ η : ℝ)
+    → abs (O - R * F) ≤ rat (unit_error binary32) * abs (R * F) + η
+    → abs (F - q) ≤ rat (unit_error binary32) * q
+    → abs (R - S) ≤ ε * (N * B) + τ
+    → abs S ≤ N * B
+    → N * q ≡ 𝟙 → 𝟘 ≤ q → q ≤ 𝟙 → 𝟘 ≤ B → ε ≤ rat (1 Q.// 64) → 𝟘 ≤ τ
+    → abs (O - S * q) ≤ (ε + rat (Q.◌*◌ (Q.nat 3) (unit_error binary32))) * B + rat (Q.nat 2) * τ + η
+mean-real O R F S q N B ε τ η h1 h2 h3 h4 nq q0 q1 B0 e1 t0 =
+    let u = rat {R = ℝ} (unit_error binary32) in
+    let aq : abs q ≡ q = Ord.abs_of_nonneg ℝ_algebra q q0 in
+    let aSq : abs (S * q) ≡ abs S * q = Ord.abs-mul ℝ_algebra S q ∙ ap (λ w. abs S * w) aq in
+    let mB : abs (S * q) ≤ B = lin (of_≡ aSq & h4 ✕ q0 & multiple B (of_≡ nq)) (reify atom) unfold follows in tt in
+    let aRSq : abs ((R - S) * q) ≡ abs (R - S) * q = Ord.abs-mul ℝ_algebra (R - S) q ∙ ap (λ w. abs (R - S) * w) aq in
+    let eB : abs ((R - S) * q) ≤ ε * B + τ =
+      lin (of_≡ aRSq & h3 ✕ q0 & multiple (ε * B) (of_≡ nq) & t0 ✕ q1) (reify atom) unfold follows in tt in
+    let Mb = (𝟙 + ε) * B + τ in
+    let aRq : abs (R * q) ≤ Mb =
+      Ord.abs-≤ ℝ_algebra _ _
+        (lin (Ord.≤-abs ℝ_algebra (S * q) & Ord.≤-abs ℝ_algebra ((R - S) * q) & mB & eB) (reify atom) unfold follows in tt)
+        (lin (Ord.neg-≤-abs ℝ_algebra (S * q) & Ord.neg-≤-abs ℝ_algebra ((R - S) * q) & mB & eB) (reify atom) unfold follows in tt) in
+    let aRq' : abs R * q ≡ abs (R * q) = sym (Ord.abs-mul ℝ_algebra R q ∙ ap (λ w. abs R * w) aq) in
+    let aF : abs F ≤ (𝟙 + u) * q =
+      Ord.abs-≤ ℝ_algebra _ _
+        (lin (Ord.≤-abs ℝ_algebra (F - q) & h2) (reify atom) unfold follows in tt)
+        (lin (Ord.neg-≤-abs ℝ_algebra (F - q) & h2 & q0) (reify atom) unfold follows in tt) in
+    let R0 = Ord.abs_nonneg ℝ_algebra R in
+    let aRF : abs (R * F) ≤ (𝟙 + u) * Mb =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra R F) & R0 ✕ aF & of_≡ aRq' & aRq) (reify atom) unfold follows in tt in
+    let aRd : abs (R * (F - q)) ≤ u * Mb =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra R (F - q)) & R0 ✕ h2 & of_≡ aRq' & aRq) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (Ord.≤-abs ℝ_algebra (O - R * F) & h1 & Ord.≤-abs ℝ_algebra (R * (F - q)) & aRd & Ord.≤-abs ℝ_algebra ((R - S) * q) & eB
+          & aRF & e1 ✕ B0 & B0 & t0) (reify atom) unfold follows in tt)
+      (lin (Ord.neg-≤-abs ℝ_algebra (O - R * F) & h1 & Ord.neg-≤-abs ℝ_algebra (R * (F - q)) & aRd & Ord.neg-≤-abs ℝ_algebra ((R - S) * q)
+          & eB & aRF & e1 ✕ B0 & B0 & t0) (reify atom) unfold follows in tt)
+
+-- a bound on rationals, as a bound on their real values
+pub abs-rat : (x y e : ℚ) → Q.◌≤◌ (Q.abs (Q.◌-◌ x y)) e → abs (rat {R = ℝ} x - rat y) ≤ rat e
+abs-rat x y e h = subst (λ w. w ≤ rat e) (rat-abs ℝ_algebra (Q.◌-◌ x y) ∙ ap abs (rat-sub x y)) (rat_mono _ _ h)
+
+-- the inverse of x is the y with x y = 1
+pub inv-is : (x y : ℝ) (h : x # 𝟘) → x * y ≡ 𝟙 → inv x h ≡ y
+inv-is x y h e = to_≡ (lin (multiple (inv x h) (of_≡ e) & multiple y (of_≡ (mul-inv x h))) (reify atom) unfold follows in tt)
+
+-- sum_all's ε is at most 1 / 64 for n ≤ 2 ^ 20
+pub eps_all-small : (n : ℕ) → n ≤ℕ 2 ^ 20 → rat {R = ℝ} (eps_all n) ≤ rat (1 Q.// 64)
+eps_all-small n small =
+    let h : Q.◌≤◌ (Q.nat (n +ℕ 136)) (Q.nat (2 ^ 21)) = nat_mono (n +ℕ 136) (2 ^ 21) omega in
+    let b : Q.◌≤◌ Q.𝟘 (bit 27) = //_nonneg 1 (2 ^ 27) in
+    rat_mono _ _ (SR.lin (h ✕ b) (reify SR.atom) unfold SR.follows in tt)
+
+-- 1 / n in binary32 for 1 ≤ n ≤ 2 ^ 20: within 2 ^ -24 of 1 / n, relatively (1 / n is a normal value)
+pub recip-close : (n : ℕ) (f : Float) → 0 <ℕ n → n ≤ℕ 2 ^ 20 → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))
+    → (Q.◌*◌ (Q.nat n) (Q.◌/◌ Q.𝟙 (Q.nat n)) ≡ Q.𝟙) × Q.◌≤◌ Q.𝟘 (Q.◌/◌ Q.𝟙 (Q.nat n)) × Q.◌≤◌ (Q.◌/◌ Q.𝟙 (Q.nat n)) Q.𝟙
+      × Q.◌≤◌ (Q.abs (Q.◌-◌ (val f) (Q.◌/◌ Q.𝟙 (Q.nat n)))) (Q.◌*◌ (unit_error binary32) (Q.◌/◌ Q.𝟙 (Q.nat n)))
+      × Q.◌≤◌ (Q.abs (val f)) (Q.nat 2)
+recip-close n f pn small hf =
+    let iq = Q.◌/◌ Q.𝟙 (Q.nat n) in
+    let n1 : Q.◌≤◌ (Q.nat 1) (Q.nat n) = nat_mono 1 n pn in
+    let npos : Q.◌<◌ Q.𝟘 (Q.nat n) = SR.lin n1 (reify SR.atom) unfold SR.follows in tt in
+    let iqe : iq ≡ Q.inv (Q.nat n) = qmul_comm Q.𝟙 (Q.inv (Q.nat n)) ∙ mul-one (Q.inv (Q.nat n)) in
+    let nq : Q.◌*◌ (Q.nat n) iq ≡ Q.𝟙 = ap (Q.◌*◌ (Q.nat n)) iqe ∙ mul-inv_of_pos (Q.nat n) npos in
+    let ip : Q.◌<◌ Q.𝟘 (Q.inv (Q.nat n)) = inv-pos (Q.nat n) npos in
+    let iq0 : Q.◌≤◌ Q.𝟘 iq = SR.lin (ip & iqe) (reify SR.atom) unfold SR.follows in tt in
+    let iq1 : Q.◌≤◌ iq Q.𝟙 = SR.lin (n1 ✕ iq0 & nq) (reify SR.atom) unfold SR.follows in tt in
+    let nb : Q.◌≤◌ (Q.nat n) (Q.nat (2 ^ 20)) = nat_mono n (2 ^ 20) small in
+    let iqs : Q.◌≤◌ (bit 20) iq = SR.lin (nb ✕ iq0 & nq) (reify SR.atom) unfold SR.follows in tt in
+    let aiq : Q.abs iq ≡ iq = Ord.abs_of_nonneg ℚ_algebra iq iq0 in
+    let nrm : Q.◌≤◌ (least_normal binary32) (Q.abs iq) = SR.lin (iqs & aiq) (reify SR.atom) unfold SR.follows in tt in
+    let fe = fl_error_normal binary32 iq nrm in
+    let vf : val f ≡ fl binary32 iq = hf.1 in
+    let df : Q.◌≤◌ (Q.abs (Q.◌-◌ (val f) iq)) (Q.◌*◌ (unit_error binary32) iq) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin (fe.0 & vf & aiq) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (fe.1 & vf & aiq) (reify SR.atom) unfold SR.follows in tt) in
+    let d = Q.◌-◌ (val f) iq in
+    let f2 : Q.◌≤◌ (Q.abs (val f)) (Q.nat 2) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin (Ord.≤-abs ℚ_algebra d & df & iq1 & iq0) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (Ord.neg-≤-abs ℚ_algebra d & df & iq1 & iq0) (reify SR.atom) unfold SR.follows in tt) in
+    (nq, iq0, iq1, df, f2)
+
+-- the mean's value against S / n: the facts of sum_all's result r and of the factor f, then the rounded product o
+pub mean-core : (n : ℕ) (os : List Float) (r f o : Float) (S B : ℝ) (h : whole {R = ℝ} n # 𝟘) → 0 <ℕ n → n ≤ℕ 2 ^ 20 → 𝟘 ≤ B
+    → get_elem? os 0 ≡ Some o
+    → abs (real r - S) ≤ rat (eps_all n) * (whole n * B) + rat (tau_all n)
+    → abs S ≤ whole n * B
+    → Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72))
+    → IsFinite r → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n))) → MulTo r f o
+    → abs (vals os 0 - S * inv (whole n) h) ≤ mean_kappa n B
+mean-core n os r f o S B h pn small B0 g bR bS r72 rF hf mt =
+    let iq = Q.◌/◌ Q.𝟙 (Q.nat n) in
+    let q = rat {R = ℝ} iq in
+    let rc = recip-close n f pn small hf in
+    let P = Q.◌*◌ (val r) (val f) in
+    let rng : Q.◌≤◌ (Q.abs P) (Q.nat (2 ^ 127)) =
+      SR.lin (Ord.abs-mul ℚ_algebra (val r) (val f) & r72 ✕ Ord.abs_nonneg ℚ_algebra (val f) & rc.4) (reify SR.atom) unfold SR.follows in tt in
+    let ho = mt rF hf.0 rng in
+    let fo = fl_error binary32 P in
+    let dov : Q.◌≤◌ (Q.abs (Q.◌-◌ (val o) P)) (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs P)) (underflow_error binary32)) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin (fo.0 & ho.1) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (fo.1 & ho.1) (reify SR.atom) unfold SR.follows in tt) in
+    let eP : rat {R = ℝ} P ≡ real r * real f = rat-mul (val r) (val f) in
+    let eE : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs P)) (underflow_error binary32))
+          ≡ rat (unit_error binary32) * abs (real r * real f) + rat (underflow_error binary32) =
+      rat-add _ _ ∙ ap (λ w. w + rat (underflow_error binary32))
+        (rat-mul (unit_error binary32) (Q.abs P) ∙ ap (λ w. rat (unit_error binary32) * w) (rat-abs ℝ_algebra P ∙ ap abs eP)) in
+    let h1 : abs (real o - real r * real f) ≤ rat (unit_error binary32) * abs (real r * real f) + rat (underflow_error binary32) =
+      subst (λ w. abs (real o - real r * real f) ≤ w) eE
+        (subst (λ w. abs (real o - w) ≤ rat (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs P)) (underflow_error binary32))) eP
+          (abs-rat (val o) P _ dov)) in
+    let h2 : abs (real f - q) ≤ rat (unit_error binary32) * q =
+      subst (λ w. abs (real f - q) ≤ w) (rat-mul (unit_error binary32) iq) (abs-rat (val f) iq _ rc.3) in
+    let nq : whole {R = ℝ} n * q ≡ 𝟙 = sym (rat-mul (Q.nat n) iq) ∙ ap rat rc.0 in
+    let mr = mean-real (real o) (real r) (real f) S q (whole n) B (rat (eps_all n)) (rat (tau_all n)) (rat (underflow_error binary32))
+      h1 h2 bR bS nq (rat_nonneg _ rc.1) (subst (λ w. q ≤ w) refl (rat_mono _ _ rc.2)) B0 (eps_all-small n small)
+      (nat-mul-nonneg (n +ℕ 10) (bit 149) (bit-nonneg 149)) in
+    let go : get_or os 0 (fin false 0 (pos 0)) ≡ o = (elem-at os 0 o g).1 in
+    subst (λ w. abs (real w - S * inv (whole n) h) ≤ mean_kappa n B) (sym go)
+      (subst (λ w. abs (real o - S * w) ≤ mean_kappa n B) (sym (inv-is (whole n) q h nq)) mr)
+
+-- mean_all: the n input coordinates summed as `sum_all` sums, times the factor 1.0 / n as f32 that graph.rt's `mean_all`
+-- hands `ops::sum_all_dev` (a float of value fl (1 / n)), rounded once: kappa = ((n + 136) 2 ^ -27 + 3 2 ^ -24) B
+-- + 2 (n + 10) 2 ^ -149 + 2 ^ -150
+pub mean_all_res : (x n : ℕ) (ls : ℕ → List Float) (os : List Float) (r f o : Float)
+    → (SumHyp (ls 0) → SumAllValue (ls 0) r × SumAllNear (ls 0) r)
+    → get_elem? os 0 ≡ Some o → MulTo r f o → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))
+    → length (ls 0) ≡ n → n ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (mean_all_sem x n).ar → Within (ins_of ls p) ((mean_all_sem x n).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (mean_all_sem x n) ls os (mean_kappa n B)
+unfolding linear_sems
+mean_all_res x n ls os r f o cl g mt hf len small af B W Bb d zero lc =
+    let xs = ls 0 in
+    let pn : 0 <ℕ n = d.down in
+    let W0 : Within (vals xs) n B = W 0 omega in
+    let sh : SumHyp xs = (subst (λ L. L ≤ℕ 2 ^ 20) (sym len) small, terms-small xs n 50 B len W0 Bb af) in
+    let cr = cl sh in
+    let sn : SumNear (entry xs) n (eps_all n) (tau_all n) r = subst (λ L. SumNear (entry xs) L (eps_all L) (tau_all L) r) len cr.1 in
+    let bR = sum-near-le (entry xs) n (eps_all n) (tau_all n) r B sn (nat-mul-nonneg (n +ℕ 136) (bit 27) (bit-nonneg 27)) W0 in
+    let bS = sum-le (λ k. vals xs k) n B W0 in
+    let r72 : Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72)) = sum-small (entry xs) n r sn small (λ k lk. ≤_trans _ _ _ (W0 k lk) Bb) in
+    let B0 : 𝟘 ≤ B = ≤_trans _ _ _ (Ord.abs_nonneg ℝ_algebra _) (W0 0 pn) in
+    mean-core n os r f o (sum (λ k. vals xs k) n) B _ pn small B0 g bR bS r72 sn.0 hf mt
+mean_all_res x n ls os r f o cl g mt hf len small af B W Bb d (suc c) lc = absurd omega
+
+-- ---- 8. the index lists of gather and scatter_add
+
+-- an index the kernels accept (at least 0) is the non-negative integer of its positive part
+pub nonneg-pos : (v : ℤ) → pos 0 ≤ℤ v → v ≡ pos (positive_part v)
+nonneg-pos (pos k) _ = refl
+nonneg-pos (negsuc k) h = absurd (omega only (h))
+
+-- The indices that `ops::gather_rows` and `ops::scatter_add_rows_` check (`rows_in_range`: each at least 0 and below
+-- rows, the kernels' `requires`), read as natural numbers by a nat_of that is the identity on the non-negative integers
+-- (rt_nn's `to_nat`, or `positive_part`): the list holds pos (nat_of v) at i, the hypothesis of `gather_res` and
+-- `scatter_add_res`, and that number is below rows, their domain condition.
+pub index-at : (nat_of : ℤ → ℕ) → ((k : ℕ) → nat_of (pos k) ≡ k) → (idxs : List ℤ) (rows : ℕ)
+    → ((i : ℕ) (v : ℤ) → i <ℕ length idxs → get_elem? idxs i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows))
+    → (i : ℕ) → i <ℕ length idxs
+    → (get_elem? idxs i ≡ Some (pos (nat_of (get_or idxs i (pos 0))))) × (nat_of (get_or idxs i (pos 0)) <ℕ rows)
+index-at nat_of id idxs rows req i li =
+    let v = get_or idxs i (pos 0) in
+    let g : get_elem? idxs i ≡ Some v = get_elem?-eq-get_or idxs (pos 0) li in
+    let hv = req i v li g in
+    let k = positive_part v in
+    let vp : v ≡ pos k = nonneg-pos v hv.0 in
+    let nk : nat_of v ≡ k = ap nat_of vp ∙ id k in
+    let kr : pos k <ℤ pos rows = subst (λ z. z <ℤ pos rows) vp hv.1 in
+    let lk : k <ℕ rows = omega only (kr) in
+    (g ∙ ap Some (vp ∙ ap pos (sym nk)), subst (λ z. z <ℕ rows) (sym nk) lk)
+
+-- ---- 9. the clauses as `reduce_rows` and `transpose2d` state them
+
+-- the clause of `reduce_rows` for `ReduceOp::Sum`, `ReduceModel`, is the hypothesis of `sum_rows_res`
+pub sum_rows_res-model : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((r : ℕ) (v : Float) → r <ℕ rows → get_elem? os r ≡ Some v → ReduceModel ReduceOp.Sum (row_at cols (ls 0) r) v)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows → cols ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_rows_sem x rows cols).ar → Within (ins_of ls p) ((sum_rows_sem x rows cols).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → FwdRes (sum_rows_sem x rows cols) ls os (rat (eps_all cols) * (whole cols * B) + rat (tau_all cols))
+sum_rows_res-model x rows cols ls os cl = sum_rows_res x rows cols ls os cl
+
+-- `transpose2d`'s clause (`Transposed`, Gemm.antt) is the batched clause with one batch item
+pub transposed-batched : (R C : ℕ) (x out : List Float) → Transposed x out R C → TransposedBatched 1 R C x out
+transposed-batched R C x out t b i j lb li lj =
+    let e : b ≡ 0 = omega only (lb) in
+    let z : b *ℕ (R *ℕ C) ≡ 0 = ap (λ w. w *ℕ (R *ℕ C)) e ∙ zero-mul (R *ℕ C) in
+    ap (get_elem? out) (omega only (z)) ∙ t i j li lj ∙ ap (get_elem? x) (omega only (z))
+
+-- the transpose of a 2-d tensor [R, C], with `transpose2d`'s clause: kappa = 0
+pub transpose2d_res : (x R C : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → Transposed (ls 0) os R C → FwdRes (transpose_sem x 1 R C) ls os 𝟘
+transpose2d_res x R C ls os t = transpose_res x 1 R C ls os (transposed-batched R C (ls 0) os t)

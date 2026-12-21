@@ -739,6 +739,26 @@ relation between each kernel's f32 result and its real formula. Both are checked
   LayerNorm, for eps > 0, with K = 1 / sqrt eps (`layernorm_perturb_with` takes any K ≥ 1 / sqrt eps) and
   O = (2B + m) K: FB = 2 B K, LF = JB = K (2 + O²), LJ = 3 O K² (2 + O²), with no margin, since the variance
   is not negative (Cauchy-Schwarz) and so var + eps ≥ eps.
+- **Forward residuals of the reductions and the index maps.** `crates/rt_tensor/specs/Calculus/ResidualLinear.antt`
+  (with `NodesPermute/ResidualPermute.antt` and `NodesFlow/ResidualMove.antt`, modules below the constructors
+  they read) turns each kernel's clause into the forward residual `FwdRes` of `Residual.antt` for the `NodeSem`
+  that `sem_of` builds, for input lists whose coordinates are at most `B` in size (`Within`, as `InsRange` and
+  `run_range` give it); the positions of the clauses are read as the semantics' flat indices (`vals-move`,
+  `elem-at`, `row_at-get`). Transpose (`TransposedBatched`, and `Transposed` for 2-d), reshape (an alias, the
+  same list), permute4 for any permutation (`Permuted4`; the clause's sum of strides is the semantics' in
+  another order, `perm4-sum`), gather (`Gathered`), patchify and unpatchify (`Patchified`, `Unpatchified`;
+  `patch_π` takes a patch position to its pixel position, `patch-π-at`) copy floats, so their residual is 0.
+  `sum_rows` (`ReduceModel` of `ReduceOp::Sum`) has the residual `(cols + 136) 2^-27 cols B + (cols + 10)
+  2^-149`. `sum_cols` (`ColsSum`) has `rows 2^-24 rows B + rows 2^-149`. `sum_mid` (`MidSum`) has `M 2^-24 M B
+  + M 2^-149`. `sum_all` (`SumAllNear`, then the op layer's product with 1.0, which is exact) has `(n + 136)
+  2^-27 n B + (n + 10) 2^-149`. `mean_all` (`sum_all`'s result times the factor `1.0 / n as f32` of value
+  `fl(1/n)`, rounded once, `MulTo`) has `((n + 136) 2^-27 + 3 2^-24) B + 2 (n + 10) 2^-149 + 2^-150`, from the
+  factor's relative error, the product's and the sum's over the reals (`mean-real`). `scatter_add` into
+  the table of zeros (`ScatterAdded`) has `2 n 2^-24 n B + 2 n 2^-150` for `n` source rows. The sums ask
+  for finite inputs (`AllFinite`), at most `2^20` terms and `B ≤ 2^50` (`2^64` for `scatter_add`); `sum_all`
+  and `mean_all` take the op layer's product (`MulTo`, which `F.mul` meets, `MulTo-mul`) and the factor's
+  value as hypotheses, and `gather` and `scatter_add` that the index list holds `pos (ix i)` at `i`, which
+  `index-at` derives from the kernels' `requires`.
 - **Run time.** The clauses are contracts and the `return`s compile to the same code; the CUDA path is
   untouched. Two host-side additions come with the size invariant: every node keeps a copy of its
   shape, and `push` checks the new node's sizes (`check_sizes`, a few integer products per node, which
