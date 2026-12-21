@@ -15,3 +15,6 @@ Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op
 - Clause hyps that cannot be avoided: CE p ≠ t (val p - t ≠ 0), GLU dout ≠ 0 (first gradient), unary DerivModel premises.
 - LayerNorm done in scratch (ResidualBwdRowsLn, 26 decls): ln_bwd_res
 - Unary instances (crate-only ResidualBwdRowsUnary.antt): neg, add_scalar, scale, relu, abs, exp, sin, square, sigmoid, silu done (dev shape passes). TODO maybe: clamp, cos, tanh, log, sqrt, rsqrt, recip, pow.
+- full dev loop passes at b86672c; hostbuild1 started after clamp/log commit
+- hostbuild1 PASSED (51 axioms) at b93bb39
+- Attn stage A-C (kS lips, kphi_ex, kphi_lip) done in scratch (33 decls). Next: clause translation (QqG→kdq etc.), error bounds, assembly.

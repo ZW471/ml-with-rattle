@@ -1,0 +1,285 @@
+-- The backward residual of attention (`ResidualBwdRows`'s companion): `attention_bwd` reads the fused projection
+-- qkv, the upstream gradient and the saved softmax weights; its clause (`AttnGradFull`, over ℚ) bounds every query,
+-- key and value gradient against the exact formula at the saved weights, which the forward residual puts within δ of
+-- the exact weights (`row_w`). The formulas move boundedly with the weights, and at the exact weights they are the
+-- node's local gradient (`att_vjp`, non-causal).
+from Prim.Native.Nat use ℕ, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+use Prim.Native.Nat as N
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg
+from reals.Field.Size use whole_nonneg
+from reals.Field.Sum use sum, sum_nonneg
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use mod-lt, mul_assoc
+from native.Bool use ltb-eq-false_iff
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use at2
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-lt, row-lt
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use att_dk, att_dq, att_dv, att_grad, att_vjp, hg, hk, hq, hv, lim-pos, row_dw, row_w
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sum-sub
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use scale_diff, sum_abs_le_n, sum_le_n
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use le_times_one, sm_core
+
+-- ---- 1. one head over the reals, with the weights w (i, j) a parameter
+
+-- the score gradient s w_ij (dP_ij - Σ_m dP_im w_im), from dP_ij = g_i · v_j and the weights
+abbrev pub kS : ℝ → (ℕ → ℕ → ℝ) → (ℕ → ℕ → ℝ) → ℕ → ℕ → ℕ → ℝ
+kS s dP w T i j = s * w i j * (dP i j - sum (λ m. dP i m * w i m) T)
+
+-- the move of a sum of products when one factor moves by at most A and the other is at most V
+pub sum_prod_lip : (a a' v : ℕ → ℝ) (n : ℕ) (A V : ℝ) → ((k : ℕ) → k <ℕ n → abs (a k - a' k) ≤ A)
+    → ((k : ℕ) → k <ℕ n → abs (v k) ≤ V)
+    → abs (sum (λ k. a k * v k) n - sum (λ k. a' k * v k) n) ≤ whole n * (A * V)
+sum_prod_lip a a' v n A V ha hv =
+    subst (λ z. abs z ≤ whole n * (A * V)) (sum-sub (λ k. a k * v k) (λ k. a' k * v k) n)
+      (sum_le_n _ n (A * V) (λ k l.
+        let (u, w) = mul_sz (a k - a' k) (v k) A V (ha k l) (hv k l) in
+        abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin w (reify atom) unfold follows in tt)))
+
+-- a score gradient moves by at most |s| ((P + T P) δ + T P δ) when the weights of its row (at most 1) move by δ
+pub kS_lip : (s : ℝ) (dP w w' : ℕ → ℕ → ℝ) (T i j : ℕ) (P δ : ℝ) → j <ℕ T
+    → ((m : ℕ) → m <ℕ T → abs (dP i m) ≤ P) → ((m : ℕ) → m <ℕ T → abs (w i m) ≤ 𝟙) → ((m : ℕ) → m <ℕ T → abs (w' i m) ≤ 𝟙)
+    → ((m : ℕ) → m <ℕ T → abs (w i m - w' i m) ≤ δ)
+    → abs (kS s dP w T i j - kS s dP w' T i j) ≤ abs s * ((P + whole T * P) * δ + whole T * P * δ)
+kS_lip s dP w w' T i j P δ lj hp hw hw' hd =
+    let hDa : abs (sum (λ m. dP i m * w i m) T) ≤ whole T * P = sum_le_n _ T P (λ m l. le_times_one _ _ P (hp m l) (hw m l)) in
+    let hD : abs (sum (λ m. dP i m * w i m) T - sum (λ m. dP i m * w' i m) T) ≤ whole T * (P * δ) =
+      subst (λ z. abs z ≤ whole T * (P * δ)) (sum-sub (λ m. dP i m * w i m) (λ m. dP i m * w' i m) T)
+        (sum_le_n _ T (P * δ) (λ m l. scale_diff _ _ _ P δ (hp m l) (hd m l))) in
+    sm_core s (w i j) (w' i j) (dP i j) _ _ P (whole T) δ (hd j lj) (hw' j lj) (hp j lj) hDa hD
+
+-- a score gradient is at most |s| (P + T P) in size
+pub kS_le : (s : ℝ) (dP w : ℕ → ℕ → ℝ) (T i j : ℕ) (P : ℝ) → j <ℕ T
+    → ((m : ℕ) → m <ℕ T → abs (dP i m) ≤ P) → ((m : ℕ) → m <ℕ T → abs (w i m) ≤ 𝟙)
+    → abs (kS s dP w T i j) ≤ abs s * (P + whole T * P)
+kS_le s dP w T i j P lj hp hw =
+    let hDa : abs (sum (λ m. dP i m * w i m) T) ≤ whole T * P = sum_le_n _ T P (λ m l. le_times_one _ _ P (hp m l) (hw m l)) in
+    let (a1, a2) = abs_ge (dP i j) in
+    let (b1, b2) = abs_ge (sum (λ m. dP i m * w i m) T) in
+    let T1 : abs (dP i j - sum (λ m. dP i m * w i m) T) ≤ P + whole T * P =
+      abs_le _ _ (lin (a1 & b2 & hp j lj & hDa) (reify atom) unfold follows in tt) (lin (a2 & b1 & hp j lj & hDa) (reify atom) unfold follows in tt) in
+    let W1 : abs (s * w i j) ≤ abs s * 𝟙 = mul_le _ _ (abs s) 𝟙 (lin tt (reify atom) unfold follows in tt) (hw j lj) in
+    let (u, v) = mul_sz (s * w i j) (dP i j - sum (λ m. dP i m * w i m) T) (abs s * 𝟙) (P + whole T * P) W1 T1 in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+-- ---- 2. the kernel's formulas on the node's coordinates, the weights by (batch, head, row, column)
+
+-- dP_ij = g_i · v_j of head h of batch item b
+abbrev pub kdP : RT → RT → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℝ
+kdP X dout T D dh b h i j = row_dw (hg dout T D dh b h i) (hv X T D dh b h) dh j
+
+-- the query, key and value gradients from weights W: dq_ie = Σ_j dS_ij k_je, dk_je = Σ_i dS_ij q_ie, dv_je = Σ_i W_ij g_ie
+abbrev pub kdq : ℝ → RT → RT → ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → ℕ → ℕ → ℕ → ℕ → ℝ
+kdq s X dout T D dh W b h i e = sum (λ j. kS s (kdP X dout T D dh b h) (W b h) T i j * hk X T D dh b h j e) T
+
+abbrev pub kdk : ℝ → RT → RT → ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → ℕ → ℕ → ℕ → ℕ → ℝ
+kdk s X dout T D dh W b h j e = sum (λ i. kS s (kdP X dout T D dh b h) (W b h) T i j * hq X T D dh b h i e) T
+
+abbrev pub kdv : ℝ → RT → RT → ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → ℕ → ℕ → ℕ → ℕ → ℝ
+kdv s X dout T D dh W b h j e = sum (λ i. W b h i j * hg dout T D dh b h i e) T
+
+-- the gradient at feature f of token j's qkv row, as `att_grad` dispatches it
+abbrev pub kgrad : ℝ → RT → RT → ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → ℕ → ℕ → ℕ → ℝ
+kgrad s X dout T D dh W b j f =
+    cond (ltb f D) (kdq s X dout T D dh W b (f /ℕ dh) j (f %ℕ dh))
+      (cond (ltb f (2 *ℕ D)) (kdk s X dout T D dh W b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+        (kdv s X dout T D dh W b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+
+-- at the flat index k of [B, T, 3 D], as `att_vjp` reads it
+abbrev pub kphi : ℝ → RT → RT → ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → RT
+kphi s X dout T D dh W k = kgrad s X dout T D dh W ((k /ℕ (3 *ℕ D)) /ℕ T) ((k /ℕ (3 *ℕ D)) %ℕ T) (k %ℕ (3 *ℕ D))
+
+-- the exact weights: the softmax of row i's scaled scores (with the positivity proof `att_grad` hands `row_w`)
+abbrev pub wex : (s : ℝ) (X : RT) (T D dh : ℕ) → 0 <ℕ T → ℕ → ℕ → ℕ → ℕ → ℝ
+wex s X T D dh tp b h i j = row_w s (hq X T D dh b h i) (hk X T D dh b h) T dh (lim-pos false T i tp) j
+
+pub sum_cond_true : (A : ℕ → ℝ) (c : Bool) (n : ℕ) → c ≡ true → sum (λ i. cond c (A i) 𝟘) n ≡ sum A n
+sum_cond_true A c n e = subst (λ z. sum (λ i. cond z (A i) 𝟘) n ≡ sum A n) (sym e) refl
+
+-- at the exact weights the formulas are the node's local gradient (attention without the causal mask)
+pub kgrad_ex : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b j f : ℕ) → j <ℕ T
+    → kgrad s X dout T D dh (wex s X T D dh tp) b j f ≡ att_grad s false X dout T D dh tp b j f
+kgrad_ex s X dout T D dh tp b j f lj =
+    let et : ltb j T ≡ true = (ltb-eq-true_iff j T).1 lj in
+    ap₂ (λ u w. cond (ltb f D) (kdq s X dout T D dh (wex s X T D dh tp) b (f /ℕ dh) j (f %ℕ dh)) (cond (ltb f (2 *ℕ D)) u w))
+      (sym (sum_cond_true _ (ltb j T) T et)) (sym (sum_cond_true _ (ltb j T) T et))
+
+pub kphi_ex : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (k : ℕ)
+    → kphi s X dout T D dh (wex s X T D dh tp) k ≡ att_vjp s false X dout T D dh tp k
+kphi_ex s X dout T D dh tp k = kgrad_ex s X dout T D dh tp _ _ _ (mod-lt (k /ℕ (3 *ℕ D)) tp)
+
+-- ---- 3. the indices of a head's coordinates, and the sizes of its terms
+
+-- a coordinate of [NB, T, F] is in range
+pub at2_lt : (NB T F b i f : ℕ) → b <ℕ NB → i <ℕ T → f <ℕ F → at2 T F b i f <ℕ NB *ℕ (T *ℕ F)
+at2_lt NB T F b i f lb li lf =
+    subst (λ m. at2 T F b i f <ℕ m) (mul_assoc NB T F)
+      (flat-lt {R = NB *ℕ T} {C = F} (b *ℕ T +ℕ i) f (flat-lt {R = NB} {C = T} b i lb li) lf)
+
+-- a head's column h dh + e lies below D = H dh
+pub col_lt : (H dh D h e : ℕ) → H *ℕ dh ≡ D → h <ℕ H → e <ℕ dh → h *ℕ dh +ℕ e <ℕ D
+col_lt H dh D h e hd lh le = subst (λ m. h *ℕ dh +ℕ e <ℕ m) hd (flat-lt {R = H} {C = dh} h e lh le)
+
+-- the sizes of the four kinds of coordinates
+pub hq_le : (X : RT) (NB T D H dh b h i e : ℕ) (B : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B
+    → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh → abs (hq X T D dh b h i e) ≤ B
+hq_le X NB T D H dh b h i e B hd wx lb lh li le =
+    let c = col_lt H dh D h e hd lh le in wx _ (at2_lt NB T (3 *ℕ D) b i _ lb li omega)
+
+pub hk_le : (X : RT) (NB T D H dh b h j e : ℕ) (B : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B
+    → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh → abs (hk X T D dh b h j e) ≤ B
+hk_le X NB T D H dh b h j e B hd wx lb lh lj le =
+    let c = col_lt H dh D h e hd lh le in wx _ (at2_lt NB T (3 *ℕ D) b j _ lb lj omega)
+
+pub hv_le : (X : RT) (NB T D H dh b h j e : ℕ) (B : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B
+    → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh → abs (hv X T D dh b h j e) ≤ B
+hv_le X NB T D H dh b h j e B hd wx lb lh lj le =
+    let c = col_lt H dh D h e hd lh le in wx _ (at2_lt NB T (3 *ℕ D) b j _ lb lj omega)
+
+pub hg_le : (dout : RT) (NB T D H dh b h i e : ℕ) (G : ℝ) → H *ℕ dh ≡ D → Within dout (NB *ℕ (T *ℕ D)) G
+    → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh → abs (hg dout T D dh b h i e) ≤ G
+hg_le dout NB T D H dh b h i e G hd wg lb lh li le =
+    wg _ (at2_lt NB T D b i _ lb li (col_lt H dh D h e hd lh le))
+
+-- dP_ij = g_i · v_j is at most dh G B in size
+pub kdP_le : (X dout : RT) (NB T D H dh b h i j : ℕ) (G B : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B
+    → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → abs (kdP X dout T D dh b h i j) ≤ whole dh * (G * B)
+kdP_le X dout NB T D H dh b h i j G B hd wx wg lb lh li lj =
+    sum_le_n _ dh (G * B) (λ e le. mul_le _ _ G B (hg_le dout NB T D H dh b h i e G hd wg lb lh li le) (hv_le X NB T D H dh b h j e B hd wx lb lh lj le))
+
+-- ---- 4. the formulas move boundedly with the weights
+
+-- a score gradient's move per unit of the weights' move, and the moves of the three gradients
+abbrev pub att_LS : ℝ → ℕ → ℕ → ℝ → ℝ → ℝ → ℝ
+att_LS s T dh G B δ = abs s * ((whole dh * (G * B) + whole T * (whole dh * (G * B))) * δ + whole T * (whole dh * (G * B)) * δ)
+
+abbrev pub att_L : ℝ → ℕ → ℕ → ℝ → ℝ → ℝ → ℝ
+att_L s T dh G B δ = whole T * (att_LS s T dh G B δ * B) + whole T * (δ * G)
+
+-- weights by (batch, head, row, column) bounded by 1 and within δ of each other
+abbrev pub W1 : ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ → ℕ → ℝ) → Type 0
+W1 NB H T W = (b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → abs (W b h i j) ≤ 𝟙
+
+abbrev pub WNear : ℕ → ℕ → ℕ → ℝ → (ℕ → ℕ → ℕ → ℕ → ℝ) → (ℕ → ℕ → ℕ → ℕ → ℝ) → Type 0
+WNear NB H T δ W W' = (b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → abs (W b h i j - W' b h i j) ≤ δ
+
+pub cond_near : (c : Bool) (a a' b b' L : ℝ) → (c ≡ true → abs (a - a') ≤ L) → (c ≡ false → abs (b - b') ≤ L)
+    → abs (cond c a b - cond c a' b') ≤ L
+cond_near true a a' b b' L h k = h refl
+cond_near false a a' b b' L h k = k refl
+
+pub kdq_lip : (s : ℝ) (X dout : RT) (NB T D H dh b h i e : ℕ) (W W' : ℕ → ℕ → ℕ → ℕ → ℝ) (G B δ : ℝ)
+    → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within dout (NB *ℕ (T *ℕ D)) G
+    → W1 NB H T W → W1 NB H T W' → WNear NB H T δ W W'
+    → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh
+    → abs (kdq s X dout T D dh W b h i e - kdq s X dout T D dh W' b h i e) ≤ whole T * (att_LS s T dh G B δ * B)
+kdq_lip s X dout NB T D H dh b h i e W W' G B δ hd wx wg w1 w1' wn lb lh li le =
+    sum_prod_lip (λ j. kS s (kdP X dout T D dh b h) (W b h) T i j) (λ j. kS s (kdP X dout T D dh b h) (W' b h) T i j)
+      (λ j. hk X T D dh b h j e) T (att_LS s T dh G B δ) B
+      (λ j lj. kS_lip s (kdP X dout T D dh b h) (W b h) (W' b h) T i j (whole dh * (G * B)) δ lj
+        (λ m lm. kdP_le X dout NB T D H dh b h i m G B hd wx wg lb lh li lm)
+        (λ m lm. w1 b h i m lb lh li lm) (λ m lm. w1' b h i m lb lh li lm) (λ m lm. wn b h i m lb lh li lm))
+      (λ j lj. hk_le X NB T D H dh b h j e B hd wx lb lh lj le)
+
+pub kdk_lip : (s : ℝ) (X dout : RT) (NB T D H dh b h j e : ℕ) (W W' : ℕ → ℕ → ℕ → ℕ → ℝ) (G B δ : ℝ)
+    → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within dout (NB *ℕ (T *ℕ D)) G
+    → W1 NB H T W → W1 NB H T W' → WNear NB H T δ W W'
+    → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (kdk s X dout T D dh W b h j e - kdk s X dout T D dh W' b h j e) ≤ whole T * (att_LS s T dh G B δ * B)
+kdk_lip s X dout NB T D H dh b h j e W W' G B δ hd wx wg w1 w1' wn lb lh lj le =
+    sum_prod_lip (λ i. kS s (kdP X dout T D dh b h) (W b h) T i j) (λ i. kS s (kdP X dout T D dh b h) (W' b h) T i j)
+      (λ i. hq X T D dh b h i e) T (att_LS s T dh G B δ) B
+      (λ i li. kS_lip s (kdP X dout T D dh b h) (W b h) (W' b h) T i j (whole dh * (G * B)) δ lj
+        (λ m lm. kdP_le X dout NB T D H dh b h i m G B hd wx wg lb lh li lm)
+        (λ m lm. w1 b h i m lb lh li lm) (λ m lm. w1' b h i m lb lh li lm) (λ m lm. wn b h i m lb lh li lm))
+      (λ i li. hq_le X NB T D H dh b h i e B hd wx lb lh li le)
+
+pub kdv_lip : (s : ℝ) (X dout : RT) (NB T D H dh b h j e : ℕ) (W W' : ℕ → ℕ → ℕ → ℕ → ℝ) (G B δ : ℝ)
+    → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within dout (NB *ℕ (T *ℕ D)) G
+    → W1 NB H T W → W1 NB H T W' → WNear NB H T δ W W'
+    → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (kdv s X dout T D dh W b h j e - kdv s X dout T D dh W' b h j e) ≤ whole T * (δ * G)
+kdv_lip s X dout NB T D H dh b h j e W W' G B δ hd wx wg w1 w1' wn lb lh lj le =
+    sum_prod_lip (λ i. W b h i j) (λ i. W' b h i j) (λ i. hg dout T D dh b h i e) T δ G
+      (λ i li. wn b h i j lb lh li lj) (λ i li. hg_le dout NB T D H dh b h i e G hd wg lb lh li le)
+
+pub att_LS_nonneg : (s : ℝ) (T dh : ℕ) (G B δ : ℝ) → 𝟘 ≤ G → 𝟘 ≤ B → 𝟘 ≤ δ → 𝟘 ≤ att_LS s T dh G B δ
+att_LS_nonneg s T dh G B δ G0 B0 d0 =
+    let P0 : 𝟘 ≤ whole dh * (G * B) = mul_nonneg _ _ (whole_nonneg ℝ dh) (mul_nonneg _ _ G0 B0) in
+    let TP : 𝟘 ≤ whole T * (whole dh * (G * B)) = mul_nonneg _ _ (whole_nonneg ℝ T) P0 in
+    let S0 : 𝟘 ≤ whole dh * (G * B) + whole T * (whole dh * (G * B)) = lin (P0 & TP) (reify atom) unfold follows in tt in
+    let A0 : 𝟘 ≤ (whole dh * (G * B) + whole T * (whole dh * (G * B))) * δ = mul_nonneg _ _ S0 d0 in
+    let C0 : 𝟘 ≤ whole T * (whole dh * (G * B)) * δ = mul_nonneg _ _ TP d0 in
+    mul_nonneg _ _ (abs_nonneg s) (lin (A0 & C0) (reify atom) unfold follows in tt)
+
+-- every gradient coordinate moves by at most att_L
+pub kgrad_lip : (s : ℝ) (X dout : RT) (NB T D H dh : ℕ) (W W' : ℕ → ℕ → ℕ → ℕ → ℝ) (G B δ : ℝ)
+    → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within dout (NB *ℕ (T *ℕ D)) G
+    → W1 NB H T W → W1 NB H T W' → WNear NB H T δ W W'
+    → (b j f : ℕ) → b <ℕ NB → j <ℕ T → f <ℕ 3 *ℕ D
+    → abs (kgrad s X dout T D dh W b j f - kgrad s X dout T D dh W' b j f) ≤ att_L s T dh G B δ
+kgrad_lip s X dout NB T D H dh W W' G B δ hd wx wg w1 w1' wn b j f lb lj lf =
+    let parts : (h e : ℕ) → h <ℕ H → e <ℕ dh
+          → (𝟘 ≤ whole T * (att_LS s T dh G B δ * B)) × (𝟘 ≤ whole T * (δ * G)) = λ h e lh le.
+      let G0 : 𝟘 ≤ G = lin (abs_nonneg (hg dout T D dh b h j e) & hg_le dout NB T D H dh b h j e G hd wg lb lh lj le) (reify atom) unfold follows in tt in
+      let B0 : 𝟘 ≤ B = lin (abs_nonneg (hq X T D dh b h j e) & hq_le X NB T D H dh b h j e B hd wx lb lh lj le) (reify atom) unfold follows in tt in
+      let d0 : 𝟘 ≤ δ = lin (abs_nonneg (W b h j j - W' b h j j) & wn b h j j lb lh lj lj) (reify atom) unfold follows in tt in
+      (mul_nonneg _ _ (whole_nonneg ℝ T) (mul_nonneg _ _ (att_LS_nonneg s T dh G B δ G0 B0 d0) B0),
+       mul_nonneg _ _ (whole_nonneg ℝ T) (mul_nonneg _ _ d0 G0)) in
+    cond_near (ltb f D) _ _ _ _ (att_L s T dh G B δ)
+      (λ e1.
+        let fD : f <ℕ D = (ltb-eq-true_iff f D).0 e1 in
+        let fH : f <ℕ H *ℕ dh = subst (λ m. f <ℕ m) (sym hd) fD in
+        let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} f fH in
+        let lh : f /ℕ dh <ℕ H = row-lt {R = H} {C = dh} f fH in
+        let le : f %ℕ dh <ℕ dh = mod-lt f pdh in
+        let (p1, p2) = parts _ _ lh le in
+        lin (kdq_lip s X dout NB T D H dh b (f /ℕ dh) j (f %ℕ dh) W W' G B δ hd wx wg w1 w1' wn lb lh lj le & p2)
+          (reify atom) unfold follows in tt)
+      (λ e1.
+        let Df : D ≤ℕ f = (ltb-eq-false_iff f D).0 e1 in
+        cond_near (ltb f (2 *ℕ D)) _ _ _ _ (att_L s T dh G B δ)
+          (λ e2.
+            let f2 : f <ℕ 2 *ℕ D = (ltb-eq-true_iff f (2 *ℕ D)).0 e2 in
+            let fl : f -ℕ D <ℕ D = omega in
+            let fH : f -ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ D <ℕ m) (sym hd) fl in
+            let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ D) fH in
+            let lh : (f -ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ D) fH in
+            let le : (f -ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ D) pdh in
+            let (p1, p2) = parts _ _ lh le in
+            lin (kdk_lip s X dout NB T D H dh b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) W W' G B δ hd wx wg w1 w1' wn lb lh lj le & p2)
+              (reify atom) unfold follows in tt)
+          (λ e2.
+            let f2 : 2 *ℕ D ≤ℕ f = (ltb-eq-false_iff f (2 *ℕ D)).0 e2 in
+            let fl : f -ℕ 2 *ℕ D <ℕ D = omega in
+            let fH : f -ℕ 2 *ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ 2 *ℕ D <ℕ m) (sym hd) fl in
+            let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+            let lh : (f -ℕ 2 *ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+            let le : (f -ℕ 2 *ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ 2 *ℕ D) pdh in
+            let (p1, p2) = parts _ _ lh le in
+            lin (kdv_lip s X dout NB T D H dh b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) W W' G B δ hd wx wg w1 w1' wn lb lh lj le & p1)
+              (reify atom) unfold follows in tt))
+
+-- the decomposition of a flat index of [NB, T, 3 D]
+pub flat3 : (NB T D k : ℕ) → k <ℕ NB *ℕ (T *ℕ (3 *ℕ D))
+    → ((k /ℕ (3 *ℕ D)) /ℕ T <ℕ NB) × ((k /ℕ (3 *ℕ D)) %ℕ T <ℕ T) × (k %ℕ (3 *ℕ D) <ℕ 3 *ℕ D)
+flat3 NB T D k kn =
+    let k' : k <ℕ NB *ℕ T *ℕ (3 *ℕ D) = subst (λ m. k <ℕ m) (sym (mul_assoc NB T (3 *ℕ D))) kn in
+    let p3 : 0 <ℕ 3 *ℕ D = cols-pos {R = NB *ℕ T} {C = 3 *ℕ D} k k' in
+    let kb : k /ℕ (3 *ℕ D) <ℕ NB *ℕ T = row-lt {R = NB *ℕ T} {C = 3 *ℕ D} k k' in
+    let tp : 0 <ℕ T = cols-pos {R = NB} {C = T} (k /ℕ (3 *ℕ D)) kb in
+    (row-lt {R = NB} {C = T} (k /ℕ (3 *ℕ D)) kb, mod-lt (k /ℕ (3 *ℕ D)) tp, mod-lt k p3)
+
+pub kphi_lip : (s : ℝ) (X dout : RT) (NB T D H dh : ℕ) (W W' : ℕ → ℕ → ℕ → ℕ → ℝ) (G B δ : ℝ)
+    → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within dout (NB *ℕ (T *ℕ D)) G
+    → W1 NB H T W → W1 NB H T W' → WNear NB H T δ W W'
+    → Near (kphi s X dout T D dh W) (kphi s X dout T D dh W') (NB *ℕ (T *ℕ (3 *ℕ D))) (att_L s T dh G B δ)
+kphi_lip s X dout NB T D H dh W W' G B δ hd wx wg w1 w1' wn k kn =
+    let (lb, lj, lf) = flat3 NB T D k kn in
+    kgrad_lip s X dout NB T D H dh W W' G B δ hd wx wg w1 w1' wn _ _ _ lb lj lf
