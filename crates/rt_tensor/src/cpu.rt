@@ -25,6 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmCell };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -363,10 +364,14 @@ pub fn glu_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], rows: usize, cols: usize
     }
 }
 
-/// y[i] = a * x[i] + y[i]
+/// y[i] = a * x[i] + y[i], one fused multiply-add per element (`FmaElement`), eight lanes at a time, then one at a time.
 #[never_panics]
 pub fn axpy(a: f32, x: &[f32], y: &mut [f32])
     requires { length x.now ≡ length y.old }
+    ensures {
+        (length y.new ≡ length y.old)
+        × ((e : ℕ) (o v r : Float) → item_at y.old e ≡ Some o → item_at x.now e ≡ Some v → item_at y.new e ≡ Some r → FmaElement a v o r)
+    }
 {
     let n = y.len();
     let av = F8::splat(a);
@@ -457,36 +462,67 @@ fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: u
     );
 }
 
-/// C[rows, n] = alpha * A[rows, k] * B[k, n] + beta * C, one thread, SIMD over the columns of C.
+/// C[rows, n] = alpha * A[rows, k] * B[k, n] + beta * C, one thread, SIMD over the columns of C. The clause
+/// (`GemmCell` in `specs/Calculus/Gemm.antt`): every element of C is the float of its fold `cell`, beta C to
+/// start, then one fused multiply-add per term with a nonzero rounded factor alpha A[i, p].
 #[inline(never)]
 #[never_panics]
 fn gemm_nn_serial(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32)
     requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
+    ensures {
+        (length c.new ≡ length c.old)
+        × ((i j : ℕ) (r : Float) → i < rows → j < n → item_at c.new (i * n + j) ≡ Some r
+            → GemmCell alpha beta a.now b.now c.old n k i j r)
+    }
 {
     for i in 0..rows {
-        let crow = &mut c[i * n..(i + 1) * n];
-        if beta == 0.0 {
-            crow.fill(0.0);
-        } else if beta != 1.0 {
-            let bv = F8::splat(beta);
-            let mut j = 0;
-            while j + LANES <= n {
-                (F8::from_slice(&crow[j..]) * bv).copy_to_slice(&mut crow[j..]);
-                j += LANES;
-            }
-            while j < n {
-                crow[j] *= beta;
-                j += 1;
-            }
+        gemm_row(&mut c[i * n..(i + 1) * n], &a[i * k..(i + 1) * k], b, n, k, alpha, beta);
+    }
+}
+
+/// One row of `gemm_nn_serial`: crow = alpha * arow B + beta * crow, the operations of the loop body it
+/// replaces in the same order. The clause (`RowCell`): every element ends as its fold `gacc` from `ginit`.
+#[never_panics]
+fn gemm_row(crow: &mut [f32], arow: &[f32], b: &[f32], n: usize, k: usize, alpha: f32, beta: f32)
+    requires { (length crow.old ≡ n) × (length arow.now ≡ k) × (length b.now ≡ k * n) }
+    ensures {
+        (length crow.new ≡ length crow.old)
+        × ((j : ℕ) (o r : Float) → item_at crow.old j ≡ Some o → item_at crow.new j ≡ Some r
+            → RowCell alpha beta arow.now b.now n k j o r)
+    }
+{
+    if beta == 0.0 {
+        crow.fill(0.0);
+    } else if beta != 1.0 {
+        scale_in_place(crow, beta);
+    }
+    for p in 0..k {
+        let aip = alpha * arow[p];
+        if aip == 0.0 {
+            continue;
         }
-        let arow = &a[i * k..(i + 1) * k];
-        for p in 0..k {
-            let aip = alpha * arow[p];
-            if aip == 0.0 {
-                continue;
-            }
-            axpy(aip, &b[p * n..(p + 1) * n], crow);
-        }
+        axpy(aip, &b[p * n..(p + 1) * n], crow);
+    }
+}
+
+/// y[j] *= s, eight lanes at a time, then one at a time: every element is the rounded product (`ScaleElement`).
+#[never_panics]
+fn scale_in_place(y: &mut [f32], s: f32)
+    ensures {
+        (length y.new ≡ length y.old)
+        × ((j : ℕ) (o r : Float) → item_at y.old j ≡ Some o → item_at y.new j ≡ Some r → ScaleElement s o r)
+    }
+{
+    let n = y.len();
+    let sv = F8::splat(s);
+    let mut j = 0;
+    while j + LANES <= n {
+        (F8::from_slice(&y[j..]) * sv).copy_to_slice(&mut y[j..]);
+        j += LANES;
+    }
+    while j < n {
+        y[j] *= s;
+        j += 1;
     }
 }
 

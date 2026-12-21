@@ -5,9 +5,11 @@ from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntro
 from RattleIeee.Float use Float
 
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
+from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
+from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, GemmCell, gacc, ginit
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
@@ -118,7 +120,16 @@ abbrev pub cpu-unary {𝓁} : cpu-unary-given {𝓁, _}
 cpu-unary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
 
 abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
-cpu-axpy = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-axpy = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × ((k : ℕ) (o v r : Float) → k < now.i → get_elem? now.args.y.old k ≡ Some o → get_elem? now.x.now k ≡ Some v
+          → get_elem? now.y.old k ≡ Some r → FmaElement now.a v o r)
+      × ((k : ℕ) → now.i ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × ((k : ℕ) (o v r : Float) → k < now.i → get_elem? now.args.y.old k ≡ Some o → get_elem? now.x.now k ≡ Some v
+          → get_elem? now.y.old k ≡ Some r → FmaElement now.a v o r)
+      × ((k : ℕ) → now.i ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+}
 
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
 cpu-add_in_place = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
@@ -153,13 +164,12 @@ cpu-transpose2d = record {
   loop-c = λ now. length now.out ≡ now.rows * now.cols;
 }
 
--- The serial GEMM scales a row of C eight lanes at a time, then one at a time: j never passes n.
+-- The serial GEMM: the rows before i hold their folds, the rest are as they were.
 abbrev pub cpu-gemm_nn_serial {𝓁} : cpu-gemm_nn_serial-given {𝓁, _}
 cpu-gemm_nn_serial = record {
-  loop-i = λ now. ⊤;
-  loop-j = λ now. now.j ≤ now.n;
-  loop-j-then-beta-ne = λ now. now.j ≤ now.n;
-  loop-p = λ now. ⊤;
+  loop-i = λ now. ((i j : ℕ) (r : Float) → i < now.i → j < now.n → get_elem? now.c.old (i * now.n + j) ≡ Some r
+          → GemmCell now.alpha now.beta now.a.now now.b.now now.args.c.old now.n now.k i j r)
+      × ((x : ℕ) → now.i * now.n ≤ x → get_elem? now.c.old x ≡ get_elem? now.args.c.old x);
 }
 
 -- row_loss takes the maximum of a row, then sums the exponentials of the row less its maximum. With
@@ -250,4 +260,27 @@ abbrev pub cpu-softmax_rows_bwd {𝓁} : cpu-softmax_rows_bwd-given {𝓁, _}
 cpu-softmax_rows_bwd = record {
   loop-r = λ now. SoftmaxRowsHyp now.rows now.cols now.dout.now now.y.now now.scale
       → SoftmaxRowsGrad now.r now.cols now.dout.now now.y.now now.scale now.dx.old;
+}
+
+-- ---- the GEMM family
+
+-- scale_in_place: the SIMD loop and then the scalar loop; before j every element is the rounded product,
+-- from j on every element is as it was.
+abbrev pub cpu-scale_in_place {𝓁} : cpu-scale_in_place-given {𝓁, _}
+cpu-scale_in_place = record {
+  loop-j = λ now. (now.j ≤ now.n)
+      × ((k : ℕ) (o r : Float) → k < now.j → get_elem? now.args.y.old k ≡ Some o → get_elem? now.y.old k ≡ Some r
+          → ScaleElement now.s o r)
+      × ((k : ℕ) → now.j ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+  loop-j-2 = λ now. (now.j ≤ now.n)
+      × ((k : ℕ) (o r : Float) → k < now.j → get_elem? now.args.y.old k ≡ Some o → get_elem? now.y.old k ≡ Some r
+          → ScaleElement now.s o r)
+      × ((k : ℕ) → now.j ≤ k → get_elem? now.y.old k ≡ get_elem? now.args.y.old k);
+}
+
+-- gemm_row: after p terms every element is its fold over the first p terms.
+abbrev pub cpu-gemm_row {𝓁} : cpu-gemm_row-given {𝓁, _}
+cpu-gemm_row = record {
+  loop-p = λ now. (j : ℕ) (o r : Float) → get_elem? now.args.crow.old j ≡ Some o → get_elem? now.crow.old j ≡ Some r
+      → F.canonicalize r ≡ gacc now.alpha (ginit now.beta o) (λ p. entry now.arow.now p) (λ p. entry now.b.now (p * now.n + j)) now.p;
 }

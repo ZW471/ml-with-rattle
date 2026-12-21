@@ -1,0 +1,58 @@
+-- What the GEMM family computes, float by float. An element of C starts from beta C (exactly 0 when
+-- beta is 0, C itself when beta is 1, the rounded product otherwise), then takes the terms p = 0, 1, ...
+-- in order: the factor alpha A[i, p] is rounded once, a term whose factor is 0 is skipped, and every
+-- other term is one fused multiply-add, factor * B[p, j] + accumulator rounded once. The SIMD lanes of
+-- `axpy` are independent, so every element sees exactly this sequence.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGenerated.Prelude use List
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from std.Bool use cond, false, true
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+
+-- the literals 0.0 and 1.0 as the kernels' tests compare with them
+abbrev pub zero32 : Float
+zero32 = F.of_bits binary32 0
+
+abbrev pub one32 : Float
+one32 = F.of_bits binary32 1065353216
+
+-- one element of `axpy`: the fused multiply-add a v + o, rounded once (a lane may carry any NaN's bits,
+-- so the clauses state a float up to its canonical form)
+abbrev pub FmaElement : Float → Float → Float → Float → Type 0
+FmaElement a v o r = F.canonicalize r ≡ F.mul_add binary32 a v o
+
+-- one element of `scale_in_place`: o s rounded once
+abbrev pub ScaleElement : Float → Float → Float → Type 0
+ScaleElement s o r = F.canonicalize r ≡ F.mul binary32 o s
+
+-- one term of an element's sum: skipped when the rounded factor f is 0 (of either sign), else f v + s
+-- rounded once
+abbrev pub gstep : Float → Float → Float → Float
+gstep f v s = cond (F.eq f zero32) s (F.mul_add binary32 f v s)
+
+-- the element after p terms, from the start c0, with the factors alpha a q rounded
+unfoldable pub gacc : Float → Float → (ℕ → Float) → (ℕ → Float) → ℕ → Float
+gacc alpha c0 a b zero = F.canonicalize c0
+gacc alpha c0 a b (suc p) = gstep (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p)
+
+-- the start of an element from its old value c: +0 when beta is 0, c when beta is 1, else c beta rounded
+abbrev pub ginit : Float → Float → Float
+ginit beta c = cond (F.eq beta zero32) zero32 (cond (F.eq beta one32) c (F.mul binary32 c beta))
+
+-- element (i, j) of alpha A B + beta C for A [rows, k], B [k, n] and the old C [rows, n], row-major
+abbrev pub cell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+cell alpha beta a b c n k i j =
+    gacc alpha (ginit beta (entry c (N.◌+◌ (N.◌*◌ i n) j))) (λ p. entry a (N.◌+◌ (N.◌*◌ i k) p))
+      (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k
+
+-- element j of a row of `gemm_row`: o its old value, r its new one, arow the row of A and B [k, n]
+abbrev pub RowCell : Float → Float → List Float → List Float → ℕ → ℕ → ℕ → Float → Float → Type 0
+RowCell alpha beta arow b n k j o r =
+    F.canonicalize r ≡ gacc alpha (ginit beta o) (λ p. entry arow p) (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k
+
+-- element (i, j) of `gemm_nn_serial`'s result r, for the old C c
+abbrev pub GemmCell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
+GemmCell alpha beta a b c n k i j r = F.canonicalize r ≡ cell alpha beta a b c n k i j
