@@ -1,0 +1,172 @@
+-- NodesFlow's constructors, read where they unfold: the fields of Modulate, Attention, Patchify and Unpatchify
+-- (domain, forward formula, local gradient), `refl` here below NodesFlow, for the modules that cannot unfold them;
+-- and the backward residuals (`BwdRes`, Residual.antt) of these operations on the constructors themselves. The
+-- lemmas of ResidualBwdLinearFlow.antt, ResidualBwdLinearMove.antt and ResidualBwdRowsAttn.antt take any `NodeSem`
+-- with the equations of its fields; here the equations are `refl`, and what the domain holds (Modulate's scale
+-- window inside the row, attention's H (D / H) = D and 0 < T) is read from the domain proof the residual is given.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from native.Bridge use le_prop
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use Bool, false
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use att_fwd, att_vjp, attention_sem, hk, hq, index_map_sem, mod_cvjp, mod_fwd, modulate_sem, patch_π, patch_σ, patchify_sem, pickR, row_w, shift_ok, unpatchify_sem, win_at
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine
+from Rattle.rt_tensor.specs.Calculus.Movement use Patchified, Unpatchified
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearFlow use CondClause, ModClauseX, kappa_modc, kappa_modx, modulate_bwd_cond, modulate_bwd_x
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearMove use patchify_bwd, unpatchify_bwd
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, AttnHyp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsAttn use Ws, att_L, attn_bwd_spec, errQK, errV
+
+-- ---- 1. Modulate: x [B, T, D] (input 0), cond [B, C] (input 1), the scale's window at a, the shift's at sh
+
+-- the domain: both windows inside the conditioning row
+pub modulate_sem-dom : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ins : ℕ → RT)
+    → (modulate_sem xi ci B T D C a sh base).Dom ins → (a +ℕ D ≤ℕ C) × shift_ok D C sh
+unfolding modulate_sem
+modulate_sem-dom xi ci B T D C a sh base ins d = d
+
+pub modulate_sem-fwd : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ins : ℕ → RT)
+    (d : (modulate_sem xi ci B T D C a sh base).Dom ins) (k : ℕ)
+    → (modulate_sem xi ci B T D C a sh base).fwd ins d k ≡ mod_fwd (ins 0) (ins 1) T D C a sh base k
+unfolding modulate_sem
+modulate_sem-fwd xi ci B T D C a sh base ins d k = refl
+
+pub modulate_sem-vjp : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ins : ℕ → RT)
+    (d : (modulate_sem xi ci B T D C a sh base).Dom ins) (s : (modulate_sem xi ci B T D C a sh base).Sm ins) (dout : RT) (p c : ℕ)
+    → (modulate_sem xi ci B T D C a sh base).vjp ins d s dout p c
+        ≡ pickR p (dout c * (base + ins 1 (win_at T D C a c))) (mod_cvjp dout (ins 0) T D C a sh c)
+unfolding modulate_sem
+modulate_sem-vjp xi ci B T D C a sh base ins d s dout p c = refl
+
+-- the local gradient to x: dout times base plus the scale's window
+pub modulate_sem-vjp-x : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ins : ℕ → RT)
+    (d : (modulate_sem xi ci B T D C a sh base).Dom ins) (s : (modulate_sem xi ci B T D C a sh base).Sm ins) (dout : RT) (c : ℕ)
+    → (modulate_sem xi ci B T D C a sh base).vjp ins d s dout 0 c ≡ dout c * (base + ins 1 (win_at T D C a c))
+unfolding modulate_sem
+modulate_sem-vjp-x xi ci B T D C a sh base ins d s dout c = refl
+
+-- the local gradient to the conditioning row: the windows' token sums
+pub modulate_sem-vjp-cond : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ins : ℕ → RT)
+    (d : (modulate_sem xi ci B T D C a sh base).Dom ins) (s : (modulate_sem xi ci B T D C a sh base).Sm ins) (dout : RT) (c : ℕ)
+    → (modulate_sem xi ci B T D C a sh base).vjp ins d s dout 1 c ≡ mod_cvjp dout (ins 0) T D C a sh c
+unfolding modulate_sem
+modulate_sem-vjp-cond xi ci B T D C a sh base ins d s dout c = refl
+
+-- ---- 2. Attention: qkv [B, T, 3 D] (input 0) to [B, T, D], H heads of D / H features, scale s
+
+-- the domain: 0 < H, H (D / H) = D and 0 < T
+pub attention_sem-dom : (qkv B T D H : ℕ) (s : ℝ) (c : Bool) (ins : ℕ → RT)
+    → (attention_sem qkv B T D H s c).Dom ins → (0 <ℕ H) × ((H *ℕ (D /ℕ H) ≡ D) × ((0 <ℕ T) × Unit {1}))
+unfolding attention_sem
+attention_sem-dom qkv B T D H s c ins d = d
+
+-- the forward formula and the local gradient, with any proof of 0 < T (they do not depend on which)
+pub attention_sem-fwd : (qkv B T D H : ℕ) (s : ℝ) (c : Bool) (ins : ℕ → RT) (d : (attention_sem qkv B T D H s c).Dom ins)
+    (tp : 0 <ℕ T) (k : ℕ)
+    → (attention_sem qkv B T D H s c).fwd ins d k ≡ att_fwd s c (ins 0) T D (D /ℕ H) tp k
+unfolding attention_sem
+attention_sem-fwd qkv B T D H s c ins d tp k = ap (λ q. att_fwd s c (ins 0) T D (D /ℕ H) q k) (le_prop _ _)
+
+pub attention_sem-vjp : (qkv B T D H : ℕ) (s : ℝ) (c : Bool) (ins : ℕ → RT) (d : (attention_sem qkv B T D H s c).Dom ins)
+    (sm : (attention_sem qkv B T D H s c).Sm ins) (dout : RT) (tp : 0 <ℕ T) (p k : ℕ)
+    → (attention_sem qkv B T D H s c).vjp ins d sm dout p k ≡ att_vjp s c (ins 0) dout T D (D /ℕ H) tp k
+unfolding attention_sem
+attention_sem-vjp qkv B T D H s c ins d sm dout tp p k = ap (λ q. att_vjp s c (ins 0) dout T D (D /ℕ H) q k) (le_prop _ _)
+
+-- ---- 3. the patch maps: out k = x (π k), the gradient at c is dout (σ c)
+
+pub patchify_sem-fwd : (x B C hp wp p : ℕ) (ins : ℕ → RT) (d : (patchify_sem x B C hp wp p).Dom ins) (k : ℕ)
+    → (patchify_sem x B C hp wp p).fwd ins d k ≡ ins 0 (patch_π C hp wp p k)
+unfolding patchify_sem index_map_sem
+patchify_sem-fwd x B C hp wp p ins d k = refl
+
+pub patchify_sem-vjp : (x B C hp wp p : ℕ) (ins : ℕ → RT) (d : (patchify_sem x B C hp wp p).Dom ins)
+    (s : (patchify_sem x B C hp wp p).Sm ins) (dout : RT) (q c : ℕ)
+    → (patchify_sem x B C hp wp p).vjp ins d s dout q c ≡ dout (patch_σ C hp wp p c)
+unfolding patchify_sem index_map_sem
+patchify_sem-vjp x B C hp wp p ins d s dout q c = refl
+
+pub unpatchify_sem-fwd : (x B C hp wp p : ℕ) (ins : ℕ → RT) (d : (unpatchify_sem x B C hp wp p).Dom ins) (k : ℕ)
+    → (unpatchify_sem x B C hp wp p).fwd ins d k ≡ ins 0 (patch_σ C hp wp p k)
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-fwd x B C hp wp p ins d k = refl
+
+pub unpatchify_sem-vjp : (x B C hp wp p : ℕ) (ins : ℕ → RT) (d : (unpatchify_sem x B C hp wp p).Dom ins)
+    (s : (unpatchify_sem x B C hp wp p).Sm ins) (dout : RT) (q c : ℕ)
+    → (unpatchify_sem x B C hp wp p).vjp ins d s dout q c ≡ dout (patch_π C hp wp p c)
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-vjp x B C hp wp p ins d s dout q c = refl
+
+-- ---- 4. the backward residuals on the constructors
+
+-- Modulate's x (`modulate(dout, cond, scale_at, -1, base)`, the forward kernel without the shift): within
+-- 2^-22 G (|base| + Bc) + 2^-148 (1 + G) of the local gradient (`modulate_bwd_x`); the scale's window inside the row
+-- is the domain's
+pub modulate_bwd_x_res : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : Float) (ls : ℕ → List Float) (dout gs : List Float) (G Bc : ℝ)
+    → length dout ≡ B *ℕ (T *ℕ D) → length (ls 1) ≡ B *ℕ C → length gs ≡ B *ℕ (T *ℕ D)
+    → Capped dout 20 → Capped (ls 1) 20 → Fine base
+    → Within (vals dout) (B *ℕ (T *ℕ D)) G → Within (vals (ls 1)) (B *ℕ C) Bc
+    → ModClauseX B T D C a base dout (ls 1) gs
+    → BwdRes (modulate_sem xi ci B T D C a sh (real base)) ls dout 0 gs (kappa_modx G Bc base)
+unfolding modulate_sem
+modulate_bwd_x_res xi ci B T D C a sh base ls dout gs G Bc ld lc lg cd cc fb hG hC cl dm sm =
+    modulate_bwd_x (modulate_sem xi ci B T D C a sh (real base)) B T D C a base ls dout gs G Bc refl
+      (λ ins e s g k. refl) ld lc lg dm.0 cd cc fb hG hC cl dm sm
+
+-- Modulate's conditioning row (`modulate_bwd_cond`): for disjoint windows, within
+-- (T + 1) 2^-23 T G Bx + T 2^-148 + T 2^-23 T G + T 2^-149 of the local gradient (`modulate_bwd_cond`)
+pub modulate_bwd_cond_res : (xi ci B T D C a : ℕ) (sh : Option ℕ) (base : ℝ) (ls : ℕ → List Float) (dout gs : List Float) (G Bx : ℝ)
+    → length dout ≡ B *ℕ (T *ℕ D) → length (ls 0) ≡ B *ℕ (T *ℕ D) → length gs ≡ B *ℕ C
+    → ((s : ℕ) → sh ≡ some s → (a +ℕ D ≤ℕ s) ⊎ (s +ℕ D ≤ℕ a))
+    → T ≤ℕ 2 ^ 20 → Capped dout 20 → Capped (ls 0) 20
+    → Within (vals dout) (B *ℕ (T *ℕ D)) G → Within (vals (ls 0)) (B *ℕ (T *ℕ D)) Bx → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → CondClause B T D C a sh dout (ls 0) gs
+    → BwdRes (modulate_sem xi ci B T D C a sh base) ls dout 1 gs (kappa_modc T G Bx)
+unfolding modulate_sem
+modulate_bwd_cond_res xi ci B T D C a sh base ls dout gs G Bx =
+    modulate_bwd_cond (modulate_sem xi ci B T D C a sh base) B T D C a sh ls dout gs G Bx refl (λ ins e s g c. refl)
+
+-- Patchify (`unpatchify(dout, ...)`): every patch's pixel put back, exactly
+pub patchify_bwd_res : (x B C hp wp p : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → length gs ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → length dout ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → Unpatchified B C hp wp p dout gs
+    → BwdRes (patchify_sem x B C hp wp p) ls dout 0 gs 𝟘
+unfolding patchify_sem index_map_sem
+patchify_bwd_res x B C hp wp p ls dout gs =
+    patchify_bwd (patchify_sem x B C hp wp p) B C hp wp p ls dout gs refl (λ ins e s g c. refl)
+
+-- Unpatchify (`patchify(dout, p)`): every pixel read into its patch, exactly
+pub unpatchify_bwd_res : (x B C hp wp p : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → length gs ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → length dout ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → Patchified B C hp wp p dout gs
+    → BwdRes (unpatchify_sem x B C hp wp p) ls dout 0 gs 𝟘
+unfolding unpatchify_sem index_map_sem
+unpatchify_bwd_res x B C hp wp p ls dout gs =
+    unpatchify_bwd (unpatchify_sem x B C hp wp p) B C hp wp p ls dout gs refl (λ ins e s g c. refl)
+
+-- Attention without the causal mask (`attention_bwd` on the saved weights): the residual of `attn_bwd_spec`
+-- (ResidualBwdRowsAttn.antt), with H (D / H) = D and 0 < T read from the domain
+pub attention_bwd_res : (qkv NB T D H : ℕ) (s : Float) (ls : ℕ → List Float) (w dout gs : List Float) (G B δ : ℝ)
+    → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → (p : 0 <ℕ T)
+        → abs (Ws w H T b h i j - row_w (real s) (hq (ins_of ls 0) T D (D /ℕ H) b h i) (hk (ins_of ls 0) T D (D /ℕ H) b h) T (D /ℕ H) p j) ≤ δ)
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes (attention_sem qkv NB T D H (real s) false) ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B δ)
+unfolding attention_sem
+attention_bwd_res qkv NB T D H s ls w dout gs G B δ lg lw cl hyp fres wx wg dm sm =
+    attn_bwd_spec (attention_sem qkv NB T D H (real s) false) NB T D H s (λ p. refl) (λ ins e. e.1.1.0)
+      (λ ins e h g p k. refl) ls w dout gs G B δ dm.1.0 lg lw cl hyp fres wx wg dm sm

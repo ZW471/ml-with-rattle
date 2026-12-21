@@ -1,0 +1,53 @@
+-- `softmax_causal_sem` read where it unfolds (`refl` here, below NodesCausal): its domain (0 < cols), forward formula
+-- (the masked row `cprob`) and local gradient (`cgrad`); and the causal softmax's backward residual on the constructor
+-- itself. `local_gradients` calls the same kernel for the causal softmax as for the plain one, `softmax_rows_bwd` on
+-- the node's saved output, and `cgrad` is the formula `sm_phi` of ResidualBwdRows.antt on the output `cprob`, which is
+-- at most 1 in size (`cprob_le1`); so the residual of `softmax_like_bwd` applies, with the plain softmax's constant.
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use ◌+◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use cgrad, cprob, softmax_causal_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use cprob_le1, sm_err, sm_lipc, softmax_like_bwd
+
+-- ---- 1. the node's fields
+
+-- the domain: 0 < cols
+pub softmax_causal_sem-dom : (x rows cols : ℕ) (s : ℝ) (ins : ℕ → RT) → (softmax_causal_sem x rows cols s).Dom ins → 0 <ℕ cols
+unfolding softmax_causal_sem
+softmax_causal_sem-dom x rows cols s ins d = d.0
+
+pub softmax_causal_sem-fwd : (x rows cols : ℕ) (s : ℝ) (ins : ℕ → RT) (d : (softmax_causal_sem x rows cols s).Dom ins) (k : ℕ)
+    → (softmax_causal_sem x rows cols s).fwd ins d k ≡ cprob s (ins 0) cols k
+unfolding softmax_causal_sem
+softmax_causal_sem-fwd x rows cols s ins d k = refl
+
+pub softmax_causal_sem-vjp : (x rows cols : ℕ) (s : ℝ) (ins : ℕ → RT) (d : (softmax_causal_sem x rows cols s).Dom ins)
+    (h : (softmax_causal_sem x rows cols s).Sm ins) (dout : RT) (p k : ℕ)
+    → (softmax_causal_sem x rows cols s).vjp ins d h dout p k ≡ cgrad s (ins 0) dout cols k
+unfolding softmax_causal_sem
+softmax_causal_sem-vjp x rows cols s ins d h dout p k = refl
+
+-- ---- 2. the backward residual on the constructor
+
+-- Softmax with the causal mask (`softmax_rows_bwd` on the saved output y): the kernel's clause and its hypotheses, y
+-- within δ of the exact masked rows (the forward residual) and an upstream gradient at most G in size give the residual
+-- (n + 4) 2^-23 |s| (n + 1) G + 2^-149 (1 + (2 n + 2) |s| + (n + 1) G) + |s| (2 n + 1) G δ, n = cols, as for the plain rows
+pub softmax_causal_bwd_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) (y dout gs : List Float) (G δ : ℝ)
+    → length y ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → (SoftmaxRowsHyp rows cols dout y s → SoftmaxRowsGrad rows cols dout y s gs) → SoftmaxRowsHyp rows cols dout y s
+    → FwdRes (softmax_causal_sem x rows cols (real s)) ls y δ → Within (vals dout) (rows *ℕ cols) G
+    → BwdRes (softmax_causal_sem x rows cols (real s)) ls dout 0 gs (sm_err cols (real s) G + sm_lipc cols (real s) G δ)
+unfolding softmax_causal_sem
+softmax_causal_bwd_res x rows cols s =
+    softmax_like_bwd (softmax_causal_sem x rows cols (real s)) rows cols s refl refl
+      (λ ins d. cprob_le1 (real s) (ins 0) rows cols) (λ ins d h dout k. refl)

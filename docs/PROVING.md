@@ -974,6 +974,25 @@ relation between each kernel's f32 result and its real formula. Both are checked
   2^-23 and t 2^-23 of the sum of their terms' magnitudes, plus t 2^-148 and t 2^-149), any other +0. The default
   tactic proves the four clauses alone; `shift_window`'s new clause (the window `cpu_shift (2 ^ usize_bits) shift_at`)
   is answered in `proofs/OpsFlow.antt`, its cast being `modulo` by the address space. The code is unchanged.
+- **The residuals on the constructors, and what a range holds.** The constructors of `NodesFlow`, `NodesPermute` and
+  `NodesCausal` unfold only below their modules, so each has a child `Glue.antt` that reads their fields there (`refl`):
+  `modulate_sem-dom`, `-fwd`, `-vjp`, `-vjp-x`, `-vjp-cond`; `attention_sem-dom`, `-fwd`, `-vjp` (with any proof of
+  0 < T); `patchify_sem-fwd`, `-vjp` and `unpatchify_sem-fwd`, `-vjp`; `permute4_sem-dom`, `-fwd`, `-vjp`;
+  `softmax_causal_sem-dom`, `-fwd` (the masked rows `cprob`) and `-vjp` (`cgrad`). Each also applies the generic
+  backward residuals to its constructors, with what the domain holds read from the domain proof: `modulate_bwd_x_res`
+  and `modulate_bwd_cond_res` (κ' = `kappa_modx`, `kappa_modc`), `patchify_bwd_res` and `unpatchify_bwd_res` (κ' = 0),
+  `attention_bwd_res` (`attn_bwd_spec` on `attention_sem` without the mask), `softmax_causal_bwd_res` (`softmax_like_bwd`
+  on the masked rows, with the plain rows' constant) and `permute4_bwd_res`, now from the kernel's own clause:
+  `permute4(dout, inverse_perm(perm))` with dout's dims d (p j) and the inverse q[p j] = j puts output (o0, ..., o3) at
+  `out4` = enc d o and reads dout at `src4`, the sum of o_a times dout's stride of axis q a, which is pσ d p (enc d o)
+  (`src4-inv`, the four terms in another order), so `Permuted4` gives the gradient exactly (`permute4_bwd-elems`, κ' =
+  0). For `Compose.run_range`, every perturbation record whose `Range` does not unfold elsewhere says what a point in
+  range holds: `X_perturb-within` (the input at most B) for the eighteen unary records and `X_perturb-range` (each
+  coordinate's range, what `pos_range_of` and `nz_range_of` take) for the eight with a domain or a kink;
+  `matmul_perturb-within` and `matmul_batched_perturb-within` (both operands at most B); `modulate_perturbsem-range`
+  and `attention_perturbsem-range` (`mod_range`, `att_range`, through PerturbFlow's `modulate_perturb-range` and
+  `attention_perturb-range`); and `softmax_perturb-range`, `cross_entropy_perturb-range`, `glu_perturb-range` and
+  `layernorm_perturb-range` (the input at most B, 0 < cols, and for cross-entropy 0 < rows and every label below cols).
 
 ## What is not proved yet, and how it is covered instead
 

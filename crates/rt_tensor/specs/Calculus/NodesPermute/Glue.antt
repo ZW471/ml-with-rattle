@@ -1,0 +1,122 @@
+-- `permute4_sem` read where it unfolds (`refl` here, below NodesPermute): its domain (p is a permutation), forward
+-- formula and local gradient; and Permute4's backward residual on the constructor itself. `local_gradients` calls
+-- `permute4(dout, inverse_perm(perm))`: the kernel's clause (`Permuted4`, Movement.antt) on dout, whose dims are
+-- d (p j), and the inverse permutation q (q[p j] = j, what `inverse_perm` computes), says that output (o0, o1, o2, o3)
+-- sits at `out4`, which is enc d o, the input's own index of the digits o, and holds dout's element at `src4`, the sum
+-- of o_a times dout's stride of axis q a. Summed over dout's axes j = q a instead (a = p j), it is dout's index of the
+-- digits o (p j), which is pσ d p (enc d o) (`src4-inv`, the four terms in another order, `perm4-sum-of`). So every
+-- element of the backward call's result is dout at pσ, which is the node's local gradient (`permute4_bwd`), exactly:
+-- κ' = 0.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌
+from RattleGenerated.Prelude use List
+from native.List use get_elem?, get_or, length
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, odim, ostride, out4, src4, strides4
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, dig, dig-enc, dig-lt, enc, enc-dig, enc-ext, pdims, permute4_sem, pinv, pinv-left, pinv-lt, pinv-right, pπ, pσ, vol
+from Rattle.rt_tensor.specs.Calculus.NodesPermute.ResidualPermute use enc-strides, perm4-sum-of
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearMove use permute4_bwd
+
+-- ---- 1. the node's fields
+
+-- the domain: p is a permutation of the four axes
+pub permute4_sem-dom : (x : ℕ) (d p : ℕ → ℕ) (ins : ℕ → RT) → (permute4_sem x d p).Dom ins → PermOk p
+unfolding permute4_sem
+permute4_sem-dom x d p ins dm = dm.0
+
+pub permute4_sem-fwd : (x : ℕ) (d p : ℕ → ℕ) (ins : ℕ → RT) (dm : (permute4_sem x d p).Dom ins) (k : ℕ)
+    → (permute4_sem x d p).fwd ins dm k ≡ ins 0 (pπ d p k)
+unfolding permute4_sem
+permute4_sem-fwd x d p ins dm k = refl
+
+pub permute4_sem-vjp : (x : ℕ) (d p : ℕ → ℕ) (ins : ℕ → RT) (dm : (permute4_sem x d p).Dom ins)
+    (sm : (permute4_sem x d p).Sm ins) (dout : RT) (q c : ℕ)
+    → (permute4_sem x d p).vjp ins dm sm dout q c ≡ dout (pσ d p c)
+unfolding permute4_sem
+permute4_sem-vjp x d p ins dm sm dout q c = refl
+
+-- ---- 2. the backward call's indices
+
+-- the inverse permutation as `inverse_perm` computes it, q[p j] = j for the four j, is pinv p
+pub inv-perm-pinv : (p : ℕ → ℕ) (iperm : List ℕ) → PermOk p → ((j : ℕ) → j <ℕ 4 → get_or iperm (p j) 0 ≡ j)
+    → (a : ℕ) → a <ℕ 4 → pinv p a ≡ get_or iperm a 0
+inv-perm-pinv p iperm ok hq a la =
+    sym (ap (λ b. get_or iperm b 0) (sym (pinv-right p ok a la)) ∙ hq (pinv p a) (pinv-lt p a))
+
+-- axis a of the backward call's output is dout's axis q a, of size d (p (q a)) = d a
+pub odim-inv : (d p : ℕ → ℕ) (dims iperm : List ℕ) → PermOk p
+    → ((j : ℕ) → j <ℕ 4 → d (p j) ≡ get_or dims j 0) → ((a : ℕ) → a <ℕ 4 → pinv p a ≡ get_or iperm a 0)
+    → (a : ℕ) → a <ℕ 4 → odim dims iperm a ≡ d a
+odim-inv d p dims iperm ok hd hq a la =
+    ap (λ b. get_or dims b 0) (sym (hq a la)) ∙ sym (hd (pinv p a) (pinv-lt p a)) ∙ ap d (pinv-right p ok a la)
+
+-- the backward call's output position of the digits o is the input's index enc d o
+pub out4-inv : (d p : ℕ → ℕ) (dims iperm : List ℕ) → PermOk p
+    → ((j : ℕ) → j <ℕ 4 → d (p j) ≡ get_or dims j 0) → ((a : ℕ) → a <ℕ 4 → pinv p a ≡ get_or iperm a 0)
+    → (o : ℕ → ℕ) → out4 dims iperm (o 0) (o 1) (o 2) (o 3) ≡ enc d o
+out4-inv d p dims iperm ok hd hq o =
+    let e1 = odim-inv d p dims iperm ok hd hq 1 omega in
+    let e2 = odim-inv d p dims iperm ok hd hq 2 omega in
+    let e3 = odim-inv d p dims iperm ok hd hq 3 omega in
+    rw (e1, e2, e3) refl
+
+-- the backward call's source position of the digits o, the sum of o_a times dout's stride of axis q a, is the index
+-- of dout that the node's local gradient reads at enc d o
+pub src4-inv : (d p : ℕ → ℕ) (dims iperm : List ℕ) → PermOk p
+    → ((j : ℕ) → j <ℕ 4 → d (p j) ≡ get_or dims j 0) → ((a : ℕ) → a <ℕ 4 → pinv p a ≡ get_or iperm a 0)
+    → (o : ℕ → ℕ) → ((a : ℕ) → a <ℕ 4 → o a <ℕ d a)
+    → src4 dims iperm (o 0) (o 1) (o 2) (o 3) ≡ pσ d p (enc d o)
+src4-inv d p dims iperm ok hd hq o lo =
+    let st : ℕ → ℕ = λ b. get_or (strides4 dims) b 0 in
+    let e1 : pσ d p (enc d o) ≡ enc (pdims d p) (λ j. o (p j)) =
+      enc-ext (pdims d p) _ _ (λ j lj. dig-enc d o (lo 1 omega) (lo 2 omega) (lo 3 omega) (p j) (ok.0 j lj)) in
+    let e2 : enc (pdims d p) (λ j. o (p j)) ≡ o (p 0) *ℕ st 0 +ℕ o (p 1) *ℕ st 1 +ℕ o (p 2) *ℕ st 2 +ℕ o (p 3) *ℕ st 3 =
+      enc-strides dims (pdims d p) (λ j. o (p j)) hd in
+    let hs : (a : ℕ) → a <ℕ 4 → o a *ℕ ostride dims iperm a ≡ o a *ℕ st (pinv p a) =
+      λ a la. ap (λ b. o a *ℕ get_or (strides4 dims) b 0) (sym (hq a la)) in
+    let hpi : (j : ℕ) → j <ℕ 4 → o (p j) *ℕ st (pinv p (p j)) ≡ o (p j) *ℕ st j =
+      λ j lj. ap (λ i. o (p j) *ℕ st i) (pinv-left p ok j lj) in
+    let P = perm4-sum-of p ok (λ a. o a *ℕ st (pinv p a)) in
+    let s0 = hs 0 omega in
+    let s1 = hs 1 omega in
+    let s2 = hs 2 omega in
+    let s3 = hs 3 omega in
+    let q0 = hpi 0 omega in
+    let q1 = hpi 1 omega in
+    let q2 = hpi 2 omega in
+    let q3 = hpi 3 omega in
+    let r : src4 dims iperm (o 0) (o 1) (o 2) (o 3) ≡ enc (pdims d p) (λ j. o (p j)) = omega in
+    r ∙ sym e1
+
+-- every element of the backward call's result is dout's element at pσ d p c
+pub permute4_bwd-elems : (d p : ℕ → ℕ) (dims iperm : List ℕ) (dout gs : List Float) → PermOk p
+    → ((j : ℕ) → j <ℕ 4 → d (p j) ≡ get_or dims j 0) → ((a : ℕ) → a <ℕ 4 → pinv p a ≡ get_or iperm a 0)
+    → Permuted4 dims iperm dout gs
+    → (c : ℕ) → c <ℕ vol d → get_elem? gs c ≡ get_elem? dout (pσ d p c)
+permute4_bwd-elems d p dims iperm dout gs ok hd hq pm c lc =
+    let o = dig d c in
+    let lo : (a : ℕ) → a <ℕ 4 → o a <ℕ d a = dig-lt d c lc in
+    let lt : (a : ℕ) → a <ℕ 4 → o a <ℕ odim dims iperm a =
+      λ a la. subst (λ z. o a <ℕ z) (sym (odim-inv d p dims iperm ok hd hq a la)) (lo a la) in
+    let eo : out4 dims iperm (o 0) (o 1) (o 2) (o 3) ≡ c = out4-inv d p dims iperm ok hd hq o ∙ enc-dig d c in
+    let es : src4 dims iperm (o 0) (o 1) (o 2) (o 3) ≡ pσ d p c =
+      src4-inv d p dims iperm ok hd hq o lo ∙ ap (pσ d p) (enc-dig d c) in
+    subst (λ w. get_elem? gs w ≡ get_elem? dout (pσ d p c)) eo
+      (pm (o 0) (o 1) (o 2) (o 3) (lt 0 omega) (lt 1 omega) (lt 2 omega) (lt 3 omega) ∙ ap (get_elem? dout) es)
+
+-- ---- 3. the backward residual on the constructor
+
+-- Permute4 (`permute4(dout, inverse_perm(perm))`): with dout's dims d (p j) and q[p j] = j, the kernel's clause gives
+-- the local gradient exactly; that p is a permutation is the node's domain
+pub permute4_bwd_res : (x : ℕ) (d p : ℕ → ℕ) (dims iperm : List ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → ((j : ℕ) → j <ℕ 4 → d (p j) ≡ get_or dims j 0) → ((j : ℕ) → j <ℕ 4 → get_or iperm (p j) 0 ≡ j)
+    → length gs ≡ vol d → length dout ≡ vol (pdims d p) → Permuted4 dims iperm dout gs
+    → BwdRes (permute4_sem x d p) ls dout 0 gs 𝟘
+unfolding permute4_sem
+permute4_bwd_res x d p dims iperm ls dout gs hd hq lg ld pm dm sm =
+    permute4_bwd (permute4_sem x d p) d p ls dout gs refl (λ ins e s g c. refl) dm.0 lg ld
+      (permute4_bwd-elems d p dims iperm dout gs dm.0 hd (inv-perm-pinv p iperm dm.0 hq) pm) dm sm

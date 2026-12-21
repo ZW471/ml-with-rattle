@@ -24,6 +24,7 @@ from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use
     rsqrt_sem-view, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem,
     sin_sem-view, sqrt_sem, sqrt_sem-view, square_sem, square_sem-view, tanh_sem, tanh_sem-view
 from Rattle.rt_tensor.specs.Calculus.Perturb use NearIns, PerturbSem
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
 from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use
     abs_hi, abs_le, abs_lip, abs_lo, abs_nn, abs_side_same, abs_side_size, apart_of_abs, apart_of_margin,
     clamp_lip, clamp_pick, clamp_side_same, clamp_side_size, clamp_size, exp_lip, log_lip, log_size, margin_near,
@@ -724,3 +725,117 @@ clamp_bounds p0 p1 = record {
 
 pub clamp_perturb : (x n : ℕ) (p0 p1 : ℝ) → PerturbSem (clamp_sem x n p0 p1)
 clamp_perturb x n p0 p1 = unary_perturb (clamp_sem x n p0 p1) n _ _ _ _ (clamp_sem-view x n p0 p1) (clamp_bounds p0 p1)
+
+-- ---- 7. a point in range, for the modules that cannot unfold these records: every coordinate of the input is in
+-- the op's coordinate range P B m (for the ops with a domain, what `ResidualGlue.pos_range_of` and `nz_range_of`
+-- take), so the input is at most B in size (`X_perturb-within`); `X_perturb-range` spells P out where it says more
+
+pub unary_perturb-range : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → G u → ℝ) (V : UnaryView S n D G f f') (U : UnaryBounds D G f f') (B m : ℝ) (ins : ℕ → RT)
+    → (unary_perturb S n D G f f' V U).Range B m ins → (c : ℕ) → c <ℕ n → U.P B m (ins 0 c)
+unfolding unary_perturb
+unary_perturb-range S n D G f f' V U B m ins r = r.down
+
+pub neg_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (neg_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding neg_perturb neg_bounds
+neg_perturb-within x n B m ins r = unary_perturb-range (neg_sem x n) n _ _ _ _ (neg_sem-view x n) neg_bounds B m ins r
+
+pub exp_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (exp_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding exp_perturb exp_bounds
+exp_perturb-within x n B m ins r = unary_perturb-range (exp_sem x n) n _ _ _ _ (exp_sem-view x n) exp_bounds B m ins r
+
+pub square_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (square_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding square_perturb square_bounds
+square_perturb-within x n B m ins r = unary_perturb-range (square_sem x n) n _ _ _ _ (square_sem-view x n) square_bounds B m ins r
+
+pub scale_perturb-within : (x n : ℕ) (p : ℝ) (B m : ℝ) (ins : ℕ → RT) → (scale_perturb x n p).Range B m ins → Within (ins 0) n B
+unfolding scale_perturb scale_bounds
+scale_perturb-within x n p B m ins r = unary_perturb-range (scale_sem x n p) n _ _ _ _ (scale_sem-view x n p) (scale_bounds p) B m ins r
+
+pub add_scalar_perturb-within : (x n : ℕ) (p : ℝ) (B m : ℝ) (ins : ℕ → RT) → (add_scalar_perturb x n p).Range B m ins → Within (ins 0) n B
+unfolding add_scalar_perturb add_scalar_bounds
+add_scalar_perturb-within x n p B m ins r = unary_perturb-range (add_scalar_sem x n p) n _ _ _ _ (add_scalar_sem-view x n p) (add_scalar_bounds p) B m ins r
+
+pub sigmoid_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sigmoid_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding sigmoid_perturb sigmoid_bounds
+sigmoid_perturb-within x n B m ins r = unary_perturb-range (sigmoid_sem x n) n _ _ _ _ (sigmoid_sem-view x n) sigmoid_bounds B m ins r
+
+pub silu_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (silu_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding silu_perturb silu_bounds
+silu_perturb-within x n B m ins r = unary_perturb-range (silu_sem x n) n _ _ _ _ (silu_sem-view x n) silu_bounds B m ins r
+
+pub tanh_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (tanh_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding tanh_perturb tanh_bounds
+tanh_perturb-within x n B m ins r = unary_perturb-range (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) tanh_bounds B m ins r
+
+pub sin_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sin_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding sin_perturb sin_bounds
+sin_perturb-within x n B m ins r = unary_perturb-range (sin_sem x n) n _ _ _ _ (sin_sem-view x n) sin_bounds B m ins r
+
+pub cos_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (cos_perturb x n).Range B m ins → Within (ins 0) n B
+unfolding cos_perturb cos_bounds
+cos_perturb-within x n B m ins r = unary_perturb-range (cos_sem x n) n _ _ _ _ (cos_sem-view x n) cos_bounds B m ins r
+
+pub log_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (log_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (𝟙 ≤ (ins 0 c - m) * B)
+unfolding log_perturb log_bounds
+log_perturb-range x n B m ins r = unary_perturb-range (log_sem x n) n _ _ _ _ (log_sem-view x n) log_bounds B m ins r
+
+pub log_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (log_perturb x n).Range B m ins → Within (ins 0) n B
+log_perturb-within x n B m ins r c l = (log_perturb-range x n B m ins r c l).0
+
+pub sqrt_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sqrt_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (𝟙 ≤ (ins 0 c - m) * B)
+unfolding sqrt_perturb sqrt_bounds
+sqrt_perturb-range x n B m ins r = unary_perturb-range (sqrt_sem x n) n _ _ _ _ (sqrt_sem-view x n) sqrt_bounds B m ins r
+
+pub sqrt_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sqrt_perturb x n).Range B m ins → Within (ins 0) n B
+sqrt_perturb-within x n B m ins r c l = (sqrt_perturb-range x n B m ins r c l).0
+
+pub rsqrt_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (rsqrt_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (𝟙 ≤ (ins 0 c - m) * B)
+unfolding rsqrt_perturb rsqrt_bounds
+rsqrt_perturb-range x n B m ins r = unary_perturb-range (rsqrt_sem x n) n _ _ _ _ (rsqrt_sem-view x n) rsqrt_bounds B m ins r
+
+pub rsqrt_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (rsqrt_perturb x n).Range B m ins → Within (ins 0) n B
+rsqrt_perturb-within x n B m ins r c l = (rsqrt_perturb-range x n B m ins r c l).0
+
+pub pow_perturb-range : (x n : ℕ) (p : ℝ) (B m : ℝ) (ins : ℕ → RT) → (pow_perturb x n p).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (𝟙 ≤ (ins 0 c - m) * B)
+unfolding pow_perturb pow_bounds
+pow_perturb-range x n p B m ins r = unary_perturb-range (pow_sem x n p) n _ _ _ _ (pow_sem-view x n p) (pow_bounds p) B m ins r
+
+pub pow_perturb-within : (x n : ℕ) (p : ℝ) (B m : ℝ) (ins : ℕ → RT) → (pow_perturb x n p).Range B m ins → Within (ins 0) n B
+pow_perturb-within x n p B m ins r c l = (pow_perturb-range x n p B m ins r c l).0
+
+pub recip_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (recip_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (𝟙 ≤ (abs (ins 0 c) - m) * B)
+unfolding recip_perturb recip_bounds
+recip_perturb-range x n B m ins r = unary_perturb-range (recip_sem x n) n _ _ _ _ (recip_sem-view x n) recip_bounds B m ins r
+
+pub recip_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (recip_perturb x n).Range B m ins → Within (ins 0) n B
+recip_perturb-within x n B m ins r c l = (recip_perturb-range x n B m ins r c l).0
+
+pub relu_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (relu_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (m ≤ abs (ins 0 c))
+unfolding relu_perturb relu_bounds
+relu_perturb-range x n B m ins r = unary_perturb-range (relu_sem x n) n _ _ _ _ (relu_sem-view x n) relu_bounds B m ins r
+
+pub relu_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (relu_perturb x n).Range B m ins → Within (ins 0) n B
+relu_perturb-within x n B m ins r c l = (relu_perturb-range x n B m ins r c l).0
+
+pub abs_perturb-range : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (abs_perturb x n).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (m ≤ abs (ins 0 c))
+unfolding abs_perturb abs_bounds
+abs_perturb-range x n B m ins r = unary_perturb-range (abs_sem x n) n _ _ _ _ (abs_sem-view x n) abs_bounds B m ins r
+
+pub abs_perturb-within : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (abs_perturb x n).Range B m ins → Within (ins 0) n B
+abs_perturb-within x n B m ins r c l = (abs_perturb-range x n B m ins r c l).0
+
+pub clamp_perturb-range : (x n : ℕ) (p0 p1 : ℝ) (B m : ℝ) (ins : ℕ → RT) → (clamp_perturb x n p0 p1).Range B m ins
+    → (c : ℕ) → c <ℕ n → (abs (ins 0 c) ≤ B) × (m ≤ abs (ins 0 c - p0)) × (m ≤ abs (ins 0 c - p1))
+unfolding clamp_perturb clamp_bounds
+clamp_perturb-range x n p0 p1 B m ins r = unary_perturb-range (clamp_sem x n p0 p1) n _ _ _ _ (clamp_sem-view x n p0 p1) (clamp_bounds p0 p1) B m ins r
+
+pub clamp_perturb-within : (x n : ℕ) (p0 p1 : ℝ) (B m : ℝ) (ins : ℕ → RT) → (clamp_perturb x n p0 p1).Range B m ins → Within (ins 0) n B
+clamp_perturb-within x n p0 p1 B m ins r c l = (clamp_perturb-range x n p0 p1 B m ins r c l).0

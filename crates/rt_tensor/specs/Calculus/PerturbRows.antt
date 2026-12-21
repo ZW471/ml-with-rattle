@@ -1299,3 +1299,28 @@ layernorm_perturb_with S rows cols eps K pe K0 hK G = record {
 pub layernorm_perturb_of : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) → 𝟘 < eps → LnSpec S rows cols eps → PerturbSem S
 layernorm_perturb_of S rows cols eps pe G =
     layernorm_perturb_with S rows cols eps (ln_K eps pe) pe (ln_K_nonneg eps pe) (ln_K_one eps pe) G
+
+-- ---- 19. a point in range, for the modules that cannot unfold these records: every input coordinate at most B in
+-- size, and the facts on the sizes the ranges carry (0 < cols; for cross-entropy 0 < rows and every label below cols)
+
+pub softmax_perturb_of-range : (S : NodeSem) (rows cols : ℕ) (s : ℝ) (G : SoftmaxSpec S rows cols s) (B m : ℝ) (ins : ℕ → RT)
+    → (softmax_perturb_of S rows cols s G).Range B m ins → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding softmax_perturb_of
+softmax_perturb_of-range S rows cols s G B m ins r = (r.0, r.1)
+
+pub ce_perturb_of-range : (S : NodeSem) (rows cols : ℕ) (lab : ℕ → ℕ) (G : CESpec S rows cols lab) (B m : ℝ) (ins : ℕ → RT)
+    → (ce_perturb_of S rows cols lab G).Range B m ins
+    → (zero <ℕ rows) × (zero <ℕ cols) × ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding ce_perturb_of
+ce_perturb_of-range S rows cols lab G B m ins r = (r.0, r.1, r.2, r.3)
+
+pub glu_perturb_of-range : (S : NodeSem) (rows cols : ℕ) (G : GluSpec S rows cols) (B m : ℝ) (ins : ℕ → RT)
+    → (glu_perturb_of S rows cols G).Range B m ins → Within (ins 0) (rows *ℕ (cols +ℕ cols)) B
+unfolding glu_perturb_of
+glu_perturb_of-range S rows cols G B m ins r = r.0
+
+pub layernorm_perturb_of-range : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) (pe : 𝟘 < eps) (G : LnSpec S rows cols eps)
+    (B m : ℝ) (ins : ℕ → RT)
+    → (layernorm_perturb_of S rows cols eps pe G).Range B m ins → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding layernorm_perturb_of layernorm_perturb_with
+layernorm_perturb_of-range S rows cols eps pe G B m ins r = (r.0, r.1)

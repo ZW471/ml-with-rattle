@@ -1319,3 +1319,30 @@ attention_perturb S NB T D H s c har hn hnin mkd mks tpf hf hvj = record {
 
     near0 : (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d → Near (ins 0) (ins' 0) (NB *ℕ (T *ℕ (3 *ℕ D))) d
     near0 ins ins' d h c l = h 0 ar0 c (to_in 0 c l)
+
+-- ---- 16. a point in range of Modulate's and Attention's data, for the modules that cannot unfold the records: the
+-- ranges `mod_range` and `att_range` themselves (x and the conditioning row at most R, the windows inside the row
+-- and T D > 0; qkv at most R, with the domain's shape facts)
+
+pub modulate_perturb-range : (S : NodeSem) (NB T D C a : ℕ) (sh : Option ℕ) (base : ℝ)
+    (har : S.ar ≡ 2) (hn : S.n ≡ NB *ℕ (T *ℕ D)) (hnin : (p : ℕ) → S.nin p ≡ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C))
+    (mkd : (ins : ℕ → RT) → (a +ℕ D ≤ℕ C) × shift_ok D C sh → S.Dom ins) (mks : (ins : ℕ → RT) → S.Sm ins)
+    (hf : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ mod_fwd (ins 0) (ins 1) T D C a sh base k)
+    (hv : (ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ)
+        → S.vjp ins d s dout p c ≡ pickR p (dout c * (base + ins 1 (win_at T D C a c))) (mod_cvjp dout (ins 0) T D C a sh c))
+    (R m : ℝ) (ins : ℕ → RT)
+    → (modulate_perturb S NB T D C a sh base har hn hnin mkd mks hf hv).Range R m ins → mod_range NB T D C a sh R ins
+unfolding modulate_perturb
+modulate_perturb-range S NB T D C a sh base har hn hnin mkd mks hf hv R m ins r = r
+
+pub attention_perturb-range : (S : NodeSem) (NB T D H : ℕ) (s : ℝ) (c : Bool)
+    (har : S.ar ≡ 1) (hn : S.n ≡ NB *ℕ (T *ℕ D)) (hnin : (p : ℕ) → S.nin p ≡ NB *ℕ (T *ℕ (3 *ℕ D)))
+    (mkd : (ins : ℕ → RT) → (0 <ℕ H) × ((H *ℕ (D /ℕ H) ≡ D) × ((0 <ℕ T) × Unit {1})) → S.Dom ins)
+    (mks : (ins : ℕ → RT) → S.Sm ins) (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    (hf : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ att_fwd s c (ins 0) T D (D /ℕ H) (tpf ins d) k)
+    (hvj : (ins : ℕ → RT) (d : S.Dom ins) (sm : S.Sm ins) (dout : RT) (p k : ℕ)
+        → S.vjp ins d sm dout p k ≡ att_vjp s c (ins 0) dout T D (D /ℕ H) (tpf ins d) k)
+    (R m : ℝ) (ins : ℕ → RT)
+    → (attention_perturb S NB T D H s c har hn hnin mkd mks tpf hf hvj).Range R m ins → att_range NB T D H R ins
+unfolding attention_perturb
+attention_perturb-range S NB T D H s c har hn hnin mkd mks tpf hf hvj R m ins r = r
