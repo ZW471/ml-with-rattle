@@ -1,0 +1,51 @@
+-- The forward residuals of NodesFlow's Modulate and Attention, on the constructors themselves: the lemmas of
+-- ResidualFlow.antt take a `NodeSem` and the equations of its fields, which are `refl` here, below NodesFlow,
+-- where the constructors unfold.
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, ◌≤◌
+use reals.Rational.Rat as Q
+from std.List use List
+from std.Bool use Bool
+from std.Option use Option
+from std.Path use refl, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, modulate_sem
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, ModKernel, att_kappa, attention_res, mod_kappa, modulate_res
+from Rattle.rt_tensor.specs use AllFinite
+
+-- Modulate (input 0 the [B, T, D] x, input 1 the [B, C] conditioning, the scale window at a, the shift window sa):
+-- for x and the conditioning within R ≤ 2 ^ 20, finite, and a Fine base, the output list is within
+-- 2 ^ -22 (R (|base| + R) + R) + 2 ^ -148 (1 + R) of the formula
+pub modulate_fwd_res : (x cond B T D C a : ℕ) (sa : Option ℕ) (base : Float) (ls : ℕ → List Float) (os : List Float)
+    → ModKernel (ls 0) (ls 1) os B T D C a sa base
+    → length (ls 0) ≡ B *ℕ (T *ℕ D) → length (ls 1) ≡ B *ℕ C → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (ins_of ls 0) (B *ℕ (T *ℕ D)) R → Within (ins_of ls 1) (B *ℕ C) R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite (ls 0) → AllFinite (ls 1) → Fine base
+    → FwdRes (modulate_sem x cond B T D C a sa (real base)) ls os (mod_kappa (real base) R)
+unfolding modulate_sem
+modulate_fwd_res x cond B T D C a sa base ls os ker l0 l1 lo R w0 w1 h20 f0 f1 fb =
+    modulate_res (modulate_sem x cond B T D C a sa (real base)) ls os B T D C a sa base refl (λ ins d. d) (λ ins d k. refl)
+      ker l0 l1 lo R w0 w1 h20 f0 f1 fb
+
+-- Attention (input 0 the fused qkv [B, T, 3 D], H heads of D / H features, scale s, causal or not): for qkv within
+-- R ≤ 2 ^ 15 and finite, at most 2 ^ 20 tokens and channels, and a finite scale at most 2 ^ 10, the output list is
+-- within att_kappa T (D / H) s R = ε_O (1 + K) R + 2 ^ 7 ε_G (1 + K) T R + 2 ^ -124 T R + 2 ^ -128 of the formula,
+-- with K = |s| (D / H) R², ε_O = (30 (D / H) + 11 T + 128) 2 ^ -24 and ε_G = (2 (D / H) + 7) 2 ^ -24
+pub attention_fwd_res : (qkv B T D H : ℕ) (scale : Float) (causal : Bool) (ls : ℕ → List Float) (ws os : List Float)
+    → AttnKernel B T D H causal (ls 0) scale ws os
+    → length (ls 0) ≡ B *ℕ (T *ℕ (3 *ℕ D)) → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (ins_of ls 0) (B *ℕ (T *ℕ (3 *ℕ D))) R → R ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite (ls 0) → IsFinite scale → Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+    → FwdRes (attention_sem qkv B T D H (real scale) causal) ls os (att_kappa T (D /ℕ H) (real scale) R)
+unfolding attention_sem
+attention_fwd_res qkv B T D H scale causal ls ws os ker lq lo R w h15 hT hD fq fs hs =
+    attention_res (attention_sem qkv B T D H (real scale) causal) ls ws os B T D H scale causal refl
+      (λ ins d. d.1.1.0) (λ ins d. d.1.0) (λ ins d k. refl) ker lq lo R w h15 hT hD fq fs hs

@@ -744,6 +744,19 @@ relation between each kernel's f32 result and its real formula. Both are checked
   shape, and `push` checks the new node's sizes (`check_sizes`, a few integer products per node, which
   can fail only for an input whose value `backward` has freed). The gradient checks, the parity test
   and short runs of the examples pass.
+- **Forward residuals, the flow operations.** `crates/rt_tensor/specs/Calculus/ResidualFlow.antt` turns the
+  clauses of `modulate` and `attention_fwd` into the forward residual `FwdRes` of `Residual.antt`, the `fres` of
+  `Compose.antt`, on the lists the op layer hands over and for inputs within `R`, the bound `run_range` gives;
+  NodesFlow's constructors unfold only below it, so the lemmas take a `NodeSem` with the equations of its fields
+  and `NodesFlow/ResidualFlow.antt` applies them to `modulate_sem` and `attention_sem` (`modulate_fwd_res`,
+  `attention_fwd_res`). Modulate: for finite inputs within `R ≤ 2^20` and a base finite and at most `2^20`, every
+  output is within `2^-22 (R (|base| + R) + R) + 2^-148 (1 + R)` of `x (base + scale) + shift`. Attention: for
+  finite qkv within `R ≤ 2^15`, at most `2^20` tokens and channels and a finite scale at most `2^10`, every output
+  is within `ε_O (1 + K) R + 2^7 ε_G (1 + K) T R + 2^-124 T R + 2^-128` of the formula, where `K = |s| dh R²` bounds
+  the scores' sizes (the clause's rational bound on them is the largest size itself, `qmax`), `ε_O = (30 dh + 11 T
+  + 128) 2^-24` and `ε_G = (2 dh + 7) 2^-24`. The saved weights, which the semantics does not model, are 0 past
+  the tokens a row sees and otherwise within `ε_W (1 + K) P + 2^6 ε_G (1 + K) + 2^-125` of the softmax `P` of the
+  exact scores, `ε_W = (24 dh + 7 T + 100) 2^-24` (`attention_weights`), for the backward pass.
 
 ## What is not proved yet, and how it is covered instead
 

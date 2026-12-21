@@ -1,0 +1,644 @@
+-- Forward residuals of the flow operations of NodesFlow.antt, Modulate and Attention: the kernels' clauses
+-- (`cpu::modulate`'s ModOut, `cpu::attention_fwd`'s AttnFwdOut) turned into the `fres` hypothesis of Compose.antt,
+-- `FwdRes S ls os kappa` (Residual.antt), for inputs within R. Each lemma takes the input lists `ls p` and the
+-- output list `os` as the op layer hands them over (`cpu_values`), the kernel's clause on them, their lengths in the
+-- node's sizes, the bounds `Within (ins_of ls p) (S.nin p) R` that `run_range` gives, and what else the clause asks
+-- (finite inputs, a magnitude cap on R, the scalars' ranges). The clauses index by (batch, token, column) or by
+-- (batch, head, row, column) and read the inputs with `at` (get_or) and `get_elem?`, the formulas by flat index with
+-- `/` and `%`: section 1 bridges the two. NodesFlow's constructors unfold only below NodesFlow, so the lemmas here
+-- take a `NodeSem` with the equations of its fields (`modulate_res`, `attention_res`) and NodesFlow/ResidualFlow.antt
+-- applies them to `modulate_sem` and `attention_sem`, where the equations are `refl`.
+--   Modulate: within mod_kappa |base| R = 2 ^ -22 (R (|base| + R) + R) + 2 ^ -148 (1 + R), for R ≤ 2 ^ 20.
+--   Attention: within att_kappa T dh s R = ε_O (1 + K) R + 2 ^ 7 ε_G (1 + K) T R + 2 ^ -124 T R + 2 ^ -128, with
+--     K = |s| dh R² (a bound on the scores' sizes), ε_O = (30 dh + 11 T + 128) 2 ^ -24, ε_G = (2 dh + 7) 2 ^ -24, for
+--     R ≤ 2 ^ 15. The clause asks for a rational bound M on the sizes; `qmax` takes the largest size itself, which is
+--     at most K. The saved weights (not modelled by the semantics) are within att_wkappa T dh s R P = ε_W (1 + K) P
+--     + 2 ^ 6 ε_G (1 + K) + 2 ^ -125 of the softmax P of the exact scores, ε_W = (24 dh + 7 T + 100) 2 ^ -24
+--     (`attention_weights`), for the backward pass.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from native.Nat use add-mul, div-add-mod', div-lt_iff_lt-mul, eq-or-lt_of_le, mod-lt, mul-le-mul_right, mul_assoc, one-mul
+from native.List use get_elem?, get_or, length, take, get_elem?-eq-get_or, get_or-drop, get_or-eq_default, get_or-take
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono, rat_nonneg, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl
+from reals.Field.Size use whole_mono, whole_nonneg
+from reals.Field.Sum use sum, sum-const, sum_mono, sum_nonneg, sum-scale
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use max-eq_left, max-eq_right, nat_mono, total, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use Bounded, kv, qv, vv
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use
+    AttnFwdHyp, AttnFwdOut, OutOK, SizesBelow, WeightOK, epsG, epsO, epsW, gam, out_r, score_r, seen, size_r, tokens_of, weight_r
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, sh_in
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use
+    at2, at2-lt, att_fwd, att_out, blk, dm-lt, head-lt, hk, hq, hv, lane, lim, lim-le, lim-pos, mod_fwd, mod_shift, pos-r, row_w,
+    shift_ok, softmax-cong
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use att-in-pos, idx-btf, idx-head, lim-lt, softmax-nonneg, softmax-sum
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+
+-- ---- 1. glue: list elements, the real values of floats, a flat index of [B, T, D]
+
+-- below the length, get_elem? reads the element that at reads
+pub elem_at : (l : List Float) (k : ℕ) → k <ℕ length l → get_elem? l k ≡ some (at l k)
+elem_at l k h = get_elem?-eq-get_or l (fin false 0 (pos 0)) h
+
+-- an element read by get_elem? lies below the length and is the one at reads
+pub elem_some : (l : List Float) (k : ℕ) (v : Float) → get_elem? l k ≡ some v → (k <ℕ length l) × (at l k ≡ v)
+elem_some [] k v e = absurd (none-ne-some v e)
+elem_some (x ∷ xs) zero v e = (let q : zero <ℕ suc (length xs) = omega in q, some-injective x v e)
+elem_some (x ∷ xs) (suc k) v e =
+    let r = elem_some xs k v e in
+    (let q : k <ℕ length xs = r.0 in let q' : suc k <ℕ suc (length xs) = omega in q', r.1)
+
+-- a finite float whose real value is at most R ≤ 2 ^ 20 in magnitude is Fine
+pub fine_of : (x : Float) (R : ℝ) → IsFinite x → abs (real x) ≤ R → R ≤ rat (Q.nat (2 ^ 20)) → Fine x
+fine_of x R fx h h20 =
+    (fx, rat_reflects _ _ (lin (of_≡ (rat-abs ℝ_algebra (val x)) & h & h20) (reify atom) unfold follows in tt))
+
+-- an element of a list whose values are within R, read below the length, is Fine
+pub fine_at : (l : List Float) (n k : ℕ) (R : ℝ) → length l ≡ n → k <ℕ n → Within (vals l) n R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite l → Fine (at l k)
+fine_at l n k R hl lk w h20 fl =
+    let lk' : k <ℕ length l = (let e = hl in omega) in
+    fine_of (at l k) R (fl k (at l k) lk' (elem_at l k lk')) (w k lk) h20
+
+-- a bound on a magnitude is not negative
+pub bound_nonneg : (x b : ℝ) → abs x ≤ b → 𝟘 ≤ b
+bound_nonneg x b h = lin (Ord.abs_nonneg ℝ_algebra x & h) (reify atom) unfold follows in tt
+
+-- the zero float: its value, a bound on its magnitude, its fineness
+pub real_zero : real (fin false 0 (pos 0)) ≡ 𝟘
+real_zero = ap rat (val-zero false (pos 0)) ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+pub abs_zero : (b : ℝ) → 𝟘 ≤ b → abs 𝟘 ≤ b
+abs_zero b h = lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘)) & h) (reify atom) unfold follows in tt
+
+pub fine_zero : Fine (fin false 0 (pos 0))
+fine_zero =
+    fine_of (fin false 0 (pos 0)) 𝟘 tt (subst (λ u. abs u ≤ 𝟘) (sym real_zero) (abs_zero 𝟘 (≤_refl 𝟘)))
+      (lin tt (reify atom) unfold follows in tt)
+
+-- past the end, vals reads +0, whose value is 0
+pub vals_past : (l : List Float) (k : ℕ) → length l ≤ℕ k → vals l k ≡ 𝟘
+vals_past l k h = ap real (get_or-eq_default l (fin false 0 (pos 0)) h) ∙ real_zero
+
+-- a flat index k of [B, T, D] read back as (b, t, d) = (k / (T D), (k % (T D)) / D, (k % (T D)) % D)
+pub flat3 : (B T D k : ℕ) → k <ℕ B *ℕ (T *ℕ D)
+    → (k /ℕ (T *ℕ D) <ℕ B) × (((k %ℕ (T *ℕ D)) /ℕ D <ℕ T) × (((k %ℕ (T *ℕ D)) %ℕ D <ℕ D)
+       × ((k /ℕ (T *ℕ D) *ℕ T +ℕ (k %ℕ (T *ℕ D)) /ℕ D) *ℕ D +ℕ (k %ℕ (T *ℕ D)) %ℕ D ≡ k)))
+flat3 B T D k l =
+    let pTD : 0 <ℕ T *ℕ D = pos-r k B (T *ℕ D) l in
+    let pD : 0 <ℕ D = pos-r 0 T D pTD in
+    let lr : k %ℕ (T *ℕ D) <ℕ T *ℕ D = mod-lt k pTD in
+    let e1 = div-add-mod' k (T *ℕ D) in
+    let e2 = div-add-mod' (k %ℕ (T *ℕ D)) D in
+    let e3 = add-mul (k /ℕ (T *ℕ D) *ℕ T) ((k %ℕ (T *ℕ D)) /ℕ D) D in
+    let e4 = mul_assoc (k /ℕ (T *ℕ D)) T D in
+    ((div-lt_iff_lt-mul pTD).1 l, ((div-lt_iff_lt-mul pD).1 lr, (mod-lt (k %ℕ (T *ℕ D)) pD, omega)))
+
+-- ---- 2. Modulate
+
+-- the kernel's clause (`cpu::modulate`'s ensures) on the input lists xs, cond and the output list os
+abbrev pub ModKernel : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ → Float → Type 0
+ModKernel xs cond os b t d c a sa base =
+    (bi ti di : ℕ) (v : Float) → bi <ℕ b → ti <ℕ t → di <ℕ d → get_elem? os ((bi *ℕ t +ℕ ti) *ℕ d +ℕ di) ≡ some v
+    → ModOut xs ((bi *ℕ t +ℕ ti) *ℕ d +ℕ di) base cond (bi *ℕ c) a sa di v
+
+-- the residual: 2 ^ -22 (R (|base| + R) + R) + 2 ^ -148 (1 + R)
+abbrev pub mod_kappa : ℝ → ℝ → ℝ
+mod_kappa base R = rat (bit 22) * (R * (abs base + R) + R) + rat (bit 148) * (𝟙 + R)
+
+-- the shift's term of the formula is the real value of the shift the clause names
+pub shift_real : (cv : List Float) (T D C : ℕ) (sa : Option ℕ) (k : ℕ)
+    → mod_shift (vals cv) T D C sa k ≡ real (sh_in sa cv (blk T D k *ℕ C) (lane T D k))
+shift_real cv T D C none k = sym real_zero
+shift_real cv T D C (some s) k = refl
+
+-- the shift the clause names is Fine, and within R
+pub shift_fine : (cv : List Float) (B T D C : ℕ) (sa : Option ℕ) (k : ℕ) (R : ℝ) → ((s : ℕ) → sa ≡ some s → s +ℕ D ≤ℕ C)
+    → k <ℕ B *ℕ (T *ℕ D) → length cv ≡ B *ℕ C → Within (vals cv) (B *ℕ C) R → 𝟘 ≤ R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite cv
+    → Fine (sh_in sa cv (blk T D k *ℕ C) (lane T D k)) × (abs (real (sh_in sa cv (blk T D k *ℕ C) (lane T D k))) ≤ R)
+shift_fine cv B T D C none k R hs lk hl w R0 h20 f =
+    (fine_zero, subst (λ u. abs u ≤ R) (sym real_zero) (abs_zero R R0))
+shift_fine cv B T D C (some s) k R hs lk hl w R0 h20 f =
+    let fl = flat3 B T D k lk in
+    let sd = hs s refl in
+    let li : blk T D k *ℕ C +ℕ (s +ℕ lane T D k) <ℕ B *ℕ C = dm-lt (blk T D k) B C (s +ℕ lane T D k) fl.0 (let q = fl.1.1.0 in omega) in
+    (fine_at cv (B *ℕ C) _ R hl li w h20 f, w _ li)
+
+-- the rational expressions of ModClose, as reals
+pub mod_exact_real : (x b c h : Float)
+    → rat (Q.◌+◌ (Q.◌*◌ (val x) (Q.◌+◌ (val b) (val c))) (val h)) ≡ real x * (real b + real c) + real h
+mod_exact_real x b c h = rat-add _ _ ∙ ap (λ u. u + real h) (rat-mul _ _ ∙ ap (λ u. real x * u) (rat-add _ _))
+
+pub mod_size_real : (x b c h : Float)
+    → rat (Q.◌+◌ (Q.◌*◌ (Q.abs (val x)) (Q.◌+◌ (Q.abs (val b)) (Q.abs (val c)))) (Q.abs (val h)))
+      ≡ abs (real x) * (abs (real b) + abs (real c)) + abs (real h)
+mod_size_real x b c h =
+    rat-add _ _
+      ∙ ap₂ (λ u w. u + w)
+          (rat-mul _ _ ∙ ap₂ (λ u w. u * w) (rat-abs ℝ_algebra _) (rat-add _ _ ∙ ap₂ (λ u w. u + w) (rat-abs ℝ_algebra _) (rat-abs ℝ_algebra _)))
+          (rat-abs ℝ_algebra _)
+
+pub mod_under_real : (x : Float) → rat (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x)))) ≡ rat (bit 148) * (𝟙 + abs (real x))
+mod_under_real x =
+    rat-mul _ _ ∙ ap (λ u. rat (bit 148) * u) (rat-add _ _ ∙ ap₂ (λ u w. u + w) (to_≡ (lin tt (reify atom) unfold follows in tt)) (rat-abs ℝ_algebra _))
+
+-- every output of the kernel is within mod_kappa of the formula on the input lists
+pub modulate_near : (xs cond os : List Float) (B T D C a : ℕ) (sa : Option ℕ) (base : Float)
+    → ModKernel xs cond os B T D C a sa base
+    → length xs ≡ B *ℕ (T *ℕ D) → length cond ≡ B *ℕ C → length os ≡ B *ℕ (T *ℕ D)
+    → a +ℕ D ≤ℕ C → ((s : ℕ) → sa ≡ some s → s +ℕ D ≤ℕ C)
+    → (R : ℝ) → Within (vals xs) (B *ℕ (T *ℕ D)) R → Within (vals cond) (B *ℕ C) R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite xs → AllFinite cond → Fine base
+    → Near (vals os) (mod_fwd (vals xs) (vals cond) T D C a sa (real base)) (B *ℕ (T *ℕ D)) (mod_kappa (real base) R)
+modulate_near xs cond os B T D C a sa base ker lx lc lo ha hs R wx wc h20 fx fc fb k lk =
+    let fl = flat3 B T D k lk in
+    let bi = blk T D k in
+    let di = lane T D k in
+    let ti = (k %ℕ (T *ℕ D)) /ℕ D in
+    let R0 = bound_nonneg (vals xs k) R (wx k lk) in
+    let cl : (v : Float) → get_elem? os k ≡ some v → ModOut xs k base cond (bi *ℕ C) a sa di v =
+      subst (λ j. (v : Float) → get_elem? os j ≡ some v → ModOut xs j base cond (bi *ℕ C) a sa di v) fl.1.1.1
+        (λ v. ker bi ti di v fl.0 fl.1.0 fl.1.1.0) in
+    let lko : k <ℕ length os = (let e = lo in omega) in
+    let mo = cl (at os k) (elem_at os k lko) in
+    let ci : bi *ℕ C +ℕ (a +ℕ di) <ℕ B *ℕ C = dm-lt bi B C (a +ℕ di) fl.0 (let q = fl.1.1.0 in omega) in
+    let fxk = fine_at xs (B *ℕ (T *ℕ D)) k R lx lk wx h20 fx in
+    let fcs = fine_at cond (B *ℕ C) (bi *ℕ C +ℕ (a +ℕ di)) R lc ci wc h20 fc in
+    let sf = shift_fine cond B T D C sa k R hs lk lc wc R0 h20 fc in
+    let ap0 = (mo.1 (fxk, fb, fcs, sf.0)).1 in
+    let x = at xs k in
+    let cs = at cond (bi *ℕ C +ℕ (a +ℕ di)) in
+    let sh = sh_in sa cond (bi *ℕ C) di in
+    let h1 = subst (λ y. abs (real (at os k) - y)
+          ≤ rat (bit 22) * rat (Q.◌+◌ (Q.◌*◌ (Q.abs (val x)) (Q.◌+◌ (Q.abs (val base)) (Q.abs (val cs)))) (Q.abs (val sh)))
+            + rat (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x)))))
+        (mod_exact_real x base cs sh) ap0 in
+    let hx : abs (real x) ≤ R = wx k lk in
+    let hc : abs (real cs) ≤ R = wc _ ci in
+    let nb = Ord.abs_nonneg ℝ_algebra (real base) in
+    let nc = Ord.abs_nonneg ℝ_algebra (real cs) in
+    let fin : abs (real (at os k) - (real x * (real base + real cs) + real sh)) ≤ mod_kappa (real base) R =
+      lin (h1 & of_≡ (mod_size_real x base cs sh) & of_≡ (mod_under_real x) & hx & hc & sf.1 & R0 & nb & nc
+          & hx ✕ nb & hx ✕ nc & R0 ✕ hc)
+        (reify atom) unfold follows in tt in
+    subst (λ u. abs (real (at os k) - (real x * (real base + real cs) + u)) ≤ mod_kappa (real base) R)
+      (sym (shift_real cond T D C sa k)) fin
+
+-- the domain's shift condition, in the form of the kernel's requires
+pub shift_cond : (D C : ℕ) (sa : Option ℕ) → shift_ok D C sa → (s : ℕ) → sa ≡ some s → s +ℕ D ≤ℕ C
+shift_cond D C none h s e = absurd (none-ne-some s e)
+shift_cond D C (some s') h s e = subst (λ u. u +ℕ D ≤ℕ C) (some-injective s' s e) h.0
+
+-- Modulate's forward residual, for a semantics with Modulate's output count, domain and formula (the
+-- equations are `refl` for `modulate_sem`, where it unfolds: NodesFlow/ResidualFlow.antt applies this there)
+pub modulate_res : (S : NodeSem) (ls : ℕ → List Float) (os : List Float) (B T D C a : ℕ) (sa : Option ℕ) (base : Float)
+    → S.n ≡ B *ℕ (T *ℕ D)
+    → ((ins : ℕ → RT) → S.Dom ins → (a +ℕ D ≤ℕ C) × shift_ok D C sa)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ mod_fwd (ins 0) (ins 1) T D C a sa (real base) k)
+    → ModKernel (ls 0) (ls 1) os B T D C a sa base
+    → length (ls 0) ≡ B *ℕ (T *ℕ D) → length (ls 1) ≡ B *ℕ C → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (ins_of ls 0) (B *ℕ (T *ℕ D)) R → Within (ins_of ls 1) (B *ℕ C) R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite (ls 0) → AllFinite (ls 1) → Fine base
+    → FwdRes S ls os (mod_kappa (real base) R)
+modulate_res S ls os B T D C a sa base hn hd hf ker l0 l1 lo R w0 w1 h20 f0 f1 fb d k lk =
+    let dm = hd (ins_of ls) d in
+    let lk' : k <ℕ B *ℕ (T *ℕ D) = subst (λ m. k <ℕ m) hn lk in
+    subst (λ u. abs (vals os k - u) ≤ mod_kappa (real base) R) (sym (hf (ins_of ls) d k))
+      (modulate_near (ls 0) (ls 1) os B T D C a sa base ker l0 l1 lo dm.0 (shift_cond D C sa dm.1) R w0 w1 h20 f0 f1 fb k lk')
+
+-- ---- 3. Attention: the clause's rows read on qkv
+
+-- the tokens the clause names, read below t (3 d), are qkv's entries at b t (3 d) + that position
+pub tok_entry : (qkv : List Float) (T D b p : ℕ) → p <ℕ T *ℕ (3 *ℕ D)
+    → entry (tokens_of qkv T D b) p ≡ get_or qkv (b *ℕ (T *ℕ (3 *ℕ D)) +ℕ p) (fin false 0 (pos 0))
+tok_entry qkv T D b p lp =
+    let e1 = add-mul b 1 (T *ℕ (3 *ℕ D)) in
+    let e2 = one-mul (T *ℕ (3 *ℕ D)) in
+    let l : b *ℕ (T *ℕ (3 *ℕ D)) +ℕ p <ℕ (b +ℕ 1) *ℕ (T *ℕ (3 *ℕ D)) = omega in
+    get_or-drop (b *ℕ (T *ℕ (3 *ℕ D))) (take ((b +ℕ 1) *ℕ (T *ℕ (3 *ℕ D))) qkv) p (fin false 0 (pos 0))
+      ∙ get_or-take ((b +ℕ 1) *ℕ (T *ℕ (3 *ℕ D))) qkv (b *ℕ (T *ℕ (3 *ℕ D)) +ℕ p) (fin false 0 (pos 0)) l
+
+-- a position f < 3 d of token i < t lies below t (3 d), and its flat index is (b t + i) 3 d + f
+pub tok_pos : (T D b i f : ℕ) → i <ℕ T → f <ℕ 3 *ℕ D
+    → (i *ℕ (3 *ℕ D) +ℕ f <ℕ T *ℕ (3 *ℕ D)) × (b *ℕ (T *ℕ (3 *ℕ D)) +ℕ (i *ℕ (3 *ℕ D) +ℕ f) ≡ at2 T (3 *ℕ D) b i f)
+tok_pos T D b i f li lf =
+    let m = mul-le-mul_right (3 *ℕ D) (let q : i +ℕ 1 ≤ℕ T = omega in q) in
+    let e1 = add-mul i 1 (3 *ℕ D) in
+    let e2 = one-mul (3 *ℕ D) in
+    let e3 = add-mul (b *ℕ T) i (3 *ℕ D) in
+    let e4 = mul_assoc b T (3 *ℕ D) in
+    (omega, omega)
+
+-- the tokens row i sees, as the clause and the formula write them
+pub seen_lim : (c : Bool) (T i : ℕ) → seen c T i ≡ lim c T i
+seen_lim c T i = let e : i +ℕ 1 ≡ suc i = omega in ap (λ m. cond c m T) e
+
+-- an entry of the tokens of batch item b, at position f < 3 d of token i < t, is qkv's at (b, i, f)
+pub tok_real : (qkv : List Float) (T D b i f p : ℕ) → i <ℕ T → f <ℕ 3 *ℕ D → p ≡ i *ℕ (3 *ℕ D) +ℕ f
+    → real (entry (tokens_of qkv T D b) p) ≡ vals qkv (at2 T (3 *ℕ D) b i f)
+tok_real qkv T D b i f p li lf ep =
+    let tp = tok_pos T D b i f li lf in
+    let l : p <ℕ T *ℕ (3 *ℕ D) = (let q = tp.0 in omega) in
+    let ix : b *ℕ (T *ℕ (3 *ℕ D)) +ℕ p ≡ at2 T (3 *ℕ D) b i f = (let q = tp.1 in omega) in
+    ap real (tok_entry qkv T D b p l ∙ ap (λ j. get_or qkv j (fin false 0 (pos 0))) ix)
+
+-- the query, key and value windows the clause names are the formula's hq, hk and hv
+pub qv_real : (qkv : List Float) (T D H dh b h i e : ℕ) → H *ℕ dh ≡ D → i <ℕ T → h <ℕ H → e <ℕ dh
+    → real (qv (tokens_of qkv T D b) D (h *ℕ dh) i e) ≡ hq (vals qkv) T D dh b h i e
+qv_real qkv T D H dh b h i e hd li lh le =
+    let f : h *ℕ dh +ℕ e <ℕ D = head-lt D H dh h e hd lh le in
+    tok_real qkv T D b i (h *ℕ dh +ℕ e) _ li (let q = f in omega) (let q = f in omega)
+
+pub kv_real : (qkv : List Float) (T D H dh b h j e : ℕ) → H *ℕ dh ≡ D → j <ℕ T → h <ℕ H → e <ℕ dh
+    → real (kv (tokens_of qkv T D b) D (h *ℕ dh) j e) ≡ hk (vals qkv) T D dh b h j e
+kv_real qkv T D H dh b h j e hd lj lh le =
+    let f : h *ℕ dh +ℕ e <ℕ D = head-lt D H dh h e hd lh le in
+    tok_real qkv T D b j (D +ℕ (h *ℕ dh +ℕ e)) _ lj (let q = f in omega) (let q = f in omega)
+
+pub vv_real : (qkv : List Float) (T D H dh b h j e : ℕ) → H *ℕ dh ≡ D → j <ℕ T → h <ℕ H → e <ℕ dh
+    → real (vv (tokens_of qkv T D b) D (h *ℕ dh) j e) ≡ hv (vals qkv) T D dh b h j e
+vv_real qkv T D H dh b h j e hd lj lh le =
+    let f : h *ℕ dh +ℕ e <ℕ D = head-lt D H dh h e hd lh le in
+    tok_real qkv T D b j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)) _ lj (let q = f in omega) (let q = f in omega)
+
+-- the clause's exact weights of row i, head h are the formula's row_w
+pub weight_eq : (qkv : List Float) (T D H dh b h i j : ℕ) (s : Float) (causal : Bool) (tp : 0 <ℕ T) (ps : 0 <ℕ lim causal T i)
+    → H *ℕ dh ≡ D → i <ℕ T → h <ℕ H → j <ℕ lim causal T i
+    → weight_r (qv (tokens_of qkv T D b) D (h *ℕ dh) i) (kv (tokens_of qkv T D b) D (h *ℕ dh)) dh (lim causal T i) ps s j
+      ≡ row_w (real s) (hq (vals qkv) T D dh b h i) (hk (vals qkv) T D dh b h) (lim causal T i) dh (lim-pos causal T i tp) j
+weight_eq qkv T D H dh b h i j s causal tp ps hd li lh lj =
+    softmax-cong (real s) (score_r (qv (tokens_of qkv T D b) D (h *ℕ dh) i) (kv (tokens_of qkv T D b) D (h *ℕ dh)) dh)
+      (λ j. sum (λ e. hq (vals qkv) T D dh b h i e * hk (vals qkv) T D dh b h j e) dh) (lim causal T i) ps (lim-pos causal T i tp)
+      (λ j' lj'.
+        let jT' : j' <ℕ T = lim-lt causal T i j' li lj' in
+        sum-ext-lt
+          (λ e. real (qv (tokens_of qkv T D b) D (h *ℕ dh) i e) * real (kv (tokens_of qkv T D b) D (h *ℕ dh) j' e))
+          (λ e. hq (vals qkv) T D dh b h i e * hk (vals qkv) T D dh b h j' e) dh
+          (λ e le. ap₂ (λ u w. u * w) (qv_real qkv T D H dh b h i e hd li lh le) (kv_real qkv T D H dh b h j' e hd jT' lh le)))
+      j lj
+
+-- the clause's exact output of row i, head h, column c is the formula's att_out
+pub att_out_eq : (qkv : List Float) (T D H dh b h i c : ℕ) (s : Float) (causal : Bool) (tp : 0 <ℕ T) (ps : 0 <ℕ lim causal T i)
+    → H *ℕ dh ≡ D → i <ℕ T → h <ℕ H → c <ℕ dh
+    → out_r (qv (tokens_of qkv T D b) D (h *ℕ dh) i) (kv (tokens_of qkv T D b) D (h *ℕ dh)) (vv (tokens_of qkv T D b) D (h *ℕ dh))
+        dh (lim causal T i) ps s c
+      ≡ att_out (real s) causal (vals qkv) T D dh tp b h i c
+att_out_eq qkv T D H dh b h i c s causal tp ps hd li lh lc =
+    sum-ext-lt
+      (λ j. weight_r (qv (tokens_of qkv T D b) D (h *ℕ dh) i) (kv (tokens_of qkv T D b) D (h *ℕ dh)) dh (lim causal T i) ps s j
+        * real (vv (tokens_of qkv T D b) D (h *ℕ dh) j c))
+      (λ j. row_w (real s) (hq (vals qkv) T D dh b h i) (hk (vals qkv) T D dh b h) (lim causal T i) dh (lim-pos causal T i tp) j
+        * hv (vals qkv) T D dh b h j c)
+      (lim causal T i)
+      (λ j lj.
+        ap₂ (λ u w. u * w) (weight_eq qkv T D H dh b h i j s causal tp ps hd li lh lj)
+          (vv_real qkv T D H dh b h j c hd (lim-lt causal T i j li lj) lh lc))
+
+-- ---- 4. Attention: the scores' sizes, bounded from the data
+
+-- the largest of 0 and f 0, ..., f (n - 1)
+unfoldable pub qmax : (ℕ → ℚ) → ℕ → ℚ
+qmax f zero = Q.𝟘
+qmax f (suc n) = Q.max (qmax f n) (f n)
+
+-- it bounds every f k, so it is a bound M that SizesBelow accepts
+pub qmax_ge : (f : ℕ → ℚ) (n k : ℕ) → k <ℕ n → Q.◌≤◌ (f k) (qmax f n)
+unfolding qmax
+qmax_ge f zero k l = absurd omega
+qmax_ge f (suc n) k l = elim (eq-or-lt_of_le (let q : k ≤ℕ n = omega in q)) [
+  | inl e ↦ subst (λ j. Q.◌≤◌ (f j) (Q.max (qmax f n) (f n))) (sym e) (Ord.≤-max_right ℚ_algebra (qmax f n) (f n))
+  | inr l' ↦ SR.lin (qmax_ge f n k l' & Ord.≤-max_left ℚ_algebra (qmax f n) (f n)) (reify SR.atom) unfold SR.follows in tt
+  ]
+
+-- it is not negative
+pub qmax_nonneg : (f : ℕ → ℚ) (n : ℕ) → Q.◌≤◌ Q.𝟘 (qmax f n)
+unfolding qmax
+qmax_nonneg f zero = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+qmax_nonneg f (suc n) =
+    SR.lin (qmax_nonneg f n & Ord.≤-max_left ℚ_algebra (qmax f n) (f n)) (reify SR.atom) unfold SR.follows in tt
+
+-- and as a real it is below any bound X ≥ 0 of the f k
+pub max_rat_le : (a b : ℚ) (X : ℝ) → rat a ≤ X → rat b ≤ X → rat (Q.max a b) ≤ X
+max_rat_le a b X ha hb = elim (≤_dec a b) [
+  | inl le ↦ subst (λ q. rat q ≤ X) (sym (max-eq_right a b le)) hb
+  | inr lt ↦ subst (λ q. rat q ≤ X) (sym (max-eq_left a b (total a b lt))) ha
+  ]
+
+pub qmax_le : (f : ℕ → ℚ) (n : ℕ) (X : ℝ) → 𝟘 ≤ X → ((k : ℕ) → k <ℕ n → rat (f k) ≤ X) → rat (qmax f n) ≤ X
+unfolding qmax
+qmax_le f zero X h0 h = lin h0 (reify atom) unfold follows in tt
+qmax_le f (suc n) X h0 h = max_rat_le (qmax f n) (f n) X (qmax_le f n X h0 (λ k l. h k omega)) (h n omega)
+
+-- the sizes of the products, as reals (as SoftmaxMath's qs_rat_abs)
+pub qs_rat_abs : (a b : ℕ → Float) (n : ℕ)
+    → rat (qs (λ k. Q.abs (Q.◌*◌ (val (a k)) (val (b k)))) n) ≡ sum (λ k. abs (real (a k) * real (b k))) n
+unfolding qs sum
+qs_rat_abs a b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_abs a b (suc k) =
+    rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_abs a b k) (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _))
+
+-- the bound on the scores' sizes: |s| dh R²
+abbrev pub att_size : ℝ → ℕ → ℝ → ℝ
+att_size s dh R = abs s * (whole dh * (R * R))
+
+pub att_size-nonneg : (s : ℝ) (dh : ℕ) (R : ℝ) → 𝟘 ≤ att_size s dh R
+att_size-nonneg s dh R =
+    lin (Ord.abs_nonneg ℝ_algebra s ✕ whole_nonneg ℝ dh & Ord.abs_nonneg ℝ_algebra s ✕ whole_nonneg ℝ dh ✕ Ord.square_nonneg ℝ_algebra R)
+      (reify atom) unfold follows in tt
+
+-- a score's size is at most |s| dh R² when the query and the key are within R
+pub size_le : (q : ℕ → Float) (kk : ℕ → ℕ → Float) (dh : ℕ) (scale : Float) (j : ℕ) (R : ℝ)
+    → ((e : ℕ) → e <ℕ dh → abs (real (q e)) ≤ R) → ((e : ℕ) → e <ℕ dh → abs (real (kk j e)) ≤ R)
+    → rat (size_r q kk dh scale j) ≤ att_size (real scale) dh R
+size_le q kk dh scale j R hq hk =
+    let e1 : rat (size_r q kk dh scale j) ≡ abs (real scale) * sum (λ e. abs (real (q e) * real (kk j e))) dh =
+      rat-mul _ _ ∙ ap₂ (λ u w. u * w) (rat-abs ℝ_algebra _) (qs_rat_abs q (kk j) dh) in
+    let s1 : sum (λ e. abs (real (q e) * real (kk j e))) dh ≤ whole dh * (R * R) =
+      subst (λ u. sum (λ e. abs (real (q e) * real (kk j e))) dh ≤ u) (sum-const (R * R) dh)
+        (sum_mono (λ e. abs (real (q e) * real (kk j e))) (λ e. R * R) dh (λ e le.
+           let R0 = bound_nonneg _ R (hq e le) in
+           lin (of_≡ (Ord.abs-mul ℝ_algebra (real (q e)) (real (kk j e)))
+                & hq e le ✕ Ord.abs_nonneg ℝ_algebra (real (kk j e)) & R0 ✕ hk e le)
+             (reify atom) unfold follows in tt)) in
+    lin (of_≡ e1 & Ord.abs_nonneg ℝ_algebra (real scale) ✕ s1) (reify atom) unfold follows in tt
+
+-- ---- 5. Attention: the clause's bound, with the sizes bounded
+
+-- the residual: ε_O(T, dh) (1 + K) R + 2 ^ 7 ε_G(dh) (1 + K) T R + 2 ^ -124 T R + 2 ^ -128, with K = |s| dh R²,
+-- ε_O(T, dh) = (30 dh + 11 T + 128) 2 ^ -24 and ε_G(dh) = (2 dh + 7) 2 ^ -24
+abbrev pub att_kappa : ℕ → ℕ → ℝ → ℝ → ℝ
+att_kappa T dh s R =
+    rat (epsO T dh) * ((𝟙 + att_size s dh R) * R)
+      + rat (Q.nat (2 ^ 7)) * (rat (epsG dh) * (𝟙 + att_size s dh R)) * (whole T * R)
+      + rat (bit 124) * (whole T * R) + rat (bit 128)
+
+-- the uniform bound of OutOK, with M ≤ K, the weighted size SP ≤ R and the size SV ≤ T R
+pub att_bound : (Y Eo EoT Eg M K R SP SV TR : ℝ)
+    → abs Y ≤ Eo * ((𝟙 + M) * SP) + rat (Q.nat (2 ^ 7)) * (Eg * (𝟙 + M)) * SV + rat (bit 124) * SV + rat (bit 128)
+    → 𝟘 ≤ Eo → Eo ≤ EoT → 𝟘 ≤ Eg → 𝟘 ≤ M → M ≤ K → 𝟘 ≤ SP → SP ≤ R → 𝟘 ≤ SV → SV ≤ TR
+    → abs Y ≤ EoT * ((𝟙 + K) * R) + rat (Q.nat (2 ^ 7)) * (Eg * (𝟙 + K)) * TR + rat (bit 124) * TR + rat (bit 128)
+att_bound Y Eo EoT Eg M K R SP SV TR h Eo0 EoT' Eg0 M0 MK SP0 SPR SV0 SVT =
+    let K1 : 𝟘 ≤ 𝟙 + K = lin (M0 & MK) (reify atom) unfold follows in tt in
+    let R0 : 𝟘 ≤ R = lin (SP0 & SPR) (reify atom) unfold follows in tt in
+    let A1 : (𝟙 + M) * SP ≤ (𝟙 + K) * R = lin (MK ✕ SP0 & K1 ✕ SPR) (reify atom) unfold follows in tt in
+    let A3 : (𝟙 + M) * SV ≤ (𝟙 + K) * TR = lin (MK ✕ SV0 & K1 ✕ SVT) (reify atom) unfold follows in tt in
+    let X2 : 𝟘 ≤ (𝟙 + K) * R = lin (K1 ✕ R0) (reify atom) unfold follows in tt in
+    lin (h & Eo0 ✕ A1 & EoT' ✕ X2 & Eg0 ✕ A3 & SVT) (reify atom) unfold follows in tt
+
+-- ε_O grows with the tokens, ε_G is not negative, and gam is ε_G (1 + M)
+pub epsO_mono : (n T dh : ℕ) → n ≤ℕ T → (𝟘 {R = ℝ} ≤ rat (epsO n dh)) × (rat {R = ℝ} (epsO n dh) ≤ rat (epsO T dh))
+epsO_mono n T dh h =
+    let a = nat_mono n T h in
+    let b = nat_mono 0 n (let q : 0 ≤ℕ n = omega in q) in
+    let c = nat_mono 0 dh (let q : 0 ≤ℕ dh = omega in q) in
+    (rat_nonneg _ (SR.lin (b & c) (reify SR.atom) unfold SR.follows in tt),
+     rat_mono _ _ (SR.lin (a & c) (reify SR.atom) unfold SR.follows in tt))
+
+pub epsG_nonneg : (dh : ℕ) → 𝟘 {R = ℝ} ≤ rat (epsG dh)
+epsG_nonneg dh = rat_nonneg _ (SR.lin (nat_mono 0 dh (let q : 0 ≤ℕ dh = omega in q)) (reify SR.atom) unfold SR.follows in tt)
+
+pub gam_real : (dh : ℕ) (M : ℚ) → rat {R = ℝ} (gam dh M) ≡ rat (epsG dh) * (𝟙 + rat M)
+gam_real dh M = rat-mul _ _ ∙ ap (λ u. rat (epsG dh) * u) (rat-add _ _ ∙ ap (λ u. u + rat M) (to_≡ (lin tt (reify atom) unfold follows in tt)))
+
+-- weights in [0, 1] summing to 1 against values within R: the weighted size is in [0, R]
+pub wsize_le : (P V : ℕ → ℝ) (n : ℕ) (R : ℝ) → ((j : ℕ) → j <ℕ n → 𝟘 ≤ P j) → ((j : ℕ) → j <ℕ n → abs (V j) ≤ R)
+    → sum P n ≡ 𝟙 → (𝟘 ≤ sum (λ j. P j * abs (V j)) n) × (sum (λ j. P j * abs (V j)) n ≤ R)
+wsize_le P V n R hP hV h1 =
+    (sum_nonneg (λ j. P j * abs (V j)) n (λ j l. lin (hP j l ✕ Ord.abs_nonneg ℝ_algebra (V j)) (reify atom) unfold follows in tt),
+     lin (sum_mono (λ j. P j * abs (V j)) (λ j. R * P j) n (λ j l. lin (hP j l ✕ hV j l) (reify atom) unfold follows in tt)
+          & of_≡ (sum-scale R P n) & multiple R (of_≡ h1))
+       (reify atom) unfold follows in tt)
+
+-- the sizes of n ≤ T values within R: in [0, T R]
+pub size_sum_le : (V : ℕ → ℝ) (n T : ℕ) (R : ℝ) → n ≤ℕ T → 𝟘 ≤ R → ((j : ℕ) → j <ℕ n → abs (V j) ≤ R)
+    → (𝟘 ≤ sum (λ j. abs (V j)) n) × (sum (λ j. abs (V j)) n ≤ whole T * R)
+size_sum_le V n T R h R0 hV =
+    (sum_nonneg (λ j. abs (V j)) n (λ j l. Ord.abs_nonneg ℝ_algebra (V j)),
+     lin (sum_mono (λ j. abs (V j)) (λ j. R) n hV & of_≡ (sum-const R n) & whole_mono ℝ n T h ✕ R0)
+       (reify atom) unfold follows in tt)
+
+-- ---- 6. Attention: the output's residual
+
+-- the kernel's clause (`cpu::attention_fwd`'s ensures) on qkv, the saved weights ws and the output os
+abbrev pub AttnKernel : ℕ → ℕ → ℕ → ℕ → Bool → List Float → Float → List Float → List Float → Type 0
+AttnKernel b t d h causal qkv scale ws os = AttnFwdHyp t d qkv scale → AttnFwdOut b t d h (d /ℕ h) causal qkv scale ws os
+
+-- a list of finite floats within R ≤ 2 ^ 15 is Bounded by 2 ^ 15, as the clause's hypothesis asks
+pub bounded_of : (l : List Float) (n : ℕ) (R : ℝ) → length l ≡ n → Within (vals l) n R → R ≤ rat (Q.nat (2 ^ 15))
+    → AllFinite l → Bounded (Q.nat (2 ^ 15)) l
+bounded_of l n R hl w h15 f k v e =
+    let es = elem_some l k v e in
+    let lk : k <ℕ n = (let q = es.0 in let r = hl in omega) in
+    let hv : abs (real v) ≤ R = subst (λ x. abs (real x) ≤ R) es.1 (w k lk) in
+    (f k v es.0 e, rat_reflects _ _ (lin (of_≡ (rat-abs ℝ_algebra (val v)) & hv & h15) (reify atom) unfold follows in tt))
+
+-- the query, key and value windows of a row are within R when qkv is
+pub q_within : (qkv : List Float) (B T D H dh b h i : ℕ) (R : ℝ) → H *ℕ dh ≡ D → b <ℕ B → i <ℕ T → h <ℕ H
+    → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R
+    → (e : ℕ) → e <ℕ dh → abs (real (qv (tokens_of qkv T D b) D (h *ℕ dh) i e)) ≤ R
+q_within qkv B T D H dh b h i R hd lb li lh w e le =
+    let f = head-lt D H dh h e hd lh le in
+    subst (λ u. abs u ≤ R) (sym (qv_real qkv T D H dh b h i e hd li lh le))
+      (w _ (at2-lt B T (3 *ℕ D) b i (h *ℕ dh +ℕ e) lb li (let q = f in omega)))
+
+pub k_within : (qkv : List Float) (B T D H dh b h j : ℕ) (R : ℝ) → H *ℕ dh ≡ D → b <ℕ B → j <ℕ T → h <ℕ H
+    → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R
+    → (e : ℕ) → e <ℕ dh → abs (real (kv (tokens_of qkv T D b) D (h *ℕ dh) j e)) ≤ R
+k_within qkv B T D H dh b h j R hd lb lj lh w e le =
+    let f = head-lt D H dh h e hd lh le in
+    subst (λ u. abs u ≤ R) (sym (kv_real qkv T D H dh b h j e hd lj lh le))
+      (w _ (at2-lt B T (3 *ℕ D) b j (D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = f in omega)))
+
+pub v_within : (qkv : List Float) (B T D H dh b h j : ℕ) (R : ℝ) → H *ℕ dh ≡ D → b <ℕ B → j <ℕ T → h <ℕ H
+    → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R
+    → (e : ℕ) → e <ℕ dh → abs (real (vv (tokens_of qkv T D b) D (h *ℕ dh) j e)) ≤ R
+v_within qkv B T D H dh b h j R hd lb lj lh w e le =
+    let f = head-lt D H dh h e hd lh le in
+    subst (λ u. abs u ≤ R) (sym (vv_real qkv T D H dh b h j e hd lj lh le))
+      (w _ (at2-lt B T (3 *ℕ D) b j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = f in omega)))
+
+-- a flat index of [B, T, D] with D = H dh, read back as (b, i, h, e)
+pub flat4 : (k D T dh : ℕ)
+    → (k /ℕ D) /ℕ T *ℕ (T *ℕ D) +ℕ (k /ℕ D) %ℕ T *ℕ D +ℕ ((k %ℕ D) /ℕ dh *ℕ dh +ℕ (k %ℕ D) %ℕ dh) ≡ k
+flat4 k D T dh =
+    let e1 = div-add-mod' k D in
+    let e2 = div-add-mod' (k /ℕ D) T in
+    let e3 = div-add-mod' (k %ℕ D) dh in
+    let e4 = ap (λ m. m *ℕ D) e2 in
+    let e5 = add-mul ((k /ℕ D) /ℕ T *ℕ T) ((k /ℕ D) %ℕ T) D in
+    let e6 = mul_assoc ((k /ℕ D) /ℕ T) T D in
+    omega
+
+-- every output of the kernel is within att_kappa of the formula on qkv's list
+pub attention_near : (qkv ws os : List Float) (B T D H : ℕ) (scale : Float) (causal : Bool) (tp : 0 <ℕ T)
+    → AttnKernel B T D H causal qkv scale ws os
+    → H *ℕ (D /ℕ H) ≡ D → length qkv ≡ B *ℕ (T *ℕ (3 *ℕ D)) → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R → R ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite qkv → IsFinite scale → Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+    → Near (vals os) (att_fwd (real scale) causal (vals qkv) T D (D /ℕ H) tp) (B *ℕ (T *ℕ D)) (att_kappa T (D /ℕ H) (real scale) R)
+attention_near qkv ws os B T D H scale causal tp ker hd lq lo R w h15 hT hD fq fs hs k lk =
+    let dh = D /ℕ H in
+    let ix = idx-btf B T D k tp lk in
+    let ih = idx-head D H dh (k %ℕ D) hd ix.1.1 in
+    let bb = (k /ℕ D) /ℕ T in
+    let ii = (k /ℕ D) %ℕ T in
+    let hh = (k %ℕ D) /ℕ dh in
+    let ee = (k %ℕ D) %ℕ dh in
+    let lb : bb <ℕ B = ix.0 in
+    let li : ii <ℕ T = ix.1.0 in
+    let lh : hh <ℕ H = ih.0 in
+    let le : ee <ℕ dh = ih.1 in
+    let R0 = bound_nonneg _ R (w 0 (att-in-pos B T D k lk)) in
+    let hyp : AttnFwdHyp T D qkv scale = (hT, hD, bounded_of qkv _ R lq w h15 fq, fs, hs) in
+    let lko : k <ℕ length os = (let e = lo in omega) in
+    let ge = subst (λ j. get_elem? os j ≡ some (at os k)) (sym (flat4 k D T dh)) (elem_at os k lko) in
+    let ro = (ker hyp).1 bb hh ii ee (at os k) lb lh li le ge in
+    let tok = tokens_of qkv T D bb in
+    let q = qv tok D (hh *ℕ dh) ii in
+    let kk = kv tok D (hh *ℕ dh) in
+    let vs = vv tok D (hh *ℕ dh) in
+    let L = lim causal T ii in
+    let ps = lim-pos causal T ii tp in
+    let LT = lim-le causal T ii li in
+    let ro' = subst (λ n. (p : 0 <ℕ n) → OutOK q kk vs dh n p scale ee (at os k)) (seen_lim causal T ii) ro in
+    let ok = ro' ps in
+    let M = qmax (size_r q kk dh scale) L in
+    let sb : SizesBelow q kk dh L scale M = λ j lj. qmax_ge (size_r q kk dh scale) L j lj in
+    let b2 = (ok.1 M sb).1 in
+    let SP = sum (λ j. weight_r q kk dh L ps scale j * abs (real (vs j ee))) L in
+    let SV = sum (λ j. abs (real (vs j ee))) L in
+    let b2' = subst (λ g. abs (real (at os k) - out_r q kk vs dh L ps scale ee)
+          ≤ rat (epsO L dh) * ((𝟙 + rat M) * SP) + rat (Q.nat (2 ^ 7)) * g * SV + rat (bit 124) * SV + rat (bit 128))
+        (gam_real dh M) b2 in
+    let eo = epsO_mono L T dh LT in
+    let MK : rat M ≤ att_size (real scale) dh R =
+      qmax_le (size_r q kk dh scale) L _ (att_size-nonneg (real scale) dh R) (λ j lj.
+        size_le q kk dh scale j R (q_within qkv B T D H dh bb hh ii R hd lb li lh w)
+          (k_within qkv B T D H dh bb hh j R hd lb (lim-lt causal T ii j li lj) lh w)) in
+    let wv = wsize_le (λ j. weight_r q kk dh L ps scale j) (λ j. real (vs j ee)) L R
+        (λ j l. softmax-nonneg (real scale) (score_r q kk dh) L ps j)
+        (λ j l. v_within qkv B T D H dh bb hh j R hd lb (lim-lt causal T ii j li l) lh w ee le)
+        (softmax-sum (real scale) (score_r q kk dh) L ps) in
+    let sv = size_sum_le (λ j. real (vs j ee)) L T R LT R0
+        (λ j l. v_within qkv B T D H dh bb hh j R hd lb (lim-lt causal T ii j li l) lh w ee le) in
+    let bound = att_bound _ (rat (epsO L dh)) (rat (epsO T dh)) (rat (epsG dh)) (rat M) (att_size (real scale) dh R) R SP SV (whole T * R)
+        b2' eo.0 eo.1 (epsG_nonneg dh) (rat_nonneg _ (qmax_nonneg (size_r q kk dh scale) L)) MK wv.0 wv.1 sv.0 sv.1 in
+    subst (λ y. abs (real (at os k) - y) ≤ att_kappa T dh (real scale) R) (att_out_eq qkv T D H dh bb hh ii ee scale causal tp ps hd li lh le) bound
+
+-- Attention's forward residual, for a semantics with Attention's output count, domain and formula (the
+-- equations are `refl` for `attention_sem`, where it unfolds: NodesFlow/ResidualFlow.antt applies this there)
+pub attention_res : (S : NodeSem) (ls : ℕ → List Float) (ws os : List Float) (B T D H : ℕ) (scale : Float) (causal : Bool)
+    → S.n ≡ B *ℕ (T *ℕ D)
+    → (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    → ((ins : ℕ → RT) → S.Dom ins → H *ℕ (D /ℕ H) ≡ D)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ att_fwd (real scale) causal (ins 0) T D (D /ℕ H) (tpf ins d) k)
+    → AttnKernel B T D H causal (ls 0) scale ws os
+    → length (ls 0) ≡ B *ℕ (T *ℕ (3 *ℕ D)) → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (ins_of ls 0) (B *ℕ (T *ℕ (3 *ℕ D))) R → R ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite (ls 0) → IsFinite scale → Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+    → FwdRes S ls os (att_kappa T (D /ℕ H) (real scale) R)
+attention_res S ls ws os B T D H scale causal hn tpf hdf hf ker lq lo R w h15 hT hD fq fs hs d k lk =
+    let lk' : k <ℕ B *ℕ (T *ℕ D) = subst (λ m. k <ℕ m) hn lk in
+    subst (λ u. abs (vals os k - u) ≤ att_kappa T (D /ℕ H) (real scale) R) (sym (hf (ins_of ls) d k))
+      (attention_near (ls 0) ws os B T D H scale causal (tpf (ins_of ls) d) ker (hdf (ins_of ls) d) lq lo R w h15 hT hD fq fs hs k lk')
+
+-- ---- 7. Attention: the saved weights, for the backward pass
+
+-- the weights' residual at an exact weight P: ε_W(T, dh) (1 + K) P + 2 ^ 6 ε_G(dh) (1 + K) + 2 ^ -125, with
+-- K = |s| dh R² and ε_W(T, dh) = (24 dh + 7 T + 100) 2 ^ -24
+abbrev pub att_wkappa : ℕ → ℕ → ℝ → ℝ → ℝ → ℝ
+att_wkappa T dh s R P =
+    rat (epsW T dh) * (P * (𝟙 + att_size s dh R)) + rat (Q.nat (2 ^ 6)) * (rat (epsG dh) * (𝟙 + att_size s dh R)) + rat (bit 125)
+
+pub epsW_mono : (n T dh : ℕ) → n ≤ℕ T → (𝟘 {R = ℝ} ≤ rat (epsW n dh)) × (rat {R = ℝ} (epsW n dh) ≤ rat (epsW T dh))
+epsW_mono n T dh h =
+    let a = nat_mono n T h in
+    let b = nat_mono 0 n (let q : 0 ≤ℕ n = omega in q) in
+    let c = nat_mono 0 dh (let q : 0 ≤ℕ dh = omega in q) in
+    (rat_nonneg _ (SR.lin (b & c) (reify SR.atom) unfold SR.follows in tt),
+     rat_mono _ _ (SR.lin (a & c) (reify SR.atom) unfold SR.follows in tt))
+
+-- the uniform bound of WeightOK, with M ≤ K
+pub weight_bound : (Y Ew EwT Eg M K P : ℝ)
+    → abs Y ≤ Ew * (P * (𝟙 + M)) + rat (Q.nat (2 ^ 6)) * (Eg * (𝟙 + M)) + rat (bit 125)
+    → 𝟘 ≤ Ew → Ew ≤ EwT → 𝟘 ≤ Eg → 𝟘 ≤ M → M ≤ K → 𝟘 ≤ P
+    → abs Y ≤ EwT * (P * (𝟙 + K)) + rat (Q.nat (2 ^ 6)) * (Eg * (𝟙 + K)) + rat (bit 125)
+weight_bound Y Ew EwT Eg M K P h Ew0 EwT' Eg0 M0 MK P0 =
+    let K1 : 𝟘 ≤ 𝟙 + K = lin (M0 & MK) (reify atom) unfold follows in tt in
+    let A1 : P * (𝟙 + M) ≤ P * (𝟙 + K) = lin (P0 ✕ MK) (reify atom) unfold follows in tt in
+    let X2 : 𝟘 ≤ P * (𝟙 + K) = lin (P0 ✕ K1) (reify atom) unfold follows in tt in
+    lin (h & Ew0 ✕ A1 & EwT' ✕ X2 & Eg0 ✕ MK) (reify atom) unfold follows in tt
+
+-- the saved weight j of row i, head h, batch item b (weights [B H, T, T]): 0 past the tokens the row sees,
+-- and below them finite, in [0, 1] and within att_wkappa of the softmax of the exact scores of qkv's list
+pub attention_weights : (qkv ws os : List Float) (B T D H : ℕ) (scale : Float) (causal : Bool) (tp : 0 <ℕ T)
+    → AttnKernel B T D H causal qkv scale ws os
+    → H *ℕ (D /ℕ H) ≡ D → length qkv ≡ B *ℕ (T *ℕ (3 *ℕ D))
+    → (R : ℝ) → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R → R ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite qkv → IsFinite scale → Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+    → (b h i j : ℕ) (w : Float) → b <ℕ B → h <ℕ H → i <ℕ T → j <ℕ T
+    → get_elem? ws ((b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ i *ℕ T +ℕ j) ≡ some w
+    → (lim causal T i ≤ℕ j → HasVal w Q.𝟘)
+      × (j <ℕ lim causal T i
+        → IsFinite w × Q.◌≤◌ Q.𝟘 (val w) × Q.◌≤◌ (val w) Q.𝟙
+          × (abs (real w - row_w (real scale) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim causal T i)
+                (D /ℕ H) (lim-pos causal T i tp) j)
+            ≤ att_wkappa T (D /ℕ H) (real scale) R
+                (row_w (real scale) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim causal T i)
+                  (D /ℕ H) (lim-pos causal T i tp) j)))
+attention_weights qkv ws os B T D H scale causal tp ker hd lq R w h15 hT hD fq fs hs b h i j wt lb lh li lj ge =
+    let dh = D /ℕ H in
+    let L = lim causal T i in
+    let ps = lim-pos causal T i tp in
+    let LT = lim-le causal T i li in
+    let hyp : AttnFwdHyp T D qkv scale = (hT, hD, bounded_of qkv _ R lq w h15 fq, fs, hs) in
+    let rw0 = (ker hyp).0 b h i j wt lb lh li lj ge in
+    let tok = tokens_of qkv T D b in
+    let q = qv tok D (h *ℕ dh) i in
+    let kk = kv tok D (h *ℕ dh) in
+    let rw1 = subst (λ n. (n ≤ℕ j → HasVal wt Q.𝟘) × ((p : 0 <ℕ n) → j <ℕ n → WeightOK q kk dh n p scale j wt))
+        (seen_lim causal T i) rw0 in
+    (rw1.0, λ jl.
+      let wo = rw1.1 ps jl in
+      let M = qmax (size_r q kk dh scale) L in
+      let sb : SizesBelow q kk dh L scale M = λ j' lj'. qmax_ge (size_r q kk dh scale) L j' lj' in
+      let b2 = (wo.3 M sb).1 in
+      let P = weight_r q kk dh L ps scale j in
+      let b2' = subst (λ g. abs (real wt - P) ≤ rat (epsW L dh) * (P * (𝟙 + rat M)) + rat (Q.nat (2 ^ 6)) * g + rat (bit 125))
+          (gam_real dh M) b2 in
+      let ew = epsW_mono L T dh LT in
+      let MK : rat M ≤ att_size (real scale) dh R =
+        qmax_le (size_r q kk dh scale) L _ (att_size-nonneg (real scale) dh R) (λ j' lj'.
+          size_le q kk dh scale j' R (q_within qkv B T D H dh b h i R hd lb li lh w)
+            (k_within qkv B T D H dh b h j' R hd lb (lim-lt causal T i j' li lj') lh w)) in
+      let bound = weight_bound _ (rat (epsW L dh)) (rat (epsW T dh)) (rat (epsG dh)) (rat M) (att_size (real scale) dh R) P
+          b2' ew.0 ew.1 (epsG_nonneg dh) (rat_nonneg _ (qmax_nonneg (size_r q kk dh scale) L)) MK
+          (softmax-nonneg (real scale) (score_r q kk dh) L ps j) in
+      let e = weight_eq qkv T D H dh b h i j scale causal tp ps hd li lh jl in
+      (wo.0, wo.1, wo.2, subst (λ y. abs (real wt - y) ≤ att_wkappa T dh (real scale) R y) e bound))
