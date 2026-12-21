@@ -99,6 +99,7 @@ pub mod ResidualBwdPow
 pub mod ResidualBwdCausalAttn
 pub mod ComposeStep
 pub mod Accumulate
+pub mod FloatFlow
 
 -- -1.0
 abbrev pub minus_one : Float

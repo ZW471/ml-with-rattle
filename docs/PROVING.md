@@ -1085,6 +1085,28 @@ relation between each kernel's f32 result and its real formula. Both are checked
   the graph's clauses (`values_ok`), and every value a finite CPU list of its shape's size. No operation's `FwdOp` or
   `BwdOp` is yet proved from its clause and the residual lemmas, so every kernel's residual remains a hypothesis of
   the theorem.
+- **The flow operations' residuals, from their clauses.** `crates/rt_nn/specs/FloatFwdFlow.antt` and
+  `FloatBwdFlow.antt` prove `FwdOp` and `BwdOp` for `Op.Modulate` and `Op.Attention` (causal or not) from the clauses
+  the forward methods and `local_gradients` hold (`OpRel`, `GradRel`), through the residual lemmas on the
+  constructors: for these two operations, what `RunHyps` asks of each node (`fwd_op`, `bwd_op`) follows from a
+  condition on the node's parameters, sizes and bounds alone. Modulate (`fwd_modulate`, `bwd_modulate`): under
+  `FwdCond_modulate` (the range's `B ≤ 2^20`, the base finite and at most `2^20`, and a nonnegative shift offset below
+  the address space `A0`, so that the CPU path's window `cpu_shift A0` is the semantics' `shift_of`) the output is
+  within `kappa_modulate` = `2^-22 (B (|base| + B) + B) + 2^-148 (1 + B)`; under `BwdCond_modulate` (also `G ≤ 2^20`,
+  at most `2^20` tokens, and the scale and shift windows disjoint, the condition of `modulate_bwd_cond`'s clause) both
+  gradients are within `kappa'_modulate` = `2^-22 G (|base| + B) + 2^-148 (1 + G)` (x's `kappa_modx`) `+ (T + 1) 2^-23
+  T G B + T 2^-148 + T 2^-23 T G + T 2^-149` (the conditioning row's `kappa_modc`). Attention (`fwd_attention`,
+  `bwd_attention`): under `FwdCond_attention` (`B ≤ 2^15`, at most `2^20` tokens `T` and channels `D`, a finite scale
+  `s` at most `2^10`, and the node's batch and token counts those of qkv, since `ops::attention_fwd`'s clause states
+  only its output's element and row counts; the channels follow from the element counts, `dims_third`) the output is
+  within `att_kappa T (D / H) s B`; under `BwdCond_attention` (also `G ≤ 2^15`) the gradient is within
+  `kappa'_attention` = `errQK + errV + att_L` at `δ = att_wkappa T (D / H) s B 1`. What the clauses give besides the
+  residuals is in `crates/rt_tensor/specs/Calculus/FloatFlow.antt`: every gradient the three backward kernels write is
+  finite (`modx_finite` from `ModOut`'s value part, `modc_finite` from `ScaleGrad`, `ShiftGrad` and the zeros,
+  `attn_grad_finite` from `AttnGradFull`'s values), the saved weights are finite and at most 1 (`ws_bounded`, the
+  backward clause's `Bounded 1`) and, without the mask, within `δ` of the exact softmax weights (`noncausal_weight`);
+  `NodesFlow/FloatAttn.antt` gives attention's backward residual from the two kernels' clauses for either flag
+  (`attention_bwd_kernels_res`). No clause needed strengthening: none of these kernels excludes a zero input.
 
 ## What is not proved yet, and how it is covered instead
 

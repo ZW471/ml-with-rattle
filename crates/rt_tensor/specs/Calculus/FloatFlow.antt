@@ -1,0 +1,319 @@
+-- What the op layer's flow clauses give besides the residuals, for the composed bound's per-operation residuals
+-- (`rt_nn/specs/FloatFwdFlow.antt`, `FloatBwdFlow.antt`): lists within a cap are `Capped` (or `Bounded`) as the
+-- kernels' hypotheses ask, and a backward residual holds under a larger constant; every gradient a flow kernel writes
+-- is finite (`modx_finite` for Modulate's x, from `ModOut`'s value part; `modc_finite` for its conditioning row, from
+-- `ScaleGrad`, `ShiftGrad` and the zeros; `attn_grad_finite` for attention's qkv, from `AttnGradFull`'s `HasVal`s);
+-- the weights `attention_fwd` saves are finite and at most 1 (`ws_bounded`, the backward clause's `Bounded 1`), and
+-- without the causal mask within `att_wkappa T dh s B 1` of the exact softmax weights (`noncausal_weight`,
+-- `causal_weight`'s companion); and attention's output channels are qkv's thirds once the batch and token counts agree
+-- (`dims_third`, from the element counts; with no batch item both clauses hold vacuously, `attk_empty`, `attg_empty`).
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from native.Nat use div-add-mod', div-lt_iff_lt-mul, eq_of_mul-eq-mul_left, mod-lt
+from native.Bridge use le_prop
+from native.List use get_elem?, length
+from std.List use List
+from std.Option use Option, none, some
+from std.Bool use Bool, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_mono, rat_nonneg, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus.Arena use le_or_lt
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from reals.Field.FieldLaws use ≤_trans
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use bound_nonneg, elem_some
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_le, abs_ge, sm_abs
+use RattleFloats.Solve.Rat as SR
+from std.Option use none-ne-some, some_inj
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.Modulate use GradHyp, Outside, OutsideShift
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use fine_zero
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use len-lt, lt-of-some, some-entry, zero32_finite
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearFlow use CondClause, ModClauseX, at3-lt, dec3, slice, win-at
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use at2, hk, hq, lim, lim-pos, pos-r, row_w
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, row-lt
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, Bounded, posK, posQ, posV
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use AttnFwdHyp, seen
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsAttn use Ws, flat3, idx3
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdCausalAttn use wkappa_le, ws_idx_lt
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, att_wkappa, attention_weights
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use softmax-nonneg
+
+-- ---- 1. lists within a cap
+
+-- a list of finite floats within R ≤ 2 ^ e is Capped by 2 ^ e
+pub capped_of : (l : List Float) (n : ℕ) (R : ℝ) (e : ℕ) → length l ≡ n → Within (vals l) n R → R ≤ rat (Q.nat (2 ^ e))
+    → AllFinite l → Capped l e
+capped_of l n R e hl w he f k v g =
+    let es = elem_some l k v g in
+    let lk : k <ℕ n = (let q = es.0 in let r = hl in omega) in
+    let hv : abs (real v) ≤ R = subst (λ x. abs (real x) ≤ R) es.1 (w k lk) in
+    (f k v es.0 g, rat_reflects _ _ (lin (of_≡ (rat-abs ℝ_algebra (val v)) & hv & he) (reify atom) unfold follows in tt))
+
+-- a bound on the coordinates of a non-empty vector is not negative
+pub within_nonneg : (x : ℕ → ℝ) (n : ℕ) (R : ℝ) → Within x n R → 0 <ℕ n → 𝟘 ≤ R
+within_nonneg x n R w l = bound_nonneg (x 0) R (w 0 l)
+
+-- a backward residual under a larger constant, which need only be larger when the input has coordinates
+pub bwdres_weaken : (S : NodeSem) (ls : ℕ → List Float) (dout : List Float) (p : ℕ) (gs : List Float) (k k' : ℝ)
+    → BwdRes S ls dout p gs k → (0 <ℕ S.nin p → k ≤ k') → BwdRes S ls dout p gs k'
+bwdres_weaken S ls dout p gs k k' h hk dm sm c lc =
+    let pn : 0 <ℕ S.nin p = (let q = lc in omega) in
+    ≤_trans _ _ _ (h dm sm c lc) (hk pn)
+
+-- a rational in [0, 1] is at most 1 in size
+pub qabs_le1 : (q : Q.ℚ) → Q.◌≤◌ Q.𝟘 q → Q.◌≤◌ q Q.𝟙 → Q.◌≤◌ (Q.abs q) Q.𝟙
+qabs_le1 q h0 h1 =
+    let r0 : 𝟘 ≤ rat q = rat_nonneg q h0 in
+    let r1 : rat q ≤ rat Q.𝟙 = rat_mono q Q.𝟙 h1 in
+    let a : abs (rat q) ≤ rat Q.𝟙 =
+      abs_le (rat q) (rat Q.𝟙) r1 (lin (r0 & r1) (reify atom) unfold follows in tt) in
+    rat_reflects _ _ (lin (of_≡ (rat-abs ℝ_algebra q) & a) (reify atom) unfold follows in tt)
+
+-- ---- 2. Modulate: every gradient the two backward kernels write is finite
+
+-- every gradient Modulate's x receives (`modulate` on dout with no shift) is finite: the value part of its
+-- clause (`ModClose`) holds for finite operands within 2 ^ 20
+pub modx_finite : (B T D C a : ℕ) (base : Float) (dout cond gs : List Float)
+    → ModClauseX B T D C a base dout cond gs
+    → length dout ≡ B *ℕ (T *ℕ D) → length cond ≡ B *ℕ C → length gs ≡ B *ℕ (T *ℕ D) → a +ℕ D ≤ℕ C
+    → Capped dout 20 → Capped cond 20 → Fine base → AllFinite gs
+modx_finite B T D C a base dout cond gs cl ld lc lg ha cd cc fb k v lk ge =
+    let lk' : k <ℕ B *ℕ (T *ℕ D) = (let e = lg in omega) in
+    let dc = dec3 k B T D lk' in
+    let ge' : get_elem? gs ((k /ℕ (T *ℕ D) *ℕ T +ℕ (k %ℕ (T *ℕ D)) /ℕ D) *ℕ D +ℕ (k %ℕ (T *ℕ D)) %ℕ D) ≡ some v =
+      subst (λ w. get_elem? gs w ≡ some v) (sym dc.3) ge in
+    let mo = cl (k /ℕ (T *ℕ D)) ((k %ℕ (T *ℕ D)) /ℕ D) ((k %ℕ (T *ℕ D)) %ℕ D) v dc.0 dc.1 dc.2 ge' in
+    let li : (k /ℕ (T *ℕ D) *ℕ T +ℕ (k %ℕ (T *ℕ D)) /ℕ D) *ℕ D +ℕ (k %ℕ (T *ℕ D)) %ℕ D <ℕ B *ℕ (T *ℕ D) =
+      subst (λ w. w <ℕ B *ℕ (T *ℕ D)) (sym dc.3) lk' in
+    let fx = cd _ _ (some-entry dout _ (len-lt dout _ ld _ li)) in
+    let lad : a +ℕ (k %ℕ (T *ℕ D)) %ℕ D <ℕ C = (let d2 = dc.2 in omega) in
+    let lci : k /ℕ (T *ℕ D) *ℕ C +ℕ (a +ℕ (k %ℕ (T *ℕ D)) %ℕ D) <ℕ B *ℕ C = rect_lt _ _ B C dc.0 lad in
+    let fc = cc _ _ (some-entry cond _ (len-lt cond _ lc _ lci)) in
+    (mo.1 (fx, fb, fc, fine_zero)).0
+
+-- the hypotheses of a window position's fold (`GradHyp`), from the caps on dout and x
+pub grad_hyp : (B T D bi di : ℕ) (dout xl : List Float) → bi <ℕ B → di <ℕ D → T ≤ℕ 2 ^ 20
+    → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D) → Capped dout 20 → Capped xl 20
+    → GradHyp (slice dout (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) (slice xl (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) T D di
+grad_hyp B T D bi di dout xl lb ld hT lo lx cd cx =
+    (hT, λ ti lt.
+      (subst Fine (sym (win-at dout B T D bi ti di lt ld)) (cd _ _ (some-entry dout _ (len-lt dout _ lo _ (at3-lt B T D bi ti di lb lt ld)))),
+       subst Fine (sym (win-at xl B T D bi ti di lt ld)) (cx _ _ (some-entry xl _ (len-lt xl _ lx _ (at3-lt B T D bi ti di lb lt ld))))))
+
+-- a position outside the scale window holds a finite float: a shift window's fold, or +0
+pub modc_fin_out : (sh : Option ℕ) (B T D C a bi p : ℕ) (dout xl gs : List Float) (v : Float)
+    → bi <ℕ B → p <ℕ C → get_elem? gs (bi *ℕ C +ℕ p) ≡ some v → Outside p a D
+    → T ≤ℕ 2 ^ 20 → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D) → Capped dout 20 → Capped xl 20
+    → CondClause B T D C a sh dout xl gs → IsFinite v
+modc_fin_out none B T D C a bi p dout xl gs v lb lp hv out hT ld lx cd cx cl =
+    subst IsFinite (sym (cl.2 bi p v lb lp out (λ s e. absurd (none-ne-some s e)) hv)) zero32_finite
+modc_fin_out (some s) B T D C a bi p dout xl gs v lb lp hv out hT ld lx cd cx cl =
+    let zero_case = λ (os : Outside p s D).
+      subst IsFinite (sym (cl.2 bi p v lb lp out (λ s' e. subst (λ w. Outside p w D) (some_inj.0 e) os) hv)) zero32_finite in
+    elim (le_or_lt s p) [
+      | inr h1 ↦ zero_case (inl h1)
+      | inl h1 ↦ elim (le_or_lt (s +ℕ D) p) [
+          | inl h2 ↦ zero_case (inr h2)
+          | inr h2 ↦
+              let ed : s +ℕ (p -ℕ s) ≡ p = omega in
+              let ld' : p -ℕ s <ℕ D = omega in
+              let os : Outside (s +ℕ (p -ℕ s)) a D = subst (λ w. Outside w a D) (sym ed) out in
+              let hv' = subst (λ w. get_elem? gs (bi *ℕ C +ℕ w) ≡ some v) (sym ed) hv in
+              ((cl.1 bi s (p -ℕ s) v lb refl ld' os hv').1 (grad_hyp B T D bi (p -ℕ s) dout xl lb ld' hT ld lx cd cx)).0
+          ]
+      ]
+
+-- every gradient Modulate's conditioning row receives (`modulate_bwd_cond`) is finite, for disjoint windows
+pub modc_finite : (B T D C a : ℕ) (sh : Option ℕ) (dout xl gs : List Float)
+    → CondClause B T D C a sh dout xl gs
+    → ((s : ℕ) → sh ≡ some s → (a +ℕ D ≤ℕ s) ⊎ (s +ℕ D ≤ℕ a))
+    → T ≤ℕ 2 ^ 20 → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D) → length gs ≡ B *ℕ C
+    → Capped dout 20 → Capped xl 20 → AllFinite gs
+modc_finite B T D C a sh dout xl gs cl dj hT ld lx lg cd cx c v lc ge =
+    let lc' : c <ℕ B *ℕ C = (let e = lg in omega) in
+    let lb : c /ℕ C <ℕ B = col_lt B C c lc' in
+    let lp : c %ℕ C <ℕ C = row_lt B C c lc' in
+    let hv0 : get_elem? gs (c /ℕ C *ℕ C +ℕ c %ℕ C) ≡ some v = subst (λ w. get_elem? gs w ≡ some v) (sym (div-add-mod' c C)) ge in
+    elim (le_or_lt a (c %ℕ C)) [
+      | inr h1 ↦ modc_fin_out sh B T D C a (c /ℕ C) (c %ℕ C) dout xl gs v lb lp hv0 (inl h1) hT ld lx cd cx cl
+      | inl h1 ↦ elim (le_or_lt (a +ℕ D) (c %ℕ C)) [
+          | inl h2 ↦ modc_fin_out sh B T D C a (c /ℕ C) (c %ℕ C) dout xl gs v lb lp hv0 (inr h2) hT ld lx cd cx cl
+          | inr h2 ↦
+              let ed : a +ℕ (c %ℕ C -ℕ a) ≡ c %ℕ C = omega in
+              let ld' : c %ℕ C -ℕ a <ℕ D = omega in
+              let os : OutsideShift sh (a +ℕ (c %ℕ C -ℕ a)) D = λ s e. elim (dj s e) [
+                | inl k ↦ let k2 : a +ℕ (c %ℕ C -ℕ a) <ℕ s = omega in inl k2
+                | inr k ↦ let k2 : s +ℕ D ≤ℕ a +ℕ (c %ℕ C -ℕ a) = omega in inr k2
+                ] in
+              let hv' = subst (λ w. get_elem? gs (c /ℕ C *ℕ C +ℕ w) ≡ some v) (sym ed) hv0 in
+              ((cl.0 (c /ℕ C) (c %ℕ C -ℕ a) v lb ld' os hv').1 (grad_hyp B T D (c /ℕ C) (c %ℕ C -ℕ a) dout xl lb ld' hT ld lx cd cx)).0
+          ]
+      ]
+
+-- ---- 3. Attention: the backward kernel's gradients are finite, the saved weights at most 1
+
+-- every gradient `attention_bwd` writes is finite: its clause gives each a value (`HasVal`), by query, key or value
+-- window of a head
+pub attn_grad_finite : (qkv w g out : List Float) (s : Float) (NB T D H dh : ℕ)
+    → H *ℕ dh ≡ D → length out ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → AttnGradFull NB T D H dh qkv w g s out → AllFinite out
+attn_grad_finite qkv w g out s NB T D H dh hd lo cl k v lk ge =
+    let kn : k <ℕ NB *ℕ (T *ℕ (3 *ℕ D)) = (let e = lo in omega) in
+    let (lb, lj, lf) = flat3 NB T D k kn in
+    let ek : at2 T (3 *ℕ D) ((k /ℕ (3 *ℕ D)) /ℕ T) ((k /ℕ (3 *ℕ D)) %ℕ T) (k %ℕ (3 *ℕ D)) ≡ k =
+      ap (λ m. m *ℕ (3 *ℕ D) +ℕ k %ℕ (3 *ℕ D)) (div-add-mod' (k /ℕ (3 *ℕ D)) T) ∙ div-add-mod' k (3 *ℕ D) in
+    elim (le_or_lt D (k %ℕ (3 *ℕ D))) [
+      | inr fD ↦
+          let f = k %ℕ (3 *ℕ D) in
+          let fH : f <ℕ H *ℕ dh = subst (λ m. f <ℕ m) (sym hd) fD in
+          let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} f fH in
+          let lh : f /ℕ dh <ℕ H = row-lt {R = H} {C = dh} f fH in
+          let lc : f %ℕ dh <ℕ dh = mod-lt f pdh in
+          let b = (k /ℕ (3 *ℕ D)) /ℕ T in
+          let j = (k /ℕ (3 *ℕ D)) %ℕ T in
+          let a : posQ (b *ℕ (T *ℕ (3 *ℕ D))) D dh (f /ℕ dh) j (f %ℕ dh)
+                ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (f /ℕ dh *ℕ dh +ℕ f %ℕ dh) = omega in
+          let ep : posQ (b *ℕ (T *ℕ (3 *ℕ D))) D dh (f /ℕ dh) j (f %ℕ dh) ≡ k =
+            a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (at2 T (3 *ℕ D) b j) (div-add-mod' f dh) ∙ ek in
+          let el = subst (λ i. get_elem? out i ≡ some v) (sym ep) ge in
+          ((cl b (f /ℕ dh) lb lh).0 j (f %ℕ dh) v lj lc el).0.0
+      | inl Df ↦ elim (le_or_lt (2 *ℕ D) (k %ℕ (3 *ℕ D))) [
+          | inr f2 ↦
+              let f = k %ℕ (3 *ℕ D) in
+              let fl : f -ℕ D <ℕ D = omega in
+              let fH : f -ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ D <ℕ m) (sym hd) fl in
+              let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ D) fH in
+              let lh : (f -ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ D) fH in
+              let lc : (f -ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ D) pdh in
+              let b = (k /ℕ (3 *ℕ D)) /ℕ T in
+              let j = (k /ℕ (3 *ℕ D)) %ℕ T in
+              let a : posK (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh)
+                    ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (D +ℕ ((f -ℕ D) /ℕ dh *ℕ dh +ℕ (f -ℕ D) %ℕ dh)) = omega in
+              let df : D +ℕ (f -ℕ D) ≡ f = omega in
+              let ep : posK (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) ≡ k =
+                a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (λ m. at2 T (3 *ℕ D) b j (D +ℕ m)) (div-add-mod' (f -ℕ D) dh)
+                  ∙ ap (at2 T (3 *ℕ D) b j) df ∙ ek in
+              let el = subst (λ i. get_elem? out i ≡ some v) (sym ep) ge in
+              ((cl b ((f -ℕ D) /ℕ dh) lb lh).1 j ((f -ℕ D) %ℕ dh) v lj lc el).0.0
+          | inl f2 ↦
+              let f = k %ℕ (3 *ℕ D) in
+              let fl : f -ℕ 2 *ℕ D <ℕ D = omega in
+              let fH : f -ℕ 2 *ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ 2 *ℕ D <ℕ m) (sym hd) fl in
+              let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+              let lh : (f -ℕ 2 *ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+              let lc : (f -ℕ 2 *ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ 2 *ℕ D) pdh in
+              let b = (k /ℕ (3 *ℕ D)) /ℕ T in
+              let j = (k /ℕ (3 *ℕ D)) %ℕ T in
+              let a : posV (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)
+                    ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (2 *ℕ D +ℕ ((f -ℕ 2 *ℕ D) /ℕ dh *ℕ dh +ℕ (f -ℕ 2 *ℕ D) %ℕ dh)) = omega in
+              let df : 2 *ℕ D +ℕ (f -ℕ 2 *ℕ D) ≡ f = omega in
+              let ep : posV (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) ≡ k =
+                a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (λ m. at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ m)) (div-add-mod' (f -ℕ 2 *ℕ D) dh)
+                  ∙ ap (at2 T (3 *ℕ D) b j) df ∙ ek in
+              let el = subst (λ i. get_elem? out i ≡ some v) (sym ep) ge in
+              ((cl b ((f -ℕ 2 *ℕ D) /ℕ dh) lb lh).2 j ((f -ℕ 2 *ℕ D) %ℕ dh) v lj lc el).0.0
+          ]
+      ]
+
+-- (b H + h) (T T) + i T + j, put back together from m = b H + h and r = i T + j
+pub ws_join : (k m r H T b h i j : ℕ) → b *ℕ H +ℕ h ≡ m → i *ℕ T +ℕ j ≡ r → m *ℕ (T *ℕ T) +ℕ r ≡ k
+    → (b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ i *ℕ T +ℕ j ≡ k
+ws_join k m r H T b h i j e1 e2 e3 =
+    let e4 : (b *ℕ H +ℕ h) *ℕ (T *ℕ T) ≡ m *ℕ (T *ℕ T) = ap (λ u. u *ℕ (T *ℕ T)) e1 in
+    omega
+
+-- a flat index of the saved weights [NB H, T, T] read back as (b, h, i, j)
+pub ws_decomp : (NB H T k : ℕ) → k <ℕ NB *ℕ H *ℕ (T *ℕ T)
+    → ((k /ℕ (T *ℕ T)) /ℕ H <ℕ NB) × ((k /ℕ (T *ℕ T)) %ℕ H <ℕ H) × ((k %ℕ (T *ℕ T)) /ℕ T <ℕ T) × ((k %ℕ (T *ℕ T)) %ℕ T <ℕ T)
+      × (((k /ℕ (T *ℕ T)) /ℕ H *ℕ H +ℕ (k /ℕ (T *ℕ T)) %ℕ H) *ℕ (T *ℕ T) +ℕ (k %ℕ (T *ℕ T)) /ℕ T *ℕ T +ℕ (k %ℕ (T *ℕ T)) %ℕ T ≡ k)
+ws_decomp NB H T k lk =
+    let pTT : 0 <ℕ T *ℕ T = pos-r k (NB *ℕ H) (T *ℕ T) lk in
+    let lm : k /ℕ (T *ℕ T) <ℕ NB *ℕ H = (div-lt_iff_lt-mul pTT).1 lk in
+    let lr : k %ℕ (T *ℕ T) <ℕ T *ℕ T = mod-lt k pTT in
+    let pH : 0 <ℕ H = pos-r (k /ℕ (T *ℕ T)) NB H lm in
+    let pT : 0 <ℕ T = pos-r (k %ℕ (T *ℕ T)) T T lr in
+    ((div-lt_iff_lt-mul pH).1 lm, mod-lt (k /ℕ (T *ℕ T)) pH, (div-lt_iff_lt-mul pT).1 lr, mod-lt (k %ℕ (T *ℕ T)) pT,
+     ws_join k (k /ℕ (T *ℕ T)) (k %ℕ (T *ℕ T)) H T _ _ _ _ (div-add-mod' (k /ℕ (T *ℕ T)) H) (div-add-mod' (k %ℕ (T *ℕ T)) T)
+       (div-add-mod' k (T *ℕ T)))
+
+-- the weights the forward kernel saves are finite and at most 1 (0 past the tokens a row sees, in [0, 1] below):
+-- the backward clause's `Bounded 1`
+pub ws_bounded : (qkv ws os : List Float) (NB T D H : ℕ) (scale : Float) (causal : Bool)
+    → AttnKernel NB T D H causal qkv scale ws os → AttnFwdHyp T D qkv scale → length ws ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → Bounded Q.𝟙 ws
+ws_bounded qkv ws os NB T D H scale causal ker hyp lw k v ge =
+    let lk : k <ℕ NB *ℕ H *ℕ (T *ℕ T) = (let q = lt-of-some ws k v ge in let e = lw in omega) in
+    let dc = ws_decomp NB H T k lk in
+    let ge' = subst (λ w. get_elem? ws w ≡ some v) (sym dc.4) ge in
+    let rw0 = (ker hyp).0 _ _ _ _ v dc.0 dc.1 dc.2 dc.3 ge' in
+    elim (le_or_lt (seen causal T ((k %ℕ (T *ℕ T)) /ℕ T)) ((k %ℕ (T *ℕ T)) %ℕ T)) [
+      | inl le ↦
+          let hv = rw0.0 le in
+          (hv.0, qabs_le1 (val v) (SR.lin hv.1 (reify SR.atom) unfold SR.follows in tt) (SR.lin hv.1 (reify SR.atom) unfold SR.follows in tt))
+      | inr lt ↦
+          let ps : 0 <ℕ seen causal T ((k %ℕ (T *ℕ T)) /ℕ T) = omega in
+          let wo = rw0.1 ps lt in
+          (wo.0, qabs_le1 (val v) wo.1 wo.2)
+      ]
+
+-- ---- 4. Attention without the mask: the saved weights against the exact softmax
+
+-- what the forward kernel's clause without the mask says of the saved weight (b, h, i, j) (`attention_weights`): within
+-- att_wkappa T dh s B 1 of the exact softmax over the T tokens, for any proof that T is positive (`causal_weight`'s
+-- companion in ResidualBwdCausalAttn.antt)
+pub noncausal_weight : (qkv w os : List Float) (NB T D H : ℕ) (s : Float) (B : ℝ)
+    → AttnKernel NB T D H false qkv s w os → H *ℕ (D /ℕ H) ≡ D → length qkv ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → Within (vals qkv) (NB *ℕ (T *ℕ (3 *ℕ D))) B → B ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite qkv → IsFinite s → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 10))
+    → (b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → (p : 0 <ℕ T)
+    → abs (Ws w H T b h i j - row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) T (D /ℕ H) p j)
+      ≤ att_wkappa T (D /ℕ H) (real s) B 𝟙
+noncausal_weight qkv w os NB T D H s B fwd hd lq lw wq h15 hT hD fq fs hs b h i j lb lh li lj p =
+    let el = elem_at w _ (ws_idx_lt w NB T H b h i j lw lb lh li lj) in
+    let Fw = attention_weights qkv w os NB T D H s false p fwd hd lq B wq h15 hT hD fq fs hs b h i j _ lb lh li lj el in
+    let ps : 0 <ℕ lim false T i = lim-pos false T i p in
+    let P = row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim false T i) (D /ℕ H) ps j in
+    let P0 : 𝟘 ≤ P = softmax-nonneg (real s) _ (lim false T i) ps j in
+    let (a1, a2) = abs_ge P in
+    let S1 : abs P ≤ 𝟙 = sm_abs (real s) _ (lim false T i) j ps lj in
+    let P1 : P ≤ 𝟙 = lin (a1 & S1) (reify atom) unfold follows in tt in
+    let e : P ≡ row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) T (D /ℕ H) p j =
+      ap (λ q. row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) T (D /ℕ H) q j) (le_prop _ _) in
+    subst (λ y. abs (Ws w H T b h i j - y) ≤ att_wkappa T (D /ℕ H) (real s) B 𝟙) e
+      (lin ((Fw.1 lj).3 & wkappa_le T (D /ℕ H) (real s) B P P0 P1) (reify atom) unfold follows in tt)
+
+-- ---- 5. Attention's sizes: the channels of the output from those of qkv
+
+-- the clauses of both kernels hold, vacuously, for no batch item
+pub attk_empty : (T D H : ℕ) (causal : Bool) (qkv : List Float) (scale : Float) (ws os : List Float)
+    → AttnKernel 0 T D H causal qkv scale ws os
+attk_empty T D H causal qkv scale ws os hyp =
+    ((λ bi hi i j w lb lh li lj e. absurd (let q = lb in omega)), (λ bi hi i c o lb lh li lc e. absurd (let q = lb in omega)))
+
+pub attg_empty : (T D H dh : ℕ) (qkv w g : List Float) (s : Float) (out : List Float) → AttnGradFull 0 T D H dh qkv w g s out
+attg_empty T D H dh qkv w g s out bi hi lb lh = absurd (let q = lb in omega)
+
+-- an output [d0, d1, d2] of as many elements per three as qkv [q0, q1, 3 q2] has, with d0 = q0 > 0 and d1 = q1 > 0,
+-- has d2 = q2
+pub dims_third : (d0 d1 d2 q0 q1 q2 : ℕ) → q0 ≡ d0 → q1 ≡ d1 → 0 <ℕ d0 → 0 <ℕ d1
+    → d0 *ℕ (d1 *ℕ (3 *ℕ d2)) ≡ q0 *ℕ (q1 *ℕ (3 *ℕ q2)) → q2 ≡ d2
+dims_third d0 d1 d2 q0 q1 q2 e0 e1 p0 p1 E =
+    let E' : d0 *ℕ (d1 *ℕ (3 *ℕ d2)) ≡ d0 *ℕ (d1 *ℕ (3 *ℕ q2)) =
+      E ∙ ap (λ u. u *ℕ (q1 *ℕ (3 *ℕ q2))) e0 ∙ ap (λ u. d0 *ℕ (u *ℕ (3 *ℕ q2))) e1 in
+    let E1 : d1 *ℕ (3 *ℕ d2) ≡ d1 *ℕ (3 *ℕ q2) = eq_of_mul-eq-mul_left d0 p0 _ _ E' in
+    let E2 : 3 *ℕ d2 ≡ 3 *ℕ q2 = eq_of_mul-eq-mul_left d1 p1 _ _ E1 in
+    omega
