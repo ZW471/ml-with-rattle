@@ -757,6 +757,23 @@ relation between each kernel's f32 result and its real formula. Both are checked
   once (`FmaElement`). The default tactic proves the seven clauses alone, from the match arm's storage
   equations, the `has_elements` facts of the slices the kernel saw and the `Tensor` invariant; the code
   of the operations is unchanged.
+- **Residuals of the elementwise kernels.** `crates/rt_tensor/specs/Calculus/ResidualUnary.antt` (its float
+  glue in `ResidualGlue.antt`) turns the clauses of `unary`, `binary`, the three broadcasts and `glu`, read on
+  a node's lists, into the forward residual `FwdRes` of `Residual.antt`, the `fres` hypothesis of
+  `Compose.antt`, for the semantics `sem_of` builds: given the clause, the lists' lengths, finite inputs and a
+  bound `B` on the inputs' values, `X_res` puts every output within the residual of the exact formula and
+  `X_fin` says it is finite. `-x`, ReLU, `|x|` and clamp have the residual 0, their results being the formulas'
+  values. `x * x`, `x * p0`, `x + p0` and `1 / x` are correctly rounded, so their residual is `2^-24 Y + 2^-150`
+  with `Y` = `B²`, `B |p0|`, `B + |p0|` and `B` (for `1 ≤ |x| B`). exp, log, sqrt, `1 / sqrt x`, powers, SiLU,
+  tanh, sin, cos and the sigmoid are within a part in `2^e` (`e` = 52, 52, 2000, 23, 52, 21, 52, 52, 52, 22), so
+  theirs is `(2^-e + 2^-24 + 2^-e 2^-24) Y + 2^-150` with `Y` = `e^B`, `B`, `B`, `B`, `e^(|p0| B)`, `B`, 1, 1, 1, 1
+  (log, sqrt, `1 / sqrt x` and powers for `1 ≤ x B`). Add and sub, elementwise or broadcast along the rows, the
+  columns or the middle dimension, are one rounding of an exact IEEE operation, `2^-24 (2 B) + 2^-150`, and mul
+  and div (for `1 ≤ B |b|`) `2^-24 B² + 2^-150`. GLU's mixed bound gives `2^-21 B + 2^-150`. A rounded result
+  needs `Y ≤ 2^127`, and the lemmas ask for what the clauses ask beyond the bound: finite scalars `p0` (and
+  `p1` for clamp), inputs other than 0 for `x * x`, `x * p0` (and `p0` itself), SiLU, tanh and sin, `x + p0`
+  other than 0, `p0` other than 0 for powers, and inputs of at least -64 for the sigmoid, SiLU and GLU
+  (`tames_of` gives these from `B ≤ 64`).
 
 ## What is not proved yet, and how it is covered instead
 

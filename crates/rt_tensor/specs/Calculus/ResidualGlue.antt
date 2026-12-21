@@ -1,0 +1,387 @@
+-- The float side of the residual lemmas of `ResidualUnary.antt`: what one element of a kernel's clause says about
+-- the real value of its result, how a list's elements meet the flat coordinates of `Residual.vals`, and the
+-- clauses of the elementwise kernels read at a flat index. A float with the value fl q (an exact IEEE operation, or
+-- the correct rounding of a rational q) is finite and within 2^-24 Y + 2^-150 of q when |q| ≤ Y ≤ 2^127
+-- (`fl_res`, `rounds_res`); a `RoundsWithin e` result is within rel e Y + 2^-150 of its target, with
+-- rel e = 2^-e + 2^-24 + 2^-e 2^-24 (`within_res`). A unary node's forward residual follows from one per
+-- coordinate through its view (`unary_fwd`); the clauses of `unary`, `binary`, the three broadcasts and `glu`
+-- are read at the flat index of the node's semantics (`unary_at`, `bin_at`, `row_at`, `col_at`, `mid_at`,
+-- `glu_at`); the per-coordinate ranges of the perturbation data give the lemmas' hypotheses (`pos_range_of`,
+-- `nz_range_of`, `div_range_of`, `tames_of`). `rounds_exact`, `fl_close`, `value_close`, `finite_round`,
+-- `err_size` and `finite_of_small` are copies of those of `proofs/Glue.antt`, which a spec cannot import.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌^◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from native.Nat use add_assoc, div-add-mod', mod-lt
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, fin
+from RattleFloats.Proofs.FloatOps use InRange, neg_val
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat_mono, rat_nonneg, rat_reflects, stable, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat, neg_of_negative, round_rat_of_negative, val-round_rat
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Rounds use Rounds-unique, bounds_of_Within
+from RattleFloats.Proofs.Sizes use rat-abs
+use RattleFloats.Rounds as RR
+from RattleFloats.Rounds use Rounds, RoundsWithin, bit, real, round_rat
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_of_<
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Ord
+from reals.Solver.Order use neg-≤-abs, ≤-abs
+from reals.Solver.Ring use rat-neg
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, mid_lt, mod_inner, pos_right, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.PerturbBinary use RangeDiv
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use nz_here, pos_here
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+
+-- ---- 1. the rounding of a rational, and of a real to within a part in 2 ^ e
+
+pub rounds_exact : (f : Format) (q : ℚ) → Rounds f (rat q) (round_rat f q)
+unfolding Rounds
+rounds_exact f q n = n (q, q, RattleFloats.Proofs.Real.≤_refl _, RattleFloats.Proofs.Real.≤_refl _, refl, refl)
+
+-- The rounding of q, as a real, is q to within the format's unit error and underflow error.
+pub fl_close : (f : Format) (q : ℚ)
+    → abs (rat {R = ℝ} (fl f q) - rat q) ≤ rat (unit_error f) * abs (rat q) + rat (underflow_error f)
+fl_close f q =
+    let (above, below) = fl_error f q in
+    let size : rat {R = ℝ} (Q.◌*◌ (unit_error f) (Q.abs q)) ≡ rat (unit_error f) * abs (rat q) =
+      rat-mul _ _ ∙ ap (λ z. rat (unit_error f) * z) (rat-abs ℝ_algebra q) in
+    let up = rat_mono _ _ above in
+    let down = rat_mono _ _ below in
+    let e1 = rat-add q (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e2 = rat-add (fl f q) (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e3 = rat-add (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f) in
+    abs_le _ _ (lin (down & of_≡ e2 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+      (lin (up & of_≡ e1 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+
+pub value_close : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r
+    → IsFinite r
+    → abs (real r - y)
+      ≤ rat (Q.◌+◌ (Q.◌+◌ (bit e) (unit_error f)) (Q.◌*◌ (bit e) (unit_error f))) * abs y
+        + rat (underflow_error f)
+unfolding RoundsWithin
+value_close f e y r h R = stable _ _ λ k. h λ (q, w, is).
+    let F : IsFinite (round_rat f q) = subst (λ z. IsFinite z) (sym is) R in
+    let v : rat {R = ℝ} (val r) ≡ rat (fl f q) = ap rat (ap val (sym is) ∙ val-round_rat f q F) in
+    let (c1, c2) = of_abs_le _ _ (fl_close f q) in
+    let (b1, b2) = bounds_of_Within e y q w in
+    let u = ≤-abs ℝ_algebra y in
+    let n = neg-≤-abs ℝ_algebra y in
+    let size : abs (rat {R = ℝ} q) ≤ abs y + rat (bit e) * abs y =
+      abs_le _ _ (lin (b1 & n) (reify atom) unfold follows in tt)
+        (lin (b2 & u) (reify atom) unfold follows in tt) in
+    let U = rat_nonneg (unit_error f) (//_nonneg _ _) in
+    let eC : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit e) (unit_error f)) (Q.◌*◌ (bit e) (unit_error f)))
+        ≡ rat (bit e) + rat (unit_error f) + rat (bit e) * rat (unit_error f) =
+      rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _) in
+    k (abs_le _ _
+      (lin (b1 & c1 & of_≡ v & U ✕ size & multiple (abs y) (of_≡ eC)) (reify atom)
+        unfold follows in tt)
+      (lin (b2 & c2 & of_≡ v & U ✕ size & multiple (abs y) (of_≡ eC)) (reify atom)
+        unfold follows in tt))
+
+-- A statement of a Bool is stable.
+stable_T : (b : Bool) → ¬ ¬ (T b) → T b
+stable_T true _ = tt
+stable_T false n = absurd (n λ never. never)
+
+-- The rounding of a rational that the format can hold is finite.
+pub finite_round : (f : Format) (q : ℚ) → Q.◌≤◌ (Q.abs q) (largest f) → IsFinite (round_rat f q)
+finite_round f q small = elim (QL.≤_dec Q.𝟘 q) [
+  | inl nonneg ↦
+      (HasVal-round_rat f q nonneg
+        (subst (λ z. Q.◌≤◌ z (largest f)) (Ord.abs_of_nonneg ℚ_algebra q nonneg) small)).0
+  | inr beyond ↦
+      let (nonneg, _) = neg_of_negative q beyond in
+      let size : Q.◌≤◌ (Q.neg q) (largest f) =
+        subst (λ z. Q.◌≤◌ z (largest f)) (Ord.abs_of_nonpos ℚ_algebra q (QL.total _ _ beyond)) small in
+      subst IsFinite (sym (round_rat_of_negative f q beyond))
+        (neg_val _ (HasVal-round_rat f (Q.neg q) nonneg size).0).0
+]
+
+pub err_size : (y : ℝ) (q : ℚ) (a : ℝ) → abs (rat q - y) ≤ a → abs (rat {R = ℝ} q) ≤ abs y + a
+err_size y q a h =
+    let turn : rat {R = ℝ} q ≡ y + (rat q - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ abs y + a) (sym turn)
+      (lin (Ord.abs-add ℝ_algebra y (rat q - y) & h) (reify atom) unfold follows in tt)
+
+-- A float that rounds a rational within a part in 2 ^ e of a real that the format holds with room for
+-- the part is finite.
+pub finite_of_small : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r
+    → abs y + rat (bit e) * abs y ≤ rat (largest f)
+    → IsFinite r
+unfolding RoundsWithin RR.Within
+finite_of_small f e y r h small = stable_T (F.finite r) λ n. h λ (q, w, is).
+    let size : rat {R = ℝ} (Q.abs q) ≤ rat (largest f) =
+      subst (λ z. z ≤ rat (largest f)) (sym (rat-abs ℝ_algebra q))
+        (lin (err_size y q _ w & small) (reify atom) unfold follows in tt) in
+    n (subst IsFinite is (finite_round f q (rat_reflects _ _ size)))
+
+-- ---- 2. the residual of one element: a result with the value fl q, a correctly rounded q, a part in 2 ^ e
+
+-- 2 ^ 127: the size up to which an exact result leaves room for its rounding in binary32
+abbrev pub room : ℝ
+room = rat (Q.nat (2 ^ 127))
+
+-- the part a `RoundsWithin e` result may be off by, relatively: 2 ^ -e + 2 ^ -24 + 2 ^ -e 2 ^ -24
+abbrev pub rel : ℕ → ℝ
+rel e = rat (bit e) + rat (bit 24) + rat (bit e) * rat (bit 24)
+
+-- a float with the value fl q, with |q| ≤ Y: finite, and within 2 ^ -24 Y + 2 ^ -150 of q
+pub fl_res : (q : ℚ) (r : Float) (Y : ℝ) → HasVal r (fl binary32 q) → abs (rat {R = ℝ} q) ≤ Y
+    → IsFinite r × (abs (real r - rat q) ≤ rat (bit 24) * Y + rat (bit 150))
+fl_res q r Y hv hy =
+    let c = fl_close binary32 q in
+    let v : real r ≡ rat (fl binary32 q) = ap rat hv.1 in
+    let U : 𝟘 ≤ rat {R = ℝ} (bit 24) = rat_nonneg _ (//_nonneg _ _) in
+    (hv.0, subst (λ w. abs (w - rat q) ≤ rat (bit 24) * Y + rat (bit 150)) (sym v)
+      (lin (c & U ✕ hy) (reify atom) unfold follows in tt))
+
+-- the correct rounding of a rational q, with |q| ≤ Y ≤ 2 ^ 127: finite, and within 2 ^ -24 Y + 2 ^ -150 of q
+pub rounds_res : (q : ℚ) (r : Float) (Y : ℝ) → Rounds binary32 (rat q) r → abs (rat {R = ℝ} q) ≤ Y → Y ≤ room
+    → IsFinite r × (abs (real r - rat q) ≤ rat (bit 24) * Y + rat (bit 150))
+rounds_res q r Y h hy big =
+    let e : r ≡ round_rat binary32 q = Rounds-unique binary32 (rat q) r (round_rat binary32 q) h (rounds_exact binary32 q) in
+    let small : Q.◌≤◌ (Q.abs q) (largest binary32) =
+      rat_reflects _ _ (subst (λ z. z ≤ rat (largest binary32)) (sym (rat-abs ℝ_algebra q))
+        (lin (hy & big) (reify atom) unfold follows in tt)) in
+    let F : IsFinite (round_rat binary32 q) = finite_round binary32 q small in
+    let hv : HasVal (round_rat binary32 q) (fl binary32 q) = (F, val-round_rat binary32 q F) in
+    fl_res q r Y (subst (λ w. HasVal w (fl binary32 q)) (sym e) hv) hy
+
+-- a result within a part in 2 ^ e of y (e ≥ 21), with |y| ≤ Y ≤ 2 ^ 127: finite, and within rel e Y + 2 ^ -150 of y
+pub within_res : (e : ℕ) (y : ℝ) (r : Float) (Y : ℝ) → RoundsWithin binary32 e y r → abs y ≤ Y → Y ≤ room
+    → rat {R = ℝ} (bit e) ≤ rat (bit 21)
+    → IsFinite r × (abs (real r - y) ≤ rel e * Y + rat (bit 150))
+within_res e y r Y h hy big be =
+    let E : 𝟘 ≤ rat {R = ℝ} (bit e) = rat_nonneg _ (//_nonneg _ _) in
+    let a0 : 𝟘 ≤ abs y = Ord.abs_nonneg ℝ_algebra y in
+    let small : abs y + rat (bit e) * abs y ≤ rat (largest binary32) =
+      lin (hy & big & be ✕ a0 & E ✕ hy) (reify atom) unfold follows in tt in
+    let F = finite_of_small binary32 e y r h small in
+    let c = value_close binary32 e y r h F in
+    let eC : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit e) (unit_error binary32)) (Q.◌*◌ (bit e) (unit_error binary32)))
+        ≡ rat (bit e) + rat (bit 24) + rat (bit e) * rat (bit 24) =
+      rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _) in
+    let K : 𝟘 ≤ rat (bit e) + rat (bit 24) + rat (bit e) * rat {R = ℝ} (bit 24) =
+      lin (E & E ✕ (rat_nonneg (bit 24) (//_nonneg _ _))) (reify atom) unfold follows in tt in
+    (F, lin (c & of_≡ (ap (λ w. w * abs y) eC) & K ✕ hy) (reify atom) unfold follows in tt)
+
+-- ---- 3. a list's elements by flat index, and a kernel's clause read there
+
+-- the element at flat index c of a list, +0 past the end, as `Residual.vals` reads it
+abbrev pub at0 : List Float → ℕ → Float
+at0 xs c = get_or xs c (fin false 0 (pos 0))
+
+-- every element below n is finite
+abbrev pub Fins : List Float → ℕ → Type 0
+Fins xs n = (c : ℕ) → c <ℕ n → IsFinite (at0 xs c)
+
+-- below the length, `get_elem?` reads the element that `at0` reads
+pub item_at0 : (xs : List Float) (c : ℕ) → c <ℕ length xs → get_elem? xs c ≡ some (at0 xs c)
+item_at0 xs c l = get_elem?-eq-get_or xs (fin false 0 (pos 0)) l
+
+-- the same below a bound that is the length
+pub item_below : (xs : List Float) (n c : ℕ) → length xs ≡ n → c <ℕ n → get_elem? xs c ≡ some (at0 xs c)
+item_below xs n c e l = item_at0 xs c (subst (λ z. c <ℕ z) (sym e) l)
+
+-- the clause of an elementwise kernel with one input (`unary`): P of every input element and the output
+-- element at its index, as cpu.rt's ensures states it
+abbrev pub UnaryClause : (Float → Float → Type 0) → List Float → List Float → Type 0
+UnaryClause P xs os = (i : ℕ) (v r : Float) → get_elem? xs i ≡ some v → get_elem? os i ≡ some r → P v r
+
+-- the clause at a coordinate below the lists' common length
+pub unary_at : (P : Float → Float → Type 0) (xs os : List Float) (n : ℕ) → UnaryClause P xs os
+    → length xs ≡ n → length os ≡ n → (c : ℕ) → c <ℕ n → P (at0 xs c) (at0 os c)
+unary_at P xs os n cl lx lo c l = cl c (at0 xs c) (at0 os c) (item_below xs n c lx l) (item_below os n c lo l)
+
+-- ---- 4. a unary node: its forward residual from one per coordinate
+
+-- every coordinate below n of the output within k of f at the input's coordinate, for any domain proof, is
+-- the forward residual k of the node
+pub unary_fwd : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → G u → ℝ) → UnaryView S n D G f f'
+    → (ls : ℕ → List Float) (os : List Float) (k : ℝ)
+    → ((c : ℕ) → c <ℕ n → (h : D (ins_of ls 0 c)) → abs (vals os c - f (ins_of ls 0 c) h) ≤ k)
+    → FwdRes S ls os k
+unary_fwd S n D G f f' V ls os k el d c cn =
+    let l : c <ℕ n = subst (λ z. c <ℕ z) V.size cn in
+    subst (λ w. abs (vals os c - w) ≤ k) (sym (V.fwd (ins_of ls) d c l)) (el c l (V.dom_at (ins_of ls) d c l))
+
+-- ---- 5. the range of an exact operation, and the clauses of the binary kernels at a flat index
+
+-- |q| ≤ Y ≤ 2 ^ 127: q is at most the largest float in size
+pub small_of : (q : ℚ) (Y : ℝ) → abs (rat {R = ℝ} q) ≤ Y → Y ≤ room → Q.◌≤◌ (Q.abs q) (largest binary32)
+small_of q Y hy big =
+    rat_reflects _ _ (subst (λ z. z ≤ rat (largest binary32)) (sym (rat-abs ℝ_algebra q))
+      (lin (hy & big) (reify atom) unfold follows in tt))
+
+-- and so in the range of binary32 (`add_val` and the others ask for this)
+pub in_range : (q : ℚ) (Y : ℝ) → abs (rat {R = ℝ} q) ≤ Y → Y ≤ room → InRange binary32 q
+in_range q Y hy big =
+    let size = small_of q Y hy big in
+    (SR.lin (size & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt,
+      SR.lin (size & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+
+-- `binary`'s clause: P of a[i], b[i] and out[i]
+abbrev pub BinClause : (Float → Float → Float → Type 0) → List Float → List Float → List Float → Type 0
+BinClause P xa xb os =
+    (i : ℕ) (x y z : Float) → get_elem? xa i ≡ some x → get_elem? xb i ≡ some y → get_elem? os i ≡ some z → P x y z
+
+pub bin_at : (P : Float → Float → Float → Type 0) (xa xb os : List Float) (n : ℕ) → BinClause P xa xb os
+    → length xa ≡ n → length xb ≡ n → length os ≡ n → (k : ℕ) → k <ℕ n → P (at0 xa k) (at0 xb k) (at0 os k)
+bin_at P xa xb os n cl la lb lo k l =
+    cl k (at0 xa k) (at0 xb k) (at0 os k) (item_below xa n k la l) (item_below xb n k lb l) (item_below os n k lo l)
+
+-- `binary_bcast_row`'s clause: P of a[r, c], b[c] and out[r, c]
+abbrev pub RowClause : (Float → Float → Float → Type 0) → List Float → List Float → List Float → ℕ → ℕ → Type 0
+RowClause P xa xb os rows cols =
+    (r c : ℕ) (x y z : Float) → r <ℕ rows → c <ℕ cols → get_elem? xa (r *ℕ cols +ℕ c) ≡ some x
+    → get_elem? xb c ≡ some y → get_elem? os (r *ℕ cols +ℕ c) ≡ some z → P x y z
+
+-- at the flat index k = r cols + c: the row k / cols and the column k % cols
+pub row_at : (P : Float → Float → Float → Type 0) (xa xb os : List Float) (rows cols : ℕ) → RowClause P xa xb os rows cols
+    → length xa ≡ rows *ℕ cols → length xb ≡ cols → length os ≡ rows *ℕ cols
+    → (k : ℕ) → k <ℕ rows *ℕ cols → P (at0 xa k) (at0 xb (k %ℕ cols)) (at0 os k)
+row_at P xa xb os rows cols cl la lb lo k l =
+    cl (k /ℕ cols) (k %ℕ cols) (at0 xa k) (at0 xb (k %ℕ cols)) (at0 os k) (col_lt rows cols k l) (row_lt rows cols k l)
+      (subst (λ j. get_elem? xa j ≡ some (at0 xa k)) (sym (div-add-mod' k cols)) (item_below xa _ k la l))
+      (item_below xb cols (k %ℕ cols) lb (row_lt rows cols k l))
+      (subst (λ j. get_elem? os j ≡ some (at0 os k)) (sym (div-add-mod' k cols)) (item_below os _ k lo l))
+
+-- `binary_bcast_col`'s clause: P of a[r, c], b[r] and out[r, c]
+abbrev pub ColClause : (Float → Float → Float → Type 0) → List Float → List Float → List Float → ℕ → ℕ → Type 0
+ColClause P xa xb os rows cols =
+    (r c : ℕ) (x y z : Float) → r <ℕ rows → c <ℕ cols → get_elem? xa (r *ℕ cols +ℕ c) ≡ some x
+    → get_elem? xb r ≡ some y → get_elem? os (r *ℕ cols +ℕ c) ≡ some z → P x y z
+
+pub col_at : (P : Float → Float → Float → Type 0) (xa xb os : List Float) (rows cols : ℕ) → ColClause P xa xb os rows cols
+    → length xa ≡ rows *ℕ cols → length xb ≡ rows → length os ≡ rows *ℕ cols
+    → (k : ℕ) → k <ℕ rows *ℕ cols → P (at0 xa k) (at0 xb (k /ℕ cols)) (at0 os k)
+col_at P xa xb os rows cols cl la lb lo k l =
+    cl (k /ℕ cols) (k %ℕ cols) (at0 xa k) (at0 xb (k /ℕ cols)) (at0 os k) (col_lt rows cols k l) (row_lt rows cols k l)
+      (subst (λ j. get_elem? xa j ≡ some (at0 xa k)) (sym (div-add-mod' k cols)) (item_below xa _ k la l))
+      (item_below xb rows (k /ℕ cols) lb (col_lt rows cols k l))
+      (subst (λ j. get_elem? os j ≡ some (at0 os k)) (sym (div-add-mod' k cols)) (item_below os _ k lo l))
+
+-- `binary_bcast_mid`'s clause: P of a[o, m, i], b[o, i] and out[o, m, i]
+abbrev pub MidClause : (Float → Float → Float → Type 0) → List Float → List Float → List Float → ℕ → ℕ → ℕ → Type 0
+MidClause P xa xb os O M I =
+    (o m i : ℕ) (x y z : Float) → o <ℕ O → m <ℕ M → i <ℕ I → get_elem? xa ((o *ℕ M +ℕ m) *ℕ I +ℕ i) ≡ some x
+    → get_elem? xb (o *ℕ I +ℕ i) ≡ some y → get_elem? os ((o *ℕ M +ℕ m) *ℕ I +ℕ i) ≡ some z → P x y z
+
+-- the flat index k of [O, M, I] is (o M + m) I + i for o = k / (M I), m = (k % (M I)) / I and i = (k % (M I)) % I,
+-- which is k % I
+pub mid_split : (O M I k : ℕ) → k <ℕ O *ℕ (M *ℕ I)
+    → ((k /ℕ (M *ℕ I)) *ℕ M +ℕ (k %ℕ (M *ℕ I)) /ℕ I) *ℕ I +ℕ (k %ℕ (M *ℕ I)) %ℕ I ≡ k
+mid_split O M I k l =
+    sym (idx3 (k /ℕ (M *ℕ I)) M I ((k %ℕ (M *ℕ I)) /ℕ I) ((k %ℕ (M *ℕ I)) %ℕ I))
+      ∙ ap (λ z. (k /ℕ (M *ℕ I)) *ℕ (M *ℕ I) +ℕ z) (div-add-mod' (k %ℕ (M *ℕ I)) I)
+      ∙ div-add-mod' k (M *ℕ I)
+
+pub mid_inner : (M I k : ℕ) → (k %ℕ (M *ℕ I)) %ℕ I ≡ k %ℕ I
+mid_inner M I k =
+    sym (mod_inner (k /ℕ (M *ℕ I)) M I (k %ℕ (M *ℕ I))) ∙ ap (λ z. z %ℕ I) (div-add-mod' k (M *ℕ I))
+
+pub mid_at : (P : Float → Float → Float → Type 0) (xa xb os : List Float) (O M I : ℕ) → MidClause P xa xb os O M I
+    → length xa ≡ O *ℕ (M *ℕ I) → length xb ≡ O *ℕ I → length os ≡ O *ℕ (M *ℕ I)
+    → (k : ℕ) → k <ℕ O *ℕ (M *ℕ I) → P (at0 xa k) (at0 xb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k)
+mid_at P xa xb os O M I cl la lb lo k l =
+    let pMI : 0 <ℕ M *ℕ I = pos_right O (M *ℕ I) l in
+    let lw : k %ℕ (M *ℕ I) <ℕ M *ℕ I = mod-lt k pMI in
+    subst (λ j. P (at0 xa k) (at0 xb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ j)) (at0 os k)) (mid_inner M I k)
+      (cl (k /ℕ (M *ℕ I)) ((k %ℕ (M *ℕ I)) /ℕ I) ((k %ℕ (M *ℕ I)) %ℕ I) (at0 xa k)
+        (at0 xb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ (k %ℕ (M *ℕ I)) %ℕ I)) (at0 os k)
+        (col_lt O (M *ℕ I) k l) (col_lt M I (k %ℕ (M *ℕ I)) lw) (mod-lt (k %ℕ (M *ℕ I)) (pos_right M I pMI))
+        (subst (λ j. get_elem? xa j ≡ some (at0 xa k)) (sym (mid_split O M I k l)) (item_below xa _ k la l))
+        (item_below xb (O *ℕ I) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ (k %ℕ (M *ℕ I)) %ℕ I) lb
+          (subst (λ j. (k /ℕ (M *ℕ I)) *ℕ I +ℕ j <ℕ O *ℕ I) (sym (mid_inner M I k)) (mid_lt O M I k l)))
+        (subst (λ j. get_elem? os j ≡ some (at0 os k)) (sym (mid_split O M I k l)) (item_below os _ k lo l)))
+
+-- ---- 6. `glu`'s clause at a flat index, and the per-element conditions of the clauses
+
+-- `glu`'s clause: P of a = x[r, c], b = x[r, cols + c] (x is [rows, 2 cols]) and out[r, c]
+abbrev pub GluClause : (Float → Float → Float → Type 0) → List Float → List Float → ℕ → Type 0
+GluClause P xs os cols =
+    (r c : ℕ) (a b g : Float) → c <ℕ cols → get_elem? xs (r *ℕ (2 *ℕ cols) +ℕ c) ≡ some a
+    → get_elem? xs (r *ℕ (2 *ℕ cols) +ℕ cols +ℕ c) ≡ some b → get_elem? os (r *ℕ cols +ℕ c) ≡ some g → P a b g
+
+-- the two input indices of output k, in `glu_sem`'s form, lie below rows (cols + cols)
+pub glu_lt_a : (rows cols k : ℕ) → k <ℕ rows *ℕ cols → k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols <ℕ rows *ℕ (cols +ℕ cols)
+glu_lt_a rows cols k l =
+    let m : k %ℕ cols <ℕ cols = row_lt rows cols k l in
+    rect_lt (k /ℕ cols) (k %ℕ cols) rows (cols +ℕ cols) (col_lt rows cols k l) omega
+
+pub glu_lt_b : (rows cols k : ℕ) → k <ℕ rows *ℕ cols
+    → k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols <ℕ rows *ℕ (cols +ℕ cols)
+glu_lt_b rows cols k l =
+    let m : k %ℕ cols <ℕ cols = row_lt rows cols k l in
+    subst (λ z. z <ℕ rows *ℕ (cols +ℕ cols)) (sym (add_assoc (k /ℕ cols *ℕ (cols +ℕ cols)) cols (k %ℕ cols)))
+      (rect_lt (k /ℕ cols) (cols +ℕ k %ℕ cols) rows (cols +ℕ cols) (col_lt rows cols k l) omega)
+
+pub glu_at : (P : Float → Float → Float → Type 0) (xs os : List Float) (rows cols : ℕ) → GluClause P xs os cols
+    → length xs ≡ rows *ℕ (cols +ℕ cols) → length os ≡ rows *ℕ cols
+    → (k : ℕ) → k <ℕ rows *ℕ cols
+    → P (at0 xs (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols)) (at0 xs (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols)) (at0 os k)
+glu_at P xs os rows cols cl lx lo k l =
+    let two : 2 *ℕ cols ≡ cols +ℕ cols = omega in
+    cl (k /ℕ cols) (k %ℕ cols) _ _ (at0 os k) (row_lt rows cols k l)
+      (subst (λ w. get_elem? xs (k /ℕ cols *ℕ w +ℕ k %ℕ cols) ≡ some (at0 xs (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols)))
+        (sym two) (item_below xs _ _ lx (glu_lt_a rows cols k l)))
+      (subst (λ w. get_elem? xs (k /ℕ cols *ℕ w +ℕ cols +ℕ k %ℕ cols)
+          ≡ some (at0 xs (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols)))
+        (sym two) (item_below xs _ _ lx (glu_lt_b rows cols k l)))
+      (subst (λ j. get_elem? os j ≡ some (at0 os k)) (sym (div-add-mod' k cols)) (item_below os _ k lo l))
+
+-- every element below n is at least -64 (the clauses through the sigmoid ask for this, `Tame`)
+abbrev pub Tames : List Float → ℕ → Type 0
+Tames xs n = (c : ℕ) → c <ℕ n → Q.◌≤◌ (Q.neg (Q.nat 64)) (val (at0 xs c))
+
+-- which a bound B ≤ 64 on the elements' values gives
+pub tames_of : (xs : List Float) (n : ℕ) (B : ℝ) → Within (vals xs) n B → B ≤ rat (Q.nat 64) → Tames xs n
+tames_of xs n B w b c l =
+    let lo : neg (rat {R = ℝ} (Q.nat 64)) ≤ real (at0 xs c) = (of_abs_le _ _ (lin (w c l & b) (reify atom) unfold follows in tt)).0 in
+    rat_reflects _ _ (subst (λ z. z ≤ real (at0 xs c)) (sym (rat-neg ℝ_algebra (Q.nat 64))) lo)
+
+-- every element below n has a value other than 0 (the clauses of the ops that return ±0 at ±0 ask for this)
+abbrev pub NonZeros : List Float → ℕ → Type 0
+NonZeros xs n = (c : ℕ) → c <ℕ n → ¬ (val (at0 xs c) ≡ Q.𝟘)
+
+-- ---- 7. the hypotheses read off the ranges of the perturbation data (`PerturbUnary`, `PerturbBinary`), coordinate
+-- by coordinate, at a positive margin m (`Compose.run_margin`)
+
+-- log, sqrt, 1 / sqrt x and powers: |x| ≤ B and 1 ≤ (x - m) B give the bound and 1 ≤ x B
+pub pos_range_of : (ins : RT) (n : ℕ) (B m : ℝ) → 𝟘 < m → ((c : ℕ) → c <ℕ n → (abs (ins c) ≤ B) × (𝟙 ≤ (ins c - m) * B))
+    → Within ins n B × ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins c * B)
+pos_range_of ins n B m pm r = (λ c l. (r c l).0, λ c l. (pos_here B m (ins c) pm (r c l)).1)
+
+-- 1 / x: |x| ≤ B and 1 ≤ (|x| - m) B give the bound and 1 ≤ |x| B
+pub nz_range_of : (ins : RT) (n : ℕ) (B m : ℝ) → 𝟘 < m → ((c : ℕ) → c <ℕ n → (abs (ins c) ≤ B) × (𝟙 ≤ (abs (ins c) - m) * B))
+    → Within ins n B × ((c : ℕ) → c <ℕ n → 𝟙 ≤ abs (ins c) * B)
+nz_range_of ins n B m pm r = (λ c l. (r c l).0, λ c l. (nz_here B m (ins c) pm (r c l)).1)
+
+-- a division: the divisor's gap 1 ≤ B (|b| - m) gives 1 ≤ B |b|
+pub div_range_of : (B m : ℝ) (na nb : ℕ) (ins : ℕ → RT) → RangeDiv B m na nb ins → 𝟘 < m
+    → Within (ins 0) na B × Within (ins 1) nb B × ((j : ℕ) → j <ℕ nb → 𝟙 ≤ B * abs (ins 1 j))
+div_range_of B m na nb ins rg pm =
+    (rg.ra, rg.rb, λ j l. lin (rg.gap j l & rg.nonneg ✕ ≤_of_< _ _ pm) (reify atom) unfold follows in tt)

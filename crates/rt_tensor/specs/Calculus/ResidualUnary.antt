@@ -1,0 +1,1113 @@
+-- The residual lemmas of the elementwise kernels: a kernel's clause on a node's lists (cpu.rt's ensures, as
+-- `UnaryClause`, `BinClause`, `RowClause`, `ColClause`, `MidClause` and `GluClause` of `ResidualGlue.antt` state
+-- it), the lists' lengths, finite inputs and a bound B on the inputs' values give the node's forward residual
+-- (`Residual.FwdRes`, the `fres` hypothesis of `Compose.antt`) for the semantics that `rt_nn`'s `sem_of` builds:
+-- `X_res` for each Op.Unary (the eighteen UnOp variants), Op.Binary (add, sub, mul, div), Op.BcastRow, Op.BcastCol,
+-- Op.BcastMid and Op.Glu, and `X_fin`, that the outputs are finite (what the next node asks of its inputs). The
+-- residuals are closed forms in B: 0 for the exact ops (-x, ReLU, |x|, clamp); one rounding, 2^-24 Y + 2^-150,
+-- for the correctly rounded ones (x x, x p0, x + p0, 1 / x) and the exact IEEE operations of `binary` (Y = 2 B
+-- for add and sub, B B for mul and div); rel e Y + 2^-150 for a clause within a part in 2^e (`RoundsWithin`: exp,
+-- log, sqrt, 1 / sqrt x, powers, SiLU, tanh, sin, cos, the sigmoid), with Y the perturbation data's bound on the
+-- formula (e^B, B, B, B, e^(|p0| B), B, 1, 1, 1, 1); and 2^-21 B + 2^-150 for GLU. A bound Y ≤ 2^127 leaves room
+-- for the rounding. Where a clause has a hypothesis that the bounds do not give, the lemma asks for it: a value
+-- other than 0 (x x, x p0, x + p0, SiLU, tanh, sin, and p0 for powers), at least -64 (the sigmoid, SiLU, GLU's
+-- gate), 1 ≤ x B on the domain x > 0 and 1 ≤ |x| B for 1 / x (which the ranges give, `ResidualGlue.pos_range_of`).
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌
+from native.List use length
+from native.Rat use <_irrefl, zero-mul
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.FloatOps use add_val, div_val, mul_val, sub_val
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use Rounds, RoundsWithin, bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos, sqrt_nonneg
+from reals.Analysis.Trig use cos, cos_size, sin, sin_size
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, min, neg, rat, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use rat-lt, ≤_of_<, ≤_refl
+from reals.Field.RatField use rat-max, rat-min
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use mul-inv, mul-one, mul_assoc
+from reals.Solver.Ring use rat-neg
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.types use ops-BinOp as BinOp, ops-UnOp as UnOp
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, GluForward
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use
+    add_curve, add_sem, bcast_col_div_sem, bcast_col_sem, bcast_mid_div_sem, bcast_mid_sem, bcast_row_div_sem, bcast_row_sem,
+    binary_open, col_lt, div_sem, mid_lt, mul_curve, mul_sem, row_lt, sub_curve, sub_sem
+from Rattle.rt_tensor.specs.Calculus.NodesRows use glu_sem, rows_open
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded-lt
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use
+    abs_sem, abs_sem-view, add_scalar_sem, add_scalar_sem-view, clamp_sem, clamp_sem-view, cos_sem, cos_sem-view, exp_sem,
+    exp_sem-view, log_sem, log_sem-view, neg_sem, neg_sem-view, pow_sem, pow_sem-view, recip_sem, recip_sem-view, relu_sem,
+    relu_sem-view, rsqrt_sem, rsqrt_sem-view, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem,
+    silu_sem-view, sin_sem, sin_sem-view, sqrt_sem, sqrt_sem-view, square_sem, square_sem-view, tanh_sem, tanh_sem-view
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use abs_self, add_fb, exp_fb, size_of
+from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use
+    abs_hi, abs_le as abs_le', abs_lo, abs_nn, apart_of_abs, log_size, mul_bound, one_le, pos_of_bound, pow_size, rinv_size,
+    rs_size, sig_le, sig_size, silu_size, sqrt_big, sqrt_le, tanh_size
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use
+    BinClause, ColClause, Fins, GluClause, MidClause, NonZeros, RowClause, Tames, UnaryClause, at0, bin_at, col_at, fl_res,
+    glu_at, glu_lt_a, glu_lt_b, in_range, mid_at, rel, room, rounds_res, row_at, unary_at, unary_fwd, within_res
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+from Rattle.rt_tensor.specs.Calculus.Unary use tanh, tanh-library
+
+-- ---- 1. one element of `unary`, op by op: the clause (`ForwardModel`'s case), and the input's bound, give
+-- a finite result within the residual of the real formula
+
+-- the exact ops: -x, max x 0, the clamp and |x| are their real formulas, so the residual is 0
+
+pub neg_elem : (v r : Float) → (IsFinite v → IsFinite r × (val r ≡ Q.neg (val v))) → IsFinite v
+    → IsFinite r × (abs (real r - neg (real v)) ≤ 𝟘)
+neg_elem v r cl fv =
+    let w : real r ≡ neg (real v) = ap rat (cl fv).1 ∙ rat-neg ℝ_algebra (val v) in
+    ((cl fv).0, subst (λ z. abs (z - neg (real v)) ≤ 𝟘) (sym w) (abs_self (neg (real v))))
+
+pub relu_elem : (v r : Float) → (IsFinite v → IsFinite r × (val r ≡ Q.max (val v) Q.𝟘)) → IsFinite v
+    → IsFinite r × (abs (real r - max (real v) 𝟘) ≤ 𝟘)
+unfolding Q.max max rat Q.leb reals.Field.RatField.ℚ_field
+relu_elem v r cl fv =
+    let w : real r ≡ max (real v) 𝟘 = ap rat (cl fv).1 ∙ rat-max ℝ (val v) Q.𝟘 in
+    ((cl fv).0, subst (λ z. abs (z - max (real v) 𝟘) ≤ 𝟘) (sym w) (abs_self (max (real v) 𝟘)))
+
+pub clamp_elem : (v p0 p1 r : Float)
+    → (IsFinite v → IsFinite p0 → IsFinite p1 → IsFinite r × (val r ≡ Q.min (Q.max (val v) (val p0)) (val p1)))
+    → IsFinite v → IsFinite p0 → IsFinite p1
+    → IsFinite r × (abs (real r - min (max (real v) (real p0)) (real p1)) ≤ 𝟘)
+unfolding Q.max max rat min Q.leb reals.Field.RatField.ℚ_field
+clamp_elem v p0 p1 r cl fv f0 f1 =
+    let w : real r ≡ min (max (real v) (real p0)) (real p1) =
+      ap rat (cl fv f0 f1).1 ∙ rat-min ℝ (Q.max (val v) (val p0)) (val p1)
+        ∙ ap (λ z. min z (real p1)) (rat-max ℝ (val v) (val p0)) in
+    ((cl fv f0 f1).0,
+     subst (λ z. abs (z - min (max (real v) (real p0)) (real p1)) ≤ 𝟘) (sym w) (abs_self (min (max (real v) (real p0)) (real p1))))
+
+pub abs_elem : (v r : Float) → (IsFinite v → IsFinite r × (val r ≡ Q.abs (val v))) → IsFinite v
+    → IsFinite r × (abs (real r - abs (real v)) ≤ 𝟘)
+abs_elem v r cl fv =
+    let w : real r ≡ abs (real v) = ap rat (cl fv).1 ∙ rat-abs ℝ_algebra (val v) in
+    ((cl fv).0, subst (λ z. abs (z - abs (real v)) ≤ 𝟘) (sym w) (abs_self (abs (real v))))
+
+-- the ops within a part in 2 ^ e of the real formula (`RoundsWithin`): rel e times a bound Y on the formula,
+-- plus 2 ^ -150, for Y ≤ 2 ^ 127
+
+pub exp_elem : (v r : Float) (B : ℝ) → (IsFinite v → RoundsWithin binary32 52 (exp (real v)) r) → IsFinite v
+    → abs (real v) ≤ B → exp B ≤ room
+    → IsFinite r × (abs (real r - exp (real v)) ≤ rel 52 * exp B + rat (bit 150))
+exp_elem v r B cl fv hb big =
+    within_res 52 (exp (real v)) r (exp B) (cl fv) (exp_fb B (real v) hb) big (lin tt (reify atom) unfold follows in tt)
+
+-- on 0 < x with 1 ≤ x B and |x| ≤ B: B ≥ 0, x ≤ B, x > 0 and B ≥ 1
+pub pos_facts : (x B : ℝ) → abs x ≤ B → 𝟙 ≤ x * B → (𝟘 ≤ B) × (x ≤ B) × (𝟘 < x) × (𝟙 ≤ B)
+pos_facts x B hb hm =
+    let hB : 𝟘 ≤ B = lin (hb & abs_nn x) (reify atom) unfold follows in tt in
+    let le : x ≤ B = lin (hb & abs_hi x) (reify atom) unfold follows in tt in
+    (hB, le, pos_of_bound x B hB hm, one_le x B hm le hB)
+
+pub log_elem : (v r : Float) (B : ℝ) → (IsFinite v → (h : 𝟘 < real v) → RoundsWithin binary32 52 (log (real v) h) r)
+    → IsFinite v → abs (real v) ≤ B → 𝟙 ≤ real v * B → B ≤ room
+    → IsFinite r × ((h : 𝟘 < real v) → abs (real r - log (real v) h) ≤ rel 52 * B + rat (bit 150))
+log_elem v r B cl fv hb hm big =
+    let (hB, le, pos, B1) = pos_facts (real v) B hb hm in
+    let one : (h : 𝟘 < real v) → IsFinite r × (abs (real r - log (real v) h) ≤ rel 52 * B + rat (bit 150)) =
+      λ h. within_res 52 (log (real v) h) r B (cl fv h) (log_size (real v) B B h hm le (≤_refl B)) big
+        (lin tt (reify atom) unfold follows in tt) in
+    ((one pos).0, λ h. (one h).1)
+
+pub sqrt_elem : (v r : Float) (B : ℝ) → (IsFinite v → 𝟘 < real v → RoundsWithin binary32 2000 (sqrt (real v)) r)
+    → IsFinite v → abs (real v) ≤ B → 𝟙 ≤ real v * B → B ≤ room
+    → IsFinite r × (abs (real r - sqrt (real v)) ≤ rel 2000 * B + rat (bit 150))
+sqrt_elem v r B cl fv hb hm big =
+    let (hB, le, pos, B1) = pos_facts (real v) B hb hm in
+    let up : sqrt (real v) ≤ B = sqrt_le (real v) B (≤_of_< _ _ pos) le B1 in
+    let size : abs (sqrt (real v)) ≤ B =
+      abs_le' (sqrt (real v)) B up (lin (sqrt_nonneg (real v) & hB) (reify atom) unfold follows in tt) in
+    within_res 2000 (sqrt (real v)) r B (cl fv pos) size big (lin tt (reify atom) unfold follows in tt)
+
+pub rsqrt_elem : (v r : Float) (B : ℝ)
+    → (IsFinite v → (h : 𝟘 < real v) → RoundsWithin binary32 23 (inv (sqrt (real v)) (inr (sqrt-pos (real v) h))) r)
+    → IsFinite v → abs (real v) ≤ B → 𝟙 ≤ real v * B → B ≤ room
+    → IsFinite r × ((h : 𝟘 < real v) → abs (real r - inv (sqrt (real v)) (inr (sqrt-pos (real v) h))) ≤ rel 23 * B + rat (bit 150))
+rsqrt_elem v r B cl fv hb hm big =
+    let (hB, le, pos, B1) = pos_facts (real v) B hb hm in
+    let one : (h : 𝟘 < real v)
+        → IsFinite r × (abs (real r - inv (sqrt (real v)) (inr (sqrt-pos (real v) h))) ≤ rel 23 * B + rat (bit 150)) =
+      λ h. within_res 23 _ r B (cl fv h) (rs_size (real v) B h (sqrt_big (real v) B (≤_of_< _ _ h) hm B1)) big
+        (lin tt (reify atom) unfold follows in tt) in
+    ((one pos).0, λ h. (one h).1)
+
+pub pow_elem : (v p0 r : Float) (B : ℝ)
+    → (IsFinite v → IsFinite p0 → (h : 𝟘 < real v) → ¬ (val p0 ≡ Q.𝟘) → RoundsWithin binary32 52 (pow (real v) h (real p0)) r)
+    → IsFinite v → IsFinite p0 → ¬ (val p0 ≡ Q.𝟘) → abs (real v) ≤ B → 𝟙 ≤ real v * B → exp (abs (real p0) * B) ≤ room
+    → IsFinite r × ((h : 𝟘 < real v) → abs (real r - pow (real v) h (real p0)) ≤ rel 52 * exp (abs (real p0) * B) + rat (bit 150))
+pow_elem v p0 r B cl fv f0 nz hb hm big =
+    let (hB, le, pos, B1) = pos_facts (real v) B hb hm in
+    let one : (h : 𝟘 < real v)
+        → IsFinite r × (abs (real r - pow (real v) h (real p0)) ≤ rel 52 * exp (abs (real p0) * B) + rat (bit 150)) =
+      λ h. within_res 52 _ r _ (cl fv f0 h nz) (pow_size (real p0) (real v) B h (log_size (real v) B B h hm le (≤_refl B)))
+        big (lin tt (reify atom) unfold follows in tt) in
+    ((one pos).0, λ h. (one h).1)
+
+pub silu_elem : (v r : Float) (B : ℝ)
+    → (IsFinite v × Q.◌≤◌ (Q.neg (Q.nat 64)) (val v) → ¬ (val v ≡ Q.𝟘) → RoundsWithin binary32 21 (real v * sigmoid (real v)) r)
+    → IsFinite v → Q.◌≤◌ (Q.neg (Q.nat 64)) (val v) → ¬ (val v ≡ Q.𝟘) → abs (real v) ≤ B → B ≤ room
+    → IsFinite r × (abs (real r - real v * sigmoid (real v)) ≤ rel 21 * B + rat (bit 150))
+silu_elem v r B cl fv tv nz hb big =
+    within_res 21 _ r B (cl (fv, tv) nz) (silu_size (real v) B hb) big (lin tt (reify atom) unfold follows in tt)
+
+-- the formulas at most 1 in size: tanh, sin, cos and the sigmoid (the bound is 1, the residual rel e + 2 ^ -150)
+pub one_res : (e : ℕ) (y : ℝ) (r : Float) → RoundsWithin binary32 e y r → abs y ≤ 𝟙 → rat {R = ℝ} (bit e) ≤ rat (bit 21)
+    → IsFinite r × (abs (real r - y) ≤ rel e + rat (bit 150))
+one_res e y r h hy be =
+    let res = within_res e y r 𝟙 h hy (lin tt (reify atom) unfold follows in tt) be in
+    (res.0, lin res.1 (reify atom) unfold follows in tt)
+
+-- tanh, through the library's function T that the clause names (the same function, `Unary.tanh-library`)
+pub tanh_elem : (T : ℝ → ℝ) → ((u : ℝ) → tanh u ≡ T u) → (v r : Float)
+    → (IsFinite v → ¬ (val v ≡ Q.𝟘) → RoundsWithin binary32 52 (T (real v)) r)
+    → IsFinite v → ¬ (val v ≡ Q.𝟘)
+    → IsFinite r × (abs (real r - tanh (real v)) ≤ rel 52 + rat (bit 150))
+tanh_elem T tl v r cl fv nz =
+    let res = one_res 52 (T (real v)) r (cl fv nz) (subst (λ y. abs y ≤ 𝟙) (tl (real v)) (tanh_size (real v)))
+      (lin tt (reify atom) unfold follows in tt) in
+    (res.0, subst (λ y. abs (real r - y) ≤ rel 52 + rat (bit 150)) (sym (tl (real v))) res.1)
+
+pub sin_elem : (v r : Float) → (IsFinite v → ¬ (val v ≡ Q.𝟘) → RoundsWithin binary32 52 (sin (real v)) r)
+    → IsFinite v → ¬ (val v ≡ Q.𝟘)
+    → IsFinite r × (abs (real r - sin (real v)) ≤ rel 52 + rat (bit 150))
+sin_elem v r cl fv nz =
+    one_res 52 _ r (cl fv nz) (size_of _ (sin_size (real v))) (lin tt (reify atom) unfold follows in tt)
+
+pub cos_elem : (v r : Float) → (IsFinite v → RoundsWithin binary32 52 (cos (real v)) r) → IsFinite v
+    → IsFinite r × (abs (real r - cos (real v)) ≤ rel 52 + rat (bit 150))
+cos_elem v r cl fv = one_res 52 _ r (cl fv) (size_of _ (cos_size (real v))) (lin tt (reify atom) unfold follows in tt)
+
+pub sigmoid_elem : (v r : Float) → (IsFinite v × Q.◌≤◌ (Q.neg (Q.nat 64)) (val v) → RoundsWithin binary32 22 (sigmoid (real v)) r)
+    → IsFinite v → Q.◌≤◌ (Q.neg (Q.nat 64)) (val v)
+    → IsFinite r × (abs (real r - sigmoid (real v)) ≤ rel 22 + rat (bit 150))
+sigmoid_elem v r cl fv tv = one_res 22 _ r (cl (fv, tv)) (sig_size (real v)) (lin tt (reify atom) unfold follows in tt)
+
+-- the correctly rounded ops (`Rounds` of a rational): 2 ^ -24 times a bound Y on the formula, plus 2 ^ -150
+
+-- a correctly rounded y that is a rational q, with |y| ≤ Y ≤ 2 ^ 127
+pub rounds_at : (q : ℚ) (y : ℝ) (r : Float) (Y : ℝ) → rat q ≡ y → Rounds binary32 y r → abs y ≤ Y → Y ≤ room
+    → IsFinite r × (abs (real r - y) ≤ rat (bit 24) * Y + rat (bit 150))
+rounds_at q y r Y e h hy big =
+    let res = rounds_res q r Y (subst (λ w. Rounds binary32 w r) (sym e) h) (subst (λ w. abs w ≤ Y) (sym e) hy) big in
+    (res.0, subst (λ w. abs (real r - w) ≤ rat (bit 24) * Y + rat (bit 150)) e res.1)
+
+pub square_elem : (v r : Float) (B : ℝ) → (IsFinite v → ¬ (val v ≡ Q.𝟘) → Rounds binary32 (real v * real v) r)
+    → IsFinite v → ¬ (val v ≡ Q.𝟘) → abs (real v) ≤ B → B * B ≤ room
+    → IsFinite r × (abs (real r - real v * real v) ≤ rat (bit 24) * (B * B) + rat (bit 150))
+square_elem v r B cl fv nz hb big =
+    rounds_at (Q.◌*◌ (val v) (val v)) _ r _ (rat-mul (val v) (val v)) (cl fv nz) (mul_bound (real v) (real v) B B hb hb) big
+
+-- a product of rationals other than 0 is not 0
+pub product_ne_zero : (a b : ℚ) → ¬ (a ≡ Q.𝟘) → ¬ (b ≡ Q.𝟘) → ¬ (Q.◌*◌ a b ≡ Q.𝟘)
+product_ne_zero a b na nb zero_product =
+    na (sym (mul-one a) ∙ ap (λ w. Q.◌*◌ a w) (sym (mul-inv b nb)) ∙ sym (mul_assoc a b (Q.inv b))
+      ∙ ap (λ w. Q.◌*◌ w (Q.inv b)) zero_product ∙ zero-mul (Q.inv b))
+
+pub scale_elem : (v p0 r : Float) (B : ℝ)
+    → (IsFinite v → IsFinite p0 → ¬ (Q.◌*◌ (val v) (val p0) ≡ Q.𝟘) → Rounds binary32 (real v * real p0) r)
+    → IsFinite v → IsFinite p0 → ¬ (val v ≡ Q.𝟘) → ¬ (val p0 ≡ Q.𝟘) → abs (real v) ≤ B → B * abs (real p0) ≤ room
+    → IsFinite r × (abs (real r - real v * real p0) ≤ rat (bit 24) * (B * abs (real p0)) + rat (bit 150))
+scale_elem v p0 r B cl fv f0 nzv nz0 hb big =
+    let size : abs (real v * real p0) ≤ B * abs (real p0) =
+      lin (mul_bound (real v) (real p0) B (abs (real p0)) hb (≤_refl _)) (reify atom) unfold follows in tt in
+    rounds_at (Q.◌*◌ (val v) (val p0)) _ r _ (rat-mul (val v) (val p0)) (cl fv f0 (product_ne_zero _ _ nzv nz0)) size big
+
+pub add_scalar_elem : (v p0 r : Float) (B : ℝ)
+    → (IsFinite v → IsFinite p0 → ¬ (Q.◌+◌ (val v) (val p0) ≡ Q.𝟘) → Rounds binary32 (real v + real p0) r)
+    → IsFinite v → IsFinite p0 → ¬ (Q.◌+◌ (val v) (val p0) ≡ Q.𝟘) → abs (real v) ≤ B → B + abs (real p0) ≤ room
+    → IsFinite r × (abs (real r - (real v + real p0)) ≤ rat (bit 24) * (B + abs (real p0)) + rat (bit 150))
+add_scalar_elem v p0 r B cl fv f0 nz hb big =
+    rounds_at (Q.◌+◌ (val v) (val p0)) _ r _ (rat-add (val v) (val p0)) (cl fv f0 nz) (add_fb B (real p0) (real v) hb) big
+
+-- what is apart from 0 is not 0
+pub nonzero_of_apart : (x : Float) → real x # 𝟘 → ¬ (val x ≡ Q.𝟘)
+nonzero_of_apart x apart vanishes = elim apart [
+  | inl below ↦ <_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ z Q.𝟘) vanishes ((rat-lt ℝ (val x) Q.𝟘).1 below))
+  | inr above ↦ <_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) vanishes ((rat-lt ℝ Q.𝟘 (val x)).1 above))
+]
+
+-- the real inverse of a float apart from 0 is the rational inverse of its value
+pub inv_real : (x : Float) (k : real x # 𝟘) → rat (Q.inv (val x)) ≡ inv (real x) k
+inv_real x k =
+    sym (inv_unique (real x) _ k (sym (rat-mul (val x) (Q.inv (val x))) ∙ ap rat (mul-inv (val x) (nonzero_of_apart x k))))
+
+pub recip_elem : (v r : Float) (B : ℝ) → (IsFinite v → (k : real v # 𝟘) → Rounds binary32 (inv (real v) k) r)
+    → IsFinite v → abs (real v) ≤ B → 𝟙 ≤ abs (real v) * B → B ≤ room
+    → IsFinite r × ((k : real v # 𝟘) → abs (real r - inv (real v) k) ≤ rat (bit 24) * B + rat (bit 150))
+recip_elem v r B cl fv hb hm big =
+    let hB : 𝟘 ≤ B = lin (hb & abs_nn (real v)) (reify atom) unfold follows in tt in
+    let k0 : real v # 𝟘 = apart_of_abs (real v) (pos_of_bound (abs (real v)) B hB hm) in
+    let one : (k : real v # 𝟘) → IsFinite r × (abs (real r - inv (real v) k) ≤ rat (bit 24) * B + rat (bit 150)) =
+      λ k. rounds_at (Q.inv (val v)) _ r B (inv_real v k) (cl fv k) (rinv_size (real v) B k hm) big in
+    ((one k0).0, λ k. (one k).1)
+
+-- ---- 2. one element of `binary`: one exact IEEE operation, so 2 ^ -24 times a bound Y on the exact result, plus
+-- 2 ^ -150
+
+-- a result with the value fl q, for a rational q whose real value is y, |y| ≤ Y
+pub op_res : (q : ℚ) (y : ℝ) (r : Float) (Y : ℝ) → rat q ≡ y → HasVal r (fl binary32 q) → abs y ≤ Y
+    → IsFinite r × (abs (real r - y) ≤ rat (bit 24) * Y + rat (bit 150))
+op_res q y r Y e hv hy =
+    let res = fl_res q r Y hv (subst (λ w. abs w ≤ Y) (sym e) hy) in
+    (res.0, subst (λ w. abs (real r - w) ≤ rat (bit 24) * Y + rat (bit 150)) e res.1)
+
+pub sum_size : (u v B : ℝ) → abs u ≤ B → abs v ≤ B → abs (u + v) ≤ B + B
+sum_size u v B hu hv =
+    let all = hu & hv & abs_hi u & abs_lo u & abs_hi v & abs_lo v in
+    abs_le' (u + v) (B + B) (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub diff_size : (u v B : ℝ) → abs u ≤ B → abs v ≤ B → abs (u - v) ≤ B + B
+diff_size u v B hu hv =
+    let all = hu & hv & abs_hi u & abs_lo u & abs_hi v & abs_lo v in
+    abs_le' (u - v) (B + B) (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub add_elem : (x y r : Float) (B : ℝ) → (IsFinite x → IsFinite y → r ≡ F.add binary32 x y) → IsFinite x → IsFinite y
+    → abs (real x) ≤ B → abs (real y) ≤ B → B + B ≤ room
+    → IsFinite r × (abs (real r - (real x + real y)) ≤ rat (bit 24) * (B + B) + rat (bit 150))
+add_elem x y r B cl fx fy hx hy big =
+    let e : rat {R = ℝ} (Q.◌+◌ (val x) (val y)) ≡ real x + real y = rat-add (val x) (val y) in
+    let size = sum_size (real x) (real y) B hx hy in
+    let range = in_range _ (B + B) (subst (λ w. abs w ≤ B + B) (sym e) size) big in
+    op_res _ _ r _ e (subst (λ w. HasVal w (fl binary32 (Q.◌+◌ (val x) (val y)))) (sym (cl fx fy)) (add_val binary32 x y fx fy range))
+      size
+
+pub sub_elem : (x y r : Float) (B : ℝ) → (IsFinite x → IsFinite y → r ≡ F.sub binary32 x y) → IsFinite x → IsFinite y
+    → abs (real x) ≤ B → abs (real y) ≤ B → B + B ≤ room
+    → IsFinite r × (abs (real r - (real x - real y)) ≤ rat (bit 24) * (B + B) + rat (bit 150))
+sub_elem x y r B cl fx fy hx hy big =
+    let e : rat {R = ℝ} (Q.◌-◌ (val x) (val y)) ≡ real x - real y = rat-sub (val x) (val y) in
+    let size = diff_size (real x) (real y) B hx hy in
+    let range = in_range _ (B + B) (subst (λ w. abs w ≤ B + B) (sym e) size) big in
+    op_res _ _ r _ e (subst (λ w. HasVal w (fl binary32 (Q.◌-◌ (val x) (val y)))) (sym (cl fx fy)) (sub_val binary32 x y fx fy range))
+      size
+
+pub mul_elem : (x y r : Float) (B : ℝ) → (IsFinite x → IsFinite y → r ≡ F.mul binary32 x y) → IsFinite x → IsFinite y
+    → abs (real x) ≤ B → abs (real y) ≤ B → B * B ≤ room
+    → IsFinite r × (abs (real r - real x * real y) ≤ rat (bit 24) * (B * B) + rat (bit 150))
+mul_elem x y r B cl fx fy hx hy big =
+    let e : rat {R = ℝ} (Q.◌*◌ (val x) (val y)) ≡ real x * real y = rat-mul (val x) (val y) in
+    let size = mul_bound (real x) (real y) B B hx hy in
+    let range = in_range _ (B * B) (subst (λ w. abs w ≤ B * B) (sym e) size) big in
+    op_res _ _ r _ e (subst (λ w. HasVal w (fl binary32 (Q.◌*◌ (val x) (val y)))) (sym (cl fx fy)) (mul_val binary32 x y fx fy range))
+      size
+
+-- a / b with 1 ≤ B |b|, so |1 / b| ≤ B: the quotient is the product of a with the inverse of b
+pub div_elem : (x y r : Float) (B : ℝ) → (IsFinite x → IsFinite y → ¬ (val y ≡ Q.𝟘) → r ≡ F.div binary32 x y)
+    → IsFinite x → IsFinite y → abs (real x) ≤ B → 𝟙 ≤ B * abs (real y) → B * B ≤ room
+    → IsFinite r × ((k : real y # 𝟘) → abs (real r - real x * inv (real y) k) ≤ rat (bit 24) * (B * B) + rat (bit 150))
+div_elem x y r B cl fx fy hx hm big =
+    let hB : 𝟘 ≤ B = lin (hx & abs_nn (real x)) (reify atom) unfold follows in tt in
+    let hm' : 𝟙 ≤ abs (real y) * B = lin hm (reify atom) unfold follows in tt in
+    let k0 : real y # 𝟘 = apart_of_abs (real y) (pos_of_bound (abs (real y)) B hB hm') in
+    let one : (k : real y # 𝟘) → IsFinite r × (abs (real r - real x * inv (real y) k) ≤ rat (bit 24) * (B * B) + rat (bit 150)) =
+      λ k.
+        let e : rat {R = ℝ} (Q.◌/◌ (val x) (val y)) ≡ real x * inv (real y) k =
+          rat-mul (val x) (Q.inv (val y)) ∙ ap (λ w. real x * w) (inv_real y k) in
+        let size = mul_bound (real x) (inv (real y) k) B B hx (rinv_size (real y) B k hm') in
+        let nz = nonzero_of_apart y k in
+        let range = in_range _ (B * B) (subst (λ w. abs w ≤ B * B) (sym e) size) big in
+        op_res _ _ r _ e
+          (subst (λ w. HasVal w (fl binary32 (Q.◌/◌ (val x) (val y)))) (sym (cl fx fy nz)) (div_val binary32 x y fx fy nz range))
+          size in
+    ((one k0).0, λ k. (one k).1)
+
+-- ---- 3. `unary` on a node: the kernel's clause on the input list ls 0 and the output list os (`UnaryClause`, as
+-- cpu.rt's ensures states it), the lists' lengths, finite inputs, and a bound B on the inputs give the node's
+-- forward residual (`X_res`) and finite outputs (`X_fin`), op by op, for the node semantics `sem_of` builds
+
+-- Neg: residual 𝟘
+pub neg_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Neg p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → FwdRes (neg_sem x n) ls os (𝟘)
+neg_res x n p0 p1 ls os cl lx lo fx =
+    unary_fwd (neg_sem x n) n _ _ _ _ (neg_sem-view x n) ls os _ (λ c l h. (neg_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).1)
+
+pub neg_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Neg p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Fins os n
+neg_fin x n p0 p1 ls os cl lx lo fx c l = (neg_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).0
+
+-- Relu: residual 𝟘
+pub relu_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Relu p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → FwdRes (relu_sem x n) ls os (𝟘)
+relu_res x n p0 p1 ls os cl lx lo fx =
+    unary_fwd (relu_sem x n) n _ _ _ _ (relu_sem-view x n) ls os _ (λ c l h. (relu_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).1)
+
+pub relu_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Relu p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Fins os n
+relu_fin x n p0 p1 ls os cl lx lo fx c l = (relu_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).0
+
+-- Abs: residual 𝟘
+pub abs_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Abs p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → FwdRes (abs_sem x n) ls os (𝟘)
+abs_res x n p0 p1 ls os cl lx lo fx =
+    unary_fwd (abs_sem x n) n _ _ _ _ (abs_sem-view x n) ls os _ (λ c l h. (abs_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).1)
+
+pub abs_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Abs p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Fins os n
+abs_fin x n p0 p1 ls os cl lx lo fx c l = (abs_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).0
+
+-- Clamp: residual 𝟘
+pub clamp_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Clamp p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → IsFinite p0
+    → IsFinite p1
+    → FwdRes (clamp_sem x n (real p0) (real p1)) ls os (𝟘)
+clamp_res x n p0 p1 ls os cl lx lo fx f0 f1 =
+    unary_fwd (clamp_sem x n (real p0) (real p1)) n _ _ _ _ (clamp_sem-view x n (real p0) (real p1)) ls os _ (λ c l h. (clamp_elem (at0 (ls 0) c) p0 p1 (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 f1).1)
+
+pub clamp_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Clamp p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → IsFinite p0
+    → IsFinite p1
+    → Fins os n
+clamp_fin x n p0 p1 ls os cl lx lo fx f0 f1 c l = (clamp_elem (at0 (ls 0) c) p0 p1 (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 f1).0
+
+-- Exp: residual rel 52 * exp B + rat (bit 150)
+pub exp_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Exp p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → exp B ≤ room
+    → FwdRes (exp_sem x n) ls os (rel 52 * exp B + rat (bit 150))
+exp_res x n p0 p1 ls os cl lx lo fx B wb big =
+    unary_fwd (exp_sem x n) n _ _ _ _ (exp_sem-view x n) ls os _ (λ c l h. (exp_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) big).1)
+
+pub exp_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Exp p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → exp B ≤ room
+    → Fins os n
+exp_fin x n p0 p1 ls os cl lx lo fx B wb big c l = (exp_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) big).0
+
+-- Log: residual rel 52 * B + rat (bit 150)
+pub log_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Log p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → FwdRes (log_sem x n) ls os (rel 52 * B + rat (bit 150))
+log_res x n p0 p1 ls os cl lx lo fx B wb wm big =
+    unary_fwd (log_sem x n) n _ _ _ _ (log_sem-view x n) ls os _ (λ c l h. (log_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).1 h)
+
+pub log_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Log p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → Fins os n
+log_fin x n p0 p1 ls os cl lx lo fx B wb wm big c l = (log_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).0
+
+-- Sqrt: residual rel 2000 * B + rat (bit 150)
+pub sqrt_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sqrt p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → FwdRes (sqrt_sem x n) ls os (rel 2000 * B + rat (bit 150))
+sqrt_res x n p0 p1 ls os cl lx lo fx B wb wm big =
+    unary_fwd (sqrt_sem x n) n _ _ _ _ (sqrt_sem-view x n) ls os _ (λ c l h. (sqrt_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).1)
+
+pub sqrt_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sqrt p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → Fins os n
+sqrt_fin x n p0 p1 ls os cl lx lo fx B wb wm big c l = (sqrt_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).0
+
+-- Rsqrt: residual rel 23 * B + rat (bit 150)
+pub rsqrt_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Rsqrt p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → FwdRes (rsqrt_sem x n) ls os (rel 23 * B + rat (bit 150))
+rsqrt_res x n p0 p1 ls os cl lx lo fx B wb wm big =
+    unary_fwd (rsqrt_sem x n) n _ _ _ _ (rsqrt_sem-view x n) ls os _ (λ c l h. (rsqrt_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).1 h)
+
+pub rsqrt_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Rsqrt p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → B ≤ room
+    → Fins os n
+rsqrt_fin x n p0 p1 ls os cl lx lo fx B wb wm big c l = (rsqrt_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).0
+
+-- Pow: residual rel 52 * exp (abs (real p0) * B) + rat (bit 150)
+pub pow_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Pow p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ¬ (val p0 ≡ Q.𝟘)
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → exp (abs (real p0) * B) ≤ room
+    → FwdRes (pow_sem x n (real p0)) ls os (rel 52 * exp (abs (real p0) * B) + rat (bit 150))
+pow_res x n p0 p1 ls os cl lx lo fx B wb f0 nz wm big =
+    unary_fwd (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) ls os _ (λ c l h. (pow_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 nz (wb c l) (wm c l) big).1 h)
+
+pub pow_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Pow p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ¬ (val p0 ≡ Q.𝟘)
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ ins_of ls 0 c * B)
+    → exp (abs (real p0) * B) ≤ room
+    → Fins os n
+pow_fin x n p0 p1 ls os cl lx lo fx B wb f0 nz wm big c l = (pow_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 nz (wb c l) (wm c l) big).0
+
+-- Square: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub square_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Square p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → NonZeros (ls 0) n
+    → B * B ≤ room
+    → FwdRes (square_sem x n) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+square_res x n p0 p1 ls os cl lx lo fx B wb nz big =
+    unary_fwd (square_sem x n) n _ _ _ _ (square_sem-view x n) ls os _ (λ c l h. (square_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l) (wb c l) big).1)
+
+pub square_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Square p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → NonZeros (ls 0) n
+    → B * B ≤ room
+    → Fins os n
+square_fin x n p0 p1 ls os cl lx lo fx B wb nz big c l = (square_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l) (wb c l) big).0
+
+-- Scale: residual rat (bit 24) * (B * abs (real p0)) + rat (bit 150)
+pub scale_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Scale p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ¬ (val p0 ≡ Q.𝟘)
+    → NonZeros (ls 0) n
+    → B * abs (real p0) ≤ room
+    → FwdRes (scale_sem x n (real p0)) ls os (rat (bit 24) * (B * abs (real p0)) + rat (bit 150))
+scale_res x n p0 p1 ls os cl lx lo fx B wb f0 nz0 nz big =
+    unary_fwd (scale_sem x n (real p0)) n _ _ _ _ (scale_sem-view x n (real p0)) ls os _ (λ c l h. (scale_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 (nz c l) nz0 (wb c l) big).1)
+
+pub scale_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Scale p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ¬ (val p0 ≡ Q.𝟘)
+    → NonZeros (ls 0) n
+    → B * abs (real p0) ≤ room
+    → Fins os n
+scale_fin x n p0 p1 ls os cl lx lo fx B wb f0 nz0 nz big c l = (scale_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 (nz c l) nz0 (wb c l) big).0
+
+-- AddScalar: residual rat (bit 24) * (B + abs (real p0)) + rat (bit 150)
+pub add_scalar_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.AddScalar p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ((c : ℕ) → c <ℕ n → ¬ (Q.◌+◌ (val (at0 (ls 0) c)) (val p0) ≡ Q.𝟘))
+    → B + abs (real p0) ≤ room
+    → FwdRes (add_scalar_sem x n (real p0)) ls os (rat (bit 24) * (B + abs (real p0)) + rat (bit 150))
+add_scalar_res x n p0 p1 ls os cl lx lo fx B wb f0 nz big =
+    unary_fwd (add_scalar_sem x n (real p0)) n _ _ _ _ (add_scalar_sem-view x n (real p0)) ls os _ (λ c l h. (add_scalar_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 (nz c l) (wb c l) big).1)
+
+pub add_scalar_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.AddScalar p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → IsFinite p0
+    → ((c : ℕ) → c <ℕ n → ¬ (Q.◌+◌ (val (at0 (ls 0) c)) (val p0) ≡ Q.𝟘))
+    → B + abs (real p0) ≤ room
+    → Fins os n
+add_scalar_fin x n p0 p1 ls os cl lx lo fx B wb f0 nz big c l = (add_scalar_elem (at0 (ls 0) c) p0 (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) f0 (nz c l) (wb c l) big).0
+
+-- Recip: residual rat (bit 24) * B + rat (bit 150)
+pub recip_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Recip p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ abs (ins_of ls 0 c) * B)
+    → B ≤ room
+    → FwdRes (recip_sem x n) ls os (rat (bit 24) * B + rat (bit 150))
+recip_res x n p0 p1 ls os cl lx lo fx B wb wm big =
+    unary_fwd (recip_sem x n) n _ _ _ _ (recip_sem-view x n) ls os _ (λ c l h. (recip_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).1 h)
+
+pub recip_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Recip p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → ((c : ℕ) → c <ℕ n → 𝟙 ≤ abs (ins_of ls 0 c) * B)
+    → B ≤ room
+    → Fins os n
+recip_fin x n p0 p1 ls os cl lx lo fx B wb wm big c l = (recip_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (wb c l) (wm c l) big).0
+
+-- Silu: residual rel 21 * B + rat (bit 150)
+pub silu_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Silu p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → Tames (ls 0) n
+    → NonZeros (ls 0) n
+    → B ≤ room
+    → FwdRes (silu_sem x n) ls os (rel 21 * B + rat (bit 150))
+silu_res x n p0 p1 ls os cl lx lo fx B wb tm nz big =
+    unary_fwd (silu_sem x n) n _ _ _ _ (silu_sem-view x n) ls os _ (λ c l h. (silu_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (tm c l) (nz c l) (wb c l) big).1)
+
+pub silu_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Silu p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → (B : ℝ) → Within (ins_of ls 0) n B
+    → Tames (ls 0) n
+    → NonZeros (ls 0) n
+    → B ≤ room
+    → Fins os n
+silu_fin x n p0 p1 ls os cl lx lo fx B wb tm nz big c l = (silu_elem (at0 (ls 0) c) (at0 os c) B (unary_at _ _ _ n cl lx lo c l) (fx c l) (tm c l) (nz c l) (wb c l) big).0
+
+-- Tanh: residual rel 52 + rat (bit 150)
+pub tanh_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Tanh p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → NonZeros (ls 0) n
+    → FwdRes (tanh_sem x n) ls os (rel 52 + rat (bit 150))
+tanh_res x n p0 p1 ls os cl lx lo fx nz =
+    unary_fwd (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) ls os _ (λ c l h. (tanh_elem _ tanh-library (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l)).1)
+
+pub tanh_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Tanh p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → NonZeros (ls 0) n
+    → Fins os n
+tanh_fin x n p0 p1 ls os cl lx lo fx nz c l = (tanh_elem _ tanh-library (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l)).0
+
+-- Sin: residual rel 52 + rat (bit 150)
+pub sin_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sin p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → NonZeros (ls 0) n
+    → FwdRes (sin_sem x n) ls os (rel 52 + rat (bit 150))
+sin_res x n p0 p1 ls os cl lx lo fx nz =
+    unary_fwd (sin_sem x n) n _ _ _ _ (sin_sem-view x n) ls os _ (λ c l h. (sin_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l)).1)
+
+pub sin_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sin p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → NonZeros (ls 0) n
+    → Fins os n
+sin_fin x n p0 p1 ls os cl lx lo fx nz c l = (sin_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (nz c l)).0
+
+-- Cos: residual rel 52 + rat (bit 150)
+pub cos_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Cos p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → FwdRes (cos_sem x n) ls os (rel 52 + rat (bit 150))
+cos_res x n p0 p1 ls os cl lx lo fx =
+    unary_fwd (cos_sem x n) n _ _ _ _ (cos_sem-view x n) ls os _ (λ c l h. (cos_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).1)
+
+pub cos_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Cos p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Fins os n
+cos_fin x n p0 p1 ls os cl lx lo fx c l = (cos_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l)).0
+
+-- Sigmoid: residual rel 22 + rat (bit 150)
+pub sigmoid_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sigmoid p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Tames (ls 0) n
+    → FwdRes (sigmoid_sem x n) ls os (rel 22 + rat (bit 150))
+sigmoid_res x n p0 p1 ls os cl lx lo fx tm =
+    unary_fwd (sigmoid_sem x n) n _ _ _ _ (sigmoid_sem-view x n) ls os _ (λ c l h. (sigmoid_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (tm c l)).1)
+
+pub sigmoid_fin : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (os : List Float)
+    → UnaryClause (ForwardModel UnOp.Sigmoid p0 p1) (ls 0) os → length (ls 0) ≡ n → length os ≡ n → Fins (ls 0) n
+    → Tames (ls 0) n
+    → Fins os n
+sigmoid_fin x n p0 p1 ls os cl lx lo fx tm c l = (sigmoid_elem (at0 (ls 0) c) (at0 os c) (unary_at _ _ _ n cl lx lo c l) (fx c l) (tm c l)).0
+
+-- ---- 4. `binary` and its row, column and middle broadcasts on a node: the clause on the lists ls 0 (a), ls 1 (b)
+-- and os, read at each flat index of the output and the broadcast's index into b, gives `X_res` and `X_fin`; a
+-- divisor is apart from 0 by the domain proof, which meets the division clause's hypothesis
+
+-- add: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub add_res : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Add) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B + B ≤ room
+    → FwdRes (add_sem a b n) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+add_res a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (add_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).1
+
+pub add_fin : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Add) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B + B ≤ room
+    → Fins os (n)
+add_fin a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (add_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).0
+
+-- sub: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub sub_res : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Sub) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B + B ≤ room
+    → FwdRes (sub_sem a b n) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+sub_res a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (sub_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).1
+
+pub sub_fin : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Sub) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B + B ≤ room
+    → Fins os (n)
+sub_fin a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (sub_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).0
+
+-- mul: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub mul_res : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Mul) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B * B ≤ room
+    → FwdRes (mul_sem a b n) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+mul_res a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (mul_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).1
+
+pub mul_fin : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Mul) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → B * B ≤ room
+    → Fins os (n)
+mul_fin a b n ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (mul_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (w1 k l) big).0
+
+-- div: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub div_res : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Div) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → ((j : ℕ) → j <ℕ n → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → FwdRes (div_sem a b n) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+div_res a b n ls os cl l0 l1 lo f0 f1 B w0 w1 wm big d k l =
+    subst (λ w. abs (vals os k - w) ≤ rat (bit 24) * (B * B) + rat (bit 150)) (sym (guarded-lt (n) (λ k' l'. ins_of ls 0 k' * inv (ins_of ls 1 k') (d k' l').nz) k l))
+      ((div_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (wm k l) big).1 (d k l).nz)
+
+pub div_fin : (a b n : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → BinClause (BinElement BinOp.Div) (ls 0) (ls 1) os
+    → length (ls 0) ≡ n
+    → length (ls 1) ≡ n
+    → length os ≡ n
+    → Fins (ls 0) (n)
+    → Fins (ls 1) (n)
+    → (B : ℝ) → Within (ins_of ls 0) (n) B → Within (ins_of ls 1) (n) B
+    → ((j : ℕ) → j <ℕ n → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → Fins os (n)
+div_fin a b n ls os cl l0 l1 lo f0 f1 B w0 w1 wm big k l = (div_elem (at0 (ls 0) k) (at0 (ls 1) k) (at0 os k) B (bin_at _ _ _ _ n cl l0 l1 lo k l) (f0 k l) (f1 k l) (w0 k l) (wm k l) big).0
+
+-- bcast_row_add: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_row_add_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Add) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B + B ≤ room
+    → FwdRes (bcast_row_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_row_add_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (add_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).1
+
+pub bcast_row_add_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Add) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B + B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_row_add_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (add_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).0
+
+-- bcast_row_sub: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_row_sub_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Sub) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B + B ≤ room
+    → FwdRes (bcast_row_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_row_sub_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (sub_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).1
+
+pub bcast_row_sub_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Sub) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B + B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_row_sub_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (sub_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).0
+
+-- bcast_row_mul: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_row_mul_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Mul) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B * B ≤ room
+    → FwdRes (bcast_row_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_row_mul_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (mul_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).1
+
+pub bcast_row_mul_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Mul) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → B * B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_row_mul_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (mul_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (w1 (k %ℕ cols) (row_lt rows cols k l)) big).0
+
+-- bcast_row_div: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_row_div_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Div) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → ((j : ℕ) → j <ℕ cols → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → FwdRes (bcast_row_div_sem a b rows cols) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_row_div_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 wm big d k l =
+    subst (λ w. abs (vals os k - w) ≤ rat (bit 24) * (B * B) + rat (bit 150)) (sym (guarded-lt (rows *ℕ cols) (λ k' l'. ins_of ls 0 k' * inv (ins_of ls 1 (k' %ℕ cols)) (d (k' %ℕ cols) ((row_lt rows cols) k' l')).nz) k l))
+      ((div_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (wm (k %ℕ cols) (row_lt rows cols k l)) big).1 (d (k %ℕ cols) (row_lt rows cols k l)).nz)
+
+pub bcast_row_div_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → RowClause (BinElement BinOp.Div) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ cols
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (cols)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (cols) B
+    → ((j : ℕ) → j <ℕ cols → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_row_div_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 wm big k l = (div_elem (at0 (ls 0) k) (at0 (ls 1) (k %ℕ cols)) (at0 os k) B (row_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k %ℕ cols) (row_lt rows cols k l)) (w0 k l) (wm (k %ℕ cols) (row_lt rows cols k l)) big).0
+
+-- bcast_col_add: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_col_add_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Add) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B + B ≤ room
+    → FwdRes (bcast_col_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_col_add_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (add_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).1
+
+pub bcast_col_add_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Add) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B + B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_col_add_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (add_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).0
+
+-- bcast_col_sub: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_col_sub_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Sub) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B + B ≤ room
+    → FwdRes (bcast_col_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_col_sub_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (sub_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).1
+
+pub bcast_col_sub_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Sub) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B + B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_col_sub_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (sub_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).0
+
+-- bcast_col_mul: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_col_mul_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Mul) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B * B ≤ room
+    → FwdRes (bcast_col_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_col_mul_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (mul_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).1
+
+pub bcast_col_mul_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Mul) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → B * B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_col_mul_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (mul_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (w1 (k /ℕ cols) (col_lt rows cols k l)) big).0
+
+-- bcast_col_div: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_col_div_res : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Div) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → ((j : ℕ) → j <ℕ rows → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → FwdRes (bcast_col_div_sem a b rows cols) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_col_div_res a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 wm big d k l =
+    subst (λ w. abs (vals os k - w) ≤ rat (bit 24) * (B * B) + rat (bit 150)) (sym (guarded-lt (rows *ℕ cols) (λ k' l'. ins_of ls 0 k' * inv (ins_of ls 1 (k' /ℕ cols)) (d (k' /ℕ cols) ((col_lt rows cols) k' l')).nz) k l))
+      ((div_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (wm (k /ℕ cols) (col_lt rows cols k l)) big).1 (d (k /ℕ cols) (col_lt rows cols k l)).nz)
+
+pub bcast_col_div_fin : (a b rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ColClause (BinElement BinOp.Div) (ls 0) (ls 1) os rows cols
+    → length (ls 0) ≡ rows *ℕ cols
+    → length (ls 1) ≡ rows
+    → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ cols)
+    → Fins (ls 1) (rows)
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ cols) B → Within (ins_of ls 1) (rows) B
+    → ((j : ℕ) → j <ℕ rows → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → Fins os (rows *ℕ cols)
+bcast_col_div_fin a b rows cols ls os cl l0 l1 lo f0 f1 B w0 w1 wm big k l = (div_elem (at0 (ls 0) k) (at0 (ls 1) (k /ℕ cols)) (at0 os k) B (col_at _ _ _ _ rows cols cl l0 l1 lo k l) (f0 k l) (f1 (k /ℕ cols) (col_lt rows cols k l)) (w0 k l) (wm (k /ℕ cols) (col_lt rows cols k l)) big).0
+
+-- bcast_mid_add: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_mid_add_res : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Add) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B + B ≤ room
+    → FwdRes (bcast_mid_sem a b O M I (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_mid_add_res a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (add_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).1
+
+pub bcast_mid_add_fin : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Add) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B + B ≤ room
+    → Fins os (O *ℕ (M *ℕ I))
+bcast_mid_add_fin a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (add_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).0
+
+-- bcast_mid_sub: residual rat (bit 24) * (B + B) + rat (bit 150)
+pub bcast_mid_sub_res : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Sub) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B + B ≤ room
+    → FwdRes (bcast_mid_sem a b O M I (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls os (rat (bit 24) * (B + B) + rat (bit 150))
+unfolding binary_open
+bcast_mid_sub_res a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (sub_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).1
+
+pub bcast_mid_sub_fin : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Sub) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B + B ≤ room
+    → Fins os (O *ℕ (M *ℕ I))
+bcast_mid_sub_fin a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (sub_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).0
+
+-- bcast_mid_mul: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_mid_mul_res : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Mul) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B * B ≤ room
+    → FwdRes (bcast_mid_sem a b O M I (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_mid_mul_res a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big d k l =
+    (mul_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).1
+
+pub bcast_mid_mul_fin : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Mul) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → B * B ≤ room
+    → Fins os (O *ℕ (M *ℕ I))
+bcast_mid_mul_fin a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 big k l = (mul_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (w1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).0
+
+-- bcast_mid_div: residual rat (bit 24) * (B * B) + rat (bit 150)
+pub bcast_mid_div_res : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Div) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → ((j : ℕ) → j <ℕ O *ℕ I → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → FwdRes (bcast_mid_div_sem a b O M I) ls os (rat (bit 24) * (B * B) + rat (bit 150))
+unfolding binary_open
+bcast_mid_div_res a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 wm big d k l =
+    subst (λ w. abs (vals os k - w) ≤ rat (bit 24) * (B * B) + rat (bit 150)) (sym (guarded-lt (O *ℕ (M *ℕ I)) (λ k' l'. ins_of ls 0 k' * inv (ins_of ls 1 ((k' /ℕ (M *ℕ I)) *ℕ I +ℕ k' %ℕ I)) (d ((k' /ℕ (M *ℕ I)) *ℕ I +ℕ k' %ℕ I) ((mid_lt O M I) k' l')).nz) k l))
+      ((div_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (wm ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).1 (d ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)).nz)
+
+pub bcast_mid_div_fin : (a b O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → MidClause (BinElement BinOp.Div) (ls 0) (ls 1) os O M I
+    → length (ls 0) ≡ O *ℕ (M *ℕ I)
+    → length (ls 1) ≡ O *ℕ I
+    → length os ≡ O *ℕ (M *ℕ I)
+    → Fins (ls 0) (O *ℕ (M *ℕ I))
+    → Fins (ls 1) (O *ℕ I)
+    → (B : ℝ) → Within (ins_of ls 0) (O *ℕ (M *ℕ I)) B → Within (ins_of ls 1) (O *ℕ I) B
+    → ((j : ℕ) → j <ℕ O *ℕ I → 𝟙 ≤ B * abs (ins_of ls 1 j))
+    → B * B ≤ room
+    → Fins os (O *ℕ (M *ℕ I))
+bcast_mid_div_fin a b O M I ls os cl l0 l1 lo f0 f1 B w0 w1 wm big k l = (div_elem (at0 (ls 0) k) (at0 (ls 1) ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)) (at0 os k) B (mid_at _ _ _ _ O M I cl l0 l1 lo k l) (f0 k l) (f1 ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) (w0 k l) (wm ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I k l)) big).0
+
+
+-- ---- 5. `glu` on a node: out[r, c] = a σ(b) for a = x[r, c], b = x[r, cols + c], with GluForward's mixed bound
+
+-- the clause's size |a| σ(b) is at most B, so the residual is 2 ^ -21 B + 2 ^ -150
+pub glu_elem : (a b g : Float) (B : ℝ)
+    → (IsFinite a → IsFinite b → Q.◌≤◌ (Q.neg (Q.nat 64)) (val b)
+        → IsFinite g × (abs (real g - real a * sigmoid (real b)) ≤ rat (bit 21) * (abs (real a) * sigmoid (real b)) + rat (bit 150)))
+    → IsFinite a → IsFinite b → Q.◌≤◌ (Q.neg (Q.nat 64)) (val b) → abs (real a) ≤ B
+    → IsFinite g × (abs (real g - real a * sigmoid (real b)) ≤ rat (bit 21) * B + rat (bit 150))
+glu_elem a b g B cl fa fb tb ha =
+    let res = cl fa fb tb in
+    let size : abs (real a) * sigmoid (real b) ≤ B =
+      lin (ha & abs_nn (real a) ✕ sig_le (real b)) (reify atom) unfold follows in tt in
+    let W : 𝟘 ≤ rat {R = ℝ} (bit 21) = lin tt (reify atom) unfold follows in tt in
+    (res.0, lin (res.1 & W ✕ size) (reify atom) unfold follows in tt)
+
+-- Glu: residual 2 ^ -21 B + 2 ^ -150
+pub glu_res : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → GluClause GluForward (ls 0) os cols → length (ls 0) ≡ rows *ℕ (cols +ℕ cols) → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ (cols +ℕ cols)) → Tames (ls 0) (rows *ℕ (cols +ℕ cols))
+    → (B : ℝ) → Within (ins_of ls 0) (rows *ℕ (cols +ℕ cols)) B
+    → FwdRes (glu_sem x rows cols) ls os (rat (bit 21) * B + rat (bit 150))
+unfolding rows_open
+glu_res x rows cols ls os cl lx lo fx tx B wb d k l =
+    (glu_elem _ _ (at0 os k) B (glu_at _ _ _ rows cols cl lx lo k l) (fx _ (glu_lt_a rows cols k l)) (fx _ (glu_lt_b rows cols k l))
+      (tx _ (glu_lt_b rows cols k l)) (wb _ (glu_lt_a rows cols k l))).1
+
+pub glu_fin : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → GluClause GluForward (ls 0) os cols → length (ls 0) ≡ rows *ℕ (cols +ℕ cols) → length os ≡ rows *ℕ cols
+    → Fins (ls 0) (rows *ℕ (cols +ℕ cols)) → Tames (ls 0) (rows *ℕ (cols +ℕ cols))
+    → Fins os (rows *ℕ cols)
+glu_fin x rows cols ls os cl lx lo fx tx k l =
+    (glu_at _ _ _ rows cols cl lx lo k l (fx _ (glu_lt_a rows cols k l)) (fx _ (glu_lt_b rows cols k l)) (tx _ (glu_lt_b rows cols k l))).0
