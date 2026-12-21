@@ -12,11 +12,15 @@ from reals.Analysis.Exp use exp, exp_mono, exp_nonneg
 from reals.Analysis.Trig use cos, cos_size
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use abs, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, ≤_of_<
+from reals.Field.Strict use inv-pos
+from RattleFloats.Solve.Real use multiple, of_≡
 from reals.Field.Size use abs-≤
 use reals.Rational.Rat as Q
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
+from reals.Analysis.Log use log
 from std.Option use some as Some
 from std.Path use refl, ◌≡◌
 from Rattle.rt_tensor.types use ops-UnOp as UnOp
@@ -25,7 +29,7 @@ from Rattle.rt_tensor.specs.Calculus use BackwardElement, DerivModel, Tame, minu
 from Rattle.rt_tensor.specs.Calculus.Perturb use Within
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
-from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, abs_sem-view, abs_side, add_scalar_sem, add_scalar_sem-view, exp_sem, exp_sem-view, neg_sem, neg_sem-view, relu_sem, relu_sem-view, relu_side, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem, sin_sem-view, square_sem, square_sem-view
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, abs_sem-view, abs_side, add_scalar_sem, add_scalar_sem-view, clamp_sem, clamp_sem-view, clamp_side, log_sem, log_sem-view, exp_sem, exp_sem-view, neg_sem, neg_sem-view, relu_sem, relu_sem-view, relu_side, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem, sin_sem-view, square_sem, square_sem-view
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, sig_abs, sig_deriv_abs, sig_le_one, sig_nonneg
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use exact_dv, nearly_dv, real_m1, real_one, real_z, rw_dv, un_err, unary_bwd_gen
@@ -203,4 +207,47 @@ silu_bwd_res x n p0 p1 ls dout gs B G lx ld lg cl fd ft wx wd hb =
         let M : abs (sigmoid u * (𝟙 + u * (𝟙 - sigmoid u))) ≤ 𝟙 + B =
           lin (mul_le _ _ 𝟙 (𝟙 + B) (sig_abs u) I) (reify atom) unfold follows in tt in
         nearly_dv (bit 20) (bit 148) _ _ d (𝟙 + B) (𝟙 + B) (e (ft i l)) C M (lin tt (reify atom) unfold follows in tt))
+      wd hb
+
+-- clamp's derivative value inside its bounds and on either side
+pub clamp_dv : (p0 p1 v d : Float) (k : ((real p0 < real v) × (real v < real p1)) ⊎ ((real v < real p0) ⊎ (real p1 < real v)))
+    → DerivModel UnOp.Clamp p0 p1 v d → IsFinite v → IsFinite p0 → IsFinite p1
+    → IsFinite d × (abs (real d) ≤ 𝟙) × (abs (real d - clamp_side (real p0) (real p1) (real v) k) ≤ 𝟘)
+unfolding clamp_side
+clamp_dv p0 p1 v d (inl (a, b)) D fv f0 f1 = exact_dv d one 𝟙 𝟙 ((D fv f0 f1).0 a b) tt real_one one_le
+clamp_dv p0 p1 v d (inr (inl b)) D fv f0 f1 = exact_dv d plus_zero 𝟘 𝟙 ((D fv f0 f1).1 b) tt real_z z_le
+clamp_dv p0 p1 v d (inr (inr c)) D fv f0 f1 = exact_dv d plus_zero 𝟘 𝟙 ((D fv f0 f1).2 c) tt real_z z_le
+
+-- clamp, for finite inputs and bounds, the inputs off the bounds: u G + 2^-150
+pub clamp_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Clamp p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
+    → IsFinite p0 → IsFinite p1 → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (clamp_sem x n (real p0) (real p1)) ls dout 0 gs (un_err G 𝟙 𝟘)
+clamp_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx f0 f1 wd hb =
+    unary_bwd_gen (clamp_sem x n (real p0) (real p1)) n _ _ _ _ (clamp_sem-view x n (real p0) (real p1)) (λ v d. DerivModel UnOp.Clamp p0 p1 v d)
+      ls dout gs G 𝟙 𝟘 lx ld lg cl fd (λ i d h k l e. clamp_dv p0 p1 (get_or (ls 0) i zf) d k.down e (fx i l) f0 f1) wd hb
+
+-- 1 / x is at most L for x with L x ≥ 1
+pub inv_le : (u L : ℝ) (h : 𝟘 < u) → 𝟙 ≤ L * u → abs (inv u (inr h)) ≤ L
+inv_le u L h k =
+    let i0 : 𝟘 ≤ inv u (inr h) = ≤_of_< _ _ (inv-pos u (inr h) h) in
+    let e = mul-inv u (inr h) in
+    let up : inv u (inr h) ≤ L = lin (k ✕ i0 & multiple L (of_≡ e)) (reify atom) unfold follows in tt in
+    abs_le _ _ up (lin (i0 & up) (reify atom) unfold follows in tt)
+
+-- log (derivative 1 / x), for finite inputs with L x ≥ 1 (so 0 < x and 1 / x ≤ L) and L ≤ 2^100: u G FB + 2^-150 + G E,
+-- E = e52 L, FB = L + E
+pub log_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (L G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Log p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
+    → ((i : ℕ) → i <ℕ n → 𝟙 ≤ L * vals (ls 0) i)
+    → Within (vals dout) n G → L ≤ rat (Q.nat (2 ^ 100)) → G * (L + e52 L) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (log_sem x n) ls dout 0 gs (un_err G (L + e52 L) (e52 L))
+log_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
+    unary_bwd_gen (log_sem x n) n _ _ _ _ (log_sem-view x n) (λ v d. DerivModel UnOp.Log p0 p1 v d) ls dout gs G (L + e52 L) (e52 L)
+      lx ld lg cl fd
+      (λ i d h k l e.
+        rw_dv 52 d (inv (vals (ls 0) i) (inr h)) L (RoundsWithin-of_Rounds binary32 52 _ d (e (fx i l) h)) (inv_le _ L h (lo i l))
+          (lin hL (reify atom) unfold follows in tt))
       wd hb
