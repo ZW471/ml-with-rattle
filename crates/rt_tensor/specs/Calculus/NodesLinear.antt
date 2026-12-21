@@ -488,3 +488,11 @@ scatter_add_sem-ar src count D rows idx = refl
 pub scatter_add_sem-inp : (src : ℕ) (count D rows : ℕ) (idx : ℕ → ℕ) (q : ℕ) → (scatter_add_sem src count D rows idx).inp q ≡ src
 unfolding scatter_add_sem
 scatter_add_sem-inp src count D rows idx q = refl
+
+-- ---- the constructors' bodies, for the modules that need their formulas (`PerturbLinear`): a plain `pub`
+-- definition unfolds only in its own module, so this bundle opens the nine constructors and every private
+-- helper their bodies name (`unfolding linear_sems`)
+pub unfolding linear_sems = (sum_all_sem, mean_all_sem, sum_rows_sem, sum_cols_sem, sum_mid_sem, reshape_sem, transpose_sem,
+    gather_sem, scatter_add_sem, sum_all-id, lin_node, mean_all-id, whole_pos, mean_all-cong, sum_rows-id, lt-rect, sum_cols-id,
+    sum_mid-id, dec2-col, dec2-row, lt-rect3, transpose-id, gather-id, scatter_add-id, cond-true, rect2R, rect3R, rect2L, rect3L,
+    cond-mul-r, sum-mul-r, pick3, cond-mul-l, sum3, dm3, dm2, regroup3, alike, follows)

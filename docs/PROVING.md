@@ -386,6 +386,20 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
+- **Perturbation data of the linear operations.** `crates/rt_tensor/specs/Calculus/PerturbLinear.antt`
+  gives the nine semantics of `NodesLinear.antt` their `PerturbSem` (`Perturb.antt`), with the range
+  `InsRange` (every input coordinate at most `B` in size, and the inputs in the domain, whose conditions
+  here are on sizes and on the fixed indices, never on the values; there are no kinks, so the margin `m`
+  plays no part) and constants that do not depend on `m`. `sum_all` of `n` coordinates has `FB = n B`,
+  `LF = n`, `JB = 1`, `LJ = 0`. `mean_all` of `n > 0` coordinates has `FB = B`, `LF = 1`, `JB = 1 / n`
+  (`inv_count n`), `LJ = 0`. `sum_rows` of `[rows, cols]` has `FB = cols B`, `LF = cols`, `JB = 1`,
+  `LJ = 0`. `sum_cols` has `FB = rows B`, `LF = rows`, `JB = 1`, `LJ = 0`. `sum_mid` of `[O, M, I]` has
+  `FB = M B`, `LF = M`, `JB = 1`, `LJ = 0`. `reshape` has `FB = B`, `LF = 1`, `JB = 1`, `LJ = 0`.
+  `transpose` has `FB = B`, `LF = 1`, `JB = 1`, `LJ = 0`. `gather` of `count` rows of a table has
+  `FB = B`, `LF = 1`, `JB = count` (the rows that can read one table row), `LJ = 0`. `scatter_add` of
+  `count` source rows has `FB = count B`, `LF = count`, `JB = 1`, `LJ = 0`. The instances are
+  `unfoldable`, and `NodesLinear.antt` gained one bundle, `linear_sems`, that opens its constructors (and
+  the private helpers their bodies name) to the modules that need their formulas.
 
 ## What is not proved yet, and how it is covered instead
 
