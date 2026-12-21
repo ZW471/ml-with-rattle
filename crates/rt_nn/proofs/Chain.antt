@@ -1,40 +1,253 @@
 -- The goals of `Graph::backward`'s loop that carry the chain rule's invariant (`ChainAt`): the arena's
 -- part by the default tactic, the position bound by arithmetic, and the chain part by the model's
--- initial state and step (`specs/Chain.antt`), which do not depend on which branch the body took.
-from RattleGenerated.Prelude use ThisTarget
+-- initial state and step (`specs/Chain.antt`), which do not depend on which branch the body took. The
+-- arena's invariant also says that the graph's values stay its operations' clauses (`values_ok`,
+-- `specs/Values.antt`) if they were on entry: a step replaces a gradient (`values_ok-regrad`), hands the
+-- contributions to `accumulate` (the inner loop's invariant) and frees the node (`values_ok-free`).
+from RattleGenerated.Prelude use ThisTarget, usize_bits
 mod Chain ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_nn.crate.needs use
     graph-impl-Graph-backward-loop-id-init-goal, graph-impl-Graph-backward-loop-id-preserved-goal,
     graph-impl-Graph-backward-loop-id-preserved-2-goal, graph-impl-Graph-backward-loop-id-preserved-3-goal,
-    graph-impl-Graph-backward-loop-id-preserved-4-goal
+    graph-impl-Graph-backward-loop-id-preserved-4-goal, graph-impl-Graph-backward-loop-var-preserved-goal,
+    graph-impl-Graph-backward-returns-goal
 from Rattle.rt_nn.crate.proofs use default_tactic
 from Rattle.rt_nn.specs.Chain use chain_init_at, chain_step_at
+from Rattle.rt_nn.specs.Values use GradsOk, values_ok, values_ok-regrad, values_ok-free, set-set, get?-set-same, with_grad
+from Rattle.rt_nn.types use graph-Node as Node
+from Rattle.rt_nn.specs.Float use float_bound_of_run
+from Rattle.rt_nn.specs.Walk use BackwardRan, WalkAt-exit, AccSeq, Freed, Processed, freed_node, FStep, FStep-none, FStep-param, FStep-proc, FStep-skip, InnerAt-exit, InnerAt-step, SeedVals, WalkAt-init, WalkAt-step
+from RattleGenerated.Prelude use List, None, Some, [], true, ◌∷◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_inj : (a b : Node) → Some a ≡ Some b → a ≡ b
+some_inj a b e = grind_qf only (e)
 
 pub graph-impl-Graph-backward-loop-id-init {𝓁} : graph-impl-Graph-backward-loop-id-init-goal {𝓁}
 graph-impl-Graph-backward-loop-id-init known =
-    (grind default_tactic, (omega only (known.id.is), chain_init_at _ _ _ _ known.id.is))
+    let fs = known.full-seed.ensures.value in
+    let sv : SeedVals known.args.self.old.device known.full-seed.result =
+      (fs.1, λ vs e. let h = fs.2 vs e in (h.0 ∙ known.d1.ensures.value.1, h.1)) in
+    ((grind default_tactic, λ h. h), (omega only (known.id.is), chain_init_at _ _ _ _ known.id.is),
+     WalkAt-init (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0
+       known.args.self.old.nodes known.borrow-accumulate.new.nodes known.id.result known.borrow-accumulate.new.device
+       known.borrow-accumulate.new.persistent known.id.is known.accumulate.ensures.value.4 known.accumulate.ensures.value.1
+       (known.full-seed.result, sv, known.accumulate.ensures.value.2))
 
 pub graph-impl-Graph-backward-loop-id-preserved {𝓁} : graph-impl-Graph-backward-loop-id-preserved-goal {𝓁}
 graph-impl-Graph-backward-loop-id-preserved known =
-    (grind default_tactic,
+    let L0 = known.loop-id.self.nodes in
+    let i = known.id-2.result in
+    let d : known.deref.result.now ≡ L0 = grind_qf only (known.deref.ensures.value) in
+    let e2 : get_elem? L0 i ≡ Some known.element-value-2.value = ap (λ l. get_elem? l i) (sym d) ∙ known.element-value-2.is in
+    ((grind default_tactic, known.loop-id.invariant.0.1),
      (omega only (known.id-2.is, known.loop-id.invariant.1.0),
-      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1),
+     WalkAt-step (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes
+       known.borrow-accumulate.new.nodes known.loop-id.id i L0 L0 known.loop-id.self.device known.loop-id.self.device
+       known.loop-id.self.persistent known.loop-id.self.persistent known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is refl refl
+       known.loop-id.invariant.2
+       (FStep-skip (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 L0 i
+         known.element-value-2.value e2 known.if-not-needs_grad.is))
 
+-- the gradient taken, none there: one gradient replaced
 pub graph-impl-Graph-backward-loop-id-preserved-2 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-2-goal {𝓁}
 graph-impl-Graph-backward-loop-id-preserved-2 known =
-    (grind default_tactic,
+    let L0 = known.loop-id.self.nodes in
+    let i = known.id-2.result in
+    let d0 : known.deref_mut.result.old ≡ L0 = grind_qf only (known.deref_mut.ensures.before) in
+    let at0 : get_elem? L0 i ≡ Some known.element-value-3.value = ap (λ l. get_elem? l i) (sym d0) ∙ known.element-value-3.is in
+    let new0 : known.borrow-deref_mut.new ≡ set L0 i (with_grad known.element-value-3.value known.borrow-take.new) =
+      grind_qf only (known.deref_mut.ensures.after, known.end-value, d0) in
+    let d : known.deref.result.now ≡ L0 = grind_qf only (known.deref.ensures.value) in
+    let e2 : get_elem? L0 i ≡ Some known.element-value-2.value = ap (λ l. get_elem? l i) (sym d) ∙ known.element-value-2.is in
+    let n23 : known.element-value-2.value ≡ known.element-value-3.value = some_inj _ _ (sym e2 ∙ at0) in
+    let nd : known.element-value-3.value.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) n23) ∙ known.if-not-needs_grad.is in
+    let gn : known.element-value-3.value.grad ≡ None = grind_qf only (known.take-grad.ensures, known.in-None.is) in
+    let tn : known.borrow-take.new ≡ None = grind_qf only (known.take-grad.ensures) in
+    ((grind default_tactic,
+      λ h. subst (λ l. values_ok (2 ^ usize_bits) l) (sym new0)
+        (values_ok-regrad (2 ^ usize_bits) L0 i known.element-value-3.value known.borrow-take.new at0 (known.loop-id.invariant.0.1 h))),
      (omega only (known.id-2.is, known.loop-id.invariant.1.0),
-      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1),
+     WalkAt-step (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes
+       known.borrow-accumulate.new.nodes known.loop-id.id i L0 known.borrow-deref_mut.new known.loop-id.self.device known.loop-id.self.device
+       known.loop-id.self.persistent known.loop-id.self.persistent known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is refl refl
+       known.loop-id.invariant.2
+       (subst (λ l. FStep (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 L0 i l) (sym new0)
+         (FStep-none (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 L0 i
+           known.element-value-3.value known.borrow-take.new at0 nd gn tn)))
 
+-- a parameter: its gradient taken and put back
 pub graph-impl-Graph-backward-loop-id-preserved-3 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-3-goal {𝓁}
 graph-impl-Graph-backward-loop-id-preserved-3 known =
-    (grind default_tactic,
+    let L0 = known.loop-id.self.nodes in
+    let i = known.id-2.result in
+    let d0 : known.deref_mut.result.old ≡ L0 = grind_qf only (known.deref_mut.ensures.before) in
+    let at0 : get_elem? L0 i ≡ Some known.element-value-3.value = ap (λ l. get_elem? l i) (sym d0) ∙ known.element-value-3.is in
+    let new0 : known.borrow-deref_mut.new ≡ set L0 i (with_grad known.element-value-3.value known.borrow-take.new) =
+      grind_qf only (known.deref_mut.ensures.after, known.end-value, d0) in
+    let L1 = known.borrow-deref_mut.new in
+    let d1 : known.deref_mut-then-id-persistent.result.old ≡ L1 = grind_qf only (known.deref_mut-then-id-persistent.ensures.before) in
+    let at1 : get_elem? L1 i ≡ Some known.element-value-4.value =
+      ap (λ l. get_elem? l i) (sym d1) ∙ known.element-value-4.is in
+    let new1 : known.borrow-deref_mut-then-id-persistent.new ≡ set L1 i (with_grad known.element-value-4.value (Some known.in-Some.field-0)) =
+      grind_qf only (known.deref_mut-then-id-persistent.ensures.after, known.end-value-2, d1) in
+    let d : known.deref.result.now ≡ L0 = grind_qf only (known.deref.ensures.value) in
+    let e2 : get_elem? L0 i ≡ Some known.element-value-2.value = ap (λ l. get_elem? l i) (sym d) ∙ known.element-value-2.is in
+    let n23 : known.element-value-2.value ≡ known.element-value-3.value = some_inj _ _ (sym e2 ∙ at0) in
+    let nd : known.element-value-3.value.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) n23) ∙ known.if-not-needs_grad.is in
+    let gs : known.element-value-3.value.grad ≡ Some known.in-Some.field-0 = grind_qf only (known.take-grad.ensures, known.in-Some.is) in
+    let tn : known.borrow-take.new ≡ None = grind_qf only (known.take-grad.ensures) in
+    let lt : i < known.args.self.old.persistent =
+      subst (λ q. i < q) known.loop-id.invariant.2.1 known.if-id-persistent.is in
+    let em : get_elem? (set L0 i (with_grad known.element-value-3.value known.borrow-take.new)) i ≡ Some known.element-value-4.value =
+      ap (λ l. get_elem? l i) (sym new0) ∙ at1 in
+    ((grind default_tactic,
+      λ h.
+        let ok0 = values_ok-regrad (2 ^ usize_bits) L0 i known.element-value-3.value known.borrow-take.new at0 (known.loop-id.invariant.0.1 h) in
+        let ok1 : values_ok (2 ^ usize_bits) L1 = subst (λ l. values_ok (2 ^ usize_bits) l) (sym new0) ok0 in
+        subst (λ l. values_ok (2 ^ usize_bits) l) (sym new1)
+          (values_ok-regrad (2 ^ usize_bits) L1 i known.element-value-4.value (Some known.in-Some.field-0) at1 ok1)),
      (omega only (known.id-2.is, known.loop-id.invariant.1.0),
-      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1),
+     WalkAt-step (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes
+       known.borrow-accumulate.new.nodes known.loop-id.id i L0 known.borrow-deref_mut-then-id-persistent.new known.loop-id.self.device
+       known.loop-id.self.device known.loop-id.self.persistent known.loop-id.self.persistent known.sub-id.passed known.loop-id.invariant.1.0
+       known.id-2.is refl refl known.loop-id.invariant.2
+       (subst (λ l. FStep (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 L0 i l)
+         (sym (new1 ∙ ap (λ l. set l i (with_grad known.element-value-4.value (Some known.in-Some.field-0))) new0))
+         (FStep-param (2 ^ usize_bits) known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 L0 i
+           known.element-value-3.value known.element-value-4.value known.borrow-take.new known.in-Some.field-0 at0 nd gs tn lt em)))
 
+-- a processed node: its gradient taken, its contributions accumulated (the inner loop), and its value freed
 pub graph-impl-Graph-backward-loop-id-preserved-4 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-4-goal {𝓁}
 graph-impl-Graph-backward-loop-id-preserved-4 known =
-    (grind default_tactic,
+    let A0 = 2 ^ usize_bits in
+    let dev = known.args.self.old.device in
+    let P = known.args.self.old.persistent in
+    let L = known.args.loss.field-0 in
+    let L0 = known.loop-id.self.nodes in
+    let i = known.id-2.result in
+    let g = known.in-Some.field-0 in
+    let ev3 = known.element-value-3.value in
+    let d0 : known.deref_mut.result.old ≡ L0 = grind_qf only (known.deref_mut.ensures.before) in
+    let at0 : get_elem? L0 i ≡ Some ev3 = ap (λ l. get_elem? l i) (sym d0) ∙ known.element-value-3.is in
+    let new0 : known.borrow-deref_mut.new ≡ set L0 i (with_grad ev3 known.borrow-take.new) =
+      grind_qf only (known.deref_mut.ensures.after, known.end-value, d0) in
+    let d : known.deref.result.now ≡ L0 = grind_qf only (known.deref.ensures.value) in
+    let e2 : get_elem? L0 i ≡ Some known.element-value-2.value = ap (λ l. get_elem? l i) (sym d) ∙ known.element-value-2.is in
+    let n23 : known.element-value-2.value ≡ ev3 = some_inj _ _ (sym e2 ∙ at0) in
+    let nd : ev3.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) n23) ∙ known.if-not-needs_grad.is in
+    let gs : ev3.grad ≡ Some g = grind_qf only (known.take-grad.ensures, known.in-Some.is) in
+    let tn : known.borrow-take.new ≡ None = grind_qf only (known.take-grad.ensures) in
+    let le : P ≤ i = subst (λ q. q ≤ i) known.loop-id.invariant.2.1 known.if-id-persistent.is in
+    let lgE = known.local_gradients-contributions.ensures.value in
+    let lg : known.borrow-local_gradients.new.nodes ≡ known.borrow-deref_mut.new = lgE.2 in
+    let L1 = set L0 i (with_grad ev3 None) in
+    let n1 : known.borrow-deref_mut.new ≡ L1 = new0 ∙ ap (λ o. set L0 i (with_grad ev3 o)) tn in
+    let L3 = known.loop-var.self.nodes in
+    let out = known.local_gradients-contributions.result in
+    let rest_nil : known.loop-var.var-iterator ≡ [] = ((rw (known.in-None-next.is) at known.next.ensures.value).lower).0 in
+    let ii : known.into_iter.result ≡ out = grind_qf only (known.into_iter.ensures.value) in
+    let ie = InnerAt-exit known.borrow-local_gradients.new.nodes known.into_iter.result known.loop-var.var-iterator L3
+      known.loop-var.self.device dev known.loop-var.invariant.1 rest_nil in
+    let acc : AccSeq L1 out L3 =
+      subst (λ l. AccSeq l out L3) (lg ∙ n1) (subst (λ o. AccSeq known.borrow-local_gradients.new.nodes o L3) ii ie.1) in
+    let gok : GradsOk A0 dev L1 i g out =
+      subst (λ l. GradsOk A0 dev l i g out) n1
+        (subst (λ v. GradsOk A0 v known.borrow-deref_mut.new i g out) known.loop-id.invariant.2.0 lgE.3) in
+    let next = known.if-id-loss.self-nodes in
+    let br : ((i ≡ L) × (next ≡ L3)) ⊎ ((¬ (i ≡ L)) × Freed L3 i next) =
+      elim known.if-id-loss.branch [
+      | inl way ↦
+          let d3 : way.deref_mut-then-id-loss.result.old ≡ L3 = grind_qf only (way.deref_mut-then-id-loss.ensures.before) in
+          let at3 : get_elem? L3 i ≡ Some way.element-value-4.value =
+            ap (λ l. get_elem? l i) (sym d3) ∙ way.element-value-4.is in
+          let r1 : Node = record {
+            value = way.from_vec-value.result; shape = way.element-value-4.value.shape; grad = way.element-value-4.value.grad;
+            op = way.element-value-4.value.op; needs_grad = way.element-value-4.value.needs_grad; freed = way.element-value-4.value.freed; } in
+          let L4 = way.borrow-deref_mut-then-id-loss.new in
+          let new3 : L4 ≡ set L3 i r1 = grind_qf only (way.deref_mut-then-id-loss.ensures.after, way.end-value-2, d3) in
+          let d4 : way.deref_mut-then-id-loss-2.result.old ≡ L4 = grind_qf only (way.deref_mut-then-id-loss-2.ensures.before) in
+          let el5 : way.element-value-5.value ≡ r1 =
+            some_inj _ _ (sym (way.element-value-5.is) ∙ ap (λ l. get_elem? l i) (d4 ∙ new3) ∙ get?-set-same L3 i way.element-value-4.value r1 at3) in
+          let r2 : Node = record {
+            value = way.element-value-5.value.value; shape = way.element-value-5.value.shape; grad = way.element-value-5.value.grad;
+            op = way.element-value-5.value.op; needs_grad = way.element-value-5.value.needs_grad; freed = true; } in
+          let new4 : next ≡ set L3 i r2 =
+            way.self-nodes-is ∙ grind_qf only (way.deref_mut-then-id-loss-2.ensures.after, way.end-value-3, d4)
+            ∙ ap (λ l. set l i r2) new3 ∙ set-set L3 i r1 r2 in
+          let r2f : r2 ≡ freed_node way.element-value-4.value way.from_vec-value.result =
+            ap (λ (m : Node). record { value = m.value; shape = m.shape; grad = m.grad; op = m.op; needs_grad = m.needs_grad; freed = true; }) el5 in
+          inr (way.if-id-loss.is, (way.element-value-4.value, at3, way.from_vec-value.result, new4 ∙ ap (λ m. set L3 i m) r2f))
+      | inr way ↦ inl (way.if-id-loss.is, way.self-nodes-is)
+      ] in
+    let proc : Processed A0 dev L L0 i ev3 g next = (out, gok, L3, acc, br) in
+    let ok_prefix = known.loop-id.invariant.0.1 in
+    ((grind default_tactic,
+      λ h.
+        let ok0 = values_ok-regrad (2 ^ usize_bits) L0 i ev3 known.borrow-take.new at0 (ok_prefix h) in
+        let ok2 : values_ok (2 ^ usize_bits) known.borrow-local_gradients.new.nodes =
+          subst (λ l. values_ok (2 ^ usize_bits) l) (sym (lg ∙ new0)) ok0 in
+        let ok3 : values_ok (2 ^ usize_bits) L3 = known.loop-var.invariant.0.1 ok2 in
+        elim known.if-id-loss.branch [
+        | inl way ↦
+            let d3 : way.deref_mut-then-id-loss.result.old ≡ L3 = grind_qf only (way.deref_mut-then-id-loss.ensures.before) in
+            let at3 : get_elem? L3 i ≡ Some way.element-value-4.value =
+              ap (λ l. get_elem? l i) (sym d3) ∙ way.element-value-4.is in
+            let r1 : Node = record {
+              value = way.from_vec-value.result; shape = way.element-value-4.value.shape; grad = way.element-value-4.value.grad;
+              op = way.element-value-4.value.op; needs_grad = way.element-value-4.value.needs_grad; freed = way.element-value-4.value.freed; } in
+            let L4 = way.borrow-deref_mut-then-id-loss.new in
+            let new3 : L4 ≡ set L3 i r1 = grind_qf only (way.deref_mut-then-id-loss.ensures.after, way.end-value-2, d3) in
+            let d4 : way.deref_mut-then-id-loss-2.result.old ≡ L4 = grind_qf only (way.deref_mut-then-id-loss-2.ensures.before) in
+            let el5 : way.element-value-5.value ≡ r1 =
+              some_inj _ _ (sym (way.element-value-5.is) ∙ ap (λ l. get_elem? l i) (d4 ∙ new3) ∙ get?-set-same L3 i way.element-value-4.value r1 at3) in
+            let r2 : Node = record {
+              value = way.element-value-5.value.value; shape = way.element-value-5.value.shape; grad = way.element-value-5.value.grad;
+              op = way.element-value-5.value.op; needs_grad = way.element-value-5.value.needs_grad; freed = true; } in
+            let new4 : known.if-id-loss.self-nodes ≡ set L3 i r2 =
+              way.self-nodes-is ∙ grind_qf only (way.deref_mut-then-id-loss-2.ensures.after, way.end-value-3, d4)
+              ∙ ap (λ l. set l i r2) new3 ∙ set-set L3 i r1 r2 in
+            subst (λ l. values_ok (2 ^ usize_bits) l) (sym new4)
+              (values_ok-free (2 ^ usize_bits) L3 i way.element-value-4.value r2 at3 refl
+                (ap (λ (m : Node). m.op) el5) (ap (λ (m : Node). m.shape) el5) ok3)
+        | inr way ↦ subst (λ l. values_ok (2 ^ usize_bits) l) (sym way.self-nodes-is) ok3
+        ]),
      (omega only (known.id-2.is, known.loop-id.invariant.1.0),
-      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1),
+     WalkAt-step A0 dev P L known.args.self.old.nodes known.borrow-accumulate.new.nodes known.loop-id.id i L0 next
+       known.loop-id.self.device known.loop-var.self.device known.loop-id.self.persistent known.loop-var.self.persistent
+       known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is (ie.0 ∙ sym known.loop-id.invariant.2.0)
+       (known.loop-var.invariant.0.0.1 ∙ lgE.1) known.loop-id.invariant.2
+       (FStep-proc A0 dev P L L0 i ev3 known.borrow-take.new g next at0 nd gs tn le proc))
+
+-- the inner loop: one more pair handed to `accumulate`
+pub graph-impl-Graph-backward-loop-var-preserved {𝓁} : graph-impl-Graph-backward-loop-var-preserved-goal {𝓁}
+graph-impl-Graph-backward-loop-var-preserved known =
+    let nx : known.loop-var.var-iterator ≡ known.in-Some-next.field-0 ∷ known.borrow-next.new =
+      (rw (known.in-Some-next.is) at known.next.ensures.value).lower in
+    let acc = known.accumulate-2.ensures.value in
+    (grind default_tactic,
+     InnerAt-step known.borrow-local_gradients.new.nodes known.into_iter.result known.loop-var.var-iterator known.borrow-next.new
+       known.in-Some-next.field-0 known.loop-var.self.nodes known.borrow-accumulate-2.new.nodes known.loop-var.self.device
+       known.borrow-accumulate-2.new.device known.args.self.old.device known.loop-var.invariant.1 nx acc.2 acc.4,
+     tt)
+
+-- the end: the walk of L + 1 iterations, and so the composed float bound (`specs/Float.antt`)
+pub graph-impl-Graph-backward-returns {𝓁} : graph-impl-Graph-backward-returns-goal {𝓁}
+graph-impl-Graph-backward-returns known =
+    let A0 = 2 ^ usize_bits in
+    let w = WalkAt-exit A0 known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes
+      known.borrow-accumulate.new.nodes known.loop-id.id known.loop-id.self.nodes known.loop-id.self.device known.loop-id.self.persistent
+      (omega only (known.loop-id-test.is)) known.loop-id.invariant.2 in
+    let BR : BackwardRan A0 known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes known.args.self.new.nodes =
+      subst (λ l. BackwardRan A0 known.args.self.old.device known.args.self.old.persistent known.args.loss.field-0 known.args.self.old.nodes l)
+        (sym (ap (λ s. s.nodes) known.end-self)) w in
+    (grind default_tactic, grind default_tactic, grind default_tactic, BR,
+     float_bound_of_run A0 known.args.self.old.device known.args.self.old.nodes known.args.self.old.persistent known.args.loss.field-0
+       known.args.self.new.nodes BR)

@@ -59,6 +59,8 @@ to return valid values of its types, and not to exit.
 | The forward softmax and cross-entropy kernels compute their formulas | **Proved**, element by element over the whole slice, row by row for the loss and for the mean over the rows | `softmax_rows`, `softmax_causal` and `cross_entropy` carry clauses (`SoftmaxRowsFwd`, `SoftmaxCausalFwd` in `specs/Calculus/SoftmaxFwd.antt`) and `row_loss` a value clause beside its NaN clause (`RowLossValue`): for a row of `n ≤ 2^20` finite inputs `x_j` and a finite scale `s` with every exact product `|x_j s| ≤ Z ≤ 2^20`, every output is finite and within `(5 n + 16 + 3 Z) 2^-24` of `exp(s x_c) / Σ_k exp(s x_k)` over the reals (`Rows.softmax`), and within `(5 n + 16) 2^-24` when the scale is exactly 1; a causal row's masked entries are exactly `+0`, and when the whole row satisfies the hypotheses its unmasked prefix satisfies the same clause as a row of its own; `cross_entropy`'s `probs` carry `softmax_rows`' clause at scale 1.0, so within `(5 n + 16) 2^-24`; for `n ≤ 2^20` finite logits of magnitude at most `X ≤ 2^20` and a label `k < n`, a row's loss is finite and within `(5 n + 80 + 4 X) 2^-24` of `ln Σ_j exp x_j - x_k` (`log` of `reals.Analysis.Log`); and the mean `cross_entropy` returns, over `0 < rows ≤ 2^20` such rows of `cols` logits with every label inside its row, is finite and within `(5 cols + 80 + 4 X + (2 rows + 2)(2 X + 23)) 2^-24` of `NodesRows.ce_loss`, the mean of the rows' cross-entropies (`CrossEntropyMean`). Proved through the loops' invariants (the running maximum, the fold of the exponentials, the scaled elements) and over ℝ (`proofs/SoftmaxFwd*.antt`, `CrossEntropyFwdMath.antt`, `CrossEntropyMeanMath.antt`, `CrossEntropy.antt`, `CrossEntropyFwd.antt`) |
 | The attention forward kernel computes the softmax of the scaled scores and the weighted values | **Proved**, element by element, for every saved weight and every output, under stated ranges | `attention_fwd` carries the clause `AttnFwdOut` (`specs/Calculus/AttentionFwd.antt`), read off its row helper `attention_row` (`RowFwdOut`): with at most `2^20` tokens and channels, every `qkv` entry finite and at most `2^15` in magnitude and the scale finite and at most `2^10`, for every batch item, head and query row `i` (seeing the `n` tokens `0..i` when causal, all `t` otherwise), every saved weight past the `n` tokens is 0, and every other one is finite, in `[0, 1]` (the range the backward clause's `AttnHyp` asks of the weights), and for every bound `M` on the sizes `|s| Σ_e |Q_ie K_je|` of the row's scores within `(24 dh + 7 n + 100) 2^-24 (1 + M) P_ij + 2^10 ((2 dh + 7) 2^-24 (1 + M))² + 2^-125` of `P_ij`, the softmax over the reals of the scaled scores `s Q_i · K_j` (`Rows.softmax`); every output column `c` of the head is finite and within `(30 dh + 11 n + 128) 2^-24 (1 + M) Σ_j P_ij |V_jc| + (2^11 ((2 dh + 7) 2^-24 (1 + M))² + 2^-124) Σ_j |V_jc| + 2^-128` of `Σ_j P_ij V_jc`; both also in the uniform shape `ε C + τ`, with `2^6 (2 dh + 7) 2^-24 (1 + M)` and `2^7 (2 dh + 7) 2^-24 (1 + M) Σ_j |V_jc|` in place of the squares. The second-order term covers the scores' own rounding when it is large; proved through the error analysis of the scores (`dot_gen`), the subtraction of the maximum and the library's `exp` (`exp_near` over the reals), the fold of the exponentials and its rounded inverse, and the output fold (`proofs/AttnFwdScore.antt`, `AttnFwdExp.antt`, `AttnFwdSoftmax.antt`, `AttnFwdReal.antt`, `AttnFwdRow.antt`, `AttnFwdOut.antt`), loop invariants over the row's four loops (`AttnFwdLoops.antt`) and the kernel's three (`AttnFwdKernel.antt`) |
 | The LayerNorm forward, `modulate` and its condition gradient compute their formulas | **Proved**, element by element, under stated ranges | `layernorm_rows`, `modulate` and `modulate_bwd_cond` (and `sum_all`, whose clause names its lane-wise order) carry clauses on every value they write: each is the IEEE result of the kernel's own operations, and for finite inputs of magnitude at most 2^20, rows and token counts of at most 2^20 and a normal `eps` of magnitude at most 2^20, within a stated mixed bound of the exact formula: the mean, 1 / sqrt(variance + eps) and (x - mean) / sqrt(variance + eps) of a LayerNorm row, x (base + scale) + shift for `modulate`, and the token sums of g x and of g for its condition gradient (a position in both windows excepted); "Derivatives" below has the bounds |
+| The graph's tensors satisfy the op layer's clauses, node by node, and so do the gradients `backward` hands on | **Proved**, as a property every method but `set_value` and `adam_update` keeps (not a type invariant: those two change values in place) | `crates/rt_nn/specs/Values.antt`: `values_ok` says that every node whose value and inputs' values are not freed satisfies the whole `ensures` of the op-layer function its forward method called, on its value and its inputs' values (`OpRel`), and keeps the shape it was made with; `push` requires the new node's clause, which the default tactic proves in every forward method from the op layer's contracts, and `push`, every forward method, `param`, `input`, `reset`, `zero_grad`, `accumulate`, `local_gradients` and `backward` ensure that `values_ok` before implies `values_ok` after. `local_gradients` ensures `GradsOk`: its list names exactly the inputs that need a gradient, in the order its arm pushes them, and every gradient satisfies the `ensures` of the functions its arm called, on the upstream gradient and the saved tensors; `accumulate` ensures `Accumulated`: the node's new gradient is the fused multiply-add of 1.0, the contribution and the old gradient, element by element, or the contribution reshaped, and nothing else changes |
+| The f32 gradients `backward` leaves are within an explicit bound of the derivative, given each kernel's residual | **Proved** for every operation, with every kernel's residual a hypothesis (none of them is yet derived from the op layer's clauses) | `crates/rt_nn/specs/Float.antt`: `backward` ensures `BackwardRan` (its result is a run of `Walk.antt`'s relational model of its loop: the seed, then for each node from the loss down a skip, a parameter's gradient put back, or `local_gradients`' pairs handed to `accumulate` one by one and the value freed) and `FloatBound`: for every curve C of the graph's values on entry and every constants K of `Compose.antt`, under `FloatHyps` every node's gradient after `backward` (the real values of its f32 list, 0 for none) is within `gamma` of the gradient the real model `bwd` leaves, which `graph_chain_rule` proves is the derivative of the loss along C. `FloatHyps`: the arena's invariants, the loss of one element, no gradient on entry, the graph's device the CPU, the exact model at C.t0 in the range (B m, M m) of each node's perturbation data with positive margins `Din + Din <= M`, the leaves' values the model's, every forward kernel within `kappa m (Din m)` of its formula on its input lists (`FwdOkAt`), every backward kernel's gradient for an input that needs one a finite CPU list of the input's size within `kappa'` of the local gradient for any finite upstream gradient of the node's size and shape at most the walk's bound (`BwdOkAt`), `alpha` at least `2^-22 S + 2^-148`, and the sizes accumulated at most `2^125`. The proof carries Compose's `Kept` along `backward`'s loop step by step (`ComposeStep.antt`, `FloatRun.antt`, `FloatPlan.antt`, `Calculus/Accumulate.antt`) |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -1010,6 +1012,80 @@ relation between each kernel's f32 result and its real formula. Both are checked
   states both cases on `attention_sem` itself (`attention_bwd_res`, `attention_causal_bwd_res`,
   `attention_causal_bwd_kernels_res`).
 
+- **The graph's float clauses.** `crates/rt_nn/specs/Values.antt` restates the `ensures` of every op-layer function
+  `graph.rt` calls as a relation between tensors (`Rel_<function>`: the clause's text, with `result` named) and gives
+  each node its forward clause, `OpRel A op t x y`, by cases on the operation: the relation of the function its
+  forward method called, between the node's value `t` and its inputs' values `x` and `y` (`y` is `x` for one input),
+  with the arguments the method did not keep named (`reshape`'s shape, `scatter_add`'s rows, `unpatchify`'s channels
+  and sides, `mean_all`'s factor `f`, whose `canonicalize` is the IEEE quotient of 1.0 by `n as f32`); `A` is
+  `2 ^ usize_bits`, through which `modulate`'s shift offset is cast. `NodeValues A nodes m` reads node m and its two
+  inputs from the list and states `OpRel` on their values when none of the three is freed, and `values_ok A nodes`
+  says that every node satisfies it and that every node not freed keeps the shape it was made with (the one
+  `dims_at` reads). `push` requires the new node's clause against the list (`NewValues`), which the default tactic
+  proves in every forward method from the op layer's `ensures`; `push` (`values_ok-snoc`), every forward method,
+  `param`, `input`, `reset` (`values_ok-take`), `zero_grad`, `accumulate`, `local_gradients` and `backward` ensure
+  `values_ok A old → values_ok A new`, `backward` and the two clearing loops through their loop invariants (a
+  replaced gradient keeps every clause, `values_ok-regrad`; a freed node and the nodes that read it are exempt,
+  `values_ok-free`). It is not a type invariant: `set_value` replaces a node's value and `adam_update` changes a
+  parameter's values in place after `backward`, so a node computed from the old values no longer satisfies its
+  clause, and nothing at run time marks it. `local_gradients` ensures `GradsOk A dev nodes id dout result`: the list
+  holds one pair per position of `grad_plan` (the inputs that need a gradient, in the order the arm pushes them:
+  a's then b's for an addition, a product, a quotient, both matrix products and a modulation, b's then a's for a
+  subtraction and every broadcast, the one input of every other operation), each pair naming that position's input and carrying a gradient
+  that satisfies `GradRel`, by cases on the operation and the position: the relations of the functions the arm
+  calls, on the upstream gradient, the inputs' values and the node's own or saved tensors (the softmax's output,
+  cross-entropy's probabilities, attention's weights, LayerNorm's means and reciprocal deviations), every tensor in
+  between named (the three steps of a divisor's gradient, the zeros of the reductions, the broadcasts' reductions,
+  a shared operand's per-batch products and their reshapes, `inverse_perm`'s result). A gradient handed on as it is,
+  or its clone, has the upstream gradient's shape, device and values (`Same`): `Tensor`'s `Clone` now states that
+  relation as its `is_clone`, from `to_device`'s new clause (the copy is on the device asked for, and a copy from the
+  CPU to the CPU has the same values). `accumulate` ensures `Accumulated`: node v gains a gradient g' and nothing
+  else changes, g' being, where v had a gradient g, `axpy_(1.0, c, g)`'s result (every element the fused multiply-add
+  of 1.0, the contribution's element and the old one, rounded once) and otherwise the contribution reshaped to the
+  node's value's shape, with its values. Every relation keeps its function's device conjunct, so every node's value
+  is on its first input's device (`OpRel-cpu`), and on a graph with no node freed whose parameters and inputs are on
+  the CPU every value is (`cpu_of_leaves`); that a leaf is on the graph's device is not stated, since `Device`'s
+  derived `==` gives a proof nothing. The default tactic proves every forward method's new clause, 25 of the 29 arm
+  goals of `local_gradients`, `bcast` and `reduce`; `proofs/Values.antt`, `proofs/Grads.antt` and `proofs/Chain.antt`
+  answer `push`, `accumulate`, the clearing loops, `bcast_backward`, the three broadcast arms, the batched product's
+  arm and the values part of `backward`'s loop. Each arm of `local_gradients` ends in `return out;`, the same code
+  with one goal per arm, and `graph.rt`'s `Broadcast` is `pub(crate)` so that a clause can name it.
+
+- **The composed bound on `backward`'s floats.** `backward` now ensures, beside its arena's invariants, `BackwardRan`
+  (`specs/Walk.antt`): its result comes from the node list on entry by the seed (one element 1.0 accumulated into
+  the loss) and then `L + 1` iterations, each at node `L - k`: a node without `needs_grad` is skipped, otherwise its
+  gradient is taken and the node is skipped if it had none, gets it back if it is a parameter, and else hands the
+  pairs `local_gradients` returned (`GradsOk`) to `accumulate` one after the other (`AccSeq`) and is freed unless it
+  is the loss. Both loops carry it (`WalkAt`, `InnerAt`), with `accumulate` and `local_gradients` now ensuring that
+  they keep the graph's device. `specs/Float.antt` proves, for every such run, `float_bound`: for the arena on entry,
+  any curve C and any constants K of `Compose.antt`, under `FloatHyps`, every node's gradient after `backward` (the
+  real values of its f32 list, 0 without one) is within `gamma A K L a` of `(bwd A C L (L + 1)).g a`, which
+  `graph_chain_rule` proves is the derivative of the loss along C; `backward` ensures this too (`FloatBound`, at
+  its logic level 2). `FloatHyps` states, explicitly: the arena's invariants (parameters a prefix, order, flags,
+  sizes), the loss a node of one element, no node holding a gradient on entry, the graph's device the CPU; the exact
+  model at C.t0 (every node with inputs its formula there, its inputs in the range `(B m, M m)` of its perturbation
+  data, `0 < M m`, and `Din m + Din m <= M m`); the leaves' values on entry equal to C at t0; for every node with
+  inputs, that its output list is within `kappa m (Din m)` of its formula on its input lists whenever those are in
+  range (`FwdOkAt`); for every node the walk may process, that every gradient `local_gradients` may hand an input that
+  needs one, from any finite upstream gradient list of the node's size and value's shape at most the walk's bound
+  there, is a finite CPU list of the input's size within `kappa'` of the node's local gradient (`BwdOkAt`); `alpha`
+  at least `2^-22 S + 2^-148`; and every size `S` an accumulation adds at most `2^125`. The proof carries
+  `Compose.antt`'s `Kept` along the walk with the run's gradients as data (`FKept`): Compose's walk one node at a
+  time (`ComposeStep.antt`: `processed_f`, `kept_skip`, `kept_process`), the frame of `accumulate` and the error of at
+  most two accumulations by one FMA each into a node, each within `2^-24 Y + 2^-150` of its sum
+  (`Calculus/Accumulate.antt`, `FloatRun.antt`: `acc_target`), and the positions `local_gradients` hands gradients to
+  against the semantics' positions (`FloatPlan.antt`: `plan_shape`, and `Float.antt`'s `Bridge`). What it does not
+  yet do is derive `FwdOkAt` and `BwdOkAt` from the op layer's clauses (`OpRel`, `GradRel`) through the residual
+  lemmas: `FloatIface.antt` states them per operation (`FwdOp`, `BwdOp`, with each node's perturbation data
+  `perturb_of`: none for the causal softmax and `permute4`, which have no `PerturbSem`, nor for a LayerNorm with
+  `eps <= 0`), and `specs/FloatBound.antt` restates the theorem at that level: `graph_float_bound`, for the
+  constants `consts_of` (every node's perturbation data `perturb_of`, the caller's ranges `B`, `M` and residuals
+  `kappa`, `kappa'`, `alpha`), under `RunHyps`: `FloatHyps` with its two residual families replaced by each
+  operation's `FwdOp` and `BwdOp` on the node's value and its inputs' values on entry, plus no node freed on entry,
+  the graph's clauses (`values_ok`), and every value a finite CPU list of its shape's size. No operation's `FwdOp` or
+  `BwdOp` is yet proved from its clause and the residual lemmas, so every kernel's residual remains a hypothesis of
+  the theorem.
+
 ## What is not proved yet, and how it is covered instead
 
 - **The ranges.** `powf`'s derivative is within a part in `2^22` of the derivative only where its
@@ -1030,7 +1106,10 @@ relation between each kernel's f32 result and its real formula. Both are checked
   differentiable curve, the inputs stay fixed, every other node is its real formula, and the domain
   conditions and kinks are as `C.dom` and `C.sm` say. The sizes are an invariant because `push` checks
   them at run time (`check_sizes`); `ops.rs` is plain Rust with no `ensures` on its output shapes, so
-  the check repeats, on the host, a few products that the op has just checked. The finite-difference
+  the check repeats, on the host, a few products that the op has just checked. The graph now carries
+  the clauses of its floats (`values_ok`, `GradsOk`, `Accumulated`, `specs/Values.antt`), one op at a
+  time, and `backward` ensures the composed bound (`FloatBound`, `specs/Float.antt`) with every kernel's residual as a
+  hypothesis; deriving those residuals from the op layer's clauses, operation by operation, is what remains. The finite-difference
   tests cover the floats.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.

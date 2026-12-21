@@ -1,0 +1,283 @@
+-- Hand answers for `local_gradients`' clause (`GradsOk`, `specs/Values.antt`) where the default tactic needs help:
+-- `bcast_backward` (two independent halves, the divisor's gradient of each broadcast op then the big operand's) and the
+-- three broadcast arms (`bcast_grads` turns the helper's list into the arm's).
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Grads ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_nn.crate.needs use graph-impl-Graph-bcast_backward-returns-goal, graph-impl-Graph-local_gradients-returns-in-BcastRow-goal,
+    graph-impl-Graph-local_gradients-returns-in-BcastCol-goal, graph-impl-Graph-local_gradients-returns-in-BcastMid-goal,
+    graph-impl-Graph-local_gradients-returns-in-MatMulBatched-goal
+from Rattle.rt_nn.crate.proofs use default_tactic
+from Rattle.rt_nn.specs.Values use BcastGrad, BcastList, BcastList-append, BcastOf, BcastPushed, ReduceOf, Same, append-assoc, append-nil, bcast_grads, opt,
+    Rel_mul, Rel_unary, Rel_matmul_batched, Rel_transpose, Rel_reshape_, Rel_sum_cols, BatGradA, BatGradB, BatProdB, D2, GradClause, GradClause-of,
+    GradList, GradList-append, GradRel, input_at, in0, in1, grad_plan
+from Rattle.rt_nn.types use graph-Op as Op
+from Rattle.rt_nn.specs use op_at, op_of?, needs_at, needs_of
+from Rattle.rt_tensor.types use Device
+from Rattle.rt_nn.types use graph-Node as Node, graph-Var as Var, graph-Broadcast as Broadcast
+from Rattle.rt_tensor.types use Tensor, Storage, ops-UnOp as UnOp, ops-BinOp as BinOp, shape-Shape as Shape
+from Rattle.rt_tensor.specs.Calculus.Gemm use zero32
+from RattleGenerated.Prelude use List, Some, true, false, not, [], ℕ, ◌∷◌, ◌++◌, ◌^◌, ◌*◌
+from native.List use get_elem?, get_or
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_inj : (a b : Node) → Some a ≡ Some b → a ≡ b
+some_inj a b e = grind_qf only (e)
+
+-- a tensor from its two fields
+abbrev mk_tensor : Shape → Storage → Tensor
+mk_tensor s st = record { shape = s; storage = st; }
+
+pub graph-impl-Graph-bcast_backward-returns {𝓁} : graph-impl-Graph-bcast_backward-returns-goal {𝓁}
+graph-impl-Graph-bcast_backward-returns known =
+    let nodes = known.args.self.now.nodes in
+    let a = known.args.a.field-0 in
+    let b = known.args.b.field-0 in
+    let kind = known.args.kind in
+    let op = known.args.op in
+    let g = known.args.dout in
+    let EA = known.element-value.value in
+    let EB = known.element-value-2.value in
+    let d1 : known.deref.result.now ≡ nodes = grind_qf only (known.deref.ensures.value) in
+    let d2 : known.deref-2.result.now ≡ nodes = grind_qf only (known.deref-2.ensures.value) in
+    let d3 : known.deref-3.result.now ≡ nodes = grind_qf only (known.deref-3.ensures.value) in
+    let d4 : known.deref-4.result.now ≡ nodes = grind_qf only (known.deref-4.ensures.value) in
+    let ea : get_elem? nodes a ≡ Some EA = ap (λ l. get_elem? l a) (sym d1) ∙ known.element-value.is in
+    let eb : get_elem? nodes b ≡ Some EB = ap (λ l. get_elem? l b) (sym d2) ∙ known.element-value-2.is in
+    let eb3 : known.element-value-3.value ≡ EB = some_inj _ _ (sym (known.element-value-3.is) ∙ ap (λ l. get_elem? l b) d3 ∙ eb) in
+    let ea4 : known.element-value-4.value ≡ EA = some_inj _ _ (sym (known.element-value-4.is) ∙ ap (λ l. get_elem? l a) d4 ∙ ea) in
+    let partB : (pb : List (Var × Tensor)) × (known.if-needs_grad.out ≡ known.args.out.old ++ pb)
+        × BcastList kind op a b EA.value EB.value g (opt EB.needs_grad 1) pb =
+      elim known.if-needs_grad.branch [
+      | inl way ↦
+          let nbt : EB.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) eb3) ∙ way.if-needs_grad.is in
+          let rel : BcastGrad (BcastOf kind) (ReduceOf kind) op EA.value EB.value g 1 way.match-op.db =
+            elim way.match-op.branch [
+            | inl w ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 1 way.match-op.db) (sym w.in-Add.is)
+                  (subst (λ t. ReduceOf kind g t) (sym w.db-is) w.reduce-db.ensures.value)
+            | inr (inl w) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 1 way.match-op.db) (sym w.in-Sub.is)
+                  (w.reduce.result, w.reduce.ensures.value,
+                   subst (λ t. Rel_unary UnOp.Neg w.reduce.result zero32 zero32 t) (sym w.db-is) w.unary-db.ensures.value)
+            | inr (inr (inl w)) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 1 way.match-op.db) (sym w.in-Mul.is)
+                  (w.mul.result, w.mul.ensures.value, subst (λ t. ReduceOf kind w.mul.result t) (sym w.db-is) w.reduce-db-in-Mul.ensures.value)
+            | inr (inr (inr w)) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 1 way.match-op.db) (sym w.in-Div.is)
+                  (w.mul-t.result, w.bcast-t.result, w.bcast-t-in-Div.result, w.reduce-in-Div.result,
+                   w.mul-t.ensures.value, w.bcast-t.ensures.value, w.bcast-t-in-Div.ensures.value, w.reduce-in-Div.ensures.value,
+                   subst (λ t. Rel_unary UnOp.Neg w.reduce-in-Div.result zero32 zero32 t) (sym w.db-is) w.unary-db-in-Div.ensures.value)
+            ] in
+          ([ (known.args.b, way.match-op.db) ], way.out-is ∙ way.push.ensures.value,
+           subst (λ v. BcastList kind op a b EA.value EB.value g (opt v 1) [ (known.args.b, way.match-op.db) ]) (sym nbt) (refl, rel, tt))
+      | inr way ↦
+          let nbf : EB.needs_grad ≡ false = sym (ap (λ (m : Node). m.needs_grad) eb3) ∙ way.if-needs_grad.is in
+          ([], way.out-is ∙ sym (append-nil known.args.out.old),
+           subst (λ v. BcastList kind op a b EA.value EB.value g (opt v 1) []) (sym nbf) tt)
+      ] in
+    let partA : (pa : List (Var × Tensor)) × (known.args.out.new ≡ known.if-needs_grad.out ++ pa)
+        × BcastList kind op a b EA.value EB.value g (opt EA.needs_grad 0) pa =
+      elim known.if-needs_grad-2.branch [
+      | inl way ↦
+          let nat : EA.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) ea4) ∙ way.if-needs_grad-2.is in
+          let da = way.match-op-then-needs_grad.da in
+          let rel : BcastGrad (BcastOf kind) (ReduceOf kind) op EA.value EB.value g 0 da =
+            elim way.match-op-then-needs_grad.branch [
+            | inl w ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 0 da) (sym w.in-Add-op.is)
+                  (subst (λ t. Same g t) (sym w.da-is) (refl, refl, refl))
+            | inr (inl w) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 0 da) (sym w.in-Sub-op.is)
+                  (subst (λ t. Same g t) (sym w.da-is) (refl, refl, refl))
+            | inr (inr (inl w)) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 0 da) (sym w.in-Mul-op.is)
+                  (subst (λ t. BcastOf kind BinOp.Mul g EB.value t) (sym w.da-is) w.bcast-da.ensures.value)
+            | inr (inr (inr w)) ↦
+                subst (λ o. BcastGrad (BcastOf kind) (ReduceOf kind) o EA.value EB.value g 0 da) (sym w.in-Div-op.is)
+                  (subst (λ t. BcastOf kind BinOp.Div g EB.value t) (sym w.da-is) w.bcast-da-in-Div.ensures.value)
+            ] in
+          ([ (known.args.a, da) ], way.push-then-needs_grad.ensures.value,
+           subst (λ v. BcastList kind op a b EA.value EB.value g (opt v 0) [ (known.args.a, da) ]) (sym nat) (refl, rel, tt))
+      | inr way ↦
+          let naf : EA.needs_grad ≡ false = sym (ap (λ (m : Node). m.needs_grad) ea4) ∙ way.if-needs_grad-2.is in
+          ([], way.end-out ∙ sym (append-nil known.if-needs_grad.out),
+           subst (λ v. BcastList kind op a b EA.value EB.value g (opt v 0) []) (sym naf) tt)
+      ] in
+    let (pb, eqB, lb) = partB in
+    let (pa, eqA, la) = partA in
+    (pb ++ pa, eqA ∙ ap (λ l. l ++ pa) eqB ∙ append-assoc known.args.out.old pb pa, EA, EB, ea, eb,
+     BcastList-append kind op a b EA.value EB.value g (opt EB.needs_grad 1) (opt EA.needs_grad 0) pb pa lb la)
+
+pub graph-impl-Graph-local_gradients-returns-in-BcastRow {𝓁} : graph-impl-Graph-local_gradients-returns-in-BcastRow-goal {𝓁}
+graph-impl-Graph-local_gradients-returns-in-BcastRow known =
+    let nodes = known.args.self.old.nodes in
+    let d0 : known.deref.result.now ≡ nodes = grind_qf only (known.deref.ensures.value) in
+    let en : get_elem? nodes known.args.id ≡ Some known.element-value.value = ap (λ l. get_elem? l known.args.id) (sym d0) ∙ known.element-value.is in
+    (grind default_tactic, grind default_tactic, grind default_tactic,
+     bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Row known.in-BcastRow.op
+       known.in-BcastRow.a known.in-BcastRow.b known.element-value.value known.borrow-bcast_backward.new en known.in-BcastRow.is
+       (subst (λ o. BcastPushed nodes known.in-BcastRow.op known.in-BcastRow.a.field-0 known.in-BcastRow.b.field-0 known.args.dout Broadcast.Row o
+          known.borrow-bcast_backward.new) known.new-out.ensures.value known.bcast_backward.ensures.value), grind default_tactic)
+
+pub graph-impl-Graph-local_gradients-returns-in-BcastCol {𝓁} : graph-impl-Graph-local_gradients-returns-in-BcastCol-goal {𝓁}
+graph-impl-Graph-local_gradients-returns-in-BcastCol known =
+    let nodes = known.args.self.old.nodes in
+    let d0 : known.deref.result.now ≡ nodes = grind_qf only (known.deref.ensures.value) in
+    let en : get_elem? nodes known.args.id ≡ Some known.element-value.value = ap (λ l. get_elem? l known.args.id) (sym d0) ∙ known.element-value.is in
+    (grind default_tactic, grind default_tactic, grind default_tactic,
+     bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Col known.in-BcastCol.op
+       known.in-BcastCol.a known.in-BcastCol.b known.element-value.value known.borrow-bcast_backward-in-BcastCol.new en known.in-BcastCol.is
+       (subst (λ o. BcastPushed nodes known.in-BcastCol.op known.in-BcastCol.a.field-0 known.in-BcastCol.b.field-0 known.args.dout Broadcast.Col o
+          known.borrow-bcast_backward-in-BcastCol.new) known.new-out.ensures.value known.bcast_backward-in-BcastCol.ensures.value), grind default_tactic)
+
+pub graph-impl-Graph-local_gradients-returns-in-BcastMid {𝓁} : graph-impl-Graph-local_gradients-returns-in-BcastMid-goal {𝓁}
+graph-impl-Graph-local_gradients-returns-in-BcastMid known =
+    let nodes = known.args.self.old.nodes in
+    let d0 : known.deref.result.now ≡ nodes = grind_qf only (known.deref.ensures.value) in
+    let en : get_elem? nodes known.args.id ≡ Some known.element-value.value = ap (λ l. get_elem? l known.args.id) (sym d0) ∙ known.element-value.is in
+    (grind default_tactic, grind default_tactic, grind default_tactic,
+     bcast_grads (2 ^ usize_bits) known.args.self.old.device nodes known.args.id known.args.dout Broadcast.Mid known.in-BcastMid.op
+       known.in-BcastMid.a known.in-BcastMid.b known.element-value.value known.borrow-bcast_backward-in-BcastMid.new en known.in-BcastMid.is
+       (subst (λ o. BcastPushed nodes known.in-BcastMid.op known.in-BcastMid.a.field-0 known.in-BcastMid.b.field-0 known.args.dout Broadcast.Mid o
+          known.borrow-bcast_backward-in-BcastMid.new) known.new-out.ensures.value known.bcast_backward-in-BcastMid.ensures.value), grind default_tactic)
+
+-- matmul_batched: a's gradient (the product with b, or for a transposed a and a shared b the product then a transpose),
+-- then b's (the product for a 3-d b; for a shared b the per-batch products reshaped, summed over the batch, reshaped)
+pub graph-impl-Graph-local_gradients-returns-in-MatMulBatched {𝓁} : graph-impl-Graph-local_gradients-returns-in-MatMulBatched-goal {𝓁}
+graph-impl-Graph-local_gradients-returns-in-MatMulBatched known =
+    let A = 2 ^ usize_bits in
+    let dev = known.args.self.old.device in
+    let nodes = known.args.self.old.nodes in
+    let id = known.args.id in
+    let g = known.args.dout in
+    let a = known.in-MatMulBatched.a in
+    let b = known.in-MatMulBatched.b in
+    let ta = known.in-MatMulBatched.ta in
+    let tb = known.in-MatMulBatched.tb in
+    let N = known.element-value.value in
+    let EA = known.element-value-2.value in
+    let EB = known.element-value-3.value in
+    let d0 : known.deref.result.now ≡ nodes = grind_qf only (known.deref.ensures.value) in
+    let d1 : known.deref-in-MatMulBatched.result.now ≡ nodes = grind_qf only (known.deref-in-MatMulBatched.ensures.value) in
+    let d2 : known.deref-in-MatMulBatched-2.result.now ≡ nodes = grind_qf only (known.deref-in-MatMulBatched-2.ensures.value) in
+    let d3 : known.deref-in-MatMulBatched-3.result.now ≡ nodes = grind_qf only (known.deref-in-MatMulBatched-3.ensures.value) in
+    let d4 : known.deref-in-MatMulBatched-4.result.now ≡ nodes = grind_qf only (known.deref-in-MatMulBatched-4.ensures.value) in
+    let en : get_elem? nodes id ≡ Some N = ap (λ l. get_elem? l id) (sym d0) ∙ known.element-value.is in
+    let ea : get_elem? nodes a.field-0 ≡ Some EA = ap (λ l. get_elem? l a.field-0) (sym d1) ∙ known.element-value-2.is in
+    let eb : get_elem? nodes b.field-0 ≡ Some EB = ap (λ l. get_elem? l b.field-0) (sym d2) ∙ known.element-value-3.is in
+    let ea4 : known.element-value-4.value ≡ EA =
+      some_inj _ _ (sym (known.element-value-4.is) ∙ ap (λ l. get_elem? l a.field-0) d3 ∙ ea) in
+    let eb5 : known.element-value-5.value ≡ EB =
+      some_inj _ _ (sym (known.element-value-5.is) ∙ ap (λ l. get_elem? l b.field-0) d4 ∙ eb) in
+    let oe : op_at nodes id ≡ Op.MatMulBatched a b ta tb = ap op_of? en ∙ known.in-MatMulBatched.is in
+    let clause : (p : ℕ) (c : Tensor) → GradRel A dev (Op.MatMulBatched a b ta tb) N.value EA.value EB.value g p c → GradClause A dev nodes id g p c =
+      λ p c h. GradClause-of A dev nodes id g p c N EA EB en
+        (ap (λ o. get_elem? nodes (in0 o)) oe ∙ ea) (ap (λ o. get_elem? nodes (in1 o)) oe ∙ eb)
+        (subst (λ o. GradRel A dev o N.value EA.value EB.value g p c) (sym oe) h) in
+    let at0 : a.field-0 ≡ input_at (op_at nodes id) 0 = sym (ap (λ o. input_at o 0) oe) in
+    let at1 : b.field-0 ≡ input_at (op_at nodes id) 1 = sym (ap (λ o. input_at o 1) oe) in
+    let partA : (pa : List (Var × Tensor)) × (known.if-needs_grad-in-MatMulBatched.out ≡ pa)
+        × GradList A dev nodes id g (opt EA.needs_grad 0) pa =
+      elim known.if-needs_grad-in-MatMulBatched.branch [
+      | inl way ↦
+          let nat : EA.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) ea4) ∙ way.if-needs_grad-in-MatMulBatched.is in
+          let da = way.if-not-ta-then-needs_grad.da in
+          let rel : BatGradA ta tb EB.value g da =
+            elim way.if-not-ta-then-needs_grad.branch [
+            | inl w ↦
+                subst (λ v. BatGradA v tb EB.value g da) (sym w.if-not-ta-then-needs_grad.is)
+                  (subst (λ t. Rel_matmul_batched g EB.value false (not tb) t) (sym w.da-is) w.matmul_batched-da.ensures.value)
+            | inr w ↦
+                let nd : w.ndim.result ≡ EB.value.shape.ndim = w.ndim.ensures.value in
+                subst (λ v. BatGradA v tb EB.value g da) (sym w.if-not-ta-then-needs_grad.is)
+                  (elim w.if-ndim-eq3.branch [
+                   | inl u ↦
+                       (λ _. subst (λ t. Rel_matmul_batched EB.value g tb true t) (sym (w.da-is ∙ u.da-is))
+                               u.matmul_batched-da-then-ndim-eq3.ensures.value,
+                        λ ne. absurd (ne (sym nd ∙ u.if-ndim-eq3.is)))
+                   | inr u ↦
+                       (λ e3. absurd (u.if-ndim-eq3.is (nd ∙ e3)),
+                        λ _. (u.matmul_batched-t.result, u.matmul_batched-t.ensures.value,
+                              subst (λ t. Rel_transpose u.matmul_batched-t.result t) (sym (w.da-is ∙ u.da-is)) u.transpose-da.ensures.value))
+                   ])
+            ] in
+          ([ (a, da) ], way.out-is ∙ way.push-then-needs_grad-3.ensures.value ∙ ap (λ l. l ++ [ (a, da) ]) known.new-out.ensures.value,
+           subst (λ v. GradList A dev nodes id g (opt v 0) [ (a, da) ]) (sym nat) (at0, clause 0 da rel, tt))
+      | inr way ↦
+          let naf : EA.needs_grad ≡ false = sym (ap (λ (m : Node). m.needs_grad) ea4) ∙ way.if-needs_grad-in-MatMulBatched.is in
+          ([], way.out-is ∙ known.new-out.ensures.value, subst (λ v. GradList A dev nodes id g (opt v 0) []) (sym naf) tt)
+      ] in
+    let partB : (pb : List (Var × Tensor)) × (known.if-needs_grad-in-MatMulBatched-2.out ≡ known.if-needs_grad-in-MatMulBatched.out ++ pb)
+        × GradList A dev nodes id g (opt EB.needs_grad 1) pb =
+      elim known.if-needs_grad-in-MatMulBatched-2.branch [
+      | inl way ↦
+          let nbt : EB.needs_grad ≡ true = sym (ap (λ (m : Node). m.needs_grad) eb5) ∙ way.if-needs_grad-in-MatMulBatched-2.is in
+          let nd : way.ndim-then-needs_grad.result ≡ EB.value.shape.ndim = way.ndim-then-needs_grad.ensures.value in
+          elim way.if-ndim-eq3-then-needs_grad.branch [
+          | inl u ↦
+              let db = u.if-not-tb-then-ndim-eq3.db in
+              let prod : BatProdB ta tb EA.value g db =
+                elim u.if-not-tb-then-ndim-eq3.branch [
+                | inl w ↦
+                    subst (λ v. BatProdB ta v EA.value g db) (sym w.if-not-tb-then-ndim-eq3.is)
+                      (subst (λ t. Rel_matmul_batched EA.value g (not ta) false t) (sym w.db-is) w.matmul_batched-db.ensures.value)
+                | inr w ↦
+                    subst (λ v. BatProdB ta v EA.value g db) (sym w.if-not-tb-then-ndim-eq3.is)
+                      (subst (λ t. Rel_matmul_batched g EA.value true ta t) (sym w.db-is) w.matmul_batched-db-else-not-tb.ensures.value)
+                ] in
+              let rel : BatGradB ta tb EA.value EB.value g db = (λ _. prod, λ ne. absurd (ne (sym nd ∙ u.if-ndim-eq3-then-needs_grad.is))) in
+              ([ (b, db) ], way.out-is ∙ u.out-is ∙ u.push-then-ndim-eq3.ensures.value,
+               subst (λ v. GradList A dev nodes id g (opt v 1) [ (b, db) ]) (sym nbt) (at1, clause 1 db rel, tt))
+          | inr u ↦
+              let ps = u.if-not-tb-else-ndim-eq3.per_batch-shape in
+              let pst = u.if-not-tb-else-ndim-eq3.per_batch-storage in
+              let P : Tensor = mk_tensor ps pst in
+              let prod : BatProdB ta tb EA.value g P =
+                elim u.if-not-tb-else-ndim-eq3.branch [
+                | inl w ↦
+                    let pe : P ≡ w.matmul_batched-per_batch.result =
+                      ap₂ mk_tensor w.per_batch-shape-is w.per_batch-storage-is in
+                    subst (λ v. BatProdB ta v EA.value g P) (sym w.if-not-tb-else-ndim-eq3.is)
+                      (subst (λ t. Rel_matmul_batched EA.value g (not ta) false t) (sym pe) w.matmul_batched-per_batch.ensures.value)
+                | inr w ↦
+                    let pe : P ≡ w.matmul_batched-per_batch-else-not-tb.result =
+                      ap₂ mk_tensor w.per_batch-shape-is w.per_batch-storage-is in
+                    subst (λ v. BatProdB ta v EA.value g P) (sym w.if-not-tb-else-ndim-eq3.is)
+                      (subst (λ t. Rel_matmul_batched g EA.value true ta t) (sym pe) w.matmul_batched-per_batch-else-not-tb.ensures.value)
+                ] in
+              let Q = u.borrow-reshape_.new in
+              let S = u.sum_cols-db.result in
+              let C = u.borrow-reshape_-else-ndim-eq3.new in
+              let qs : Q.shape ≡ u.d2.result = u.reshape_.ensures.value.0 in
+              let cs : C.shape ≡ u.d2-else-ndim-eq3.result = u.reshape_-else-ndim-eq3.ensures.value.0 in
+              let dq : D2 (get_or EA.value.shape.dims 0 0) (get_or P.shape.dims 1 0 * get_or P.shape.dims 2 0) Q.shape =
+                (grind_qf only (qs, u.d2.ensures.value),
+                 grind_qf only (qs, u.d2.ensures.value, known.dim-batch.ensures.value, u.dim-rows.ensures.value, u.dim-cols.ensures.value),
+                 grind_qf only (qs, u.d2.ensures.value, known.dim-batch.ensures.value)) in
+              let dc : D2 (get_or P.shape.dims 1 0) (get_or P.shape.dims 2 0) C.shape =
+                (grind_qf only (cs, u.d2-else-ndim-eq3.ensures.value),
+                 grind_qf only (cs, u.d2-else-ndim-eq3.ensures.value, u.dim-rows.ensures.value, u.dim-cols.ensures.value),
+                 grind_qf only (cs, u.d2-else-ndim-eq3.ensures.value, u.dim-rows.ensures.value)) in
+              let rel : BatGradB ta tb EA.value EB.value g C =
+                (λ e3. absurd (u.if-ndim-eq3-then-needs_grad.is (nd ∙ e3)),
+                 λ _. (P, Q, S, prod, dq, subst (λ sh. Rel_reshape_ P Q sh) (sym qs) u.reshape_.ensures.value, u.sum_cols-db.ensures.value,
+                       dc, subst (λ sh. Rel_reshape_ S C sh) (sym cs) u.reshape_-else-ndim-eq3.ensures.value)) in
+              ([ (b, C) ], way.out-is ∙ u.out-is ∙ u.push-else-ndim-eq3.ensures.value,
+               subst (λ v. GradList A dev nodes id g (opt v 1) [ (b, C) ]) (sym nbt) (at1, clause 1 C rel, tt))
+          ]
+      | inr way ↦
+          let nbf : EB.needs_grad ≡ false = sym (ap (λ (m : Node). m.needs_grad) eb5) ∙ way.if-needs_grad-in-MatMulBatched-2.is in
+          ([], way.out-is ∙ sym (append-nil known.if-needs_grad-in-MatMulBatched.out),
+           subst (λ v. GradList A dev nodes id g (opt v 1) []) (sym nbf) tt)
+      ] in
+    let (pa, eqA, la) = partA in
+    let (pb, eqB, lb) = partB in
+    let plan : grad_plan (op_at nodes id) (needs_at nodes) ≡ opt EA.needs_grad 0 ++ opt EB.needs_grad 1 =
+      ap (λ o. grad_plan o (needs_at nodes)) oe ∙ ap (λ v. opt v 0 ++ opt (needs_at nodes b.field-0) 1) (ap needs_of ea)
+      ∙ ap (λ v. opt EA.needs_grad 0 ++ opt v 1) (ap needs_of eb) in
+    (grind default_tactic, grind default_tactic, grind default_tactic,
+     subst (λ ps'. GradList A dev nodes id g ps' known.if-needs_grad-in-MatMulBatched-2.out) (sym plan)
+       (subst (λ qs. GradList A dev nodes id g (opt EA.needs_grad 0 ++ opt EB.needs_grad 1) qs) (sym (eqB ∙ ap (λ l. l ++ pb) eqA))
+         (GradList-append A dev nodes id g (opt EA.needs_grad 0) (opt EB.needs_grad 1) pa pb la lb)), grind default_tactic)

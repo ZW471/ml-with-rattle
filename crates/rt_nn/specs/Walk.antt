@@ -1,0 +1,190 @@
+-- `Graph::backward` as a relation between node lists, Type 0: what its loop does to the nodes, step by step, in the
+-- terms of the clauses it calls (`accumulate`'s `Accumulated`, `local_gradients`' `GradsOk`, `specs/Values.antt`).
+-- `SeedOk`: the seed, one element 1.0 on the graph's device, accumulated into the loss. `FStep`: one iteration at node
+-- i: a node without needs_grad is skipped; otherwise its gradient is taken, and then the node is skipped if it had
+-- none, gets it back if it is a parameter, and else hands `local_gradients`' pairs to `accumulate` one after the
+-- other (`AccSeq`) and is freed (its value replaced, `freed` set) unless it is the loss. `FWalk`: k iterations from
+-- the loss L down, from the state after the seed. `backward` ensures that its result is such a walk of `L + 1`
+-- iterations (`BackwardRan`), and `Float.antt` proves the composed float bound for every such walk.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, length, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, set
+from RattleIeee.Float use Float
+from RattleFloats.Ieee use binary32
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Tensor
+from Rattle.rt_tensor.specs use cpu_values, on_cpu
+from Rattle.rt_tensor.specs.Calculus.Gemm use one32
+from Rattle.rt_nn.specs use needs_at, needs_of
+from Rattle.rt_nn.specs.Values use Accumulated, GradsOk, append-assoc, append-nil, get?-set-same, set-set, with_grad
+
+-- ---- 1. the seed
+
+-- what `Tensor::full(Shape::d1(1), 1.0, device)` ensures of the seed: on the CPU if the device is, and one element 1.0
+abbrev pub SeedVals : Device → Tensor → Type 0
+SeedVals dev seed =
+    (dev ≡ Device.Cpu → on_cpu seed.storage ≡ true)
+    × ((vs : List Float) → cpu_values seed.storage ≡ Some vs → (length vs ≡ 1) × ((i : ℕ) (v : Float) → get_elem? vs i ≡ Some v → v ≡ one32))
+
+-- the nodes after `accumulate(loss, seed)`
+abbrev pub SeedOk : List Node → List Node → ℕ → Device → Type 0
+SeedOk nodes0 nodes1 L dev = (seed : Tensor) × SeedVals dev seed × Accumulated nodes0 nodes1 L seed
+
+-- ---- 2. one iteration
+
+-- the pairs `local_gradients` returned, handed to `accumulate` one after the other
+abbrev pub AccSeq : List Node → List (Var × Tensor) → List Node → Type 0
+AccSeq start [] final = final ≡ start
+AccSeq start (q ∷ qs) final = (mid : List Node) × Accumulated start mid q.0.field-0 q.1 × AccSeq mid qs final
+
+-- one more pair handed on
+pub AccSeq-snoc : (start mid final : List Node) (done : List (Var × Tensor)) (q : Var × Tensor)
+    → AccSeq start done mid → Accumulated mid final q.0.field-0 q.1 → AccSeq start (done ++ [ q ]) final
+AccSeq-snoc start mid final [] q e acc = (final, subst (λ l. Accumulated l final q.0.field-0 q.1) e acc, refl)
+AccSeq-snoc start mid final (x ∷ xs) q (m1, a1, rest) acc = (m1, a1, AccSeq-snoc m1 mid final xs q rest acc)
+
+-- a node whose value has been dropped: some other value, and the flag set
+abbrev pub freed_node : Node → Tensor → Node
+freed_node n v = record { value = v; shape = n.shape; grad = n.grad; op = n.op; needs_grad = n.needs_grad; freed = true; }
+
+-- node i of mid freed
+abbrev pub Freed : List Node → ℕ → List Node → Type 0
+Freed mid i next = (n : Node) × (get_elem? mid i ≡ Some n) × (v : Tensor) × (next ≡ set mid i (freed_node n v))
+
+-- the processed node: its gradient g taken, the pairs `local_gradients` returned on it accumulated, and the node freed
+-- unless it is the loss L
+abbrev pub Processed : ℕ → Device → ℕ → List Node → ℕ → Node → Tensor → List Node → Type 0
+Processed A0 dev L prev i n g next =
+    (out : List (Var × Tensor)) × GradsOk A0 dev (set prev i (with_grad n None)) i g out
+    × (mid : List Node) × AccSeq (set prev i (with_grad n None)) out mid
+    × (((i ≡ L) × (next ≡ mid)) ⊎ ((¬ (i ≡ L)) × Freed mid i next))
+
+-- one iteration at node i, from the nodes prev to the nodes next
+abbrev pub FStep : ℕ → Device → ℕ → ℕ → List Node → ℕ → List Node → Type 0
+FStep A0 dev persistent L prev i next =
+    ((needs_at prev i ≡ false) × (next ≡ prev))
+    ⊎ (((n : Node) × (get_elem? prev i ≡ Some n) × (n.needs_grad ≡ true) × (n.grad ≡ None) × (next ≡ set prev i (with_grad n None)))
+       ⊎ (((n : Node) × (g : Tensor) × (get_elem? prev i ≡ Some n) × (n.needs_grad ≡ true) × (n.grad ≡ Some g) × (i < persistent)
+            × (next ≡ set prev i (with_grad n (Some g))))
+          ⊎ ((n : Node) × (g : Tensor) × (get_elem? prev i ≡ Some n) × (n.needs_grad ≡ true) × (n.grad ≡ Some g) × (persistent ≤ i)
+              × Processed A0 dev L prev i n g next)))
+
+-- ---- 3. the walk
+
+-- k iterations from the loss L down (iteration k is at node L - k), from the nodes start
+unfoldable pub FWalk : ℕ → Device → ℕ → ℕ → List Node → ℕ → List Node → Type 0
+FWalk A0 dev persistent L start zero nodes = nodes ≡ start
+FWalk A0 dev persistent L start (suc k) nodes = (prev : List Node) × FWalk A0 dev persistent L start k prev × FStep A0 dev persistent L prev (L - k) nodes
+
+-- what `backward` ensures: from nodes0, the seed and then L + 1 iterations lead to nodes
+abbrev pub BackwardRan : ℕ → Device → ℕ → ℕ → List Node → List Node → Type 0
+BackwardRan A0 dev persistent L nodes0 nodes = (nodes1 : List Node) × SeedOk nodes0 nodes1 L dev × FWalk A0 dev persistent L nodes1 (suc L) nodes
+
+-- the walk's first step and one more step, as the loop's goals state them
+pub FWalk-init : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (start : List Node) → FWalk A0 dev persistent L start zero start
+unfolding FWalk
+FWalk-init A0 dev persistent L start = refl
+
+pub FWalk-step : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (start prev next : List Node) (k : ℕ)
+    → FWalk A0 dev persistent L start k prev → FStep A0 dev persistent L prev (L - k) next → FWalk A0 dev persistent L start (suc k) next
+unfolding FWalk
+FWalk-step A0 dev persistent L start prev next k w s = (prev, w, s)
+
+-- ---- 4. the loops' states
+
+-- the outer loop at position id: the device and the parameter count as on entry, the seed accumulated, and
+-- L + 1 - id iterations done
+abbrev pub WalkAt : ℕ → Device → ℕ → ℕ → List Node → List Node → ℕ → List Node → Device → ℕ → Type 0
+WalkAt A0 dev persistent L nodes0 nodes1 id nodes dev' persistent' =
+    (dev' ≡ dev) × (persistent' ≡ persistent) × SeedOk nodes0 nodes1 L dev × FWalk A0 dev persistent L nodes1 (L + 1 - id) nodes
+
+-- the inner loop: the device as on entry, and the pairs handed on so far (all of them, but those still to come)
+-- accumulated from the nodes at the loop's start
+abbrev pub InnerAt : List Node → List (Var × Tensor) → List (Var × Tensor) → List Node → Device → Device → Type 0
+InnerAt start all rest nodes dev' dev = (dev' ≡ dev) × (done : List (Var × Tensor)) × (all ≡ done ++ rest) × AccSeq start done nodes
+
+-- the outer loop's start: no iteration done
+pub WalkAt-init : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (nodes0 nodes1 : List Node) (id : ℕ) (dev1 : Device) (p1 : ℕ)
+    → id ≡ L + 1 → dev1 ≡ dev → p1 ≡ persistent → SeedOk nodes0 nodes1 L dev
+    → WalkAt A0 dev persistent L nodes0 nodes1 id nodes1 dev1 p1
+unfolding FWalk
+WalkAt-init A0 dev persistent L nodes0 nodes1 id dev1 p1 e d p s =
+    (d, p, s, subst (λ k. FWalk A0 dev persistent L nodes1 k nodes1) (sym (none L id e)) refl)
+  where
+    none : (L id : ℕ) → id ≡ L + 1 → L + 1 - id ≡ zero
+    none L id e = omega
+
+-- one more iteration, at node j = id - 1
+pub WalkAt-step : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (nodes0 nodes1 : List Node) (id j : ℕ) (prev next : List Node)
+    (dev1 dev2 : Device) (p1 p2 : ℕ)
+    → 1 ≤ id → id ≤ L + 1 → j ≡ id - 1 → dev2 ≡ dev1 → p2 ≡ p1
+    → WalkAt A0 dev persistent L nodes0 nodes1 id prev dev1 p1
+    → FStep A0 dev persistent L prev j next
+    → WalkAt A0 dev persistent L nodes0 nodes1 j next dev2 p2
+WalkAt-step A0 dev persistent L nodes0 nodes1 id j prev next dev1 dev2 p1 p2 one le e de pe w st =
+    (de ∙ w.0, pe ∙ w.1, w.2,
+     subst (λ k. FWalk A0 dev persistent L nodes1 k next) (count L id j one le e)
+       (FWalk-step A0 dev persistent L nodes1 prev next (L + 1 - id) w.3
+         (subst (λ i. FStep A0 dev persistent L prev i next) (node L id j one le e) st)))
+  where
+    count : (L id j : ℕ) → 1 ≤ id → id ≤ L + 1 → j ≡ id - 1 → suc (L + 1 - id) ≡ L + 1 - j
+    count L id j a b c = omega
+
+    node : (L id j : ℕ) → 1 ≤ id → id ≤ L + 1 → j ≡ id - 1 → j ≡ L - (L + 1 - id)
+    node L id j a b c = omega
+
+-- the loop's end: L + 1 iterations
+pub WalkAt-exit : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (nodes0 nodes1 : List Node) (id : ℕ) (nodes : List Node) (dev1 : Device) (p1 : ℕ)
+    → id ≡ 0 → WalkAt A0 dev persistent L nodes0 nodes1 id nodes dev1 p1 → BackwardRan A0 dev persistent L nodes0 nodes
+WalkAt-exit A0 dev persistent L nodes0 nodes1 id nodes dev1 p1 e w =
+    (nodes1, w.2, subst (λ k. FWalk A0 dev persistent L nodes1 k nodes) (all L id e) w.3)
+  where
+    all : (L id : ℕ) → id ≡ 0 → L + 1 - id ≡ suc L
+    all L id e = omega
+
+some_inj : (a b : Node) → Some a ≡ Some b → a ≡ b
+some_inj a b e = grind_qf only (e)
+
+-- the four branches of an iteration at node i, from the facts its goals have
+pub FStep-skip : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (prev : List Node) (i : ℕ) (n : Node)
+    → get_elem? prev i ≡ Some n → n.needs_grad ≡ false → FStep A0 dev persistent L prev i prev
+FStep-skip A0 dev persistent L prev i n e f = inl (ap needs_of e ∙ f, refl)
+
+pub FStep-none : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (prev : List Node) (i : ℕ) (n : Node) (gr : Option Tensor)
+    → get_elem? prev i ≡ Some n → n.needs_grad ≡ true → n.grad ≡ None → gr ≡ None
+    → FStep A0 dev persistent L prev i (set prev i (with_grad n gr))
+FStep-none A0 dev persistent L prev i n gr e t g r =
+    inr (inl (n, e, t, g, ap (λ o. set prev i (with_grad n o)) r))
+
+pub FStep-param : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (prev : List Node) (i : ℕ) (n m : Node) (gr : Option Tensor) (g : Tensor)
+    → get_elem? prev i ≡ Some n → n.needs_grad ≡ true → n.grad ≡ Some g → gr ≡ None → i < persistent
+    → get_elem? (set prev i (with_grad n gr)) i ≡ Some m
+    → FStep A0 dev persistent L prev i (set (set prev i (with_grad n gr)) i (with_grad m (Some g)))
+FStep-param A0 dev persistent L prev i n m gr g e t s r lt em =
+    let mi : m ≡ with_grad n gr = some_inj m (with_grad n gr) (sym em ∙ get?-set-same prev i n (with_grad n gr) e) in
+    inr (inr (inl (n, g, e, t, s, lt,
+      set-set prev i (with_grad n gr) (with_grad m (Some g)) ∙ ap (λ (k : Node). set prev i (with_grad k (Some g))) mi)))
+
+pub FStep-proc : (A0 : ℕ) (dev : Device) (persistent L : ℕ) (prev : List Node) (i : ℕ) (n : Node) (gr : Option Tensor) (g : Tensor) (next : List Node)
+    → get_elem? prev i ≡ Some n → n.needs_grad ≡ true → n.grad ≡ Some g → gr ≡ None → persistent ≤ i
+    → Processed A0 dev L prev i n g next
+    → FStep A0 dev persistent L prev i next
+FStep-proc A0 dev persistent L prev i n gr g next e t s r le pr = inr (inr (inr (n, g, e, t, s, le, pr)))
+
+-- the inner loop: its start, one more pair, and its end
+pub InnerAt-init : (start : List Node) (all : List (Var × Tensor)) (dev' dev : Device) → dev' ≡ dev → InnerAt start all all start dev' dev
+InnerAt-init start all dev' dev e = (e, [], refl, refl)
+
+pub InnerAt-step : (start : List Node) (all rest rest' : List (Var × Tensor)) (q : Var × Tensor) (nodes nodes' : List Node) (dev1 dev2 dev : Device)
+    → InnerAt start all rest nodes dev1 dev → rest ≡ q ∷ rest' → Accumulated nodes nodes' q.0.field-0 q.1 → dev2 ≡ dev1
+    → InnerAt start all rest' nodes' dev2 dev
+InnerAt-step start all rest rest' q nodes nodes' dev1 dev2 dev inn er a de =
+    (de ∙ inn.0, inn.1 ++ [ q ], inn.2 ∙ ap (λ r. inn.1 ++ r) er ∙ sym (append-assoc inn.1 [ q ] rest'),
+     AccSeq-snoc start nodes nodes' inn.1 q inn.3 a)
+
+pub InnerAt-exit : (start : List Node) (all rest : List (Var × Tensor)) (nodes : List Node) (dev1 dev : Device)
+    → InnerAt start all rest nodes dev1 dev → rest ≡ [] → (dev1 ≡ dev) × AccSeq start all nodes
+InnerAt-exit start all rest nodes dev1 dev inn er =
+    (inn.0, subst (λ l. AccSeq start l nodes) (sym (inn.2 ∙ ap (λ r. inn.1 ++ r) er ∙ append-nil inn.1)) inn.3)

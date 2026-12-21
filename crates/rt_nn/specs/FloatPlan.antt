@@ -1,0 +1,93 @@
+-- The positions `local_gradients` hands gradients to, against the positions of the node's semantics (`sem_of`): a
+-- leaf has none; an operation with one input has position 0, its input, which needs a gradient when the node does; an
+-- operation with two has positions 0 and 1, its first and second input, and hands a gradient to each that needs one,
+-- in one of the two orders. `plan_shape` says so of every operation.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌/◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym
+from Rattle.rt_nn.types use graph-Op as Op
+from Rattle.rt_tensor.types use ops-BinOp as BinOp, ops-UnOp as UnOp
+from RattleFloats.Rounds use real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, 𝟙, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌
+from Rattle.rt_nn.specs use needs_from
+from Rattle.rt_nn.specs.Values use grad_plan, in0, in1, opt
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use add_curve, add_sem, bcast_col_div_sem, bcast_col_sem, bcast_mid_div_sem, bcast_mid_sem, bcast_row_div_sem, bcast_row_sem, div_sem, mul_curve, mul_sem, sub_curve, sub_sem
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use gather_sem, mean_all_sem, reshape_sem, scatter_add_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem, transpose_sem, gather_sem-ar, gather_sem-inp, mean_all_sem-ar, mean_all_sem-inp, reshape_sem-ar, reshape_sem-inp, scatter_add_sem-ar, scatter_add_sem-inp, sum_all_sem-ar, sum_all_sem-inp, sum_cols_sem-ar, sum_cols_sem-inp, sum_mid_sem-ar, sum_mid_sem-inp, sum_rows_sem-ar, sum_rows_sem-inp, transpose_sem-ar, transpose_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cross_entropy_sem, glu_sem, layernorm_sem, softmax_sem, cross_entropy_sem-ar, cross_entropy_sem-inp, glu_sem-ar, glu_sem-inp, layernorm_sem-ar, layernorm_sem-inp, softmax_sem-ar, softmax_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, modulate_sem, patchify_sem, pickN, unpatchify_sem, attention_sem-ar, attention_sem-inp, modulate_sem-ar, modulate_sem-inp, patchify_sem-ar, patchify_sem-inp, unpatchify_sem-ar, unpatchify_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use softmax_causal_sem, softmax_causal_sem-ar, softmax_causal_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use permute4_sem, permute4_sem-ar, permute4_sem-inp, pdims, vol
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, matmul_sem-n, matmul_sem-nin, matmul_batched_sem-n, matmul_batched_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use neg_sem-ar, neg_sem-inp, exp_sem-ar, exp_sem-inp, log_sem-ar, log_sem-inp, sqrt_sem-ar, sqrt_sem-inp, rsqrt_sem-ar, rsqrt_sem-inp, square_sem-ar, square_sem-inp, relu_sem-ar, relu_sem-inp, silu_sem-ar, silu_sem-inp, tanh_sem-ar, tanh_sem-inp, sin_sem-ar, sin_sem-inp, cos_sem-ar, cos_sem-inp, scale_sem-ar, scale_sem-inp, add_scalar_sem-ar, add_scalar_sem-inp, pow_sem-ar, pow_sem-inp, clamp_sem-ar, clamp_sem-inp, abs_sem-ar, abs_sem-inp, sigmoid_sem-ar, sigmoid_sem-inp, recip_sem-ar, recip_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use at2, add_sem-ar, add_sem-inp, sub_sem-ar, sub_sem-inp, mul_sem-ar, mul_sem-inp, div_sem-ar, div_sem-inp, bcast_row_sem-ar, bcast_row_sem-inp, bcast_col_sem-ar, bcast_col_sem-inp, bcast_mid_sem-ar, bcast_mid_sem-inp, bcast_row_div_sem-ar, bcast_row_div_sem-inp, bcast_col_div_sem-ar, bcast_col_div_sem-inp, bcast_mid_div_sem-ar, bcast_mid_div_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem-ar, matmul_batched_sem-inp, matmul_sem-ar, matmul_sem-inp, pos2
+from Rattle.rt_nn.specs.Chain use Dims, dim4, index_of, leaf_sem, perm_at, sem_of, shift_of, softmax_ar, softmax_inp, transpose_ar, transpose_inp
+
+abbrev pub PlanShape : Op → NodeSem → (ℕ → Bool) → Type 0
+PlanShape op S f =
+    ((S.ar ≡ 0) × (grad_plan op f ≡ []))
+    ⊎ (((S.ar ≡ 1) × ((q : ℕ) → S.inp q ≡ in0 op) × (in1 op ≡ in0 op) × (grad_plan op f ≡ [ 0 ]) × (needs_from f op true → f (in0 op) ≡ true))
+       ⊎ ((S.ar ≡ 2) × (S.inp 0 ≡ in0 op) × (S.inp 1 ≡ in1 op)
+          × ((grad_plan op f ≡ opt (f (in0 op)) 0 ++ opt (f (in1 op)) 1) ⊎ (grad_plan op f ≡ opt (f (in1 op)) 1 ++ opt (f (in0 op)) 0))))
+
+pub plan_shape : (op : Op) (d : Dims) (at : ℕ → Dims) (f : ℕ → Bool) → PlanShape op (sem_of op d at) f
+unfolding leaf_sem
+plan_shape (Op.Leaf) d at f = inl (refl, refl)
+plan_shape (Op.Binary BinOp.Add a b) d at f = inr (inr (add_sem-ar a.field-0 b.field-0 d.numel, add_sem-inp a.field-0 b.field-0 d.numel 0, add_sem-inp a.field-0 b.field-0 d.numel 1, inl refl))
+plan_shape (Op.Binary BinOp.Sub a b) d at f = inr (inr (sub_sem-ar a.field-0 b.field-0 d.numel, sub_sem-inp a.field-0 b.field-0 d.numel 0, sub_sem-inp a.field-0 b.field-0 d.numel 1, inr refl))
+plan_shape (Op.Binary BinOp.Mul a b) d at f = inr (inr (mul_sem-ar a.field-0 b.field-0 d.numel, mul_sem-inp a.field-0 b.field-0 d.numel 0, mul_sem-inp a.field-0 b.field-0 d.numel 1, inl refl))
+plan_shape (Op.Binary BinOp.Div a b) d at f = inr (inr (div_sem-ar a.field-0 b.field-0 d.numel, div_sem-inp a.field-0 b.field-0 d.numel 0, div_sem-inp a.field-0 b.field-0 d.numel 1, inl refl))
+plan_shape (Op.BcastRow BinOp.Add a b) d at f = inr (inr (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 0, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 1, inr refl))
+plan_shape (Op.BcastRow BinOp.Sub a b) d at f = inr (inr (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 0, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 1, inr refl))
+plan_shape (Op.BcastRow BinOp.Mul a b) d at f = inr (inr (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 0, bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 1, inr refl))
+plan_shape (Op.BcastRow BinOp.Div a b) d at f = inr (inr (bcast_row_div_sem-ar a.field-0 b.field-0 d.rows d.cols, bcast_row_div_sem-inp a.field-0 b.field-0 d.rows d.cols 0, bcast_row_div_sem-inp a.field-0 b.field-0 d.rows d.cols 1, inr refl))
+plan_shape (Op.BcastCol BinOp.Add a b) d at f = inr (inr (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 0, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 1, inr refl))
+plan_shape (Op.BcastCol BinOp.Sub a b) d at f = inr (inr (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 0, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 1, inr refl))
+plan_shape (Op.BcastCol BinOp.Mul a b) d at f = inr (inr (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 0, bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 1, inr refl))
+plan_shape (Op.BcastCol BinOp.Div a b) d at f = inr (inr (bcast_col_div_sem-ar a.field-0 b.field-0 d.rows d.cols, bcast_col_div_sem-inp a.field-0 b.field-0 d.rows d.cols 0, bcast_col_div_sem-inp a.field-0 b.field-0 d.rows d.cols 1, inr refl))
+plan_shape (Op.BcastMid BinOp.Add a b) d at f = inr (inr (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 0, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve 1, inr refl))
+plan_shape (Op.BcastMid BinOp.Sub a b) d at f = inr (inr (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 0, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve 1, inr refl))
+plan_shape (Op.BcastMid BinOp.Mul a b) d at f = inr (inr (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 0, bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve 1, inr refl))
+plan_shape (Op.BcastMid BinOp.Div a b) d at f = inr (inr (bcast_mid_div_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2, bcast_mid_div_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 0, bcast_mid_div_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 1, inr refl))
+plan_shape (Op.Unary UnOp.Neg x p0 p1) d at f = inr (inl (neg_sem-ar x.field-0 d.numel, λ q. neg_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Exp x p0 p1) d at f = inr (inl (exp_sem-ar x.field-0 d.numel, λ q. exp_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Log x p0 p1) d at f = inr (inl (log_sem-ar x.field-0 d.numel, λ q. log_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Sqrt x p0 p1) d at f = inr (inl (sqrt_sem-ar x.field-0 d.numel, λ q. sqrt_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Rsqrt x p0 p1) d at f = inr (inl (rsqrt_sem-ar x.field-0 d.numel, λ q. rsqrt_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Square x p0 p1) d at f = inr (inl (square_sem-ar x.field-0 d.numel, λ q. square_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Relu x p0 p1) d at f = inr (inl (relu_sem-ar x.field-0 d.numel, λ q. relu_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Silu x p0 p1) d at f = inr (inl (silu_sem-ar x.field-0 d.numel, λ q. silu_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Tanh x p0 p1) d at f = inr (inl (tanh_sem-ar x.field-0 d.numel, λ q. tanh_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Sin x p0 p1) d at f = inr (inl (sin_sem-ar x.field-0 d.numel, λ q. sin_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Cos x p0 p1) d at f = inr (inl (cos_sem-ar x.field-0 d.numel, λ q. cos_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Scale x p0 p1) d at f = inr (inl (scale_sem-ar x.field-0 d.numel (real p0), λ q. scale_sem-inp x.field-0 d.numel (real p0) q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.AddScalar x p0 p1) d at f = inr (inl (add_scalar_sem-ar x.field-0 d.numel (real p0), λ q. add_scalar_sem-inp x.field-0 d.numel (real p0) q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Pow x p0 p1) d at f = inr (inl (pow_sem-ar x.field-0 d.numel (real p0), λ q. pow_sem-inp x.field-0 d.numel (real p0) q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Clamp x p0 p1) d at f = inr (inl (clamp_sem-ar x.field-0 d.numel (real p0) (real p1), λ q. clamp_sem-inp x.field-0 d.numel (real p0) (real p1) q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Abs x p0 p1) d at f = inr (inl (abs_sem-ar x.field-0 d.numel, λ q. abs_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Sigmoid x p0 p1) d at f = inr (inl (sigmoid_sem-ar x.field-0 d.numel, λ q. sigmoid_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Unary UnOp.Recip x p0 p1) d at f = inr (inl (recip_sem-ar x.field-0 d.numel, λ q. recip_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Glu x) d at f = inr (inl (glu_sem-ar x.field-0 d.rows d.cols, λ q. glu_sem-inp x.field-0 d.rows d.cols q, refl, refl, λ h. sym h))
+plan_shape (Op.MatMul a b ta tb) d at f = inr (inr (matmul_sem-ar a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1, matmul_sem-inp a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1 0, matmul_sem-inp a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1 1, inl refl))
+plan_shape (Op.MatMulBatched a b ta tb) d at f = inr (inr (matmul_batched_sem-ar a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2), matmul_batched_sem-inp a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2) 0, matmul_batched_sem-inp a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2) 1, inl refl))
+plan_shape (Op.SumAll x) d at f = inr (inl (sum_all_sem-ar x.field-0 (at x.field-0).numel, λ q. sum_all_sem-inp x.field-0 (at x.field-0).numel q, refl, refl, λ h. sym h))
+plan_shape (Op.MeanAll x) d at f = inr (inl (mean_all_sem-ar x.field-0 (at x.field-0).numel, λ q. mean_all_sem-inp x.field-0 (at x.field-0).numel q, refl, refl, λ h. sym h))
+plan_shape (Op.SumRows x) d at f = inr (inl (sum_rows_sem-ar x.field-0 (at x.field-0).rows (at x.field-0).cols, λ q. sum_rows_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols q, refl, refl, λ h. sym h))
+plan_shape (Op.SumCols x) d at f = inr (inl (sum_cols_sem-ar x.field-0 (at x.field-0).rows (at x.field-0).cols, λ q. sum_cols_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols q, refl, refl, λ h. sym h))
+plan_shape (Op.SumMid x) d at f = inr (inl (sum_mid_sem-ar x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2, λ q. sum_mid_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2 q, refl, refl, λ h. sym h))
+plan_shape (Op.Softmax x scale causal) d at f = inr (inl (softmax_ar causal x.field-0 d.rows d.cols (real scale), λ q. softmax_inp causal x.field-0 d.rows d.cols (real scale) q, refl, refl, λ h. sym h))
+plan_shape (Op.CrossEntropy logits labels probs) d at f = inr (inl (cross_entropy_sem-ar logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels), λ q. cross_entropy_sem-inp logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels) q, refl, refl, λ h. sym h))
+plan_shape (Op.Attention qkv heads scale weights causal) d at f = inr (inl (attention_sem-ar qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal, λ q. attention_sem-inp qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal q, refl, refl, λ h. sym h))
+plan_shape (Op.Modulate x cond scale_at shift_at base) d at f = inr (inr (modulate_sem-ar x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base), modulate_sem-inp x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base) 0, modulate_sem-inp x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base) 1, inl refl))
+plan_shape (Op.LayerNorm x mean rstd eps) d at f = inr (inl (layernorm_sem-ar x.field-0 d.rows d.cols (real eps), λ q. layernorm_sem-inp x.field-0 d.rows d.cols (real eps) q, refl, refl, λ h. sym h))
+plan_shape (Op.Transpose x) d at f = inr (inl (transpose_ar (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0), λ q. transpose_inp (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0) q, refl, refl, λ h. sym h))
+plan_shape (Op.Permute4 x perm) d at f = inr (inl (permute4_sem-ar x.field-0 (dim4 (at x.field-0)) (perm_at perm), λ q. permute4_sem-inp x.field-0 (dim4 (at x.field-0)) (perm_at perm) q, refl, refl, λ h. sym h))
+plan_shape (Op.Reshape x) d at f = inr (inl (reshape_sem-ar x.field-0 d.numel, λ q. reshape_sem-inp x.field-0 d.numel q, refl, refl, λ h. sym h))
+plan_shape (Op.Gather table idx) d at f = inr (inl (gather_sem-ar table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx), λ q. gather_sem-inp table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx) q, refl, refl, λ h. sym h))
+plan_shape (Op.ScatterAdd src idx) d at f = inr (inl (scatter_add_sem-ar src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx), λ q. scatter_add_sem-inp src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx) q, refl, refl, λ h. sym h))
+plan_shape (Op.Patchify x pp) d at f = inr (inl (patchify_sem-ar x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / pp) ((at x.field-0).d3 / pp) pp, λ q. patchify_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / pp) ((at x.field-0).d3 / pp) pp q, refl, refl, λ h. sym h))
+plan_shape (Op.Unpatchify x pp) d at f = inr (inl (unpatchify_sem-ar x.field-0 d.d0 d.d1 (d.d2 / pp) (d.d3 / pp) pp, λ q. unpatchify_sem-inp x.field-0 d.d0 d.d1 (d.d2 / pp) (d.d3 / pp) pp q, refl, refl, λ h. sym h))

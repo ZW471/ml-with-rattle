@@ -2,6 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Chain
 pub mod Sizes
+pub mod Values
+pub mod Grads
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_nn.specs use ordered_from-snoc, ordered_from-set, ordered_from-take, freed_at-snoc, unfreed_below-grow, unfreed_below-snoc, unfreed_below-set_same, unfreed_below-set_above, unfreed_below-take, flags_ok-snoc, flags_ok-set, flags_ok-take, needs_at-snoc, needs_below-grow, needs_below-snoc, needs_below-set_same, needs_below-take, op_at-snoc, leaves_below-grow, leaves_below-snoc, leaves_below-set_same, leaves_below-take

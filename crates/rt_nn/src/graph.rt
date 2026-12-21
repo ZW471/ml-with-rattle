@@ -54,6 +54,9 @@ pub(crate) struct Node {
 
 ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at, flags_ok, needs_from, needs_at, needs_below, leaves_below, op_at };
 ghost { from Rattle.rt_nn.specs.Chain use sizes_ok, size_rule, dims_of, dims_at };
+ghost { from Rattle.rt_nn.specs.Values use values_ok, NewValues, GradsOk, Accumulated, BcastOf, ReduceOf, BcastPushed };
+ghost { from Rattle.rt_nn.specs.Walk use BackwardRan };
+ghost { from Rattle.rt_nn.specs.Float use FloatBound };
 
 /// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
 /// never frees, every node's inputs are earlier nodes (so `backward`, walking down, has a node's
@@ -79,10 +82,15 @@ impl Graph {
     }
 
     /// Appends a node; its inputs must be nodes that exist already, and its `needs_grad` flag must be
-    /// what the operation's inputs give (any flag for a leaf).
+    /// what the operation's inputs give (any flag for a leaf). Its value must also satisfy the clause of its
+    /// operation against its inputs' values (`NewValues`, `specs/Values.antt`), which each forward method proves
+    /// from the op layer's contract, so the graph's values stay their operations' clauses (`values_ok`).
     fn push(&mut self, value: Tensor, op: Op, needs_grad: bool) -> Var
-        requires { inputs_below op (length self.old.nodes) × needs_from (needs_at self.old.nodes) op needs_grad }
-        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) × (needs_at self.new.nodes (length self.old.nodes) ≡ needs_grad) × (op_at self.new.nodes (length self.old.nodes) ≡ op) }
+        requires { inputs_below op (length self.old.nodes) × needs_from (needs_at self.old.nodes) op needs_grad × NewValues (2 ^ usize_bits) self.old.nodes op value }
+        ensures {
+            (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) × (needs_at self.new.nodes (length self.old.nodes) ≡ needs_grad) × (op_at self.new.nodes (length self.old.nodes) ≡ op)
+            × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
+        }
     {
         assert!(value.device() == self.device, "the graph's tensors must all be on {:?}", self.device);
         let shape = value.shape;
@@ -291,7 +299,7 @@ impl Graph {
     /// PyTorch does, under the name their model gives them). Parameters must be created before any
     /// operation.
     pub fn param(&mut self, name: &str, value: Tensor) -> Var
-        ensures { (result.field-0 ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent + 1) × (length self.new.nodes ≡ self.new.persistent) }
+        ensures { (result.field-0 ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent + 1) × (length self.new.nodes ≡ self.new.persistent) × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes) }
     {
         assert!(self.nodes.len() == self.persistent, "parameters must be created before the first operation");
         assert!(!name.is_empty(), "a parameter needs a name");
@@ -305,7 +313,7 @@ impl Graph {
 
     /// A constant input of this step, such as a batch of data.
     pub fn input(&mut self, value: Tensor) -> Var
-        ensures { (result.field-0 ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+        ensures { (result.field-0 ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes) }
     {
         let value = self.on_device(value);
         self.push(value, Op::Leaf, false)
@@ -389,7 +397,7 @@ impl Graph {
 
     /// Drops every node but the parameters, and their gradients.
     pub fn reset(&mut self)
-        ensures { (length self.new.nodes ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent) }
+        ensures { (length self.new.nodes ≡ self.old.persistent) × (self.new.persistent ≡ self.old.persistent) × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes) }
     {
         self.nodes.truncate(self.persistent);
         for i in 0..self.nodes.len() {
@@ -398,7 +406,7 @@ impl Graph {
     }
 
     pub fn zero_grad(&mut self)
-        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes) }
     {
         for i in 0..self.nodes.len() {
             self.nodes[i].grad = None;
@@ -417,8 +425,15 @@ impl Graph {
         }
     }
 
+    /// Adds a contribution to node v's gradient: `axpy_` into the gradient it has, or the contribution itself,
+    /// reshaped to the node's value, if it has none. The clause (`Accumulated`) says so, and that nothing else changes.
     fn accumulate(&mut self, v: Var, mut grad: Tensor)
-        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+        ensures {
+            (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent)
+            × Accumulated self.old.nodes self.new.nodes v.field-0 grad
+            × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
+            × (self.new.device ≡ self.old.device)
+        }
     {
         let node = &mut self.nodes[v.0];
         assert!(grad.numel() == node.value.numel(), "a gradient has the wrong size");
@@ -437,134 +452,186 @@ impl Graph {
 
     // ---------------------------------------------------------------- forward operations
 
-    pub fn binary(&mut self, op: BinOp, a: Var, b: Var) -> Var {
+    pub fn binary(&mut self, op: BinOp, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::binary(op, &self.nodes[a.0].value, &self.nodes[b.0].value);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::Binary { op, a, b }, needs)
     }
 
-    pub fn add(&mut self, a: Var, b: Var) -> Var {
+    pub fn add(&mut self, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.binary(BinOp::Add, a, b)
     }
 
-    pub fn sub(&mut self, a: Var, b: Var) -> Var {
+    pub fn sub(&mut self, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.binary(BinOp::Sub, a, b)
     }
 
-    pub fn mul(&mut self, a: Var, b: Var) -> Var {
+    pub fn mul(&mut self, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.binary(BinOp::Mul, a, b)
     }
 
-    pub fn div(&mut self, a: Var, b: Var) -> Var {
+    pub fn div(&mut self, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.binary(BinOp::Div, a, b)
     }
 
     /// a[.., c] op b[c]
-    pub fn bcast_row(&mut self, op: BinOp, a: Var, b: Var) -> Var {
+    pub fn bcast_row(&mut self, op: BinOp, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::binary_bcast_row(op, &self.nodes[a.0].value, &self.nodes[b.0].value);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::BcastRow { op, a, b }, needs)
     }
 
     /// a[r, ..] op b[r]
-    pub fn bcast_col(&mut self, op: BinOp, a: Var, b: Var) -> Var {
+    pub fn bcast_col(&mut self, op: BinOp, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::binary_bcast_col(op, &self.nodes[a.0].value, &self.nodes[b.0].value);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::BcastCol { op, a, b }, needs)
     }
 
     /// a[o, m, i] op b[o, i]
-    pub fn bcast_mid(&mut self, op: BinOp, a: Var, b: Var) -> Var {
+    pub fn bcast_mid(&mut self, op: BinOp, a: Var, b: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::binary_bcast_mid(op, &self.nodes[a.0].value, &self.nodes[b.0].value);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::BcastMid { op, a, b }, needs)
     }
 
-    pub fn unary(&mut self, op: UnOp, x: Var, p0: f32, p1: f32) -> Var {
+    pub fn unary(&mut self, op: UnOp, x: Var, p0: f32, p1: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::unary(op, &self.nodes[x.0].value, p0, p1);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Unary { op, x, p0, p1 }, needs)
     }
 
-    pub fn relu(&mut self, x: Var) -> Var {
+    pub fn relu(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Relu, x, 0.0, 0.0)
     }
 
-    pub fn silu(&mut self, x: Var) -> Var {
+    pub fn silu(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Silu, x, 0.0, 0.0)
     }
 
-    pub fn sigmoid(&mut self, x: Var) -> Var {
+    pub fn sigmoid(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Sigmoid, x, 0.0, 0.0)
     }
 
-    pub fn exp(&mut self, x: Var) -> Var {
+    pub fn exp(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Exp, x, 0.0, 0.0)
     }
 
-    pub fn square(&mut self, x: Var) -> Var {
+    pub fn square(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Square, x, 0.0, 0.0)
     }
 
-    pub fn neg(&mut self, x: Var) -> Var {
+    pub fn neg(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Neg, x, 0.0, 0.0)
     }
 
-    pub fn scale(&mut self, x: Var, factor: f32) -> Var {
+    pub fn scale(&mut self, x: Var, factor: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Scale, x, factor, 0.0)
     }
 
-    pub fn add_scalar(&mut self, x: Var, term: f32) -> Var {
+    pub fn add_scalar(&mut self, x: Var, term: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::AddScalar, x, term, 0.0)
     }
 
-    pub fn log(&mut self, x: Var) -> Var {
+    pub fn log(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Log, x, 0.0, 0.0)
     }
 
-    pub fn tanh(&mut self, x: Var) -> Var {
+    pub fn tanh(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Tanh, x, 0.0, 0.0)
     }
 
-    pub fn clamp(&mut self, x: Var, low: f32, high: f32) -> Var {
+    pub fn clamp(&mut self, x: Var, low: f32, high: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.unary(UnOp::Clamp, x, low, high)
     }
 
     /// Mean cross-entropy of `logits` [n, classes] against integer labels, as one fused op.
-    pub fn cross_entropy(&mut self, logits: Var, labels: &[i32]) -> Var {
+    pub fn cross_entropy(&mut self, logits: Var, labels: &[i32]) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let labels = Indices::new(labels.to_vec(), self.device);
         let (value, probs) = ops::cross_entropy(&self.nodes[logits.0].value, &labels);
         let needs = self.nodes[logits.0].needs_grad;
         self.push(value, Op::CrossEntropy { logits, labels, probs }, needs)
     }
 
-    pub fn glu(&mut self, x: Var) -> Var {
+    pub fn glu(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::glu(&self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Glu { x }, needs)
     }
 
-    pub fn matmul(&mut self, a: Var, b: Var, ta: bool, tb: bool) -> Var {
+    pub fn matmul(&mut self, a: Var, b: Var, ta: bool, tb: bool) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::matmul(&self.nodes[a.0].value, &self.nodes[b.0].value, ta, tb);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::MatMul { a, b, ta, tb }, needs)
     }
 
-    pub fn matmul_batched(&mut self, a: Var, b: Var, ta: bool, tb: bool) -> Var {
+    pub fn matmul_batched(&mut self, a: Var, b: Var, ta: bool, tb: bool) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::matmul_batched(&self.nodes[a.0].value, &self.nodes[b.0].value, ta, tb);
         let needs = self.nodes[a.0].needs_grad || self.nodes[b.0].needs_grad;
         self.push(value, Op::MatMulBatched { a, b, ta, tb }, needs)
     }
 
     /// The sum of all values, as a tensor of one element.
-    pub fn sum_all(&mut self, x: Var) -> Var {
+    pub fn sum_all(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::sum_all_dev(&self.nodes[x.0].value, 1.0);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::SumAll { x }, needs)
     }
 
     /// The mean of all values, as a tensor of one element.
-    pub fn mean_all(&mut self, x: Var) -> Var {
+    pub fn mean_all(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let n = self.nodes[x.0].value.numel();
         let value = ops::sum_all_dev(&self.nodes[x.0].value, 1.0 / n as f32);
         let needs = self.nodes[x.0].needs_grad;
@@ -572,27 +639,35 @@ impl Graph {
     }
 
     /// Sums the last dimension.
-    pub fn sum_rows(&mut self, x: Var) -> Var {
+    pub fn sum_rows(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::reduce_rows(ReduceOp::Sum, &self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::SumRows { x }, needs)
     }
 
     /// Sums every dimension but the last.
-    pub fn sum_cols(&mut self, x: Var) -> Var {
+    pub fn sum_cols(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::sum_cols(&self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::SumCols { x }, needs)
     }
 
     /// Sums the middle dimension of a 3-d tensor.
-    pub fn sum_mid(&mut self, x: Var) -> Var {
+    pub fn sum_mid(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::sum_mid(&self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::SumMid { x }, needs)
     }
 
-    pub fn softmax(&mut self, x: Var, scale: f32) -> Var {
+    pub fn softmax(&mut self, x: Var, scale: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::softmax_rows(&self.nodes[x.0].value, scale);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Softmax { x, scale, causal: false }, needs)
@@ -600,7 +675,9 @@ impl Graph {
 
     /// softmax(x * scale) over the last dimension with the causal mask built in: `x` is
     /// [batch * tokens, tokens] and row i of each square block sees only columns 0..=i.
-    pub fn softmax_causal(&mut self, x: Var, scale: f32) -> Var {
+    pub fn softmax_causal(&mut self, x: Var, scale: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::softmax_causal(&self.nodes[x.0].value, scale);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Softmax { x, scale, causal: true }, needs)
@@ -609,7 +686,9 @@ impl Graph {
     /// Multi-head attention over a fused projection `qkv` [batch, tokens, 3 * dim] (the queries, keys
     /// and values of each token side by side), scaled by 1/sqrt(head_dim). Returns [batch, tokens, dim].
     /// One op, no copies or permutes; with `causal`, tokens only see earlier tokens.
-    pub fn attention(&mut self, qkv: Var, heads: usize, causal: bool) -> Var {
+    pub fn attention(&mut self, qkv: Var, heads: usize, causal: bool) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let dim = self.shape(qkv).cols() / 3;
         assert!(heads > 0 && dim % heads == 0, "attention: dim {} is not a multiple of {} heads", dim, heads);
         let scale = 1.0 / ((dim / heads) as f32).sqrt();
@@ -619,19 +698,25 @@ impl Graph {
     }
 
     /// Normalizes each row of the last dimension, without an affine part.
-    pub fn layernorm(&mut self, x: Var, eps: f32) -> Var {
+    pub fn layernorm(&mut self, x: Var, eps: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let (value, mean, rstd) = ops::layernorm_rows(&self.nodes[x.0].value, eps);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::LayerNorm { x, mean, rstd, eps }, needs)
     }
 
-    pub fn transpose(&mut self, x: Var) -> Var {
+    pub fn transpose(&mut self, x: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::transpose(&self.nodes[x.0].value);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Transpose { x }, needs)
     }
 
-    pub fn permute4(&mut self, x: Var, perm: [usize; 4]) -> Var {
+    pub fn permute4(&mut self, x: Var, perm: [usize; 4]) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::permute4(&self.nodes[x.0].value, perm);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Permute4 { x, perm }, needs)
@@ -640,30 +725,40 @@ impl Graph {
     /// adaLN modulation in one op: x [batch, tokens, dim] * (1 + cond[:, scale_at..+dim]) + cond[:, shift_at..+dim].
     /// `cond` is [batch, c] and holds every modulation vector of a block side by side, so one Linear
     /// produces them all; the offsets pick the shift and scale columns.
-    pub fn modulate(&mut self, x: Var, cond: Var, shift_at: usize, scale_at: usize) -> Var {
+    pub fn modulate(&mut self, x: Var, cond: Var, shift_at: usize, scale_at: usize) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.affine_mid(x, cond, scale_at, shift_at as i64, 1.0)
     }
 
     /// x [batch, tokens, dim] * cond[:, gate_at..+dim]: the gate of an adaLN-Zero branch.
-    pub fn gate(&mut self, x: Var, cond: Var, gate_at: usize) -> Var {
+    pub fn gate(&mut self, x: Var, cond: Var, gate_at: usize) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         self.affine_mid(x, cond, gate_at, -1, 0.0)
     }
 
-    fn affine_mid(&mut self, x: Var, cond: Var, scale_at: usize, shift_at: i64, base: f32) -> Var {
+    fn affine_mid(&mut self, x: Var, cond: Var, scale_at: usize, shift_at: i64, base: f32) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::modulate(&self.nodes[x.0].value, &self.nodes[cond.0].value, scale_at, shift_at, base);
         let needs = self.nodes[x.0].needs_grad || self.nodes[cond.0].needs_grad;
         self.push(value, Op::Modulate { x, cond, scale_at, shift_at, base }, needs)
     }
 
     /// The same values under another shape; on the GPU this is free (an alias, not a copy).
-    pub fn reshape(&mut self, x: Var, shape: Shape) -> Var {
+    pub fn reshape(&mut self, x: Var, shape: Shape) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = self.nodes[x.0].value.alias(shape);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Reshape { x }, needs)
     }
 
     /// Rows of `table` at `idx`.
-    pub fn gather(&mut self, table: Var, idx: Indices) -> Var {
+    pub fn gather(&mut self, table: Var, idx: Indices) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::gather_rows(&self.nodes[table.0].value, &idx);
         let needs = self.nodes[table.0].needs_grad;
         self.push(value, Op::Gather { table, idx }, needs)
@@ -671,26 +766,34 @@ impl Graph {
 
     /// The rows of `src` summed into a [rows, cols] tensor of zeros at `idx`: out[idx[i], :] += src[i, :],
     /// the sum over an edge index that graph networks take. Its gradient is the gather of `dout` at `idx`.
-    pub fn scatter_add(&mut self, src: Var, idx: Indices, rows: usize) -> Var {
+    pub fn scatter_add(&mut self, src: Var, idx: Indices, rows: usize) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::scatter_add_rows(&self.nodes[src.0].value, &idx, rows);
         let needs = self.nodes[src.0].needs_grad;
         self.push(value, Op::ScatterAdd { src, idx }, needs)
     }
 
-    pub fn patchify(&mut self, x: Var, p: usize) -> Var {
+    pub fn patchify(&mut self, x: Var, p: usize) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::patchify(&self.nodes[x.0].value, p);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Patchify { x, p }, needs)
     }
 
-    pub fn unpatchify(&mut self, x: Var, channels: usize, h: usize, w: usize, p: usize) -> Var {
+    pub fn unpatchify(&mut self, x: Var, channels: usize, h: usize, w: usize, p: usize) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let value = ops::unpatchify(&self.nodes[x.0].value, channels, h, w, p);
         let needs = self.nodes[x.0].needs_grad;
         self.push(value, Op::Unpatchify { x, p }, needs)
     }
 
     /// Mean squared error between two tensors of one shape.
-    pub fn mse(&mut self, prediction: Var, target: Var) -> Var {
+    pub fn mse(&mut self, prediction: Var, target: Var) -> Var
+        ensures { values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes }
+    {
         let diff = self.sub(prediction, target);
         let squared = self.square(diff);
         self.mean_all(squared)
@@ -711,7 +814,12 @@ impl Graph {
     where
         l >= 2,
         logic l
-        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+        ensures {
+            (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent)
+            × (values_ok (2 ^ usize_bits) self.old.nodes → values_ok (2 ^ usize_bits) self.new.nodes)
+            × BackwardRan (2 ^ usize_bits) self.old.device self.old.persistent loss.field-0 self.old.nodes self.new.nodes
+            × FloatBound (2 ^ usize_bits) self.old.device self.old.nodes self.old.persistent loss.field-0 self.new.nodes
+        }
     {
         assert!(self.nodes[loss.0].value.numel() == 1, "backward needs a loss of one element");
         let seed = Tensor::full(Shape::d1(1), 1.0, self.device);
@@ -745,14 +853,23 @@ impl Graph {
     }
 
     /// The gradients that node `id` passes to its inputs, given its own gradient `dout`, which is
-    /// handed on as it is (not copied) where the op only reshapes or adds.
+    /// handed on as it is (not copied) where the op only reshapes or adds. The clause (`GradsOk`): one pair per
+    /// input the arm hands a gradient to, in the order it pushes them, each gradient satisfying the clauses of the
+    /// op-layer functions the arm calls on `dout` and the saved tensors. Each arm returns on its own, so that each is
+    /// a goal of its own.
     fn local_gradients(&mut self, id: usize, dout: Tensor) -> Vec<(Var, Tensor)>
-        ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
+        ensures {
+            (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) × (self.new.nodes ≡ self.old.nodes)
+            × GradsOk (2 ^ usize_bits) self.old.device self.old.nodes id dout result
+            × (self.new.device ≡ self.old.device)
+        }
     {
         let mut out: Vec<(Var, Tensor)> = Vec::new();
         let device = self.device;
         match &self.nodes[id].op {
-            Op::Leaf => {}
+            Op::Leaf => {
+                return out;
+            }
             Op::Binary { op, a, b } => {
                 let (op, a, b) = (*op, *a, *b);
                 let na = self.nodes[a.0].needs_grad;
@@ -769,6 +886,7 @@ impl Graph {
                         } else if nb {
                             out.push((b, dout));
                         }
+                        return out;
                     }
                     BinOp::Sub => {
                         if nb {
@@ -777,6 +895,7 @@ impl Graph {
                         if na {
                             out.push((a, dout));
                         }
+                        return out;
                     }
                     BinOp::Mul => {
                         if na {
@@ -785,6 +904,7 @@ impl Graph {
                         if nb {
                             out.push((b, ops::mul(&dout, av)));
                         }
+                        return out;
                     }
                     BinOp::Div => {
                         if na {
@@ -796,28 +916,34 @@ impl Graph {
                             let t = ops::div(&t, bv);
                             out.push((b, ops::unary(UnOp::Neg, &t, 0.0, 0.0)));
                         }
+                        return out;
                     }
                 }
             }
             Op::BcastRow { op, a, b } => {
                 let (op, a, b) = (*op, *a, *b);
                 self.bcast_backward(op, a, b, dout, Broadcast::Row, &mut out);
+                return out;
             }
             Op::BcastCol { op, a, b } => {
                 let (op, a, b) = (*op, *a, *b);
                 self.bcast_backward(op, a, b, dout, Broadcast::Col, &mut out);
+                return out;
             }
             Op::BcastMid { op, a, b } => {
                 let (op, a, b) = (*op, *a, *b);
                 self.bcast_backward(op, a, b, dout, Broadcast::Mid, &mut out);
+                return out;
             }
             Op::Unary { op, x, p0, p1 } => {
                 let (op, x, p0, p1) = (*op, *x, *p0, *p1);
                 out.push((x, ops::unary_bwd(op, &dout, &self.nodes[x.0].value, p0, p1)));
+                return out;
             }
             Op::Glu { x } => {
                 let x = *x;
                 out.push((x, ops::glu_bwd(&dout, &self.nodes[x.0].value)));
+                return out;
             }
             Op::MatMul { a, b, ta, tb } => {
                 let (a, b, ta, tb) = (*a, *b, *ta, *tb);
@@ -831,6 +957,7 @@ impl Graph {
                     let db = if !tb { ops::matmul(av, &dout, !ta, false) } else { ops::matmul(&dout, av, true, ta) };
                     out.push((b, db));
                 }
+                return out;
             }
             Op::MatMulBatched { a, b, ta, tb } => {
                 let (a, b, ta, tb) = (*a, *b, *ta, *tb);
@@ -865,42 +992,51 @@ impl Graph {
                         out.push((b, db));
                     }
                 }
+                return out;
             }
             Op::SumAll { x } => {
                 let x = *x;
                 out.push((x, ops::fill_from_scalar(self.nodes[x.0].value.shape, &dout, 1.0)));
+                return out;
             }
             Op::MeanAll { x } => {
                 let x = *x;
                 let n = self.nodes[x.0].value.numel();
                 out.push((x, ops::fill_from_scalar(self.nodes[x.0].value.shape, &dout, 1.0 / n as f32)));
+                return out;
             }
             Op::SumRows { x } => {
                 let x = *x;
                 let zeros = Tensor::zeros(self.nodes[x.0].value.shape, device);
                 out.push((x, ops::binary_bcast_col(BinOp::Add, &zeros, &dout)));
+                return out;
             }
             Op::SumCols { x } => {
                 let x = *x;
                 let zeros = Tensor::zeros(self.nodes[x.0].value.shape, device);
                 out.push((x, ops::binary_bcast_row(BinOp::Add, &zeros, &dout)));
+                return out;
             }
             Op::SumMid { x } => {
                 let x = *x;
                 let zeros = Tensor::zeros(self.nodes[x.0].value.shape, device);
                 out.push((x, ops::binary_bcast_mid(BinOp::Add, &zeros, &dout)));
+                return out;
             }
             Op::Softmax { x, scale, causal: _ } => {
                 let (x, scale) = (*x, *scale);
                 out.push((x, ops::softmax_rows_bwd(&dout, &self.nodes[id].value, scale)));
+                return out;
             }
             Op::CrossEntropy { logits, labels, probs } => {
                 let logits = *logits;
                 out.push((logits, ops::cross_entropy_bwd(&dout, probs, labels)));
+                return out;
             }
             Op::Attention { qkv, heads, scale, weights, causal: _ } => {
                 let (qkv, heads, scale) = (*qkv, *heads, *scale);
                 out.push((qkv, ops::attention_bwd(&dout, weights, &self.nodes[qkv.0].value, heads, scale)));
+                return out;
             }
             Op::Modulate { x, cond, scale_at, shift_at, base } => {
                 let (x, cond, scale_at, shift_at, base) = (*x, *cond, *scale_at, *shift_at, *base);
@@ -912,39 +1048,47 @@ impl Graph {
                     let cond_shape = self.nodes[cond.0].value.shape;
                     out.push((cond, ops::modulate_bwd_cond(&dout, &self.nodes[x.0].value, cond_shape, scale_at, shift_at)));
                 }
+                return out;
             }
             Op::LayerNorm { x, mean, rstd, eps: _ } => {
                 let x = *x;
                 out.push((x, ops::layernorm_rows_bwd(&dout, &self.nodes[x.0].value, mean, rstd)));
+                return out;
             }
             Op::Transpose { x } => {
                 let x = *x;
                 out.push((x, ops::transpose(&dout)));
+                return out;
             }
             Op::Permute4 { x, perm } => {
                 let (x, perm) = (*x, *perm);
                 out.push((x, ops::permute4(&dout, ops::inverse_perm(perm))));
+                return out;
             }
             Op::Reshape { x } => {
                 let x = *x;
                 let mut d = dout;
                 d.reshape_(self.nodes[x.0].value.shape);
                 out.push((x, d));
+                return out;
             }
             Op::Gather { table, idx } => {
                 let table = *table;
                 let mut dtable = Tensor::zeros(self.nodes[table.0].value.shape, device);
                 ops::scatter_add_rows_(&mut dtable, &dout, idx);
                 out.push((table, dtable));
+                return out;
             }
             Op::ScatterAdd { src, idx } => {
                 let src = *src;
                 out.push((src, ops::gather_rows(&dout, idx)));
+                return out;
             }
             Op::Patchify { x, p } => {
                 let (x, p) = (*x, *p);
                 let shape = self.nodes[x.0].value.shape;
                 out.push((x, ops::unpatchify(&dout, shape.dim(1), shape.dim(2), shape.dim(3), p)));
+                return out;
             }
             Op::Unpatchify { x, p } => {
                 let (x, p) = (*x, *p);
@@ -956,7 +1100,9 @@ impl Graph {
 
     /// The gradients of out = a op broadcast(b): for the small operand `b` (summed back to its shape)
     /// and for the big operand `a`, which receives `dout` itself when the op is an addition.
-    fn bcast_backward(&self, op: BinOp, a: Var, b: Var, dout: Tensor, kind: Broadcast, out: &mut Vec<(Var, Tensor)>) {
+    fn bcast_backward(&self, op: BinOp, a: Var, b: Var, dout: Tensor, kind: Broadcast, out: &mut Vec<(Var, Tensor)>)
+        ensures { BcastPushed self.now.nodes op a.field-0 b.field-0 dout kind out.old out.new }
+    {
         let av = &self.nodes[a.0].value;
         let bv = &self.nodes[b.0].value;
         if self.nodes[b.0].needs_grad {
@@ -986,14 +1132,16 @@ impl Graph {
 }
 
 #[derive(Clone, Copy)]
-enum Broadcast {
+pub(crate) enum Broadcast {
     Row,
     Col,
     Mid,
 }
 
 /// Applies `op`'s broadcast to `a` and the small operand `b`.
-fn bcast(op: BinOp, a: &Tensor, b: &Tensor, kind: Broadcast) -> Tensor {
+fn bcast(op: BinOp, a: &Tensor, b: &Tensor, kind: Broadcast) -> Tensor
+    ensures { BcastOf kind op a.now b.now result }
+{
     match kind {
         Broadcast::Row => ops::binary_bcast_row(op, a, b),
         Broadcast::Col => ops::binary_bcast_col(op, a, b),
@@ -1002,7 +1150,9 @@ fn bcast(op: BinOp, a: &Tensor, b: &Tensor, kind: Broadcast) -> Tensor {
 }
 
 /// Sums `x` over the broadcast dimensions, back to the small operand's shape.
-fn reduce(kind: Broadcast, x: &Tensor) -> Tensor {
+fn reduce(kind: Broadcast, x: &Tensor) -> Tensor
+    ensures { ReduceOf kind x.now result }
+{
     match kind {
         Broadcast::Row => ops::sum_cols(x),
         Broadcast::Col => ops::sum_rows(x),

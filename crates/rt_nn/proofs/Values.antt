@@ -1,0 +1,99 @@
+-- Hand answers for the goals of the graph's float clauses (`specs/Values.antt`): `push` keeps `values_ok` by
+-- `values_ok-snoc`, the new node's clause being its requires.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Values ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_nn.crate.needs use graph-impl-Graph-push-returns-goal, graph-impl-Graph-accumulate-returns-goal,
+    graph-impl-Graph-reset-loop-i-preserved-goal, graph-impl-Graph-reset-returns-goal, graph-impl-Graph-zero_grad-loop-i-preserved-goal
+from Rattle.rt_nn.crate.proofs use default_tactic
+from Rattle.rt_nn.specs use ordered
+from Rattle.rt_nn.specs.Values use values_ok, values_ok-snoc, values_ok-set, values_ok-regrad, values_ok-take, with_grad, AccumStep, Keeps
+from Rattle.rt_tensor.types use Tensor
+from native.List use get_elem?, set
+from std.Logic use inl, inr
+from Rattle.rt_nn.types use graph-Node as Node
+from RattleGenerated.Prelude use List, None, Option, Some, false, take, [], ◌∷◌, ◌++◌, ◌^◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub graph-impl-Graph-push-returns {𝓁} : graph-impl-Graph-push-returns-goal {𝓁}
+graph-impl-Graph-push-returns known =
+    let ord : ordered known.args.self.old.nodes = grind default_tactic in
+    let n : Node = record {
+      value = known.args.value; shape = known.args.value.shape; grad = None; op = known.args.op; needs_grad = known.args.needs_grad;
+      freed = false; } in
+    let is : known.args.self.new.nodes ≡ known.args.self.old.nodes ++ [ n ] =
+      ap (λ s. s.nodes) known.end-self ∙ known.push.ensures.value in
+    (grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+     λ ok. subst (λ l. values_ok (2 ^ usize_bits) l) (sym is)
+       (values_ok-snoc (2 ^ usize_bits) known.args.self.old.nodes n ord ok known.requires.0 known.requires.2 refl refl))
+
+-- `some` is injective
+some_inj : (a b : Node) → Some a ≡ Some b → a ≡ b
+some_inj a b e = grind_qf only (e)
+
+-- accumulate: node v gains the new gradient, the axpy of the contribution into the old one or the contribution
+-- reshaped, and nothing else changes; so the values stay as they were (`values_ok-set`)
+pub graph-impl-Graph-accumulate-returns {𝓁} : graph-impl-Graph-accumulate-returns-goal {𝓁}
+graph-impl-Graph-accumulate-returns known =
+    let old = known.args.self.old.nodes in
+    let el = known.element-value.value in
+    let v = known.args.v.field-0 in
+    let d_old : known.deref_mut.result.old ≡ old = grind_qf only (known.deref_mut.ensures.before) in
+    let at : get_elem? old v ≡ Some el = ap (λ l. get_elem? l v) (sym d_old) ∙ known.element-value.is in
+    let new_is : known.args.self.new.nodes ≡ set old v known.borrow-node.new =
+      grind_qf only (known.end-self, known.deref_mut.ensures.after, known.end-value, d_old) in
+    let g_is : known.take-existing.result ≡ el.grad = grind_qf only (known.take-existing.ensures) in
+    let step : (G : Tensor) × (known.borrow-node.new ≡ with_grad el (Some G)) × AccumStep el.grad known.args.grad G el.value.shape =
+      elim known.match-existing.branch [
+      | inl way ↦
+          (way.borrow-axpy_.new, way.end-node,
+           subst (λ o. AccumStep o known.args.grad way.borrow-axpy_.new el.value.shape) (sym (way.in-Some.is) ∙ g_is) way.axpy_.ensures.value)
+      | inr way ↦
+          (way.borrow-reshape_.new, way.end-node,
+           subst (λ o. AccumStep o known.args.grad way.borrow-reshape_.new el.value.shape) (sym (way.in-None.is) ∙ g_is) way.reshape_.ensures.value)
+      ] in
+    let keeps : Keeps (Some el) (Some known.borrow-node.new) = λ f. grind_qf only (f, step.1) in
+    (grind default_tactic, grind default_tactic,
+     λ n e.
+       let n_is : n ≡ el = some_inj n el (sym e ∙ at) in
+       (step.0,
+        new_is ∙ ap (λ m. set old v m) (step.1 ∙ ap (λ (m : Node). with_grad m (Some step.0)) (sym n_is)),
+        subst (λ (m : Node). AccumStep m.grad known.args.grad step.0 m.value.shape) (sym n_is) step.2),
+     λ ok. subst (λ l. values_ok (2 ^ usize_bits) l) (sym new_is)
+       (values_ok-set (2 ^ usize_bits) old v el known.borrow-node.new at keeps (grind_qf only (step.1)) (grind_qf only (step.1)) ok), grind default_tactic)
+
+-- reset and zero_grad clear one gradient a step: the values stay (`values_ok-regrad`)
+pub graph-impl-Graph-reset-loop-i-preserved {𝓁} : graph-impl-Graph-reset-loop-i-preserved-goal {𝓁}
+graph-impl-Graph-reset-loop-i-preserved known =
+    let L0 = known.loop-i.self-nodes in
+    let i = known.loop-i.i in
+    let d0 : known.deref_mut.result.old ≡ L0 = grind_qf only (known.deref_mut.ensures.before) in
+    let at0 : get_elem? L0 i ≡ Some known.element-value.value = ap (λ l. get_elem? l i) (sym d0) ∙ known.element-value.is in
+    let new0 : known.borrow-deref_mut.new ≡ set L0 i (with_grad known.element-value.value None) =
+      grind_qf only (known.deref_mut.ensures.after, known.end-value, d0) in
+    (grind default_tactic,
+     λ h. subst (λ l. values_ok (2 ^ usize_bits) l) (sym new0)
+       (values_ok-regrad (2 ^ usize_bits) L0 i known.element-value.value None at0 (known.loop-i.invariant.1 h)))
+
+pub graph-impl-Graph-zero_grad-loop-i-preserved {𝓁} : graph-impl-Graph-zero_grad-loop-i-preserved-goal {𝓁}
+graph-impl-Graph-zero_grad-loop-i-preserved known =
+    let L0 = known.loop-i.self-nodes in
+    let i = known.loop-i.i in
+    let d0 : known.deref_mut.result.old ≡ L0 = grind_qf only (known.deref_mut.ensures.before) in
+    let at0 : get_elem? L0 i ≡ Some known.element-value.value = ap (λ l. get_elem? l i) (sym d0) ∙ known.element-value.is in
+    let new0 : known.borrow-deref_mut.new ≡ set L0 i (with_grad known.element-value.value None) =
+      grind_qf only (known.deref_mut.ensures.after, known.end-value, d0) in
+    (grind default_tactic,
+     λ h. subst (λ l. values_ok (2 ^ usize_bits) l) (sym new0)
+       (values_ok-regrad (2 ^ usize_bits) L0 i known.element-value.value None at0 (known.loop-i.invariant.1 h)))
+
+-- reset: the prefix the truncation keeps (`values_ok-take`), then the loop
+pub graph-impl-Graph-reset-returns {𝓁} : graph-impl-Graph-reset-returns-goal {𝓁}
+graph-impl-Graph-reset-returns known =
+    let ord : ordered known.args.self.old.nodes = grind default_tactic in
+    let tk : known.borrow-truncate.new ≡ take known.args.self.old.persistent known.args.self.old.nodes = known.truncate.ensures.keeps in
+    let fin : known.args.self.new.nodes ≡ known.loop-i.self-nodes = ap (λ s. s.nodes) known.end-self in
+    (grind default_tactic, grind default_tactic,
+     λ h. subst (λ l. values_ok (2 ^ usize_bits) l) (sym fin)
+       (known.loop-i.invariant.1
+         (subst (λ l. values_ok (2 ^ usize_bits) l) (sym tk) (values_ok-take (2 ^ usize_bits) known.args.self.old.nodes known.args.self.old.persistent ord h))))

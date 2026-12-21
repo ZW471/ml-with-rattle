@@ -1,0 +1,1393 @@
+-- The graph's float clauses, Type 0: what the op layer's contracts say of the tensors a `Graph` holds.
+--
+-- Section 1 restates the `ensures` of every op-layer function that `graph.rt` calls as a relation between its
+-- tensors (`Rel_<function>`, the text of the clause with the parameters as arguments). Section 2 gives each node
+-- its forward clause (`OpRel`, by cases on the operation: the relation of the function its forward method
+-- called, between its inputs' values and its own), read from the node list (`NodeValues`; a node that `backward`
+-- has freed, or one with a freed input, is exempt), and `values_ok`: every node satisfies its clause and keeps
+-- the shape it was made with. Section 3 gives the clause of each gradient `local_gradients` hands an input
+-- (`GradRel`, by cases on the operation and the input's position: the relations of the functions its arm calls,
+-- the intermediate tensors named), the positions it hands gradients to, in its order (`grad_plan`), and
+-- `GradsOk`, the clause of its returned list. Section 4 is `accumulate`'s clause (`AccumStep`). Section 5 has
+-- the lemmas that carry `values_ok` through appending a node, replacing one with one that keeps its value (or
+-- is freed), and cutting to a prefix.
+--
+-- `A` is the size of the address space, `2 ^ usize_bits`, through which `modulate`'s shift offset is cast
+-- (`cpu_shift`); a spec cannot name `usize_bits`, so the clauses take it as an argument.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, length, not, take, true, ℕ, ℤ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌<ℤ◌, ◌≤ℤ◌
+from native.List use get_elem?, get_or, replicate, set
+from RattleIntegers.Integer use negsuc, pos
+from RattleIeee.Float use Float
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use binary32, canonicalize, of_bits, of_int, rounded
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op, graph-Var as Var, graph-Broadcast as Broadcast
+from Rattle.rt_tensor.types use Device, Indices, Tensor, ops-BinOp as BinOp, ops-ReduceOp as ReduceOp, ops-UnOp as UnOp, shape-Shape as Shape
+from Rattle.rt_tensor.specs use cpu_values, on_cpu, plus_zero, one
+from Rattle.rt_tensor.specs.Calculus use ForwardModel, BackwardElement, GluElement, CrossEntropyElement
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, GluForward
+from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, GemmFold, GemmClose, BatchFold, BatchClose, one32, zero32, op_rows, op_cols
+from Rattle.rt_tensor.specs.Calculus.Movement use TransposedBatched, Permuted4, Patchified, Unpatchified, Gathered, ScatterAdded
+from Rattle.rt_tensor.specs.Calculus.Reductions use SumHyp, TermsHyp, SumAllValue, SumAllNear, ReduceModel, row_at, ColsSum, MidSum
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxRowsFwd, SoftmaxCausalFwd, CrossEntropyMean
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsHyp, SoftmaxRowsGrad
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, RstdClose, OutClose
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use AttnFwdHyp, AttnFwdOut
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnHyp, AttnGradFull
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, ScaleGrad, ShiftGrad, Outside, OutsideShift, cpu_shift
+from Rattle.rt_nn.specs use op_at, op_of?, needs_at, needs_of, freed_at, inputs_below, ordered
+from Rattle.rt_nn.specs.Chain use ordered_at, get_elem?-some
+from Rattle.rt_tensor.specs.Calculus.Arena use true_ne_false
+from native.Nat use le_of_suc-le-suc, not-suc-le-zero, lt_of_lt_of_le, le_of_lt, zero-add
+from native.Decide use dec_lt
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+
+-- ---- 1. The op layer's clauses, as relations between tensors (the text of each `ensures`, `result` named `res`, a
+-- tuple's parts `res0`, `res1`, ..., an in-place tensor's two states `X_old` and `X_new`)
+
+-- ops::binary
+abbrev pub Rel_binary : BinOp → Tensor → Tensor → Tensor → Type 0
+Rel_binary op a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length ys ≡ length xs)
+         × ((i : ℕ) (x y r : Float) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y → get_elem? os i ≡ Some r → BinElement op x y r))
+
+-- ops::mul
+abbrev pub Rel_mul : Tensor → Tensor → Tensor → Type 0
+Rel_mul a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length ys ≡ length xs)
+         × ((i : ℕ) (x y r : Float) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y → get_elem? os i ≡ Some r → BinElement BinOp.Mul x y r))
+
+-- ops::div
+abbrev pub Rel_div : Tensor → Tensor → Tensor → Type 0
+Rel_div a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length ys ≡ length xs)
+         × ((i : ℕ) (x y r : Float) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y → get_elem? os i ≡ Some r → BinElement BinOp.Div x y r))
+
+-- ops::binary_bcast_row
+abbrev pub Rel_binary_bcast_row : BinOp → Tensor → Tensor → Tensor → Type 0
+Rel_binary_bcast_row op a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length xs ≡ a.shape.rows * get_or a.shape.dims (a.shape.ndim - 1) 0)
+         × (length ys ≡ get_or a.shape.dims (a.shape.ndim - 1) 0)
+         × ((r c : ℕ) (x y z : Float) → r < a.shape.rows → c < get_or a.shape.dims (a.shape.ndim - 1) 0
+            → get_elem? xs (r * get_or a.shape.dims (a.shape.ndim - 1) 0 + c) ≡ Some x → get_elem? ys c ≡ Some y
+            → get_elem? os (r * get_or a.shape.dims (a.shape.ndim - 1) 0 + c) ≡ Some z → BinElement op x y z))
+
+-- ops::binary_bcast_col
+abbrev pub Rel_binary_bcast_col : BinOp → Tensor → Tensor → Tensor → Type 0
+Rel_binary_bcast_col op a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length xs ≡ a.shape.rows * get_or a.shape.dims (a.shape.ndim - 1) 0)
+         × (length ys ≡ a.shape.rows)
+         × ((r c : ℕ) (x y z : Float) → r < a.shape.rows → c < get_or a.shape.dims (a.shape.ndim - 1) 0
+            → get_elem? xs (r * get_or a.shape.dims (a.shape.ndim - 1) 0 + c) ≡ Some x → get_elem? ys r ≡ Some y
+            → get_elem? os (r * get_or a.shape.dims (a.shape.ndim - 1) 0 + c) ≡ Some z → BinElement op x y z))
+
+-- ops::binary_bcast_mid
+abbrev pub Rel_binary_bcast_mid : BinOp → Tensor → Tensor → Tensor → Type 0
+Rel_binary_bcast_mid op a b res =
+    (res.shape ≡ a.shape) × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length xs ≡ get_or a.shape.dims 0 0 * get_or a.shape.dims 1 0 * get_or a.shape.dims 2 0)
+         × (length ys ≡ get_or a.shape.dims 0 0 * get_or a.shape.dims 2 0)
+         × ((o m i : ℕ) (x y z : Float) → o < get_or a.shape.dims 0 0 → m < get_or a.shape.dims 1 0 → i < get_or a.shape.dims 2 0
+            → get_elem? xs ((o * get_or a.shape.dims 1 0 + m) * get_or a.shape.dims 2 0 + i) ≡ Some x
+            → get_elem? ys (o * get_or a.shape.dims 2 0 + i) ≡ Some y
+            → get_elem? os ((o * get_or a.shape.dims 1 0 + m) * get_or a.shape.dims 2 0 + i) ≡ Some z → BinElement op x y z))
+
+-- ops::unary
+abbrev pub Rel_unary : UnOp → Tensor → Float → Float → Tensor → Type 0
+Rel_unary op x p0 p1 res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × ((i : ℕ) (v r : Float) → get_elem? xs i ≡ Some v → get_elem? os i ≡ Some r → ForwardModel op p0 p1 v r))
+
+-- ops::unary_bwd
+abbrev pub Rel_unary_bwd : UnOp → Tensor → Tensor → Float → Float → Tensor → Type 0
+Rel_unary_bwd op dout x p0 p1 res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu x.storage ≡ on_cpu dout.storage)
+    × ((ds xs os : List Float) → cpu_values dout.storage ≡ Some ds → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length ds ≡ length xs)
+         × ((i : ℕ) (g v r : Float) → get_elem? ds i ≡ Some g → get_elem? xs i ≡ Some v → get_elem? os i ≡ Some r → BackwardElement op p0 p1 g v r))
+
+-- ops::glu
+abbrev pub Rel_glu : Tensor → Tensor → Type 0
+Rel_glu x res =
+    (res.shape.ndim ≡ x.shape.ndim) × (res.shape.rows ≡ x.shape.rows)
+    × (res.shape.numel ≡ x.shape.rows * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length xs ≡ x.shape.rows * 2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2))
+         × (length os ≡ x.shape.rows * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2))
+         × ((r c : ℕ) (a b g : Float) → c < (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)
+            → get_elem? xs (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + c) ≡ Some a
+            → get_elem? xs (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2) + c) ≡ Some b
+            → get_elem? os (r * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2) + c) ≡ Some g → GluForward a b g))
+
+-- ops::glu_bwd
+abbrev pub Rel_glu_bwd : Tensor → Tensor → Tensor → Type 0
+Rel_glu_bwd dout x res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu x.storage ≡ on_cpu dout.storage)
+    × ((ds xs os : List Float) → cpu_values dout.storage ≡ Some ds → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × (length xs ≡ x.shape.rows * 2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2))
+         × (length ds ≡ x.shape.rows * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2))
+         × ((r c : ℕ) (a b d g1 g2 : Float) → c < (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)
+            → get_elem? xs (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + c) ≡ Some a
+            → get_elem? xs (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2) + c) ≡ Some b
+            → get_elem? ds (r * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2) + c) ≡ Some d
+            → get_elem? os (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + c) ≡ Some g1
+            → get_elem? os (r * (2 * (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2)) + (get_or x.shape.dims (x.shape.ndim - 1) 0 / 2) + c) ≡ Some g2
+            → GluElement a b d g1 g2))
+
+-- ops::axpy_
+abbrev pub Rel_axpy_ : Float → Tensor → Tensor → Tensor → Type 0
+Rel_axpy_ a x y_old y_new =
+    (y_new.shape ≡ y_old.shape) × (on_cpu y_new.storage ≡ on_cpu y_old.storage) × (on_cpu x.storage ≡ on_cpu y_old.storage)
+    × ((xs ys zs : List Float) → cpu_values x.storage ≡ Some xs → cpu_values y_old.storage ≡ Some ys → cpu_values y_new.storage ≡ Some zs
+       → (length zs ≡ length ys) × (length xs ≡ length ys)
+         × ((e : ℕ) (o v r : Float) → get_elem? ys e ≡ Some o → get_elem? xs e ≡ Some v → get_elem? zs e ≡ Some r → FmaElement a v o r))
+
+-- ops::matmul
+abbrev pub Rel_matmul : Tensor → Tensor → Bool → Bool → Tensor → Type 0
+Rel_matmul a b trans_a trans_b res =
+    (res.shape.ndim ≡ 2) × (res.shape.rows ≡ op_rows trans_a a.shape.dims 0 1)
+    × (res.shape.numel ≡ op_rows trans_a a.shape.dims 0 1 * op_cols trans_b b.shape.dims 0 1)
+    × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os cs : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ op_rows trans_a a.shape.dims 0 1 * op_cols trans_b b.shape.dims 0 1)
+         × (length xs ≡ op_rows trans_a a.shape.dims 0 1 * op_cols trans_a a.shape.dims 0 1)
+         × (length ys ≡ op_cols trans_a a.shape.dims 0 1 * op_cols trans_b b.shape.dims 0 1)
+         × GemmFold trans_a trans_b one32 zero32 xs ys cs os
+             (op_rows trans_a a.shape.dims 0 1) (op_cols trans_b b.shape.dims 0 1) (op_cols trans_a a.shape.dims 0 1)
+         × GemmClose trans_a trans_b one32 zero32 xs ys cs os
+             (op_rows trans_a a.shape.dims 0 1) (op_cols trans_b b.shape.dims 0 1) (op_cols trans_a a.shape.dims 0 1))
+
+-- ops::matmul_batched
+abbrev pub Rel_matmul_batched : Tensor → Tensor → Bool → Bool → Tensor → Type 0
+Rel_matmul_batched a b trans_a trans_b res =
+    (res.shape.ndim ≡ 3) × (res.shape.rows ≡ get_or a.shape.dims 0 0 * op_rows trans_a a.shape.dims 1 2)
+    × (b.shape.ndim ≡ 3
+       → res.shape.numel ≡ get_or a.shape.dims 0 0 * op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 1 2)
+    × (b.shape.ndim ≡ 2
+       → res.shape.numel ≡ get_or a.shape.dims 0 0 * op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1)
+    × (on_cpu res.storage ≡ on_cpu a.storage) × (on_cpu b.storage ≡ on_cpu a.storage)
+    × ((xs ys os cs : List Float) → cpu_values a.storage ≡ Some xs → cpu_values b.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length xs ≡ get_or a.shape.dims 0 0 * (op_rows trans_a a.shape.dims 1 2 * op_cols trans_a a.shape.dims 1 2))
+         × (b.shape.ndim ≡ 3
+          → (length os ≡ get_or a.shape.dims 0 0 * (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 1 2))
+            × (length ys ≡ get_or a.shape.dims 0 0 * (op_cols trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 1 2))
+            × BatchFold trans_a trans_b one32 zero32
+              xs (op_rows trans_a a.shape.dims 1 2 * op_cols trans_a a.shape.dims 1 2)
+              ys (get_or b.shape.dims 1 0 * get_or b.shape.dims 2 0)
+              cs os (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 1 2)
+              (op_rows trans_a a.shape.dims 1 2) (op_cols trans_b b.shape.dims 1 2) (op_cols trans_a a.shape.dims 1 2)
+              (get_or a.shape.dims 0 0)
+            × BatchClose trans_a trans_b one32 zero32
+              xs (op_rows trans_a a.shape.dims 1 2 * op_cols trans_a a.shape.dims 1 2)
+              ys (get_or b.shape.dims 1 0 * get_or b.shape.dims 2 0)
+              cs os (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 1 2)
+              (op_rows trans_a a.shape.dims 1 2) (op_cols trans_b b.shape.dims 1 2) (op_cols trans_a a.shape.dims 1 2)
+              (get_or a.shape.dims 0 0))
+         × (b.shape.ndim ≡ 2
+          → (length os ≡ get_or a.shape.dims 0 0 * (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1))
+            × (length ys ≡ op_cols trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1)
+            × BatchFold trans_a trans_b one32 zero32
+              xs (op_rows trans_a a.shape.dims 1 2 * op_cols trans_a a.shape.dims 1 2)
+              ys 0
+              cs os (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1)
+              (op_rows trans_a a.shape.dims 1 2) (op_cols trans_b b.shape.dims 0 1) (op_cols trans_a a.shape.dims 1 2)
+              (get_or a.shape.dims 0 0)
+            × BatchClose trans_a trans_b one32 zero32
+              xs (op_rows trans_a a.shape.dims 1 2 * op_cols trans_a a.shape.dims 1 2)
+              ys 0
+              cs os (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1)
+              (op_rows trans_a a.shape.dims 1 2) (op_cols trans_b b.shape.dims 0 1) (op_cols trans_a a.shape.dims 1 2)
+              (get_or a.shape.dims 0 0)))
+
+-- ops::reduce_rows
+abbrev pub Rel_reduce_rows : ReduceOp → Tensor → Tensor → Type 0
+Rel_reduce_rows op x res =
+    (res.shape.numel ≡ x.shape.rows) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ x.shape.rows) × (length xs ≡ x.shape.rows * get_or x.shape.dims (x.shape.ndim - 1) 0)
+         × ((r : ℕ) (v : Float) → r < x.shape.rows → get_elem? os r ≡ Some v
+            → ReduceModel op (row_at (get_or x.shape.dims (x.shape.ndim - 1) 0) xs r) v))
+
+-- ops::sum_rows
+abbrev pub Rel_sum_rows : Tensor → Tensor → Type 0
+Rel_sum_rows x res =
+    (res.shape.numel ≡ x.shape.rows) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ x.shape.rows) × (length xs ≡ x.shape.rows * get_or x.shape.dims (x.shape.ndim - 1) 0)
+         × ((r : ℕ) (v : Float) → r < x.shape.rows → get_elem? os r ≡ Some v
+            → ReduceModel ReduceOp.Sum (row_at (get_or x.shape.dims (x.shape.ndim - 1) 0) xs r) v))
+
+-- ops::sum_cols
+abbrev pub Rel_sum_cols : Tensor → Tensor → Type 0
+Rel_sum_cols x res =
+    (res.shape.ndim ≡ 1) × (res.shape.numel ≡ get_or x.shape.dims (x.shape.ndim - 1) 0) × (res.shape.rows ≡ 1)
+    × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ get_or x.shape.dims (x.shape.ndim - 1) 0)
+         × (length xs ≡ x.shape.rows * get_or x.shape.dims (x.shape.ndim - 1) 0)
+         × (TermsHyp x.shape.rows xs → ColsSum x.shape.rows (get_or x.shape.dims (x.shape.ndim - 1) 0) xs os))
+
+-- ops::sum_mid
+abbrev pub Rel_sum_mid : Tensor → Tensor → Type 0
+Rel_sum_mid x res =
+    (x.shape.ndim ≡ 3) × (res.shape.ndim ≡ 2) × (res.shape.rows ≡ get_or x.shape.dims 0 0)
+    × (res.shape.numel ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 2 0)
+    × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 2 0)
+         × (length xs ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 1 0 * get_or x.shape.dims 2 0)
+         × (TermsHyp (get_or x.shape.dims 1 0) xs
+            → MidSum (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) xs os))
+
+-- ops::softmax_rows
+abbrev pub Rel_softmax_rows : Tensor → Float → Tensor → Type 0
+Rel_softmax_rows x scale res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × SoftmaxRowsFwd x.shape.rows (get_or x.shape.dims (x.shape.ndim - 1) 0) xs scale os)
+
+-- ops::softmax_rows_bwd
+abbrev pub Rel_softmax_rows_bwd : Tensor → Tensor → Float → Tensor → Type 0
+Rel_softmax_rows_bwd dout y scale res =
+    (res.shape ≡ y.shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu y.storage ≡ on_cpu dout.storage)
+    × ((gs ys os : List Float) → cpu_values dout.storage ≡ Some gs → cpu_values y.storage ≡ Some ys → cpu_values res.storage ≡ Some os
+       → (length os ≡ length gs) × (length ys ≡ length gs)
+         × (SoftmaxRowsHyp y.shape.rows (get_or y.shape.dims (y.shape.ndim - 1) 0) gs ys scale
+            → SoftmaxRowsGrad y.shape.rows (get_or y.shape.dims (y.shape.ndim - 1) 0) gs ys scale os))
+
+-- ops::layernorm_rows
+abbrev pub Rel_layernorm_rows : Tensor → Float → Tensor → Tensor → Tensor → Type 0
+Rel_layernorm_rows x eps res0 res1 res2 =
+    (res0.shape ≡ x.shape)
+    × (res1.shape.ndim ≡ 1) × (res1.shape.numel ≡ x.shape.rows) × (res1.shape.rows ≡ 1)
+    × (res2.shape.ndim ≡ 1) × (res2.shape.numel ≡ x.shape.rows) × (res2.shape.rows ≡ 1)
+    × (on_cpu res0.storage ≡ on_cpu x.storage) × (on_cpu res1.storage ≡ on_cpu x.storage)
+    × (on_cpu res2.storage ≡ on_cpu x.storage)
+    × ((xs os ms rss : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res0.storage ≡ Some os
+       → cpu_values res1.storage ≡ Some ms → cpu_values res2.storage ≡ Some rss
+       → (length os ≡ length xs) × (length ms ≡ x.shape.rows) × (length rss ≡ x.shape.rows)
+         × ((r : ℕ) (mu : Float) → get_elem? ms r ≡ Some mu
+            → MeanClose
+                (between xs (r * get_or x.shape.dims (x.shape.ndim - 1) 0)
+                   (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + get_or x.shape.dims (x.shape.ndim - 1) 0))
+                (get_or x.shape.dims (x.shape.ndim - 1) 0) mu)
+         × ((r : ℕ) (rs : Float) → get_elem? rss r ≡ Some rs
+            → RstdClose
+                (between xs (r * get_or x.shape.dims (x.shape.ndim - 1) 0)
+                   (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + get_or x.shape.dims (x.shape.ndim - 1) 0))
+                (get_or x.shape.dims (x.shape.ndim - 1) 0) eps rs)
+         × ((r c : ℕ) (v : Float) → c < get_or x.shape.dims (x.shape.ndim - 1) 0
+            → get_elem? os (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + c) ≡ Some v
+            → OutClose
+                (between xs (r * get_or x.shape.dims (x.shape.ndim - 1) 0)
+                   (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + get_or x.shape.dims (x.shape.ndim - 1) 0))
+                (get_or x.shape.dims (x.shape.ndim - 1) 0) eps c v))
+
+-- ops::layernorm_rows_bwd
+abbrev pub Rel_layernorm_rows_bwd : Tensor → Tensor → Tensor → Tensor → Tensor → Type 0
+Rel_layernorm_rows_bwd dout x mean rstd res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu x.storage ≡ on_cpu dout.storage)
+    × (on_cpu mean.storage ≡ on_cpu dout.storage) × (on_cpu rstd.storage ≡ on_cpu dout.storage)
+    × ((gs xs ms rss os : List Float) → cpu_values dout.storage ≡ Some gs → cpu_values x.storage ≡ Some xs
+       → cpu_values mean.storage ≡ Some ms → cpu_values rstd.storage ≡ Some rss → cpu_values res.storage ≡ Some os
+       → (length os ≡ length gs) × (length xs ≡ length gs) × (length ms ≡ x.shape.rows) × (length rss ≡ x.shape.rows)
+         × ((r c : ℕ) (mu rs v : Float) → c < get_or x.shape.dims (x.shape.ndim - 1) 0
+            → get_elem? ms r ≡ Some mu → get_elem? rss r ≡ Some rs
+            → get_elem? os (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + c) ≡ Some v
+            → LayerNormBwdElement
+                (between gs (r * get_or x.shape.dims (x.shape.ndim - 1) 0)
+                   (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + get_or x.shape.dims (x.shape.ndim - 1) 0))
+                (between xs (r * get_or x.shape.dims (x.shape.ndim - 1) 0)
+                   (r * get_or x.shape.dims (x.shape.ndim - 1) 0 + get_or x.shape.dims (x.shape.ndim - 1) 0))
+                mu rs (get_or x.shape.dims (x.shape.ndim - 1) 0) c v))
+
+-- ops::transpose
+abbrev pub Rel_transpose : Tensor → Tensor → Type 0
+Rel_transpose x res =
+    (x.shape.ndim ≡ 2
+     → (res.shape.ndim ≡ 2) × (res.shape.numel ≡ get_or x.shape.dims 1 0 * get_or x.shape.dims 0 0)
+       × (res.shape.rows ≡ get_or x.shape.dims 1 0))
+    × (x.shape.ndim ≡ 3
+       → (res.shape.ndim ≡ 3)
+         × (res.shape.numel ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 2 0 * get_or x.shape.dims 1 0)
+         × (res.shape.rows ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 2 0))
+    × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs)
+         × (x.shape.ndim ≡ 2 → TransposedBatched 1 (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) xs os)
+         × (x.shape.ndim ≡ 3
+            → TransposedBatched (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) xs os))
+
+-- ops::permute4
+abbrev pub Rel_permute4 : Tensor → List ℕ → Tensor → Type 0
+Rel_permute4 x perm res =
+    (x.shape.ndim ≡ 4)
+    × ((j : ℕ) → j < 4 → get_or perm j 0 < 4) × ((i j : ℕ) → i < 4 → j < 4 → get_or perm i 0 ≡ get_or perm j 0 → i ≡ j)
+    × (res.shape.ndim ≡ 4)
+    × (res.shape.numel ≡ get_or x.shape.dims (get_or perm 0 0) 0 * get_or x.shape.dims (get_or perm 1 0) 0
+         * get_or x.shape.dims (get_or perm 2 0) 0 * get_or x.shape.dims (get_or perm 3 0) 0)
+    × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length xs ≡ get_or x.shape.dims 0 0 * get_or x.shape.dims 1 0 * get_or x.shape.dims 2 0 * get_or x.shape.dims 3 0)
+         × (length os ≡ get_or x.shape.dims (get_or perm 0 0) 0 * get_or x.shape.dims (get_or perm 1 0) 0
+              * get_or x.shape.dims (get_or perm 2 0) 0 * get_or x.shape.dims (get_or perm 3 0) 0)
+         × Permuted4 x.shape.dims perm xs os)
+
+-- ops::inverse_perm
+abbrev pub Rel_inverse_perm : List ℕ → List ℕ → Type 0
+Rel_inverse_perm perm res =
+    (j : ℕ) → j < 4 → ((k : ℕ) → k < 4 → get_or perm k 0 ≡ get_or perm j 0 → k ≡ j)
+    → get_elem? res (get_or perm j 0) ≡ Some j
+
+-- ops::gather_rows
+abbrev pub Rel_gather_rows : Tensor → Indices → Tensor → Type 0
+Rel_gather_rows table idx res =
+    (table.shape.ndim ≡ 2) × (res.shape.ndim ≡ 2) × (res.shape.rows ≡ length idx.values)
+    × (res.shape.numel ≡ length idx.values * get_or table.shape.dims (table.shape.ndim - 1) 0)
+    × ((i : ℕ) (v : ℤ) → i < length idx.values → get_elem? idx.values i ≡ Some v
+       → (pos 0 ≤ℤ v) × (v <ℤ pos table.shape.rows))
+    × (on_cpu res.storage ≡ on_cpu table.storage)
+    × ((ts os : List Float) → cpu_values table.storage ≡ Some ts → cpu_values res.storage ≡ Some os
+       → (length os ≡ length idx.values * get_or table.shape.dims (table.shape.ndim - 1) 0)
+         × (length ts ≡ table.shape.rows * get_or table.shape.dims (table.shape.ndim - 1) 0)
+         × Gathered (get_or table.shape.dims (table.shape.ndim - 1) 0) idx.values ts os)
+
+-- ops::scatter_add_rows_
+abbrev pub Rel_scatter_add_rows_ : Tensor → Tensor → Tensor → Indices → Type 0
+Rel_scatter_add_rows_ dtable_old dtable_new dout idx =
+    (dtable_new.shape ≡ dtable_old.shape) × (dtable_old.shape.ndim ≡ 2)
+    × ((i : ℕ) (v : ℤ) → i < length idx.values → get_elem? idx.values i ≡ Some v
+       → (pos 0 ≤ℤ v) × (v <ℤ pos dtable_old.shape.rows))
+    × (dout.shape.numel ≡ length idx.values * get_or dtable_old.shape.dims (dtable_old.shape.ndim - 1) 0)
+    × (on_cpu dtable_new.storage ≡ on_cpu dtable_old.storage) × (on_cpu dout.storage ≡ on_cpu dtable_old.storage)
+    × ((ds ts zs : List Float) → cpu_values dout.storage ≡ Some ds → cpu_values dtable_old.storage ≡ Some ts
+       → cpu_values dtable_new.storage ≡ Some zs
+       → (length zs ≡ length ts) × (length ds ≡ length idx.values * get_or dtable_old.shape.dims (dtable_old.shape.ndim - 1) 0)
+         × ScatterAdded dtable_old.shape.rows (get_or dtable_old.shape.dims (dtable_old.shape.ndim - 1) 0) idx.values ds ts zs)
+
+-- ops::scatter_add_rows
+abbrev pub Rel_scatter_add_rows : Tensor → Indices → ℕ → Tensor → Type 0
+Rel_scatter_add_rows src idx rows res =
+    (src.shape.ndim ≡ 2) × (src.shape.rows ≡ length idx.values)
+    × (res.shape.ndim ≡ 2) × (res.shape.rows ≡ rows) × (res.shape.numel ≡ rows * get_or src.shape.dims (src.shape.ndim - 1) 0)
+    × ((i : ℕ) (v : ℤ) → i < length idx.values → get_elem? idx.values i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows))
+    × (on_cpu res.storage ≡ on_cpu src.storage)
+    × ((ss os : List Float) → cpu_values src.storage ≡ Some ss → cpu_values res.storage ≡ Some os
+       → (length os ≡ rows * get_or src.shape.dims (src.shape.ndim - 1) 0)
+         × (length ss ≡ length idx.values * get_or src.shape.dims (src.shape.ndim - 1) 0)
+         × ScatterAdded rows (get_or src.shape.dims (src.shape.ndim - 1) 0) idx.values ss
+             (replicate (rows * get_or src.shape.dims (src.shape.ndim - 1) 0) plus_zero) os)
+
+-- ops::patchify
+abbrev pub Rel_patchify : Tensor → ℕ → Tensor → Type 0
+Rel_patchify img p res =
+    (img.shape.ndim ≡ 4) × (0 < p)
+    × (get_or img.shape.dims 2 0 ≡ get_or img.shape.dims 2 0 / p * p)
+    × (get_or img.shape.dims 3 0 ≡ get_or img.shape.dims 3 0 / p * p)
+    × (res.shape.ndim ≡ 3)
+    × (res.shape.rows ≡ get_or img.shape.dims 0 0 * (get_or img.shape.dims 2 0 / p * (get_or img.shape.dims 3 0 / p)))
+    × (res.shape.numel
+         ≡ get_or img.shape.dims 0 0 * (get_or img.shape.dims 2 0 / p * (get_or img.shape.dims 3 0 / p)) * (get_or img.shape.dims 1 0 * p * p))
+    × (on_cpu res.storage ≡ on_cpu img.storage)
+    × ((xs os : List Float) → cpu_values img.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length xs ≡ get_or img.shape.dims 0 0 * get_or img.shape.dims 1 0
+            * get_or img.shape.dims 2 0 * get_or img.shape.dims 3 0)
+         × (length os
+              ≡ get_or img.shape.dims 0 0 * (get_or img.shape.dims 2 0 / p * (get_or img.shape.dims 3 0 / p)) * (get_or img.shape.dims 1 0 * p * p))
+         × Patchified (get_or img.shape.dims 0 0) (get_or img.shape.dims 1 0)
+             (get_or img.shape.dims 2 0 / p) (get_or img.shape.dims 3 0 / p) p xs os)
+
+-- ops::unpatchify
+abbrev pub Rel_unpatchify : Tensor → ℕ → ℕ → ℕ → ℕ → Tensor → Type 0
+Rel_unpatchify patches channels h w p res =
+    (patches.shape.ndim ≡ 3) × (0 < p) × (h ≡ h / p * p) × (w ≡ w / p * p)
+    × (get_or patches.shape.dims 1 0 ≡ h / p * (w / p)) × (get_or patches.shape.dims 2 0 ≡ channels * p * p)
+    × (res.shape.ndim ≡ 4) × (res.shape.rows ≡ get_or patches.shape.dims 0 0 * channels * h)
+    × (res.shape.numel ≡ get_or patches.shape.dims 0 0 * channels * h * w)
+    × (on_cpu res.storage ≡ on_cpu patches.storage)
+    × ((xs os : List Float) → cpu_values patches.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length xs ≡ get_or patches.shape.dims 0 0 * (h / p * (w / p * (channels * (p * p)))))
+         × (length os ≡ get_or patches.shape.dims 0 0 * channels * h * w)
+         × Unpatchified (get_or patches.shape.dims 0 0) channels (h / p) (w / p) p xs os)
+
+-- ops::softmax_causal
+abbrev pub Rel_softmax_causal : Tensor → Float → Tensor → Type 0
+Rel_softmax_causal x scale res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs) × SoftmaxCausalFwd x.shape.rows (get_or x.shape.dims (x.shape.ndim - 1) 0) xs scale os)
+
+-- ops::sum_all_dev
+abbrev pub Rel_sum_all_dev : Tensor → Float → Tensor → Type 0
+Rel_sum_all_dev x factor res =
+    (res.shape.numel ≡ 1) × (on_cpu res.storage ≡ on_cpu x.storage)
+    × ((xs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ 1)
+         × ((s : Float) × (SumHyp xs → SumAllValue xs s × SumAllNear xs s)
+            × ((r : Float) → get_elem? os 0 ≡ Some r → BinElement BinOp.Mul s factor r)))
+
+-- ops::fill_from_scalar
+abbrev pub Rel_fill_from_scalar : Shape → Tensor → Float → Tensor → Type 0
+Rel_fill_from_scalar shape scalar factor res =
+    (res.shape ≡ shape) × (on_cpu res.storage ≡ on_cpu scalar.storage)
+    × ((ss os : List Float) → cpu_values scalar.storage ≡ Some ss → cpu_values res.storage ≡ Some os
+       → (length os ≡ shape.numel) × (length ss ≡ 1)
+         × ((i : ℕ) (s r : Float) → get_elem? ss 0 ≡ Some s → get_elem? os i ≡ Some r → BinElement BinOp.Mul s factor r))
+
+-- ops::cross_entropy
+abbrev pub Rel_cross_entropy : Tensor → Indices → Tensor → Tensor → Type 0
+Rel_cross_entropy logits labels res0 res1 =
+    (res0.shape.ndim ≡ 1) × (res0.shape.numel ≡ 1) × (res0.shape.rows ≡ 1) × (res1.shape ≡ logits.shape)
+    × (on_cpu res0.storage ≡ on_cpu logits.storage) × (on_cpu res1.storage ≡ on_cpu logits.storage)
+    × ((xs ls ps : List Float) → cpu_values logits.storage ≡ Some xs → cpu_values res0.storage ≡ Some ls
+       → cpu_values res1.storage ≡ Some ps
+       → (length ls ≡ 1) × (length ps ≡ length xs)
+         × SoftmaxRowsFwd logits.shape.rows (get_or logits.shape.dims (logits.shape.ndim - 1) 0) xs one ps
+         × ((v : Float) → get_elem? ls 0 ≡ Some v
+            → CrossEntropyMean logits.shape.rows (get_or logits.shape.dims (logits.shape.ndim - 1) 0) xs labels.values v))
+
+-- ops::cross_entropy_bwd
+abbrev pub Rel_cross_entropy_bwd : Tensor → Tensor → Indices → Tensor → Type 0
+Rel_cross_entropy_bwd dout probs labels res =
+    (res.shape ≡ probs.shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu probs.storage ≡ on_cpu dout.storage)
+    × ((ds ps os : List Float) → cpu_values dout.storage ≡ Some ds → cpu_values probs.storage ≡ Some ps → cpu_values res.storage ≡ Some os
+       → (length ds ≡ 1) × (length os ≡ length ps)
+         × ((d : Float) → get_elem? ds 0 ≡ Some d
+            → (r c : ℕ) (l : ℤ) (p g : Float) → r < probs.shape.rows → c < get_or probs.shape.dims (probs.shape.ndim - 1) 0
+            → get_elem? labels.values r ≡ Some l
+            → get_elem? ps (r * get_or probs.shape.dims (probs.shape.ndim - 1) 0 + c) ≡ Some p
+            → get_elem? os (r * get_or probs.shape.dims (probs.shape.ndim - 1) 0 + c) ≡ Some g
+            → CrossEntropyElement d probs.shape.rows l c p g))
+
+-- ops::attention_fwd
+abbrev pub Rel_attention_fwd : Tensor → ℕ → Float → Bool → Tensor → Tensor → Type 0
+Rel_attention_fwd qkv heads scale causal res0 res1 =
+    (res0.shape.ndim ≡ 3)
+    × (res0.shape.numel ≡ (get_or qkv.shape.dims 0 0) * (get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 2 0 / 3))
+    × (res0.shape.rows ≡ (get_or qkv.shape.dims 0 0) * (get_or qkv.shape.dims 1 0))
+    × (res1.shape.ndim ≡ 3)
+    × (res1.shape.numel ≡ (get_or qkv.shape.dims 0 0) * heads * (get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 1 0))
+    × (res1.shape.rows ≡ (get_or qkv.shape.dims 0 0) * heads * (get_or qkv.shape.dims 1 0))
+    × (on_cpu res0.storage ≡ on_cpu qkv.storage) × (on_cpu res1.storage ≡ on_cpu qkv.storage)
+    × ((xs os ws : List Float) → cpu_values qkv.storage ≡ Some xs → cpu_values res0.storage ≡ Some os
+       → cpu_values res1.storage ≡ Some ws
+       → (length xs ≡ (get_or qkv.shape.dims 0 0)
+                        * ((get_or qkv.shape.dims 1 0) * (3 * (get_or qkv.shape.dims 2 0 / 3))))
+         × (length os ≡ (get_or qkv.shape.dims 0 0) * ((get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 2 0 / 3)))
+         × (length ws ≡ (get_or qkv.shape.dims 0 0) * heads * ((get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 1 0)))
+         × (AttnFwdHyp (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) xs scale
+            → AttnFwdOut (get_or qkv.shape.dims 0 0) (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) heads
+                ((get_or qkv.shape.dims 2 0 / 3) / heads) causal xs scale ws os))
+
+-- ops::attention_bwd
+abbrev pub Rel_attention_bwd : Tensor → Tensor → Tensor → ℕ → Float → Tensor → Type 0
+Rel_attention_bwd dout weights qkv heads scale res =
+    (res.shape ≡ qkv.shape) × (on_cpu res.storage ≡ on_cpu dout.storage)
+    × (on_cpu weights.storage ≡ on_cpu dout.storage) × (on_cpu qkv.storage ≡ on_cpu dout.storage)
+    × ((gs ws xs os : List Float) → cpu_values dout.storage ≡ Some gs → cpu_values weights.storage ≡ Some ws
+       → cpu_values qkv.storage ≡ Some xs → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs)
+         × (length xs ≡ (get_or qkv.shape.dims 0 0)
+                        * ((get_or qkv.shape.dims 1 0) * (3 * (get_or qkv.shape.dims 2 0 / 3))))
+         × (length gs ≡ (get_or qkv.shape.dims 0 0) * ((get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 2 0 / 3)))
+         × (length ws ≡ (get_or qkv.shape.dims 0 0) * heads * ((get_or qkv.shape.dims 1 0) * (get_or qkv.shape.dims 1 0)))
+         × (AttnHyp (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) xs ws gs scale
+            → AttnGradFull (get_or qkv.shape.dims 0 0) (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) heads
+                ((get_or qkv.shape.dims 2 0 / 3) / heads) xs ws gs scale os))
+
+-- ops::modulate
+abbrev pub Rel_modulate : ℕ → Tensor → Tensor → ℕ → ℤ → Float → Tensor → Type 0
+Rel_modulate A x cond scale_at shift_at base res =
+    (res.shape ≡ x.shape) × (on_cpu res.storage ≡ on_cpu x.storage) × (on_cpu cond.storage ≡ on_cpu x.storage)
+    × ((xs cs os : List Float) → cpu_values x.storage ≡ Some xs → cpu_values cond.storage ≡ Some cs
+       → cpu_values res.storage ≡ Some os
+       → (length os ≡ length xs)
+         × (length xs ≡ (get_or x.shape.dims 0 0) * (get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0))
+         × (length cs ≡ (get_or x.shape.dims 0 0) * (get_or cond.shape.dims 1 0))
+         × ((bi ti di : ℕ) (v : Float) → bi < (get_or x.shape.dims 0 0) → ti < (get_or x.shape.dims 1 0)
+            → di < (get_or x.shape.dims 2 0)
+            → get_elem? os ((bi * (get_or x.shape.dims 1 0) + ti) * (get_or x.shape.dims 2 0) + di) ≡ Some v
+            → ModOut xs ((bi * (get_or x.shape.dims 1 0) + ti) * (get_or x.shape.dims 2 0) + di) base cs
+                (bi * (get_or cond.shape.dims 1 0)) scale_at (cpu_shift A shift_at) di v))
+
+-- ops::modulate_bwd_cond
+abbrev pub Rel_modulate_bwd_cond : ℕ → Tensor → Tensor → Shape → ℕ → ℤ → Tensor → Type 0
+Rel_modulate_bwd_cond A dout x cond_shape scale_at shift_at res =
+    (res.shape ≡ cond_shape) × (on_cpu res.storage ≡ on_cpu dout.storage) × (on_cpu x.storage ≡ on_cpu dout.storage)
+    × ((gs xs os : List Float) → cpu_values dout.storage ≡ Some gs → cpu_values x.storage ≡ Some xs
+       → cpu_values res.storage ≡ Some os
+       → (length os ≡ (get_or x.shape.dims 0 0) * (get_or cond_shape.dims 1 0))
+         × (length gs ≡ (get_or x.shape.dims 0 0) * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+         × (length xs ≡ (get_or x.shape.dims 0 0) * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+         × ((bi di : ℕ) (v : Float) → bi < (get_or x.shape.dims 0 0) → di < (get_or x.shape.dims 2 0)
+             → OutsideShift (cpu_shift A shift_at) (scale_at + di) (get_or x.shape.dims 2 0)
+             → get_elem? os (bi * (get_or cond_shape.dims 1 0) + (scale_at + di)) ≡ Some v
+             → ScaleGrad
+                 (between gs (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                    (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0))
+                     + (get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                 (between xs (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                    (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0))
+                     + (get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                 (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) di v)
+         × ((bi a di : ℕ) (v : Float) → bi < (get_or x.shape.dims 0 0) → (cpu_shift A shift_at) ≡ Some a
+             → di < (get_or x.shape.dims 2 0)
+             → Outside (a + di) scale_at (get_or x.shape.dims 2 0)
+             → get_elem? os (bi * (get_or cond_shape.dims 1 0) + (a + di)) ≡ Some v
+             → ShiftGrad
+                 (between gs (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                    (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0))
+                     + (get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                 (between xs (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                    (bi * ((get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0))
+                     + (get_or x.shape.dims 1 0) * (get_or x.shape.dims 2 0)))
+                 (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) di v)
+         × ((bi p : ℕ) (v : Float) → bi < (get_or x.shape.dims 0 0) → p < (get_or cond_shape.dims 1 0)
+             → Outside p scale_at (get_or x.shape.dims 2 0)
+             → OutsideShift (cpu_shift A shift_at) p (get_or x.shape.dims 2 0)
+             → get_elem? os (bi * (get_or cond_shape.dims 1 0) + p) ≡ Some v → v ≡ of_bits binary32 0))
+
+-- lib::zeros
+abbrev pub Rel_zeros : Shape → Device → Tensor → Type 0
+Rel_zeros shape device res =
+    (res.shape ≡ shape) × (device ≡ Device.Cpu → on_cpu res.storage ≡ true)
+    × ((zs : List Float) → cpu_values res.storage ≡ Some zs → zs ≡ replicate shape.numel plus_zero)
+
+-- lib::alias
+abbrev pub Rel_alias : Tensor → Shape → Tensor → Type 0
+Rel_alias src shape res =
+    (res.shape ≡ shape) × (shape.numel ≡ src.shape.numel)
+    × (on_cpu res.storage ≡ on_cpu src.storage) × (cpu_values res.storage ≡ cpu_values src.storage)
+
+-- lib::reshape_
+abbrev pub Rel_reshape_ : Tensor → Tensor → Shape → Type 0
+Rel_reshape_ old new shape =
+    (new.shape ≡ shape) × (shape.numel ≡ old.shape.numel)
+    × (on_cpu new.storage ≡ on_cpu old.storage) × (cpu_values new.storage ≡ cpu_values old.storage)
+
+-- ---- 2. The forward clause of each node
+
+-- the softmax rows, plain or causal (`softmax` calls `softmax_rows`, `softmax_causal` calls `softmax_causal`)
+abbrev pub SoftRel : Bool → Tensor → Float → Tensor → Type 0
+SoftRel false x s res = Rel_softmax_rows x s res
+SoftRel true x s res = Rel_softmax_causal x s res
+
+-- the factor `1.0 / n as f32` of `mean_all` and of its gradient: one rounded division
+abbrev pub MeanFactor : ℕ → Float → Type 0
+MeanFactor n f = canonicalize f ≡ F.div binary32 (rounded binary32 one32) (rounded binary32 (of_int binary32 (pos n)))
+
+-- What the forward method of an operation proved of node m's value t, its first input's value x and its second
+-- input's value y (x again for an operation with one input): the clause of the op-layer function it called. The
+-- arguments the method passed and did not keep are named (`reshape`'s shape, `scatter_add`'s rows, `unpatchify`'s
+-- channels and sides, `mean_all`'s factor); a leaf has no clause.
+abbrev pub OpRel : ℕ → Op → Tensor → Tensor → Tensor → Type 0
+OpRel A Op.Leaf t x y = ⊤
+OpRel A (Op.Binary op a b) t x y = Rel_binary op x y t
+OpRel A (Op.BcastRow op a b) t x y = Rel_binary_bcast_row op x y t
+OpRel A (Op.BcastCol op a b) t x y = Rel_binary_bcast_col op x y t
+OpRel A (Op.BcastMid op a b) t x y = Rel_binary_bcast_mid op x y t
+OpRel A (Op.Unary op v p0 p1) t x y = Rel_unary op x p0 p1 t
+OpRel A (Op.Glu v) t x y = Rel_glu x t
+OpRel A (Op.MatMul a b ta tb) t x y = Rel_matmul x y ta tb t
+OpRel A (Op.MatMulBatched a b ta tb) t x y = Rel_matmul_batched x y ta tb t
+OpRel A (Op.SumAll v) t x y = Rel_sum_all_dev x one32 t
+OpRel A (Op.MeanAll v) t x y = (f : Float) × MeanFactor x.shape.numel f × Rel_sum_all_dev x f t
+OpRel A (Op.SumRows v) t x y = Rel_reduce_rows ReduceOp.Sum x t
+OpRel A (Op.SumCols v) t x y = Rel_sum_cols x t
+OpRel A (Op.SumMid v) t x y = Rel_sum_mid x t
+OpRel A (Op.Softmax v scale causal) t x y = SoftRel causal x scale t
+OpRel A (Op.CrossEntropy logits labels probs) t x y = Rel_cross_entropy x labels t probs
+OpRel A (Op.Attention qkv heads scale weights causal) t x y = Rel_attention_fwd x heads scale causal t weights
+OpRel A (Op.Modulate v cond scale_at shift_at base) t x y = Rel_modulate A x y scale_at shift_at base t
+OpRel A (Op.LayerNorm v mean rstd eps) t x y = Rel_layernorm_rows x eps t mean rstd
+OpRel A (Op.Transpose v) t x y = Rel_transpose x t
+OpRel A (Op.Permute4 v perm) t x y = Rel_permute4 x perm t
+OpRel A (Op.Reshape v) t x y = (sh : Shape) × Rel_alias x sh t
+OpRel A (Op.Gather table idx) t x y = Rel_gather_rows x idx t
+OpRel A (Op.ScatterAdd src idx) t x y = (rows : ℕ) × Rel_scatter_add_rows x idx rows t
+OpRel A (Op.Patchify v p) t x y = Rel_patchify x p t
+OpRel A (Op.Unpatchify v p) t x y = (channels : ℕ) × (h : ℕ) × (w : ℕ) × Rel_unpatchify x channels h w p t
+
+-- an operation's first input, and its second (the first again for an operation with one input; 0 for a leaf)
+abbrev pub in0 : Op → ℕ
+in0 Op.Leaf = 0
+in0 (Op.Binary op a b) = a.field-0
+in0 (Op.BcastRow op a b) = a.field-0
+in0 (Op.BcastCol op a b) = a.field-0
+in0 (Op.BcastMid op a b) = a.field-0
+in0 (Op.Unary op x p0 p1) = x.field-0
+in0 (Op.Glu x) = x.field-0
+in0 (Op.MatMul a b ta tb) = a.field-0
+in0 (Op.MatMulBatched a b ta tb) = a.field-0
+in0 (Op.SumAll x) = x.field-0
+in0 (Op.MeanAll x) = x.field-0
+in0 (Op.SumRows x) = x.field-0
+in0 (Op.SumCols x) = x.field-0
+in0 (Op.SumMid x) = x.field-0
+in0 (Op.Softmax x scale causal) = x.field-0
+in0 (Op.CrossEntropy logits labels probs) = logits.field-0
+in0 (Op.Attention qkv heads scale weights causal) = qkv.field-0
+in0 (Op.Modulate x cond scale_at shift_at base) = x.field-0
+in0 (Op.LayerNorm x mean rstd eps) = x.field-0
+in0 (Op.Transpose x) = x.field-0
+in0 (Op.Permute4 x perm) = x.field-0
+in0 (Op.Reshape x) = x.field-0
+in0 (Op.Gather table idx) = table.field-0
+in0 (Op.ScatterAdd src idx) = src.field-0
+in0 (Op.Patchify x p) = x.field-0
+in0 (Op.Unpatchify x p) = x.field-0
+
+abbrev pub in1 : Op → ℕ
+in1 Op.Leaf = 0
+in1 (Op.Binary op a b) = b.field-0
+in1 (Op.BcastRow op a b) = b.field-0
+in1 (Op.BcastCol op a b) = b.field-0
+in1 (Op.BcastMid op a b) = b.field-0
+in1 (Op.Unary op x p0 p1) = x.field-0
+in1 (Op.Glu x) = x.field-0
+in1 (Op.MatMul a b ta tb) = b.field-0
+in1 (Op.MatMulBatched a b ta tb) = b.field-0
+in1 (Op.SumAll x) = x.field-0
+in1 (Op.MeanAll x) = x.field-0
+in1 (Op.SumRows x) = x.field-0
+in1 (Op.SumCols x) = x.field-0
+in1 (Op.SumMid x) = x.field-0
+in1 (Op.Softmax x scale causal) = x.field-0
+in1 (Op.CrossEntropy logits labels probs) = logits.field-0
+in1 (Op.Attention qkv heads scale weights causal) = qkv.field-0
+in1 (Op.Modulate x cond scale_at shift_at base) = cond.field-0
+in1 (Op.LayerNorm x mean rstd eps) = x.field-0
+in1 (Op.Transpose x) = x.field-0
+in1 (Op.Permute4 x perm) = x.field-0
+in1 (Op.Reshape x) = x.field-0
+in1 (Op.Gather table idx) = table.field-0
+in1 (Op.ScatterAdd src idx) = src.field-0
+in1 (Op.Patchify x p) = x.field-0
+in1 (Op.Unpatchify x p) = x.field-0
+
+-- a predicate of a node read from the list, ⊤ past the end
+abbrev pub on_node : (Node → Type 0) → Option Node → Type 0
+on_node P (Some n) = P n
+on_node P None = ⊤
+
+-- the clause of a node with operation op, read from the node itself and its two inputs: when none of the three
+-- has been freed, the forward clause on their values
+abbrev pub NodeRel : ℕ → Op → Option Node → Option Node → Option Node → Type 0
+NodeRel A op on ox oy =
+    on_node (λ n. on_node (λ x. on_node (λ y. (n.freed ≡ false) → (x.freed ≡ false) → (y.freed ≡ false) → OpRel A op n.value x.value y.value) oy) ox) on
+
+-- node m's clause
+abbrev pub NodeValues : ℕ → List Node → ℕ → Type 0
+NodeValues A nodes m = NodeRel A (op_at nodes m) (get_elem? nodes m) (get_elem? nodes (in0 (op_at nodes m))) (get_elem? nodes (in1 (op_at nodes m)))
+
+-- the clause a new node's value must meet against the node list it is appended to: `push`'s requires
+abbrev pub NewRel : ℕ → Op → Tensor → Option Node → Option Node → Type 0
+NewRel A op t ox oy = on_node (λ x. on_node (λ y. (x.freed ≡ false) → (y.freed ≡ false) → OpRel A op t x.value y.value) oy) ox
+
+abbrev pub NewValues : ℕ → List Node → Op → Tensor → Type 0
+NewValues A nodes op t = NewRel A op t (get_elem? nodes (in0 op)) (get_elem? nodes (in1 op))
+
+-- every node not freed keeps the shape it was made with (the one `dims_at` reads)
+abbrev pub shapes_kept : List Node → Type 0
+shapes_kept [] = ⊤
+shapes_kept (n ∷ rest) = ((n.freed ≡ false) → n.value.shape ≡ n.shape) × shapes_kept rest
+
+-- the graph's values are its operations' clauses: every node satisfies its clause (a freed one, or one with a freed
+-- input, trivially) and keeps its shape
+abbrev pub values_ok : ℕ → List Node → Type 0
+values_ok A nodes = ((m : ℕ) → NodeValues A nodes m) × shapes_kept nodes
+
+-- ---- 3. The clause of each gradient `local_gradients` hands an input
+
+-- the same values, on the same device, in the same shape: a gradient handed on as it is, or its clone
+abbrev pub Same : Tensor → Tensor → Type 0
+Same g c = (c.shape ≡ g.shape) × (on_cpu c.storage ≡ on_cpu g.storage) × (cpu_values c.storage ≡ cpu_values g.storage)
+
+-- an elementwise binary operation, x op y, with upstream gradient g: the gradient c of position p (0 for x, 1 for y)
+abbrev pub BinGrad : BinOp → Tensor → Tensor → Tensor → ℕ → Tensor → Type 0
+BinGrad BinOp.Add x y g p c = Same g c
+BinGrad BinOp.Sub x y g zero c = Same g c
+BinGrad BinOp.Sub x y g (suc p) c = Rel_unary UnOp.Neg g zero32 zero32 c
+BinGrad BinOp.Mul x y g zero c = Rel_mul g y c
+BinGrad BinOp.Mul x y g (suc p) c = Rel_mul g x c
+BinGrad BinOp.Div x y g zero c = Rel_div g y c
+BinGrad BinOp.Div x y g (suc p) c =
+    (t1 : Tensor) × (t2 : Tensor) × (t3 : Tensor) × Rel_mul g x t1 × Rel_div t1 y t2 × Rel_div t2 y t3 × Rel_unary UnOp.Neg t3 zero32 zero32 c
+
+-- the broadcast of a kind (`graph.rt`'s `bcast`) and its reduction back to the small operand's shape (`reduce`)
+abbrev pub BcastOf : Broadcast → BinOp → Tensor → Tensor → Tensor → Type 0
+BcastOf Broadcast.Row op a b res = Rel_binary_bcast_row op a b res
+BcastOf Broadcast.Col op a b res = Rel_binary_bcast_col op a b res
+BcastOf Broadcast.Mid op a b res = Rel_binary_bcast_mid op a b res
+
+abbrev pub ReduceOf : Broadcast → Tensor → Tensor → Type 0
+ReduceOf Broadcast.Row x res = Rel_sum_cols x res
+ReduceOf Broadcast.Col x res = Rel_sum_rows x res
+ReduceOf Broadcast.Mid x res = Rel_sum_mid x res
+
+-- a broadcast op of x and the small operand y, given the broadcast's relation B (`binary_bcast_row`, `_col`, `_mid`)
+-- and its reduction R back to y's shape (`sum_cols`, `sum_rows`, `sum_mid`): `bcast_backward`
+abbrev pub BcastGrad : (BinOp → Tensor → Tensor → Tensor → Type 0) → (Tensor → Tensor → Type 0) → BinOp → Tensor → Tensor → Tensor → ℕ → Tensor → Type 0
+BcastGrad B R BinOp.Add x y g zero c = Same g c
+BcastGrad B R BinOp.Sub x y g zero c = Same g c
+BcastGrad B R BinOp.Mul x y g zero c = B BinOp.Mul g y c
+BcastGrad B R BinOp.Div x y g zero c = B BinOp.Div g y c
+BcastGrad B R BinOp.Add x y g (suc p) c = R g c
+BcastGrad B R BinOp.Sub x y g (suc p) c = (s : Tensor) × R g s × Rel_unary UnOp.Neg s zero32 zero32 c
+BcastGrad B R BinOp.Mul x y g (suc p) c = (m : Tensor) × Rel_mul g x m × R m c
+BcastGrad B R BinOp.Div x y g (suc p) c =
+    (t1 : Tensor) × (t2 : Tensor) × (t3 : Tensor) × (s : Tensor)
+    × Rel_mul g x t1 × B BinOp.Div t1 y t2 × B BinOp.Div t2 y t3 × R t3 s × Rel_unary UnOp.Neg s zero32 zero32 c
+
+-- `matmul`'s gradients: for a, `matmul(dout, b, false, !tb)`, or `matmul(b, dout, tb, true)` when a is transposed;
+-- for b, `matmul(a, dout, !ta, false)`, or `matmul(dout, a, true, ta)` when b is
+abbrev pub MatGradA : Bool → Bool → Tensor → Tensor → Tensor → Type 0
+MatGradA false tb y g c = Rel_matmul g y false (not tb) c
+MatGradA true tb y g c = Rel_matmul y g tb true c
+
+abbrev pub MatGradB : Bool → Bool → Tensor → Tensor → Tensor → Type 0
+MatGradB ta false x g c = Rel_matmul x g (not ta) false c
+MatGradB ta true x g c = Rel_matmul g x true ta c
+
+-- the same products batched (`matmul_batched`); for a transposed a and a shared 2-d b, the product with b then a
+-- transpose
+abbrev pub BatGradA : Bool → Bool → Tensor → Tensor → Tensor → Type 0
+BatGradA false tb y g c = Rel_matmul_batched g y false (not tb) c
+BatGradA true tb y g c =
+    ((y.shape.ndim ≡ 3) → Rel_matmul_batched y g tb true c)
+    × (¬ (y.shape.ndim ≡ 3) → (t : Tensor) × Rel_matmul_batched g y false (not tb) t × Rel_transpose t c)
+
+abbrev pub BatProdB : Bool → Bool → Tensor → Tensor → Tensor → Type 0
+BatProdB ta false x g c = Rel_matmul_batched x g (not ta) false c
+BatProdB ta true x g c = Rel_matmul_batched g x true ta c
+
+-- what `Shape::d2(a, b)` states of its result
+abbrev pub D2 : ℕ → ℕ → Shape → Type 0
+D2 a b s = (s.ndim ≡ 2) × (s.numel ≡ a * b) × (s.rows ≡ a)
+
+-- b's gradient: the batched product for a 3-d b; for a shared 2-d b, the per-batch products p reshaped to
+-- [batch, rows cols], summed over the batch (`sum_cols`) and reshaped to [rows, cols], rows and cols being p's
+-- dimensions 1 and 2 and batch a's dimension 0
+abbrev pub BatGradB : Bool → Bool → Tensor → Tensor → Tensor → Tensor → Type 0
+BatGradB ta tb x y g c =
+    ((y.shape.ndim ≡ 3) → BatProdB ta tb x g c)
+    × (¬ (y.shape.ndim ≡ 3)
+       → (p : Tensor) × (q : Tensor) × (s : Tensor) × BatProdB ta tb x g p
+         × D2 (get_or x.shape.dims 0 0) (get_or p.shape.dims 1 0 * get_or p.shape.dims 2 0) q.shape × Rel_reshape_ p q q.shape
+         × Rel_sum_cols q s
+         × D2 (get_or p.shape.dims 1 0) (get_or p.shape.dims 2 0) c.shape × Rel_reshape_ s c c.shape)
+
+-- The gradient c that `local_gradients` hands position p (0: the first input, 1: the second) of an operation, given
+-- the node's value t, its inputs' values x and y, the upstream gradient g and the graph's device dev: the clauses
+-- of the functions its arm calls, the tensors in between named.
+abbrev pub GradRel : ℕ → Device → Op → Tensor → Tensor → Tensor → Tensor → ℕ → Tensor → Type 0
+GradRel A dev Op.Leaf t x y g p c = ⊤
+GradRel A dev (Op.Binary op a b) t x y g p c = BinGrad op x y g p c
+GradRel A dev (Op.BcastRow op a b) t x y g p c = BcastGrad (BcastOf Broadcast.Row) (ReduceOf Broadcast.Row) op x y g p c
+GradRel A dev (Op.BcastCol op a b) t x y g p c = BcastGrad (BcastOf Broadcast.Col) (ReduceOf Broadcast.Col) op x y g p c
+GradRel A dev (Op.BcastMid op a b) t x y g p c = BcastGrad (BcastOf Broadcast.Mid) (ReduceOf Broadcast.Mid) op x y g p c
+GradRel A dev (Op.Unary op v p0 p1) t x y g p c = Rel_unary_bwd op g x p0 p1 c
+GradRel A dev (Op.Glu v) t x y g p c = Rel_glu_bwd g x c
+GradRel A dev (Op.MatMul a b ta tb) t x y g zero c = MatGradA ta tb y g c
+GradRel A dev (Op.MatMul a b ta tb) t x y g (suc p) c = MatGradB ta tb x g c
+GradRel A dev (Op.MatMulBatched a b ta tb) t x y g zero c = BatGradA ta tb y g c
+GradRel A dev (Op.MatMulBatched a b ta tb) t x y g (suc p) c = BatGradB ta tb x y g c
+GradRel A dev (Op.SumAll v) t x y g p c = Rel_fill_from_scalar x.shape g one32 c
+GradRel A dev (Op.MeanAll v) t x y g p c = (f : Float) × MeanFactor x.shape.numel f × Rel_fill_from_scalar x.shape g f c
+GradRel A dev (Op.SumRows v) t x y g p c = (z : Tensor) × Rel_zeros x.shape dev z × Rel_binary_bcast_col BinOp.Add z g c
+GradRel A dev (Op.SumCols v) t x y g p c = (z : Tensor) × Rel_zeros x.shape dev z × Rel_binary_bcast_row BinOp.Add z g c
+GradRel A dev (Op.SumMid v) t x y g p c = (z : Tensor) × Rel_zeros x.shape dev z × Rel_binary_bcast_mid BinOp.Add z g c
+GradRel A dev (Op.Softmax v scale causal) t x y g p c = Rel_softmax_rows_bwd g t scale c
+GradRel A dev (Op.CrossEntropy logits labels probs) t x y g p c = Rel_cross_entropy_bwd g probs labels c
+GradRel A dev (Op.Attention qkv heads scale weights causal) t x y g p c = Rel_attention_bwd g weights x heads scale c
+GradRel A dev (Op.Modulate v cond scale_at shift_at base) t x y g zero c = Rel_modulate A g y scale_at (negsuc 0) base c
+GradRel A dev (Op.Modulate v cond scale_at shift_at base) t x y g (suc p) c = Rel_modulate_bwd_cond A g x y.shape scale_at shift_at c
+GradRel A dev (Op.LayerNorm v mean rstd eps) t x y g p c = Rel_layernorm_rows_bwd g x mean rstd c
+GradRel A dev (Op.Transpose v) t x y g p c = Rel_transpose g c
+GradRel A dev (Op.Permute4 v perm) t x y g p c = (q : List ℕ) × Rel_inverse_perm perm q × Rel_permute4 g q c
+GradRel A dev (Op.Reshape v) t x y g p c = Rel_reshape_ g c x.shape
+GradRel A dev (Op.Gather table idx) t x y g p c = (z : Tensor) × Rel_zeros x.shape dev z × Rel_scatter_add_rows_ z c g idx
+GradRel A dev (Op.ScatterAdd src idx) t x y g p c = Rel_gather_rows g idx c
+GradRel A dev (Op.Patchify v pp) t x y g p c =
+    Rel_unpatchify g (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) (get_or x.shape.dims 3 0) pp c
+GradRel A dev (Op.Unpatchify v pp) t x y g p c = Rel_patchify g pp c
+
+-- the gradient that node id hands position p, read from the node list: node id's value, its inputs' values
+abbrev pub GradClause : ℕ → Device → List Node → ℕ → Tensor → ℕ → Tensor → Type 0
+GradClause A dev nodes id g p c =
+    on_node (λ n. on_node (λ x. on_node (λ y. GradRel A dev (op_at nodes id) n.value x.value y.value g p c)
+      (get_elem? nodes (in1 (op_at nodes id)))) (get_elem? nodes (in0 (op_at nodes id)))) (get_elem? nodes id)
+
+-- the input at position p
+abbrev pub input_at : Op → ℕ → ℕ
+input_at op zero = in0 op
+input_at op (suc p) = in1 op
+
+-- position p if the flag is set
+abbrev pub opt : Bool → ℕ → List ℕ
+opt true p = [ p ]
+opt false p = []
+
+-- the positions `local_gradients` hands a gradient to, in the order it pushes them, given every node's flag f
+abbrev pub grad_plan : Op → (ℕ → Bool) → List ℕ
+grad_plan Op.Leaf f = []
+grad_plan (Op.Binary BinOp.Add a b) f = opt (f a.field-0) 0 ++ opt (f b.field-0) 1
+grad_plan (Op.Binary BinOp.Sub a b) f = opt (f b.field-0) 1 ++ opt (f a.field-0) 0
+grad_plan (Op.Binary BinOp.Mul a b) f = opt (f a.field-0) 0 ++ opt (f b.field-0) 1
+grad_plan (Op.Binary BinOp.Div a b) f = opt (f a.field-0) 0 ++ opt (f b.field-0) 1
+grad_plan (Op.BcastRow op a b) f = opt (f b.field-0) 1 ++ opt (f a.field-0) 0
+grad_plan (Op.BcastCol op a b) f = opt (f b.field-0) 1 ++ opt (f a.field-0) 0
+grad_plan (Op.BcastMid op a b) f = opt (f b.field-0) 1 ++ opt (f a.field-0) 0
+grad_plan (Op.Unary op x p0 p1) f = [ 0 ]
+grad_plan (Op.Glu x) f = [ 0 ]
+grad_plan (Op.MatMul a b ta tb) f = opt (f a.field-0) 0 ++ opt (f b.field-0) 1
+grad_plan (Op.MatMulBatched a b ta tb) f = opt (f a.field-0) 0 ++ opt (f b.field-0) 1
+grad_plan (Op.SumAll x) f = [ 0 ]
+grad_plan (Op.MeanAll x) f = [ 0 ]
+grad_plan (Op.SumRows x) f = [ 0 ]
+grad_plan (Op.SumCols x) f = [ 0 ]
+grad_plan (Op.SumMid x) f = [ 0 ]
+grad_plan (Op.Softmax x scale causal) f = [ 0 ]
+grad_plan (Op.CrossEntropy logits labels probs) f = [ 0 ]
+grad_plan (Op.Attention qkv heads scale weights causal) f = [ 0 ]
+grad_plan (Op.Modulate x cond scale_at shift_at base) f = opt (f x.field-0) 0 ++ opt (f cond.field-0) 1
+grad_plan (Op.LayerNorm x mean rstd eps) f = [ 0 ]
+grad_plan (Op.Transpose x) f = [ 0 ]
+grad_plan (Op.Permute4 x perm) f = [ 0 ]
+grad_plan (Op.Reshape x) f = [ 0 ]
+grad_plan (Op.Gather table idx) f = [ 0 ]
+grad_plan (Op.ScatterAdd src idx) f = [ 0 ]
+grad_plan (Op.Patchify x p) f = [ 0 ]
+grad_plan (Op.Unpatchify x p) f = [ 0 ]
+
+-- the list `local_gradients` returns, against the positions it should hand gradients to: one pair per position, in
+-- order, each naming that position's input and carrying a gradient that meets its clause
+abbrev pub GradList : ℕ → Device → List Node → ℕ → Tensor → List ℕ → List (Var × Tensor) → Type 0
+GradList A dev nodes id g [] [] = ⊤
+GradList A dev nodes id g [] (q ∷ qs) = ⊥
+GradList A dev nodes id g (p ∷ ps) [] = ⊥
+GradList A dev nodes id g (p ∷ ps) (q ∷ qs) =
+    (q.0.field-0 ≡ input_at (op_at nodes id) p) × GradClause A dev nodes id g p q.1 × GradList A dev nodes id g ps qs
+
+-- `local_gradients`' clause on node id with upstream gradient g
+abbrev pub GradsOk : ℕ → Device → List Node → ℕ → Tensor → List (Var × Tensor) → Type 0
+GradsOk A dev nodes id g out = GradList A dev nodes id g (grad_plan (op_at nodes id) (needs_at nodes)) out
+
+-- the input of position p of a node with inputs a and b
+abbrev pub pick : ℕ → ℕ → ℕ → ℕ
+pick zero a b = a
+pick (suc p) a b = b
+
+-- `bcast_backward`'s pushes for a broadcast of x (node a) and the small operand y (node b), against positions
+abbrev pub BcastList : Broadcast → BinOp → ℕ → ℕ → Tensor → Tensor → Tensor → List ℕ → List (Var × Tensor) → Type 0
+BcastList kind op a b x y g [] [] = ⊤
+BcastList kind op a b x y g [] (q ∷ qs) = ⊥
+BcastList kind op a b x y g (p ∷ ps) [] = ⊥
+BcastList kind op a b x y g (p ∷ ps) (q ∷ qs) =
+    (q.0.field-0 ≡ pick p a b) × BcastGrad (BcastOf kind) (ReduceOf kind) op x y g p q.1 × BcastList kind op a b x y g ps qs
+
+-- `bcast_backward`'s clause: nodes a and b exist, and it appends to `out` the gradients of b (if b needs one) and then
+-- of a (if a does)
+abbrev pub BcastPushed : List Node → BinOp → ℕ → ℕ → Tensor → Broadcast → List (Var × Tensor) → List (Var × Tensor) → Type 0
+BcastPushed nodes op a b g kind old new =
+    (pushed : List (Var × Tensor)) × (new ≡ old ++ pushed) × (na : Node) × (nb : Node)
+    × (get_elem? nodes a ≡ Some na) × (get_elem? nodes b ≡ Some nb)
+    × BcastList kind op a b na.value nb.value g (opt nb.needs_grad 1 ++ opt na.needs_grad 0) pushed
+
+-- the operation of a broadcast kind
+abbrev pub bcast_op : Broadcast → BinOp → Var → Var → Op
+bcast_op Broadcast.Row op a b = Op.BcastRow op a b
+bcast_op Broadcast.Col op a b = Op.BcastCol op a b
+bcast_op Broadcast.Mid op a b = Op.BcastMid op a b
+
+-- ---- 4. `accumulate`'s clause
+
+-- a node with another gradient
+abbrev pub with_grad : Node → Option Tensor → Node
+with_grad n gr = record { value = n.value; shape = n.shape; grad = gr; op = n.op; needs_grad = n.needs_grad; freed = n.freed; }
+
+-- the gradient a node had, the contribution c, the gradient it has after `accumulate`, and the node's value's shape:
+-- `axpy_(1.0, c, g)` on the old gradient g, or c reshaped to the value's shape when there was none
+abbrev pub AccumStep : Option Tensor → Tensor → Tensor → Shape → Type 0
+AccumStep (Some g) c g' sh = Rel_axpy_ one32 c g g'
+AccumStep None c g' sh = Rel_reshape_ c g' sh
+
+-- node v of the list `old` gains the gradient g' and nothing else changes
+abbrev pub Accumulated : List Node → List Node → ℕ → Tensor → Type 0
+Accumulated old new v c =
+    (n : Node) → get_elem? old v ≡ Some n → (g' : Tensor) × (new ≡ set old v (with_grad n (Some g'))) × AccumStep n.grad c g' n.value.shape
+
+
+-- ---- 5. Lemmas: `values_ok` through appending a node, replacing one with one that keeps its value or is freed,
+-- and cutting to a prefix
+
+-- an operation's inputs lie below m, unless it is a leaf
+pub in_lt : (op : Op) (m : ℕ) → inputs_below op m → (op ≡ Op.Leaf) ⊎ ((in0 op < m) × (in1 op < m))
+in_lt Op.Leaf m _ = inl refl
+in_lt (Op.Binary op a b) m lt = inr (lt.0, lt.1)
+in_lt (Op.BcastRow op a b) m lt = inr (lt.0, lt.1)
+in_lt (Op.BcastCol op a b) m lt = inr (lt.0, lt.1)
+in_lt (Op.BcastMid op a b) m lt = inr (lt.0, lt.1)
+in_lt (Op.Unary op x p0 p1) m lt = inr (lt, lt)
+in_lt (Op.Glu x) m lt = inr (lt, lt)
+in_lt (Op.MatMul a b ta tb) m lt = inr (lt.0, lt.1)
+in_lt (Op.MatMulBatched a b ta tb) m lt = inr (lt.0, lt.1)
+in_lt (Op.SumAll x) m lt = inr (lt, lt)
+in_lt (Op.MeanAll x) m lt = inr (lt, lt)
+in_lt (Op.SumRows x) m lt = inr (lt, lt)
+in_lt (Op.SumCols x) m lt = inr (lt, lt)
+in_lt (Op.SumMid x) m lt = inr (lt, lt)
+in_lt (Op.Softmax x scale causal) m lt = inr (lt, lt)
+in_lt (Op.CrossEntropy logits labels probs) m lt = inr (lt, lt)
+in_lt (Op.Attention qkv heads scale weights causal) m lt = inr (lt, lt)
+in_lt (Op.Modulate x cond scale_at shift_at base) m lt = inr (lt.0, lt.1)
+in_lt (Op.LayerNorm x mean rstd eps) m lt = inr (lt, lt)
+in_lt (Op.Transpose x) m lt = inr (lt, lt)
+in_lt (Op.Permute4 x perm) m lt = inr (lt, lt)
+in_lt (Op.Reshape x) m lt = inr (lt, lt)
+in_lt (Op.Gather table idx) m lt = inr (lt, lt)
+in_lt (Op.ScatterAdd src idx) m lt = inr (lt, lt)
+in_lt (Op.Patchify x p) m lt = inr (lt, lt)
+in_lt (Op.Unpatchify x p) m lt = inr (lt, lt)
+
+-- o' is o, or o with its value freed: what `backward` does to a node (`grad` may change too)
+abbrev pub Keeps : Option Node → Option Node → Type 0
+Keeps (Some n) (Some n') = (n'.freed ≡ false) → (n.freed ≡ false) × (n'.value ≡ n.value)
+Keeps (Some n) None = ⊥
+Keeps None (Some n') = ⊥
+Keeps None None = ⊤
+
+pub Keeps-refl : (o : Option Node) → Keeps o o
+Keeps-refl (Some n) = λ f. (f, refl)
+Keeps-refl None = tt
+
+pub Keeps-eq : (o o' : Option Node) → o' ≡ o → Keeps o o'
+Keeps-eq o o' e = subst (λ w. Keeps o w) (sym e) (Keeps-refl o)
+
+-- the forward clause moves along equal values
+pub OpRel-eq : (A : ℕ) (op : Op) (t t' x x' y y' : Tensor) → t' ≡ t → x' ≡ x → y' ≡ y → OpRel A op t x y → OpRel A op t' x' y'
+OpRel-eq A op t t' x x' y y' e1 e2 e3 h =
+    subst (λ v. OpRel A op v x' y') (sym e1) (subst (λ v. OpRel A op t v y') (sym e2) (subst (λ v. OpRel A op t x v) (sym e3) h))
+
+-- a predicate of a node read from the list, moved along Keeps
+pub on_node-keeps : (P P' : Node → Type 0) (o o' : Option Node) → Keeps o o' → ((n n' : Node) → Keeps (Some n) (Some n') → P n → P' n')
+    → on_node P o → on_node P' o'
+on_node-keeps P P' (Some n) (Some n') k f h = f n n' k h
+on_node-keeps P P' (Some n) None k f h = absurd k
+on_node-keeps P P' None (Some n') k f h = absurd k
+on_node-keeps P P' None None k f h = tt
+
+-- a node's clause moves along Keeps of the node and its inputs
+pub NodeRel-keeps : (A : ℕ) (op : Op) (on on' ox ox' oy oy' : Option Node) → Keeps on on' → Keeps ox ox' → Keeps oy oy'
+    → NodeRel A op on ox oy → NodeRel A op on' ox' oy'
+NodeRel-keeps A op on on' ox ox' oy oy' kn kx ky h =
+    on_node-keeps _ _ on on' kn (λ n n' kn1 hn.
+      on_node-keeps _ _ ox ox' kx (λ x x' kx1 hx.
+        on_node-keeps _ _ oy oy' ky (λ y y' ky1 hy.
+          λ f1 f2 f3.
+            let a1 = kn1 f1 in
+            let a2 = kx1 f2 in
+            let a3 = ky1 f3 in
+            OpRel-eq A op n.value n'.value x.value x'.value y.value y'.value a1.1 a2.1 a3.1 (hy a1.0 a2.0 a3.0)) hx) hn) h
+
+-- a leaf's clause holds, whatever the nodes
+pub NodeRel-leaf : (A : ℕ) (on ox oy : Option Node) → NodeRel A Op.Leaf on ox oy
+NodeRel-leaf A (Some n) (Some x) (Some y) = λ f1 f2 f3. tt
+NodeRel-leaf A (Some n) (Some x) None = tt
+NodeRel-leaf A (Some n) None oy = tt
+NodeRel-leaf A None ox oy = tt
+
+-- a new node's clause, as `push` requires it, is the clause of the node appended
+pub NodeRel-new : (A : ℕ) (op : Op) (n : Node) (ox oy : Option Node) → NewRel A op n.value ox oy → NodeRel A op (Some n) ox oy
+NodeRel-new A op n (Some x) (Some y) h = λ f1 f2 f3. h f2 f3
+NodeRel-new A op n (Some x) None h = tt
+NodeRel-new A op n None oy h = tt
+
+-- node m's clause moves along Keeps of the node and its inputs, the operation the same
+pub NodeValues-keeps : (A : ℕ) (l l' : List Node) (m : ℕ) → op_at l' m ≡ op_at l m
+    → Keeps (get_elem? l m) (get_elem? l' m) → Keeps (get_elem? l (in0 (op_at l m))) (get_elem? l' (in0 (op_at l m)))
+    → Keeps (get_elem? l (in1 (op_at l m))) (get_elem? l' (in1 (op_at l m)))
+    → NodeValues A l m → NodeValues A l' m
+NodeValues-keeps A l l' m e kn kx ky h =
+    subst (λ o. NodeRel A o (get_elem? l' m) (get_elem? l' (in0 o)) (get_elem? l' (in1 o))) (sym e)
+      (NodeRel-keeps A (op_at l m) (get_elem? l m) (get_elem? l' m) (get_elem? l (in0 (op_at l m))) (get_elem? l' (in0 (op_at l m)))
+        (get_elem? l (in1 (op_at l m))) (get_elem? l' (in1 (op_at l m))) kn kx ky h)
+
+-- past the end, or at a leaf, a node's clause holds
+pub NodeValues-none : (A : ℕ) (l : List Node) (m : ℕ) → get_elem? l m ≡ None → NodeValues A l m
+NodeValues-none A l m e =
+    subst (λ o. NodeRel A (op_of? o) o (get_elem? l (in0 (op_of? o))) (get_elem? l (in1 (op_of? o)))) (sym e) tt
+
+pub NodeValues-leaf : (A : ℕ) (l : List Node) (m : ℕ) → op_at l m ≡ Op.Leaf → NodeValues A l m
+NodeValues-leaf A l m e =
+    subst (λ o. NodeRel A o (get_elem? l m) (get_elem? l (in0 o)) (get_elem? l (in1 o))) (sym e)
+      (NodeRel-leaf A (get_elem? l m) (get_elem? l (in0 Op.Leaf)) (get_elem? l (in1 Op.Leaf)))
+
+-- the inputs of node m lie below m, unless it is a leaf, in an ordered list
+pub inputs_at : (l : List Node) (m : ℕ) → ordered l → (op_at l m ≡ Op.Leaf) ⊎ ((in0 (op_at l m) < m) × (in1 (op_at l m) < m))
+inputs_at l m ord = go (get_elem? l m) refl
+  where
+    go : (o : Option Node) → get_elem? l m ≡ o → (op_of? o ≡ Op.Leaf) ⊎ ((in0 (op_of? o) < m) × (in1 (op_of? o) < m))
+    go None e = inl refl
+    go (Some n) e = in_lt n.op m (subst (λ z. inputs_below n.op z) (zero-add m) (ordered_at 0 l m n ord e))
+
+-- reading a list appended to, cut, or replaced in
+pub get?-snoc-lt : (l : List Node) (n : Node) (k : ℕ) → k < length l → get_elem? (l ++ [ n ]) k ≡ get_elem? l k
+get?-snoc-lt [] n k lt = absurd (not-suc-le-zero lt)
+get?-snoc-lt (x ∷ rest) n zero lt = refl
+get?-snoc-lt (x ∷ rest) n (suc k) lt = get?-snoc-lt rest n k (le_of_suc-le-suc lt)
+
+pub length-snoc : (l : List Node) (n : Node) → length (l ++ [ n ]) ≡ suc (length l)
+length-snoc [] n = refl
+length-snoc (x ∷ rest) n = ap suc (length-snoc rest n)
+
+pub get?-snoc-at : (l : List Node) (n : Node) → get_elem? (l ++ [ n ]) (length l) ≡ Some n
+get?-snoc-at [] n = refl
+get?-snoc-at (x ∷ rest) n = get?-snoc-at rest n
+
+pub get?-past : (l : List Node) (k : ℕ) → length l ≤ k → get_elem? l k ≡ None
+get?-past [] k _ = refl
+get?-past (x ∷ rest) zero le = absurd (not-suc-le-zero le)
+get?-past (x ∷ rest) (suc k) le = get?-past rest k (le_of_suc-le-suc le)
+
+pub get?-take-lt : (l : List Node) (j k : ℕ) → k < j → get_elem? (take j l) k ≡ get_elem? l k
+get?-take-lt [] zero k lt = refl
+get?-take-lt [] (suc j) k lt = refl
+get?-take-lt (x ∷ rest) zero k lt = absurd (not-suc-le-zero lt)
+get?-take-lt (x ∷ rest) (suc j) zero lt = refl
+get?-take-lt (x ∷ rest) (suc j) (suc k) lt = get?-take-lt rest j k (le_of_suc-le-suc lt)
+
+pub get?-take-ge : (l : List Node) (j k : ℕ) → j ≤ k → get_elem? (take j l) k ≡ None
+get?-take-ge l zero k le = refl
+get?-take-ge [] (suc j) k le = refl
+get?-take-ge (x ∷ rest) (suc j) zero le = absurd (not-suc-le-zero le)
+get?-take-ge (x ∷ rest) (suc j) (suc k) le = get?-take-ge rest j k (le_of_suc-le-suc le)
+
+pub keeps-set : (l : List Node) (j : ℕ) (n n' : Node) → get_elem? l j ≡ Some n → Keeps (Some n) (Some n') → (k : ℕ) → Keeps (get_elem? l k) (get_elem? (set l j n') k)
+keeps-set [] j n n' e kn k = absurd (grind_qf only e)
+keeps-set (x ∷ rest) zero n n' e kn zero =
+    let is_n : x ≡ n = grind_qf only e in
+    subst (λ (w : Node). Keeps (Some w) (Some n')) (sym is_n) kn
+keeps-set (x ∷ rest) zero n n' e kn (suc k) = Keeps-refl (get_elem? rest k)
+keeps-set (x ∷ rest) (suc j) n n' e kn zero = Keeps-refl (Some x)
+keeps-set (x ∷ rest) (suc j) n n' e kn (suc k) = keeps-set rest j n n' e kn k
+
+pub op_at-set : (l : List Node) (j : ℕ) (n n' : Node) → get_elem? l j ≡ Some n → n'.op ≡ n.op → (k : ℕ) → op_at (set l j n') k ≡ op_at l k
+op_at-set [] j n n' e _ k = absurd (grind_qf only e)
+op_at-set (x ∷ rest) zero n n' e same zero =
+    let is_n : x ≡ n = grind_qf only e in
+    same ∙ ap (λ (y : Node). y.op) (sym is_n)
+op_at-set (x ∷ rest) zero n n' e same (suc k) = refl
+op_at-set (x ∷ rest) (suc j) n n' e same zero = refl
+op_at-set (x ∷ rest) (suc j) n n' e same (suc k) = op_at-set rest j n n' e same k
+
+-- the shapes: appended, replaced in by a node freed or keeping its value and shape, cut
+pub shapes_kept-snoc : (l : List Node) (n : Node) → shapes_kept l → ((n.freed ≡ false) → n.value.shape ≡ n.shape) → shapes_kept (l ++ [ n ])
+shapes_kept-snoc [] n _ h = (h, tt)
+shapes_kept-snoc (m ∷ rest) n (here, more) h = (here, shapes_kept-snoc rest n more h)
+
+pub shapes_kept-set : (l : List Node) (j : ℕ) (n n' : Node) → shapes_kept l → get_elem? l j ≡ Some n → Keeps (Some n) (Some n') → n'.shape ≡ n.shape
+    → shapes_kept (set l j n')
+shapes_kept-set [] j n n' _ e _ _ = tt
+shapes_kept-set (x ∷ rest) zero n n' (here, more) e kn same =
+    let is_n : x ≡ n = grind_qf only e in
+    (λ f. let a = kn f in
+          ap (λ (t : Tensor). t.shape) a.1 ∙ subst (λ (w : Node). (w.freed ≡ false) → w.value.shape ≡ w.shape) is_n here a.0 ∙ sym same,
+     more)
+shapes_kept-set (x ∷ rest) (suc j) n n' (here, more) e kn same = (here, shapes_kept-set rest j n n' more e kn same)
+
+pub shapes_kept-take : (l : List Node) (k : ℕ) → shapes_kept l → shapes_kept (take k l)
+shapes_kept-take l zero _ = tt
+shapes_kept-take [] (suc k) _ = tt
+shapes_kept-take (x ∷ rest) (suc k) (here, more) = (here, shapes_kept-take rest k more)
+
+-- appending a node whose clause holds against the list (`push`'s requires)
+pub values_ok-snoc : (A : ℕ) (l : List Node) (n : Node) → ordered l → values_ok A l → inputs_below n.op (length l)
+    → NewValues A l n.op n.value → n.freed ≡ false → n.value.shape ≡ n.shape → values_ok A (l ++ [ n ])
+values_ok-snoc A l n ord ok below new fr sh = (each, shapes_kept-snoc l n ok.1 (λ _. sh))
+  where
+    L : List Node
+    L = l ++ [ n ]
+
+    below_eq : (k : ℕ) → k < length l → Keeps (get_elem? l k) (get_elem? L k)
+    below_eq k lt = Keeps-eq _ _ (get?-snoc-lt l n k lt)
+
+    older : (m : ℕ) → m < length l → NodeValues A L m
+    older m lm = elim (inputs_at l m ord) [
+      | inl leaf ↦ NodeValues-leaf A L m (ap op_of? (get?-snoc-lt l n m lm) ∙ leaf)
+      | inr lts ↦
+          NodeValues-keeps A l L m (ap op_of? (get?-snoc-lt l n m lm)) (below_eq m lm)
+            (below_eq _ (lt_of_lt_of_le lts.0 (le_of_lt lm))) (below_eq _ (lt_of_lt_of_le lts.1 (le_of_lt lm))) (ok.0 m)
+      ]
+
+    newest : NodeValues A L (length l)
+    newest =
+      let at : get_elem? L (length l) ≡ Some n = get?-snoc-at l n in
+      let rel : NodeRel A n.op (Some n) (get_elem? L (in0 n.op)) (get_elem? L (in1 n.op)) =
+        elim (in_lt n.op (length l) below) [
+        | inl leaf ↦ subst (λ o. NodeRel A o (Some n) (get_elem? L (in0 o)) (get_elem? L (in1 o))) (sym leaf) (NodeRel-leaf A (Some n) _ _)
+        | inr lts ↦
+            NodeRel-new A n.op n (get_elem? L (in0 n.op)) (get_elem? L (in1 n.op))
+              (subst (λ o. NewRel A n.op n.value o (get_elem? L (in1 n.op))) (sym (get?-snoc-lt l n _ lts.0))
+                (subst (λ o. NewRel A n.op n.value (get_elem? l (in0 n.op)) o) (sym (get?-snoc-lt l n _ lts.1)) new))
+        ] in
+      subst (λ o. NodeRel A (op_of? o) o (get_elem? L (in0 (op_of? o))) (get_elem? L (in1 (op_of? o)))) (sym at) rel
+
+    each : (m : ℕ) → NodeValues A L m
+    each m = elim (dec_lt m (length l)) [
+      | yes lm ↦ older m lm
+      | no nlm ↦ elim (dec_lt (length l) m) [
+          | yes gt ↦ NodeValues-none A L m (get?-past L m (subst (λ z. z ≤ m) (sym (length-snoc l n)) gt))
+          | no ngt ↦ subst (λ z. NodeValues A L z) (omega only (nlm, ngt)) newest
+          ]
+      ]
+
+-- replacing a node by one with the same operation and shape that keeps its value or is freed
+pub values_ok-set : (A : ℕ) (l : List Node) (j : ℕ) (n n' : Node) → get_elem? l j ≡ Some n → Keeps (Some n) (Some n') → n'.op ≡ n.op
+    → n'.shape ≡ n.shape → values_ok A l → values_ok A (set l j n')
+values_ok-set A l j n n' e kn same_op same_shape ok =
+    (λ m. NodeValues-keeps A l (set l j n') m (op_at-set l j n n' e same_op m) (keeps-set l j n n' e kn m)
+       (keeps-set l j n n' e kn _) (keeps-set l j n n' e kn _) (ok.0 m),
+     shapes_kept-set l j n n' ok.1 e kn same_shape)
+
+-- keeping a prefix
+pub values_ok-take : (A : ℕ) (l : List Node) (k : ℕ) → ordered l → values_ok A l → values_ok A (take k l)
+values_ok-take A l k ord ok = (each, shapes_kept-take l k ok.1)
+  where
+    T : List Node
+    T = take k l
+
+    each : (m : ℕ) → NodeValues A T m
+    each m = elim (dec_lt m k) [
+      | yes lm ↦ elim (inputs_at l m ord) [
+          | inl leaf ↦ NodeValues-leaf A T m (ap op_of? (get?-take-lt l k m lm) ∙ leaf)
+          | inr lts ↦
+              NodeValues-keeps A l T m (ap op_of? (get?-take-lt l k m lm)) (Keeps-eq _ _ (get?-take-lt l k m lm))
+                (Keeps-eq _ _ (get?-take-lt l k _ (lt_of_lt_of_le lts.0 (le_of_lt lm))))
+                (Keeps-eq _ _ (get?-take-lt l k _ (lt_of_lt_of_le lts.1 (le_of_lt lm)))) (ok.0 m)
+          ]
+      | no nlm ↦ NodeValues-none A T m (get?-take-ge l k m (omega only (nlm)))
+      ]
+
+-- the empty graph
+pub values_ok-nil : (A : ℕ) → values_ok A []
+values_ok-nil A = (λ m. NodeValues-none A [] m refl, tt)
+
+-- a node's gradient replaced: the values stay (`backward`'s `take`, `reset` and `zero_grad`)
+pub values_ok-regrad : (A : ℕ) (l : List Node) (j : ℕ) (n : Node) (gr : Option Tensor) → get_elem? l j ≡ Some n → values_ok A l
+    → values_ok A (set l j (with_grad n gr))
+values_ok-regrad A l j n gr e ok = values_ok-set A l j n (with_grad n gr) e (λ f. (f, refl)) refl refl ok
+
+-- a node freed, with its operation and shape: the values stay (`backward` frees a processed node)
+pub values_ok-free : (A : ℕ) (l : List Node) (j : ℕ) (n n' : Node) → get_elem? l j ≡ Some n → n'.freed ≡ true → n'.op ≡ n.op
+    → n'.shape ≡ n.shape → values_ok A l → values_ok A (set l j n')
+values_ok-free A l j n n' e fr so ss ok = values_ok-set A l j n n' e (λ f. absurd (true_ne_false (sym fr ∙ f))) so ss ok
+
+-- a place written twice holds the second
+pub set-set : (l : List Node) (j : ℕ) (a b : Node) → set (set l j a) j b ≡ set l j b
+set-set [] j a b = refl
+set-set (x ∷ rest) zero a b = refl
+set-set (x ∷ rest) (suc j) a b = ap (λ r. x ∷ r) (set-set rest j a b)
+
+-- the place written holds what was written
+pub get?-set-same : (l : List Node) (j : ℕ) (n n' : Node) → get_elem? l j ≡ Some n → get_elem? (set l j n') j ≡ Some n'
+get?-set-same [] j n n' e = absurd (grind_qf only e)
+get?-set-same (x ∷ rest) zero n n' e = refl
+get?-set-same (x ∷ rest) (suc j) n n' e = get?-set-same rest j n n' e
+
+-- ---- 6. Lemmas for `local_gradients` and `bcast_backward`
+
+-- lists of pairs: appending nothing, and association
+pub append-nil : (l : List (Var × Tensor)) → l ++ [] ≡ l
+append-nil [] = refl
+append-nil (x ∷ rest) = ap (λ r. x ∷ r) (append-nil rest)
+
+pub append-assoc : (a b c : List (Var × Tensor)) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append-assoc [] b c = refl
+append-assoc (x ∷ rest) b c = ap (λ r. x ∷ r) (append-assoc rest b c)
+
+-- two runs of bcast_backward's pushes, one after the other
+pub BcastList-append : (kind : Broadcast) (op : BinOp) (a b : ℕ) (x y g : Tensor) (ps ps' : List ℕ) (qs qs' : List (Var × Tensor))
+    → BcastList kind op a b x y g ps qs → BcastList kind op a b x y g ps' qs' → BcastList kind op a b x y g (ps ++ ps') (qs ++ qs')
+BcastList-append kind op a b x y g [] ps' [] qs' h h' = h'
+BcastList-append kind op a b x y g [] ps' (q ∷ qs) qs' h h' = absurd h
+BcastList-append kind op a b x y g (p ∷ ps) ps' [] qs' h h' = absurd h
+BcastList-append kind op a b x y g (p ∷ ps) ps' (q ∷ qs) qs' h h' = (h.0, h.1, BcastList-append kind op a b x y g ps ps' qs qs' h.2 h')
+
+-- a gradient clause from the relation on the nodes the list holds
+pub GradClause-of : (A : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (p : ℕ) (c : Tensor) (n x y : Node)
+    → get_elem? nodes id ≡ Some n → get_elem? nodes (in0 (op_at nodes id)) ≡ Some x → get_elem? nodes (in1 (op_at nodes id)) ≡ Some y
+    → GradRel A dev (op_at nodes id) n.value x.value y.value g p c → GradClause A dev nodes id g p c
+GradClause-of A dev nodes id g p c n x y en ex ey h =
+    subst (λ o. on_node (λ n'. on_node (λ x'. on_node (λ y'. GradRel A dev (op_at nodes id) n'.value x'.value y'.value g p c)
+        (get_elem? nodes (in1 (op_at nodes id)))) (get_elem? nodes (in0 (op_at nodes id)))) o) (sym en)
+      (subst (λ o. on_node (λ x'. on_node (λ y'. GradRel A dev (op_at nodes id) n.value x'.value y'.value g p c)
+          (get_elem? nodes (in1 (op_at nodes id)))) o) (sym ex)
+        (subst (λ o. on_node (λ y'. GradRel A dev (op_at nodes id) n.value x.value y'.value g p c) o) (sym ey) h))
+
+-- the broadcast's inputs and relation, by kind
+pub bcast_in0 : (kind : Broadcast) (op : BinOp) (a b : Var) → in0 (bcast_op kind op a b) ≡ a.field-0
+bcast_in0 Broadcast.Row op a b = refl
+bcast_in0 Broadcast.Col op a b = refl
+bcast_in0 Broadcast.Mid op a b = refl
+
+pub bcast_in1 : (kind : Broadcast) (op : BinOp) (a b : Var) → in1 (bcast_op kind op a b) ≡ b.field-0
+bcast_in1 Broadcast.Row op a b = refl
+bcast_in1 Broadcast.Col op a b = refl
+bcast_in1 Broadcast.Mid op a b = refl
+
+pub bcast_rel : (A : ℕ) (dev : Device) (kind : Broadcast) (op : BinOp) (a b : Var) (t x y g : Tensor) (p : ℕ) (c : Tensor)
+    → BcastGrad (BcastOf kind) (ReduceOf kind) op x y g p c → GradRel A dev (bcast_op kind op a b) t x y g p c
+bcast_rel A dev Broadcast.Row op a b t x y g p c h = h
+bcast_rel A dev Broadcast.Col op a b t x y g p c h = h
+bcast_rel A dev Broadcast.Mid op a b t x y g p c h = h
+
+pub bcast_input : (kind : Broadcast) (op : BinOp) (a b : Var) (p : ℕ) → input_at (bcast_op kind op a b) p ≡ pick p a.field-0 b.field-0
+bcast_input Broadcast.Row op a b zero = refl
+bcast_input Broadcast.Row op a b (suc p) = refl
+bcast_input Broadcast.Col op a b zero = refl
+bcast_input Broadcast.Col op a b (suc p) = refl
+bcast_input Broadcast.Mid op a b zero = refl
+bcast_input Broadcast.Mid op a b (suc p) = refl
+
+-- bcast_backward's pushes are the broadcast arm's gradient list
+pub bcast_list : (A : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (kind : Broadcast) (op : BinOp) (a b : Var) (n na nb : Node)
+    → get_elem? nodes id ≡ Some n → n.op ≡ bcast_op kind op a b → get_elem? nodes a.field-0 ≡ Some na → get_elem? nodes b.field-0 ≡ Some nb
+    → (ps : List ℕ) (qs : List (Var × Tensor)) → BcastList kind op a.field-0 b.field-0 na.value nb.value g ps qs → GradList A dev nodes id g ps qs
+bcast_list A dev nodes id g kind op a b n na nb en eop ea eb [] [] h = tt
+bcast_list A dev nodes id g kind op a b n na nb en eop ea eb [] (q ∷ qs) h = absurd h
+bcast_list A dev nodes id g kind op a b n na nb en eop ea eb (p ∷ ps) [] h = absurd h
+bcast_list A dev nodes id g kind op a b n na nb en eop ea eb (p ∷ ps) (q ∷ qs) h =
+    let oe : op_at nodes id ≡ bcast_op kind op a b = ap op_of? en ∙ eop in
+    (h.0 ∙ sym (ap (λ o. input_at o p) oe ∙ bcast_input kind op a b p),
+     GradClause-of A dev nodes id g p q.1 n na nb en
+       (ap (λ o. get_elem? nodes (in0 o)) oe ∙ ap (get_elem? nodes) (bcast_in0 kind op a b) ∙ ea)
+       (ap (λ o. get_elem? nodes (in1 o)) oe ∙ ap (get_elem? nodes) (bcast_in1 kind op a b) ∙ eb)
+       (subst (λ o. GradRel A dev o n.value na.value nb.value g p q.1) (sym oe)
+         (bcast_rel A dev kind op a b n.value na.value nb.value g p q.1 h.1)),
+     bcast_list A dev nodes id g kind op a b n na nb en eop ea eb ps qs h.2)
+
+-- the broadcast arms of local_gradients: the list bcast_backward appended to an empty one
+pub bcast_grads : (A : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (kind : Broadcast) (op : BinOp) (a b : Var) (n : Node)
+    (out : List (Var × Tensor)) → get_elem? nodes id ≡ Some n → n.op ≡ bcast_op kind op a b
+    → BcastPushed nodes op a.field-0 b.field-0 g kind [] out → GradsOk A dev nodes id g out
+bcast_grads A dev nodes id g kind op a b n out en eop bp =
+    let (pushed, is, na, nb, ea, eb, h) = bp in
+    let oe : op_at nodes id ≡ bcast_op kind op a b = ap op_of? en ∙ eop in
+    let plan : grad_plan (op_at nodes id) (needs_at nodes) ≡ opt nb.needs_grad 1 ++ opt na.needs_grad 0 =
+      ap (λ o. grad_plan o (needs_at nodes)) oe ∙ bcast_plan kind op a b (needs_at nodes) ∙ ap (λ v. opt v 1 ++ opt (needs_at nodes a.field-0) 0) (ap needs_of eb)
+      ∙ ap (λ v. opt nb.needs_grad 1 ++ opt v 0) (ap needs_of ea) in
+    subst (λ ps. GradList A dev nodes id g ps out) (sym plan)
+      (subst (λ qs. GradList A dev nodes id g (opt nb.needs_grad 1 ++ opt na.needs_grad 0) qs) (sym is)
+        (bcast_list A dev nodes id g kind op a b n na nb en eop ea eb _ pushed h))
+  where
+    bcast_plan : (kind : Broadcast) (op : BinOp) (a b : Var) (f : ℕ → Bool) → grad_plan (bcast_op kind op a b) f ≡ opt (f b.field-0) 1 ++ opt (f a.field-0) 0
+    bcast_plan Broadcast.Row op a b f = refl
+    bcast_plan Broadcast.Col op a b f = refl
+    bcast_plan Broadcast.Mid op a b f = refl
+
+-- two runs of local_gradients' pushes, one after the other
+pub GradList-append : (A : ℕ) (dev : Device) (nodes : List Node) (id : ℕ) (g : Tensor) (ps ps' : List ℕ) (qs qs' : List (Var × Tensor))
+    → GradList A dev nodes id g ps qs → GradList A dev nodes id g ps' qs' → GradList A dev nodes id g (ps ++ ps') (qs ++ qs')
+GradList-append A dev nodes id g [] ps' [] qs' h h' = h'
+GradList-append A dev nodes id g [] ps' (q ∷ qs) qs' h h' = absurd h
+GradList-append A dev nodes id g (p ∷ ps) ps' [] qs' h h' = absurd h
+GradList-append A dev nodes id g (p ∷ ps) ps' (q ∷ qs) qs' h h' = (h.0, h.1, GradList-append A dev nodes id g ps ps' qs qs' h.2 h')
+
+-- ---- 7. Devices. Every relation carries its function's device conjunct, so a node's value is on its first input's
+-- device; the leaves' device is not stated (`push` checks `value.device() == self.device`, and `Device`'s derived `==`
+-- gives a proof nothing), so on a graph whose leaves are on the CPU, every node is.
+
+-- a node's value is on its first input's device
+pub OpRel-cpu : (A : ℕ) (op : Op) (t x y : Tensor) → OpRel A op t x y → (op ≡ Op.Leaf) ⊎ (on_cpu t.storage ≡ on_cpu x.storage)
+OpRel-cpu A Op.Leaf t x y h = inl refl
+OpRel-cpu A (Op.Binary op a b) t x y h = inr h.1
+OpRel-cpu A (Op.BcastRow op a b) t x y h = inr h.1
+OpRel-cpu A (Op.BcastCol op a b) t x y h = inr h.1
+OpRel-cpu A (Op.BcastMid op a b) t x y h = inr h.1
+OpRel-cpu A (Op.Unary op v p0 p1) t x y h = inr h.1
+OpRel-cpu A (Op.Glu v) t x y h = inr h.3
+OpRel-cpu A (Op.MatMul a b ta tb) t x y h = inr h.3
+OpRel-cpu A (Op.MatMulBatched a b ta tb) t x y h = inr h.4
+OpRel-cpu A (Op.SumAll v) t x y h = inr h.1
+OpRel-cpu A (Op.MeanAll v) t x y h = inr h.2.1
+OpRel-cpu A (Op.SumRows v) t x y h = inr h.1
+OpRel-cpu A (Op.SumCols v) t x y h = inr h.3
+OpRel-cpu A (Op.SumMid v) t x y h = inr h.4
+OpRel-cpu A (Op.Softmax v scale false) t x y h = inr h.1
+OpRel-cpu A (Op.Softmax v scale true) t x y h = inr h.1
+OpRel-cpu A (Op.CrossEntropy logits labels probs) t x y h = inr h.4
+OpRel-cpu A (Op.Attention qkv heads scale weights causal) t x y h = inr h.6
+OpRel-cpu A (Op.Modulate v cond scale_at shift_at base) t x y h = inr h.1
+OpRel-cpu A (Op.LayerNorm v mean rstd eps) t x y h = inr h.7
+OpRel-cpu A (Op.Transpose v) t x y h = inr h.2
+OpRel-cpu A (Op.Permute4 v perm) t x y h = inr h.5
+OpRel-cpu A (Op.Reshape v) t x y h = inr h.1.2
+OpRel-cpu A (Op.Gather table idx) t x y h = inr h.5
+OpRel-cpu A (Op.ScatterAdd src idx) t x y h = inr h.1.6
+OpRel-cpu A (Op.Patchify v p) t x y h = inr h.7
+OpRel-cpu A (Op.Unpatchify v p) t x y h = inr h.3.9
+
+-- the flag of a node read from the list
+pub freed_at-at : (l : List Node) (k : ℕ) (n : Node) → get_elem? l k ≡ Some n → freed_at l k ≡ n.freed
+freed_at-at [] k n e = absurd (grind_qf only e)
+freed_at-at (x ∷ rest) zero n e =
+    let is_n : x ≡ n = grind_qf only e in
+    ap (λ (m : Node). m.freed) is_n
+freed_at-at (x ∷ rest) (suc k) n e = freed_at-at rest k n e
+
+-- an index that holds a node is below the length
+pub lt-of-get : (l : List Node) (k : ℕ) (n : Node) → get_elem? l k ≡ Some n → k < length l
+lt-of-get [] k n e = absurd (grind_qf only e)
+lt-of-get (x ∷ rest) zero n e = omega
+lt-of-get (x ∷ rest) (suc k) n e = omega only (lt-of-get rest k n e)
+
+-- On a graph with no node freed, whose clauses hold and whose leaves (parameters and inputs) are on the CPU, every
+-- node's value is on the CPU.
+pub cpu_of_leaves : (A : ℕ) (nodes : List Node) → ordered nodes → values_ok A nodes → ((k : ℕ) → freed_at nodes k ≡ false)
+    → ((k : ℕ) (n : Node) → get_elem? nodes k ≡ Some n → n.op ≡ Op.Leaf → on_cpu n.value.storage ≡ true)
+    → (m : ℕ) (n : Node) → get_elem? nodes m ≡ Some n → on_cpu n.value.storage ≡ true
+cpu_of_leaves A nodes ord ok fr leaves m n e = go (suc m) m (lt-suc m) n e
+  where
+    lt-suc : (k : ℕ) → k < suc k
+    lt-suc k = omega
+
+    unfreed : (k : ℕ) (w : Node) → get_elem? nodes k ≡ Some w → w.freed ≡ false
+    unfreed k w ek = sym (freed_at-at nodes k w ek) ∙ fr k
+
+    go : (b : ℕ) (k : ℕ) → k < b → (w : Node) → get_elem? nodes k ≡ Some w → on_cpu w.value.storage ≡ true
+    go zero k lt w ek = absurd (not-suc-le-zero lt)
+    go (suc b) k lt w ek =
+      let op_is : op_at nodes k ≡ w.op = ap op_of? ek in
+      elim (inputs_at nodes k ord) [
+      | inl leaf ↦ leaves k w ek (sym op_is ∙ leaf)
+      | inr lts ↦
+          let lk : k < length nodes = lt-of-get nodes k w ek in
+          let gx = get_elem?-some nodes (in0 (op_at nodes k)) (lt_of_lt_of_le lts.0 (le_of_lt lk)) in
+          let gy = get_elem?-some nodes (in1 (op_at nodes k)) (lt_of_lt_of_le lts.1 (le_of_lt lk)) in
+          let rel : NodeRel A (op_at nodes k) (Some w) (Some gx.0) (Some gy.0) =
+            subst (λ o. NodeRel A (op_at nodes k) o (Some gx.0) (Some gy.0)) ek
+              (subst (λ o. NodeRel A (op_at nodes k) (get_elem? nodes k) o (Some gy.0)) gx.1
+                (subst (λ o. NodeRel A (op_at nodes k) (get_elem? nodes k) (get_elem? nodes (in0 (op_at nodes k))) o) gy.1 (ok.0 k))) in
+          let h : OpRel A (op_at nodes k) w.value gx.0.value gy.0.value =
+            rel (unfreed k w ek) (unfreed _ gx.0 gx.1) (unfreed _ gy.0 gy.1) in
+          elim (OpRel-cpu A (op_at nodes k) w.value gx.0.value gy.0.value h) [
+          | inl leaf ↦ leaves k w ek (sym op_is ∙ leaf)
+          | inr same ↦ same ∙ go b (in0 (op_at nodes k)) (omega only (lts.0, lt)) gx.0 gx.1
+          ]
+      ]

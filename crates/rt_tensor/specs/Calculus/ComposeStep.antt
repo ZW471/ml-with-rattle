@@ -1,0 +1,337 @@
+-- Compose's walk one node at a time, with the run's values as data: what `Graph::backward`'s loop needs, since
+-- its run is known only step by step (the local gradients a kernel computes from the gradient the node has
+-- actually received, not as a function of every possible gradient). The forward half (`FwdComputed`) is
+-- Compose's `Computed` without the backward residuals, the run's forward values given as a family `fwdv`;
+-- `processed_f` is Compose's `processed` with the local gradients `H` and the gradients after the step `t'`
+-- given, under the residual of each local gradient at the gradient the node received and the accumulation's
+-- bound at the sizes the walk offers; `kept_skip` is a step that processes nothing; `kept_seed`, `kept_final`
+-- read the walk's two ends.
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use le_of_suc-le-suc, lt_of_lt_of_le, lt_trans, not-le_of_lt
+from native.Bool use eqb, ltb, eqb-eq-true_iff
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl
+from reals.Field.Size use add-le-add
+from reals.Field.Sum use sum, sum_mono
+from Rattle.rt_tensor.specs.Calculus.Arena use Arena, Curve, RT, State, anyb-false, band, bor, bwd, contrib, ins_at, le_or_lt, local, process, pushes, pushes_at, stepB, true_ne_false, zero_or_pos
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-zero-lt
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, NearIns, Within
+from Rattle.rt_tensor.specs.Calculus.Compose use Bounds, Consts, Din, Eh, Exact, Gup, Hh, JBc, Kept, LJc, Run, Sacc, abs_add_le, abs_le_add, abs_zero_le, acc_err, bbwd, bprocess, bstepB, chain3, cond-false, cond-true, delta, delta-eq, half_lt, half_pos, inp_of_pushes, ins_near, le_of_near0, leafb, leafb-input, leafb-op, leafb-param, maxp_nonneg, near_self, onp, run_range, skip_err, sum_abs_le, sum_near, tri', tstepB, twalk, zero_zero_le
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. the forward half of the run
+
+-- the inputs of node m, read from the run's forward values
+abbrev pub fcins : (A : Arena) → (ℕ → RT) → ℕ → ℕ → RT
+fcins A fwdv m p c = fwdv ((A.sem m).inp p) c
+
+-- a run with these forward values (its local gradients and accumulations are never read here)
+abbrev pub frun : (A : Arena) → (ℕ → RT) → Run A
+frun A fwdv = record { fwdv = fwdv; hand = λ id gid p c. 𝟘; acc = λ id m gid gm c. 𝟘; }
+
+-- the forward values against the exact model: the leaves exact, every kernel within its residual
+pub record FwdComputed (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) : Type 2 where
+  pub leaves : (m c : ℕ) → m <ℕ A.len → (m <ℕ A.persistent) ⊎ ((A.sem m).ar ≡ zero) → c <ℕ (A.sem m).n
+      → fwdv m c ≡ C.y m c C.t0
+  pub fres : (m : ℕ) → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar
+      → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+      → (d' : (A.sem m).Dom (fcins A fwdv m))
+      → Near (fwdv m) ((A.sem m).fwd (fcins A fwdv m) d') (A.sem m).n (K.kappa m (Din A K m))
+
+-- by strong induction on the node index, bounded by b (Compose's `fwd_below`)
+fwd_below_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (b m : ℕ) → m <ℕ b → m <ℕ A.len → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+fwd_below_f A C K fwdv E Q zero m lt lm = absurd (not-le_of_lt lt omega)
+fwd_below_f A C K fwdv E Q (suc b) m lt lm =
+    elim (le_or_lt A.persistent m) [
+      | inr param ↦ leaf (inl param) (leafb-param A m param)
+      | inl above ↦ elim (zero_or_pos (A.sem m).ar) [
+          | inl none ↦ leaf (inr none) (leafb-input A m none)
+          | inr pos ↦
+              op above pos
+                (ins_near A C K (frun A fwdv) E m lm (λ p pa.
+                  fwd_below_f A C K fwdv E Q b ((A.sem m).inp p) (lt_of_lt_of_le (E.below m p lm pa) (le_of_suc-le-suc lt))
+                    (lt_trans (E.below m p lm pa) lm)))
+          ]
+      ]
+  where
+    leaf : (m <ℕ A.persistent) ⊎ ((A.sem m).ar ≡ zero) → leafb A m ≡ true
+        → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+    leaf why lt c cn =
+        subst (λ z. abs (C.y m c C.t0 - z) ≤ delta A K m) (sym (Q.leaves m c lm why cn))
+          (subst (λ z. abs (C.y m c C.t0 - C.y m c C.t0) ≤ z)
+            (sym (delta-eq A K E.below m lm ∙ cond-true (leafb A m) 𝟘 _ lt))
+            (near_self (C.y m c C.t0)))
+
+    op : A.persistent ≤ℕ m → zero <ℕ (A.sem m).ar → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+        → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+    op above pos near c cn =
+        let r = E.range m above lm pos in
+        let pm = E.margin_pos m above lm pos in
+        let mg = E.margin m above lm pos in
+        let D0 = maxp_nonneg (λ p. delta A K ((A.sem m).inp p)) (A.sem m).ar in
+        let r' = (K.P m).range_near (K.B m) (K.M m) (Din A K m) (ins_at A C m C.t0) (fcins A fwdv m) r D0
+                   (half_lt (Din A K m) (K.M m) mg pm) near in
+        let d' = (K.P m).dom (K.B m + Din A K m) (K.M m - Din A K m) (fcins A fwdv m) (half_pos (Din A K m) (K.M m) mg pm) r' in
+        let lip = (K.P m).fwd_lip (K.B m) (K.M m) (Din A K m) (ins_at A C m C.t0) (fcins A fwdv m) pm r d' D0 mg near c cn in
+        let res = Q.fres m above lm pos near d' c cn in
+        let same : C.y m c C.t0 ≡ (A.sem m).fwd (ins_at A C m C.t0) ((K.P m).dom (K.B m) (K.M m) (ins_at A C m C.t0) pm r) c =
+              E.consistent m c above lm pos cn
+                ∙ (A.sem m).fwd_cong (ins_at A C m C.t0) (ins_at A C m C.t0) (C.dom m C.t0) ((K.P m).dom (K.B m) (K.M m) (ins_at A C m C.t0) pm r)
+                    (λ p c' pa cp. refl) c cn in
+        subst (λ z. abs (C.y m c C.t0 - fwdv m c) ≤ z)
+          (sym (delta-eq A K E.below m lm ∙ cond-false (leafb A m) 𝟘 _ (leafb-op A m above pos)))
+          (subst (λ z. abs (z - fwdv m c) ≤ (K.P m).LF (K.B m) (K.M m) * Din A K m + K.kappa m (Din A K m)) (sym same)
+            (tri' _ _ _ _ _ lip res))
+
+-- every node's forward value within delta of the exact one
+pub fwd_close_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (m : ℕ) → m <ℕ A.len → Near (λ c. C.y m c C.t0) (fwdv m) (A.sem m).n (delta A K m)
+fwd_close_f A C K fwdv E Q m lm = fwd_below_f A C K fwdv E Q (suc m) m omega lm
+
+-- so every node's inputs within Din of the exact ones
+pub ins_close_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (m : ℕ) → m <ℕ A.len → NearIns (A.sem m) (ins_at A C m C.t0) (fcins A fwdv m) (Din A K m)
+ins_close_f A C K fwdv E Q m lm =
+    ins_near A C K (frun A fwdv) E m lm (λ p pa. fwd_close_f A C K fwdv E Q ((A.sem m).inp p) (lt_trans (E.below m p lm pa) lm))
+
+-- and so the run's inputs of a node with inputs in range, with the bound raised and the margin lowered by Din
+pub run_range_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (m : ℕ) → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar
+    → (K.P m).Range (K.B m + Din A K m) (K.M m - Din A K m) (fcins A fwdv m)
+run_range_f A C K fwdv E Q m above lm pos = run_range A C K (frun A fwdv) E m above lm pos (ins_close_f A C K fwdv E Q m lm)
+
+-- ---- 2. one local gradient: the exact one bounded, the run's near it
+
+-- the exact local gradient (with the curve's domain proofs) is within JB g
+pub exact_local : (A : Arena) (C : Curve A) (K : Consts A) → Exact A C K
+    → (id : ℕ) → A.persistent ≤ℕ id → id <ℕ A.len → (gid : RT) (g : ℝ) → Within gid (A.sem id).n g
+    → (p c : ℕ) → p <ℕ (A.sem id).ar → c <ℕ (A.sem id).nin p
+    → abs ((A.sem id).vjp (ins_at A C id C.t0) (C.dom id C.t0) (C.sm id) gid p c) ≤ JBc A K id * g
+exact_local A C K E id above lid gid g wg p c pa cp =
+    let pos : zero <ℕ (A.sem id).ar = omega in
+    let r = E.range id above lid pos in
+    let pm = E.margin_pos id above lid pos in
+    let tr = (K.P id).vjp_lip (K.B id) (K.M id) 𝟘 g 𝟘 (ins_at A C id C.t0) (ins_at A C id C.t0) pm r (C.dom id C.t0) (C.sm id)
+               gid gid (≤_refl 𝟘) (zero_zero_le (K.M id) pm) (λ q qa c' cq. near_self _) wg (λ c' l. near_self _) p pa c cp in
+    let bd = (K.P id).vjp_bound (K.B id) (K.M id) g (ins_at A C id C.t0) pm r gid wg p pa c cp in
+    le_of_near0 _ _ _ _ _ _ bd tr
+
+-- the run's local gradient h, within kappa' of the formula at the run's inputs and the run's upstream gradient
+-- tid, is within LJ g Din + JB e + kappa' of the exact one
+pub run_local : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (id : ℕ) → A.persistent ≤ℕ id → id <ℕ A.len → (gid tid : RT) (g e : ℝ)
+    → Within gid (A.sem id).n g → Near gid tid (A.sem id).n e
+    → (h : RT) (p : ℕ) → p <ℕ (A.sem id).ar
+    → ((d' : (A.sem id).Dom (fcins A fwdv id)) (s' : (A.sem id).Sm (fcins A fwdv id))
+        → Near h ((A.sem id).vjp (fcins A fwdv id) d' s' tid p) ((A.sem id).nin p) (K.kappa' id (Din A K id) (g + e)))
+    → (c : ℕ) → c <ℕ (A.sem id).nin p
+    → abs ((A.sem id).vjp (ins_at A C id C.t0) (C.dom id C.t0) (C.sm id) gid p c - h c)
+        ≤ LJc A K id * g * Din A K id + JBc A K id * e + K.kappa' id (Din A K id) (g + e)
+run_local A C K fwdv E Q id above lid gid tid g e wg ng h p pa hres c cp =
+    let pos : zero <ℕ (A.sem id).ar = omega in
+    let r = E.range id above lid pos in
+    let pm = E.margin_pos id above lid pos in
+    let mg = E.margin id above lid pos in
+    let near = ins_close_f A C K fwdv E Q id lid in
+    let D0 = maxp_nonneg (λ q. delta A K ((A.sem id).inp q)) (A.sem id).ar in
+    let r' = (K.P id).range_near (K.B id) (K.M id) (Din A K id) (ins_at A C id C.t0) (fcins A fwdv id) r D0
+               (half_lt (Din A K id) (K.M id) mg pm) near in
+    let pm' = half_pos (Din A K id) (K.M id) mg pm in
+    let d' = (K.P id).dom (K.B id + Din A K id) (K.M id - Din A K id) (fcins A fwdv id) pm' r' in
+    let s' = (K.P id).sm (K.B id + Din A K id) (K.M id - Din A K id) (fcins A fwdv id) pm' r' in
+    let tr = (K.P id).vjp_lip (K.B id) (K.M id) 𝟘 g 𝟘 (ins_at A C id C.t0) (ins_at A C id C.t0) pm r (C.dom id C.t0) (C.sm id)
+               gid gid (≤_refl 𝟘) (zero_zero_le (K.M id) pm) (λ q qa c' cq. near_self _) wg (λ c' l. near_self _) p pa c cp in
+    let lp = (K.P id).vjp_lip (K.B id) (K.M id) (Din A K id) g e (ins_at A C id C.t0) (fcins A fwdv id) pm r d' s'
+               gid tid D0 mg near wg ng p pa c cp in
+    let rs = hres d' s' c cp in
+    chain3 _ _ _ _ _ _ _ _ _ tr lp rs
+
+-- ---- 3. processing node id, with the run's local gradients H and its gradients after the step t' given
+
+pub processed_f : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (id : ℕ) → A.persistent ≤ℕ id → id <ℕ A.len
+    → (s : State) (t : ℕ → RT) (b : Bounds) (f : ℕ → Bool) → Kept A s t b f
+    → (H : ℕ → RT)
+    → ((p : ℕ) → p <ℕ (A.sem id).ar → A.needs ((A.sem id).inp p) ≡ true
+        → (d' : (A.sem id).Dom (fcins A fwdv id)) (s' : (A.sem id).Sm (fcins A fwdv id))
+        → Near (H p) ((A.sem id).vjp (fcins A fwdv id) d' s' (t id) p) ((A.sem id).nin p) (K.kappa' id (Din A K id) (Gup b id)))
+    → (t' : ℕ → RT)
+    → ((c : ℕ) → c <ℕ (A.sem id).n → t' id c ≡ 𝟘)
+    → ((m c : ℕ) → eqb m id ≡ false → pushes A id m ≡ false → c <ℕ (A.sem m).n → t' m c ≡ t m c)
+    → ((m : ℕ) → eqb m id ≡ false → pushes A id m ≡ true
+        → ((c : ℕ) → c <ℕ (A.sem m).n → abs (t m c) + sum (λ p. cond (pushes_at A id m p) (abs (H p c)) 𝟘) (A.sem id).ar ≤ Sacc A K b id m)
+        → Near (t' m) (λ c. t m c + sum (λ p. cond (pushes_at A id m p) (H p c) 𝟘) (A.sem id).ar) (A.sem m).n (K.alpha id m (Sacc A K b id m)))
+    → Kept A (process A C id s) t' (bprocess A K id b) (tstepB A id true true false f)
+processed_f A C K fwdv E Q id above lid s t b f (k1, k2, k3) H hres t' t'0 tkeep tacc = (j1, j2, j3)
+  where
+    band-true-l : (a x : Bool) → band a x ≡ true → a ≡ true
+    band-true-l true x e = refl
+    band-true-l false x e = absurd (true_ne_false (sym e))
+
+    wg : Within (s.g id) (A.sem id).n (b.gb id)
+    wg c l = k2 id c l
+
+    ng : Near (s.g id) (t id) (A.sem id).n (b.eb id)
+    ng c l = k3 id c l
+
+    pa_at : (m p c : ℕ) → p <ℕ (A.sem id).ar → c <ℕ (A.sem m).n → pushes_at A id m p ≡ true → c <ℕ (A.sem id).nin p
+    pa_at m p c pa cn e = subst (λ z. c <ℕ z) (sym (E.sizes id p lid pa ∙ ap (λ q. (A.sem q).n) (inp_of_pushes A id m p e))) cn
+
+    needs_at_p : (m p : ℕ) → pushes_at A id m p ≡ true → A.needs ((A.sem id).inp p) ≡ true
+    needs_at_p m p e = band-true-l _ _ e
+
+    -- the exact local gradient, and the run's near it, at a position that pushes
+    Pex : (p c : ℕ) → p <ℕ (A.sem id).ar → c <ℕ (A.sem id).nin p → abs (local A C id (s.g id) p c) ≤ JBc A K id * b.gb id
+    Pex p c pa cp = exact_local A C K E id above lid (s.g id) (b.gb id) wg p c pa cp
+
+    Prun : (p c : ℕ) → p <ℕ (A.sem id).ar → c <ℕ (A.sem id).nin p → A.needs ((A.sem id).inp p) ≡ true
+        → abs (local A C id (s.g id) p c - H p c) ≤ Eh A K b id
+    Prun p c pa cp nd =
+        run_local A C K fwdv E Q id above lid (s.g id) (t id) (b.gb id) (b.eb id) wg ng (H p) p pa (hres p pa nd) c cp
+
+    j1 : (m : ℕ) → cond (eqb m id) false (bor (s.touched m) (pushes A id m)) ≡ cond (eqb m id) false (bor (f m) (pushes A id m))
+    j1 m = ap (λ z. cond (eqb m id) false (bor z (pushes A id m))) (k1 m)
+
+    one : (m c p : ℕ) → c <ℕ (A.sem m).n → p <ℕ (A.sem id).ar → (x : Bool) → pushes_at A id m p ≡ x
+        → abs (cond x (local A C id (s.g id) p c) 𝟘) ≤ cond x (JBc A K id * b.gb id) 𝟘
+    one m c p cn pa true e = Pex p c pa (pa_at m p c pa cn e)
+    one m c p cn pa false e = abs_zero_le 𝟘 (≤_refl 𝟘)
+
+    gb_go : (m c : ℕ) → c <ℕ (A.sem m).n → (x : Bool) → eqb m id ≡ x
+        → abs (cond x 𝟘 (s.g m c + contrib A C id (s.g id) m c)) ≤ cond x 𝟘 (b.gb m + onp A id m (JBc A K id * b.gb id))
+    gb_go m c cn true _ = abs_zero_le 𝟘 (≤_refl 𝟘)
+    gb_go m c cn false _ = abs_add_le _ _ _ _ (k2 m c cn) (sum_abs_le _ _ _ (λ p pa. one m c p cn pa (pushes_at A id m p) refl))
+
+    j2 : (m c : ℕ) → c <ℕ (A.sem m).n
+        → abs (cond (eqb m id) 𝟘 (s.g m c + contrib A C id (s.g id) m c)) ≤ cond (eqb m id) 𝟘 (b.gb m + onp A id m (JBc A K id * b.gb id))
+    j2 m c cn = gb_go m c cn (eqb m id) refl
+
+    dpos : (m c p : ℕ) → c <ℕ (A.sem m).n → p <ℕ (A.sem id).ar → (x : Bool) → pushes_at A id m p ≡ x
+        → abs (cond x (local A C id (s.g id) p c) 𝟘 - cond x (H p c) 𝟘) ≤ cond x (Eh A K b id) 𝟘
+    dpos m c p cn pa true e = Prun p c pa (pa_at m p c pa cn e) (needs_at_p m p e)
+    dpos m c p cn pa false e = near_self 𝟘
+
+    hpos : (m c p : ℕ) → c <ℕ (A.sem m).n → p <ℕ (A.sem id).ar → (x : Bool) → pushes_at A id m p ≡ x
+        → cond x (abs (H p c)) 𝟘 ≤ cond x (Hh A K b id) 𝟘
+    hpos m c p cn pa true e =
+        let cp = pa_at m p c pa cn e in abs_le_add _ _ _ _ (Pex p c pa cp) (Prun p c pa cp (needs_at_p m p e))
+    hpos m c p cn pa false e = ≤_refl 𝟘
+
+    prem : (m : ℕ) → (c : ℕ) → c <ℕ (A.sem m).n
+        → abs (t m c) + sum (λ p. cond (pushes_at A id m p) (abs (H p c)) 𝟘) (A.sem id).ar ≤ Sacc A K b id m
+    prem m c cn =
+        add-le-add _ _ _ _ (abs_le_add _ _ _ _ (k2 m c cn) (k3 m c cn))
+          (sum_mono _ _ _ (λ p pa. hpos m c p cn pa (pushes_at A id m p) refl))
+
+    eb_rec : (m c : ℕ) → c <ℕ (A.sem m).n → eqb m id ≡ false → (x : Bool) → pushes A id m ≡ x
+        → abs (s.g m c + contrib A C id (s.g id) m c - t' m c)
+          ≤ b.eb m + onp A id m (Eh A K b id) + cond x (K.alpha id m (Sacc A K b id m)) 𝟘
+    eb_rec m c cn ne true e =
+        acc_err _ _ _ _ _ _ _ _ (k3 m c cn)
+          (sum_near _ _ _ _ (λ p pa. dpos m c p cn pa (pushes_at A id m p) refl))
+          (tacc m ne e (prem m) c cn)
+    eb_rec m c cn ne false e =
+        subst (λ z. abs (s.g m c + contrib A C id (s.g id) m c - z) ≤ b.eb m + onp A id m (Eh A K b id) + 𝟘) (sym (tkeep m c ne e cn))
+          (skip_err _ _ _ _ _ (k3 m c cn)
+            (sum-zero-lt _ _ (λ p pa. cond-false _ _ 𝟘 (anyb-false (A.sem id).ar (pushes_at A id m) e p pa)))
+            (sum-zero-lt _ _ (λ p pa. cond-false _ _ 𝟘 (anyb-false (A.sem id).ar (pushes_at A id m) e p pa))))
+
+    eb_go : (m c : ℕ) → c <ℕ (A.sem m).n → (x : Bool) → eqb m id ≡ x
+        → abs (cond x 𝟘 (s.g m c + contrib A C id (s.g id) m c) - t' m c)
+          ≤ cond x 𝟘 (b.eb m + onp A id m (Eh A K b id) + cond (pushes A id m) (K.alpha id m (Sacc A K b id m)) 𝟘)
+    eb_go m c cn true e =
+        let same : m ≡ id = (eqb-eq-true_iff m id).0 e in
+        subst (λ z. abs (𝟘 - z) ≤ 𝟘) (sym (t'0 c (subst (λ q. c <ℕ (A.sem q).n) same cn)) ∙ ap (λ q. t' q c) (sym same))
+          (near_self 𝟘)
+    eb_go m c cn false e = eb_rec m c cn e (pushes A id m) refl
+
+    j3 : (m c : ℕ) → c <ℕ (A.sem m).n
+        → abs (cond (eqb m id) 𝟘 (s.g m c + contrib A C id (s.g id) m c) - t' m c)
+          ≤ cond (eqb m id) 𝟘 (b.eb m + onp A id m (Eh A K b id) + cond (pushes A id m) (K.alpha id m (Sacc A K b id m)) 𝟘)
+    j3 m c cn = eb_go m c cn (eqb m id) refl
+
+
+-- ---- 4. a step that processes nothing, and the run's gradients read through an equation
+
+pub Kept-ext : (A : Arena) (s : State) (t t' : ℕ → RT) (b : Bounds) (f : ℕ → Bool)
+    → ((m c : ℕ) → c <ℕ (A.sem m).n → t' m c ≡ t m c) → Kept A s t b f → Kept A s t' b f
+Kept-ext A s t t' b f e (k1, k2, k3) =
+    (k1, k2, λ m c cn. subst (λ z. abs (s.g m c - z) ≤ b.eb m) (sym (e m c cn)) (k3 m c cn))
+
+-- iteration k at node L - k skips it (no needs_grad, no gradient received, or a parameter): nothing changes
+pub kept_skip : (A : Arena) (C : Curve A) (K : Consts A) (L k : ℕ) (t : ℕ → RT)
+    → ((A.needs (L -ℕ k) ≡ false) ⊎ ((twalk A L k (L -ℕ k) ≡ false) ⊎ (ltb (L -ℕ k) A.persistent ≡ true)))
+    → Kept A (bwd A C L k) t (bbwd A K L k) (twalk A L k)
+    → Kept A (bwd A C L (suc k)) t (bbwd A K L (suc k)) (twalk A L (suc k))
+unfolding bwd bbwd twalk
+kept_skip A C K L k t why kk =
+    subst (λ z. Kept A (stepB A C (L -ℕ k) (A.needs (L -ℕ k)) z (ltb (L -ℕ k) A.persistent) (bwd A C L k))
+                  t (bbwd A K L (suc k)) (twalk A L (suc k)))
+      (sym (kk.0 (L -ℕ k)))
+      (go (A.needs (L -ℕ k)) (twalk A L k (L -ℕ k)) (ltb (L -ℕ k) A.persistent) refl refl refl)
+  where
+    go : (nb tb pb : Bool) → A.needs (L -ℕ k) ≡ nb → twalk A L k (L -ℕ k) ≡ tb → ltb (L -ℕ k) A.persistent ≡ pb
+        → Kept A (stepB A C (L -ℕ k) nb tb pb (bwd A C L k)) t (bstepB A K (L -ℕ k) nb tb pb (bbwd A K L k)) (tstepB A (L -ℕ k) nb tb pb (twalk A L k))
+    go true true false en et ep = elim why [
+        | inl e ↦ absurd (true_ne_false (sym en ∙ e))
+        | inr w ↦ elim w [
+            | inl e ↦ absurd (true_ne_false (sym et ∙ e))
+            | inr e ↦ absurd (true_ne_false (sym e ∙ ep))
+            ]
+        ]
+    go true true true en et ep = kk
+    go true false pb en et ep = kk
+    go false tb pb en et ep = kk
+
+-- iteration k at node id = L - k processes it: the model's step is `process`, the bounds' `bprocess`
+pub kept_process : (A : Arena) (C : Curve A) (K : Consts A) (L k : ℕ) (t t' : ℕ → RT)
+    → A.needs (L -ℕ k) ≡ true → twalk A L k (L -ℕ k) ≡ true → ltb (L -ℕ k) A.persistent ≡ false
+    → Kept A (bwd A C L k) t (bbwd A K L k) (twalk A L k)
+    → Kept A (process A C (L -ℕ k) (bwd A C L k)) t' (bprocess A K (L -ℕ k) (bbwd A K L k)) (tstepB A (L -ℕ k) true true false (twalk A L k))
+    → Kept A (bwd A C L (suc k)) t' (bbwd A K L (suc k)) (twalk A L (suc k))
+unfolding bwd bbwd twalk
+kept_process A C K L k t t' en et ep kk kp =
+    subst (λ z. Kept A (stepB A C (L -ℕ k) (A.needs (L -ℕ k)) z (ltb (L -ℕ k) A.persistent) (bwd A C L k))
+                  t' (bbwd A K L (suc k)) (twalk A L (suc k)))
+      (sym (kk.0 (L -ℕ k)))
+      (subst (λ nb. Kept A (stepB A C (L -ℕ k) nb (twalk A L k (L -ℕ k)) (ltb (L -ℕ k) A.persistent) (bwd A C L k)) t'
+                       (bstepB A K (L -ℕ k) nb (twalk A L k (L -ℕ k)) (ltb (L -ℕ k) A.persistent) (bbwd A K L k))
+                       (tstepB A (L -ℕ k) nb (twalk A L k (L -ℕ k)) (ltb (L -ℕ k) A.persistent) (twalk A L k))) (sym en)
+        (subst (λ tb. Kept A (stepB A C (L -ℕ k) true tb (ltb (L -ℕ k) A.persistent) (bwd A C L k)) t'
+                         (bstepB A K (L -ℕ k) true tb (ltb (L -ℕ k) A.persistent) (bbwd A K L k))
+                         (tstepB A (L -ℕ k) true tb (ltb (L -ℕ k) A.persistent) (twalk A L k))) (sym et)
+          (subst (λ pb. Kept A (stepB A C (L -ℕ k) true true pb (bwd A C L k)) t'
+                           (bstepB A K (L -ℕ k) true true pb (bbwd A K L k))
+                           (tstepB A (L -ℕ k) true true pb (twalk A L k))) (sym ep) kp)))
+
+-- what processing node id adds to node m is at most Sacc, coordinate by coordinate: the premise of the accumulation
+pub processed_prem : (A : Arena) (C : Curve A) (K : Consts A) (fwdv : ℕ → RT) → Exact A C K → FwdComputed A C K fwdv
+    → (id : ℕ) → A.persistent ≤ℕ id → id <ℕ A.len
+    → (s : State) (t : ℕ → RT) (b : Bounds) (f : ℕ → Bool) → Kept A s t b f
+    → (H : ℕ → RT)
+    → ((p : ℕ) → p <ℕ (A.sem id).ar → A.needs ((A.sem id).inp p) ≡ true
+        → (d' : (A.sem id).Dom (fcins A fwdv id)) (s' : (A.sem id).Sm (fcins A fwdv id))
+        → Near (H p) ((A.sem id).vjp (fcins A fwdv id) d' s' (t id) p) ((A.sem id).nin p) (K.kappa' id (Din A K id) (Gup b id)))
+    → (m c : ℕ) → c <ℕ (A.sem m).n
+    → abs (t m c) + sum (λ p. cond (pushes_at A id m p) (abs (H p c)) 𝟘) (A.sem id).ar ≤ Sacc A K b id m
+processed_prem A C K fwdv E Q id above lid s t b f (k1, k2, k3) H hres m c cn =
+    add-le-add _ _ _ _ (abs_le_add _ _ _ _ (k2 m c cn) (k3 m c cn))
+      (sum_mono _ _ _ (λ p pa. hpos p pa (pushes_at A id m p) refl))
+  where
+    band-true-l : (a x : Bool) → band a x ≡ true → a ≡ true
+    band-true-l true x e = refl
+    band-true-l false x e = absurd (true_ne_false (sym e))
+
+    hpos : (p : ℕ) → p <ℕ (A.sem id).ar → (x : Bool) → pushes_at A id m p ≡ x
+        → cond x (abs (H p c)) 𝟘 ≤ cond x (Hh A K b id) 𝟘
+    hpos p pa true e =
+        let cp : c <ℕ (A.sem id).nin p = subst (λ z. c <ℕ z) (sym (E.sizes id p lid pa ∙ ap (λ q. (A.sem q).n) (inp_of_pushes A id m p e))) cn in
+        abs_le_add _ _ _ _ (exact_local A C K E id above lid (s.g id) (b.gb id) (λ c' l. k2 id c' l) p c pa cp)
+          (run_local A C K fwdv E Q id above lid (s.g id) (t id) (b.gb id) (b.eb id) (λ c' l. k2 id c' l) (λ c' l. k3 id c' l) (H p) p pa
+            (hres p pa (band-true-l _ _ e)) c cp)
+    hpos p pa false e = ≤_refl 𝟘

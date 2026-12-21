@@ -1,0 +1,141 @@
+-- `Graph::accumulate`'s floats: `axpy_(1.0, c, g)` writes the fused multiply-add 1.0 c[e] + g[e], rounded once
+-- (`FmaElement one32`), into every element of the gradient. For finite operands whose exact sum is at most Y ≤ 2^127
+-- in size, the element is finite and within 2^-24 Y + 2^-150 of that sum (`fma1`), list by list (`axpy1`); and the
+-- errors of at most two accumulations in a row add to at most 2 e(S), e(S) = 2^-23 S + 2^-149, for sizes at most S
+-- (`acc_step`), which is the `alpha` of the composed bound.
+use reals.Rational.Rat as Q
+use RattleFloats.Ieee as F
+use RattleFloats.Solve.Rat as SQ
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from RattleGenerated.Prelude use List, Some, length
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-eq_default
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan
+from RattleFloats.Proofs.FloatOps use InRange, mul_add_val
+from RattleFloats.Proofs.Real use rat-add
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from reals.Field.FieldLaws use ≤_refl
+from Rattle.rt_tensor.specs.Calculus.Compose use abs_add_le, abs_le_add, abs_zero_le, near_self, tri, tri'
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use false
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, one32
+from Rattle.rt_tensor.specs.Calculus.Arena use le_or_lt
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use fl_res, in_range, room
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use real_z
+
+-- ---- 1. one element
+
+-- a float whose canonical form is finite is that float
+pub canon_fin : (r x : Float) → F.canonicalize r ≡ x → IsFinite x → r ≡ x
+canon_fin (fin s m e) x eq h = eq
+canon_fin (inf s) x eq h = absurd (subst IsFinite (sym eq) h)
+canon_fin (nan a b c) x eq h = absurd (subst IsFinite (sym eq) h)
+
+-- 1.0 is finite, of value 1
+pub one32_fin : IsFinite one32
+one32_fin = tt
+
+pub one32_val : val one32 ≡ Q.𝟙
+unfolding val
+one32_val = refl
+
+-- one accumulation: fl(v + o), finite and within 2^-24 Y + 2^-150 of v + o when |v + o| ≤ Y ≤ 2^127
+pub fma1 : (v o r : Float) → FmaElement one32 v o r → IsFinite v → IsFinite o → (Y : ℝ) → abs (real v + real o) ≤ Y → Y ≤ room
+    → IsFinite r × (abs (real r - (real v + real o)) ≤ rat (bit 24) * Y + rat (bit 150))
+fma1 v o r fe fv fo Y hy big =
+    let q : Q.ℚ = Q.◌+◌ (val v) (val o) in
+    let e1 : Q.◌+◌ (Q.◌*◌ (val one32) (val v)) (val o) ≡ q =
+      ap (λ w. Q.◌+◌ (Q.◌*◌ w (val v)) (val o)) one32_val ∙ SQ.ring (reify SQ.atom) unfold SQ.alike in tt in
+    let rq : rat {R = ℝ} q ≡ real v + real o = rat-add (val v) (val o) in
+    let hy' : abs (rat {R = ℝ} q) ≤ Y = subst (λ w. abs w ≤ Y) (sym rq) hy in
+    let range : InRange binary32 (Q.◌+◌ (Q.◌*◌ (val one32) (val v)) (val o)) = subst (InRange binary32) (sym e1) (in_range q Y hy' big) in
+    let hv : HasVal (F.mul_add binary32 one32 v o) (fl binary32 (Q.◌+◌ (Q.◌*◌ (val one32) (val v)) (val o))) =
+      mul_add_val binary32 one32 v o one32_fin fv fo range in
+    let hv' : HasVal (F.mul_add binary32 one32 v o) (fl binary32 q) = subst (λ w. HasVal (F.mul_add binary32 one32 v o) (fl binary32 w)) e1 hv in
+    let req : r ≡ F.mul_add binary32 one32 v o = canon_fin r (F.mul_add binary32 one32 v o) fe hv'.0 in
+    let res = fl_res q r Y (subst (λ w. HasVal w (fl binary32 q)) (sym req) hv') hy' in
+    (res.0, subst (λ w. abs (real r - w) ≤ rat (bit 24) * Y + rat (bit 150)) rq res.1)
+
+-- ---- 2. a whole list
+
+-- the real value of an element past the end is 0
+pub vals-past : (xs : List Float) (c : ℕ) → length xs ≤ℕ c → vals xs c ≡ 𝟘
+vals-past xs c le = ap real (get_or-eq_default xs (fin false 0 (pos 0)) {n = c} le) ∙ real_z
+
+-- `axpy_(1.0, c, g)` on lists: every element finite, within 2^-24 Y + 2^-150 of the exact sum
+pub axpy1 : (xs ys zs : List Float) → length zs ≡ length ys → length xs ≡ length ys
+    → ((e : ℕ) (o v r : Float) → get_elem? ys e ≡ Some o → get_elem? xs e ≡ Some v → get_elem? zs e ≡ Some r → FmaElement one32 v o r)
+    → ((e : ℕ) (v : Float) → e <ℕ length xs → get_elem? xs e ≡ Some v → IsFinite v)
+    → ((e : ℕ) (v : Float) → e <ℕ length ys → get_elem? ys e ≡ Some v → IsFinite v)
+    → (Y : ℝ) → 𝟘 ≤ Y → Y ≤ room → ((c : ℕ) → c <ℕ length ys → abs (vals xs c + vals ys c) ≤ Y)
+    → ((e : ℕ) (v : Float) → e <ℕ length zs → get_elem? zs e ≡ Some v → IsFinite v)
+      × ((c : ℕ) → abs (vals zs c - (vals xs c + vals ys c)) ≤ rat (bit 24) * Y + rat (bit 150))
+axpy1 xs ys zs lz lx fma fx fy Y y0 big hy = (fin_z, close)
+  where
+    d : Float
+    d = fin false 0 (pos 0)
+
+    at : (c : ℕ) → c <ℕ length ys
+        → IsFinite (get_or zs c d) × (abs (real (get_or zs c d) - (real (get_or xs c d) + real (get_or ys c d))) ≤ rat (bit 24) * Y + rat (bit 150))
+    at c lc =
+        let cz : c <ℕ length zs = omega in
+        let cx : c <ℕ length xs = omega in
+        let gz : get_elem? zs c ≡ Some (get_or zs c d) = get_elem?-eq-get_or zs d cz in
+        let gx : get_elem? xs c ≡ Some (get_or xs c d) = get_elem?-eq-get_or xs d cx in
+        let gy : get_elem? ys c ≡ Some (get_or ys c d) = get_elem?-eq-get_or ys d lc in
+        fma1 (get_or xs c d) (get_or ys c d) (get_or zs c d) (fma c _ _ _ gy gx gz) (fx c _ cx gx) (fy c _ lc gy) Y (hy c lc) big
+
+    fin_z : (e : ℕ) (v : Float) → e <ℕ length zs → get_elem? zs e ≡ Some v → IsFinite v
+    fin_z e v le ge =
+        let lc : e <ℕ length ys = omega in
+        let same : v ≡ get_or zs e d = grind_qf only (ge, get_elem?-eq-get_or zs d le) in
+        subst IsFinite (sym same) (at e lc).0
+
+    close : (c : ℕ) → abs (vals zs c - (vals xs c + vals ys c)) ≤ rat (bit 24) * Y + rat (bit 150)
+    close c = elim (le_or_lt (length ys) c) [
+        | inl past ↦
+            let pz : length zs ≤ℕ c = omega in
+            let px : length xs ≤ℕ c = omega in
+            let z0 = vals-past zs c pz in
+            let y0' = vals-past ys c past in
+            let x0 = vals-past xs c px in
+            let e : vals zs c - (vals xs c + vals ys c) ≡ 𝟘 = to_≡ (lin (of_≡ z0 & of_≡ y0' & of_≡ x0) (reify atom) unfold follows in tt) in
+            let b0 : 𝟘 ≤ rat (bit 24) * Y + rat (bit 150) = lin y0 (reify atom) unfold follows in tt in
+            subst (λ w. abs w ≤ rat (bit 24) * Y + rat (bit 150)) (sym e) (abs_zero_le _ b0)
+        | inr lc ↦
+            (at c lc).1
+        ]
+
+-- ---- 3. two accumulations in a row
+
+-- e(S): the error of one accumulation of sizes at most S, with room for the error before it
+abbrev pub acc_e : ℝ → ℝ
+acc_e S = rat (bit 23) * S + rat (bit 149)
+
+-- a sum near base + h is at most S + E when |base| + |h| ≤ S and the value is within E of base
+pub acc_size : (S E base cur h : ℝ) → abs (cur - base) ≤ E → abs base + abs h ≤ S → abs (cur + h) ≤ S + E
+acc_size S E base cur h hc hs =
+    let e : cur + h - (base + h) ≡ cur - base = ring (reify atom) unfold alike in tt in
+    let k : abs (cur + h - (base + h)) ≤ E = subst (λ w. abs w ≤ E) (sym e) hc in
+    let k' : abs (base + h - (cur + h)) ≤ 𝟘 + E = tri' (base + h) (base + h) (cur + h) 𝟘 E (near_self (base + h)) k in
+    let b : abs (base + h) ≤ abs base + abs h = abs_add_le base h (abs base) (abs h) (≤_refl _) (≤_refl _) in
+    let r : abs (cur + h) ≤ abs base + abs h + (𝟘 + E) = abs_le_add (base + h) (cur + h) (abs base + abs h) (𝟘 + E) b k' in
+    lin (r & hs) (reify atom) unfold follows in tt
+
+-- an accumulation onto a value within E ≤ e(S) of base, with the new value within 2^-24 (S + E) + 2^-150 of the sum:
+-- within E + e(S) of base + h
+pub acc_step : (S E base cur h new : ℝ) → 𝟘 ≤ S → E ≤ acc_e S → abs (cur - base) ≤ E
+    → abs (new - (cur + h)) ≤ rat (bit 24) * (S + E) + rat (bit 150)
+    → abs (new - (base + h)) ≤ E + acc_e S
+acc_step S E base cur h new s0 eS hc hn =
+    let e : cur + h - (base + h) ≡ cur - base = ring (reify atom) unfold alike in tt in
+    let k : abs (cur + h - (base + h)) ≤ E = subst (λ w. abs w ≤ E) (sym e) hc in
+    let t : abs (new - (base + h)) ≤ rat (bit 24) * (S + E) + rat (bit 150) + E = tri new (cur + h) (base + h) _ E hn k in
+    lin (t & eS & s0) (reify atom) unfold follows in tt
