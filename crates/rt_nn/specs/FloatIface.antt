@@ -28,6 +28,7 @@ from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem, Within
 from Rattle.rt_tensor.specs.Calculus.Compose use no_range
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, ins_of, vals
 from Rattle.rt_tensor.specs.Calculus.NodesRows use layernorm_sem
+from Rattle.rt_tensor.specs.Calculus.NodesCausal.Perturb use softmax_causal_perturb
 from Rattle.rt_tensor.specs.Calculus.PerturbUnary use neg_perturb, exp_perturb, log_perturb, sqrt_perturb, rsqrt_perturb, square_perturb, relu_perturb, silu_perturb, tanh_perturb, sin_perturb, cos_perturb, scale_perturb, add_scalar_perturb, pow_perturb, clamp_perturb, abs_perturb, sigmoid_perturb, recip_perturb
 from Rattle.rt_tensor.specs.Calculus.PerturbBinary use add_perturb, sub_perturb, mul_perturb, div_perturb, bcast_row_add_perturb, bcast_row_sub_perturb, bcast_row_mul_perturb, bcast_row_div_perturb, bcast_col_add_perturb, bcast_col_sub_perturb, bcast_col_mul_perturb, bcast_col_div_perturb, bcast_mid_add_perturb, bcast_mid_sub_perturb, bcast_mid_mul_perturb, bcast_mid_div_perturb
 from Rattle.rt_tensor.specs.Calculus.PerturbMatMul use matmul_perturb, matmul_batched_perturb
@@ -82,10 +83,10 @@ bcast_mid_perturb_of BinOp.Sub a b O M I = bcast_mid_sub_perturb a b O M I
 bcast_mid_perturb_of BinOp.Mul a b O M I = bcast_mid_mul_perturb a b O M I
 bcast_mid_perturb_of BinOp.Div a b O M I = bcast_mid_div_perturb a b O M I
 
--- the plain softmax has data; the causal one has none
+-- the plain softmax's data, and the causal one's (`NodesCausal/Perturb.antt`)
 abbrev pub softmax_perturb_of : (causal : Bool) (x rows cols : ℕ) (s : ℝ) → PerturbSem (softmax_of causal x rows cols s)
 softmax_perturb_of false x rows cols s = softmax_perturb x rows cols s
-softmax_perturb_of true x rows cols s = no_range (softmax_of true x rows cols s)
+softmax_perturb_of true x rows cols s = softmax_causal_perturb x rows cols s
 
 abbrev pub transpose_perturb_of : (b : Bool) (x : ℕ) (d : Dims) → PerturbSem (transpose_of b x d)
 transpose_perturb_of true x d = transpose_perturb x 1 d.d0 d.d1

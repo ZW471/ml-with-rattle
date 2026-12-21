@@ -907,7 +907,8 @@ pub fn softmax_rows(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale:
 /// (`SoftmaxRowFwd` in `specs/Calculus/SoftmaxFwd.antt`): with at most 2^20 columns, a finite scale and
 /// finite inputs whose products with the scale are at most Z <= 2^20 in magnitude, every element is
 /// finite and within (5 cols + 16 + 3 Z) 2^-24 of exp(scale x_c) / sum_k exp(scale x_k) (`Rows.softmax`),
-/// and within (5 cols + 16) 2^-24 when the scale is exactly 1.
+/// and within (5 cols + 16) 2^-24 when the scale is exactly 1; and every element lies between 0 and 1 (the
+/// largest exponential is 1, the sum is at least each term, and 1 / sum rounds up by at most 2^-25).
 #[never_panics]
 fn softmax_row(orow: &mut [f32], row: &[f32], cols: usize, scale: f32)
     requires { (length row.now ≡ cols) × (length orow.old ≡ cols) }
@@ -1441,7 +1442,10 @@ pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: us
     if rows == 0 { 0.0 } else { total / rows as f32 }
 }
 
-/// dx = dout / rows * (probs - onehot(labels))
+/// dx = dout / rows * (probs - onehot(labels)). The clause (`CrossEntropyElement` in `specs/Calculus.antt`): where
+/// the quotient is normal and the difference is not 0, each element is the rounding of a rational within a part in
+/// 2^22 of the exact value; and in every case, for a probability in [0, 1], it is finite and within 2^-22 of the exact
+/// value's size plus 2^-148 (a difference of 0 gives a signed 0, a subnormal quotient its underflow).
 #[never_panics]
 pub fn cross_entropy_bwd(dx: &mut [f32], probs: &[f32], labels: &[i32], dout: f32, rows: usize, cols: usize)
     requires { (length probs.now ≡ rows * cols) × (length dx.old ≡ rows * cols) × (length labels.now ≡ rows) }

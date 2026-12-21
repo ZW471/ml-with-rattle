@@ -239,8 +239,20 @@ CrossEntropyTerm dout n t p r =
     → ¬ (Q.◌-◌ (val p) t ≡ Q.𝟘)
     → RoundsWithin binary32 22 (rat (Q.◌*◌ (Q.◌/◌ (val dout) (Q.nat n)) (Q.◌-◌ (val p) t))) r
 
+-- The same element in every case, with an absolute part for the subnormal range: for a finite `p` in [0, 1] (a
+-- probability, as `cross_entropy` saves it) `r` is finite and within a part in 2 ^ 22 of the real `dout / n * (p - t)`,
+-- plus 2 ^ -148 for the underflow of the quotient and of the product; and where the difference is 0, `r` is a signed 0.
+-- It holds where `CrossEntropyTerm` says nothing: for a difference of 0 and for a quotient below the normal range.
+abbrev pub CrossEntropyClose : Float → ℕ → ℚ → Float → Float → Type 0
+CrossEntropyClose dout n t p r =
+    N.◌≤◌ n (2 ^ 24) → IsFinite dout → IsFinite p → Q.◌≤◌ Q.𝟘 (val p) → Q.◌≤◌ (val p) Q.𝟙
+    → Nearly (bit 22) (bit 148) (abs (rat (Q.◌/◌ (val dout) (Q.nat n)) * (real p - rat t)))
+        (rat (Q.◌/◌ (val dout) (Q.nat n)) * (real p - rat t)) r
+      × (Q.◌-◌ (val p) t ≡ Q.𝟘 → val r ≡ Q.𝟘)
+
 -- The element in column c of a row whose label is l (not negative, as `ops.rs` checks): the target is 1
--- where c is l and 0 elsewhere.
+-- where c is l and 0 elsewhere; both forms, `CrossEntropyTerm` and `CrossEntropyClose`.
 abbrev pub CrossEntropyElement : Float → ℕ → ℤ → ℕ → Float → Float → Type 0
 CrossEntropyElement dout n l c p r =
     pos 0 ≤ℤ l → (pos c ≡ l → CrossEntropyTerm dout n Q.𝟙 p r) × (¬ (pos c ≡ l) → CrossEntropyTerm dout n Q.𝟘 p r)
+      × (pos c ≡ l → CrossEntropyClose dout n Q.𝟙 p r) × (¬ (pos c ≡ l) → CrossEntropyClose dout n Q.𝟘 p r)

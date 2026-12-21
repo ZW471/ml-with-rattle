@@ -11,7 +11,15 @@ from Rattle.rt_tensor.crate.proofs.Glue use Close-mul, Close-refl, fl_near, of_i
 from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
 from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
 from Rattle.rt_tensor.crate.proofs.Steps use has_of, inv_le_one, mul_no_nan, product_ne_zero
-from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm
+from Rattle.rt_tensor.specs.Calculus use CrossEntropyClose, CrossEntropyElement, CrossEntropyTerm
+from Rattle.rt_tensor.crate.proofs.CrossEntropyClose use ce_close_err
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use fl_near_one
+from Rattle.rt_tensor.crate.proofs.Numerics use fl_zero, product_size
+from RattleFloats.Proofs.FloatOps use mul_val
+from RattleFloats.Proofs.Rounding use fl_mono, fl-neg
+from RattleFloats.Proofs.Real use rat-sub
+from RattleFloats.Rounds use bit, real
+from reals.Field.CompleteField use abs, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
 from RattleLanguage.Target use address_space
 from RattleStatements.ThisTarget use usize_bits_cases
 use Prim.Native.Nat as N
@@ -228,6 +236,84 @@ ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf tcase sm
     RoundsWithin-of_Close binary32 22 _ _ (Q.◌*◌ (val f) (val d)) r r_round close
       (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
 
+-- ---- One element in every case (`CrossEntropyClose`): for p in [0, 1], d = p - t lies in [-1, 1], so f d does not
+-- overflow, and the rounded quotient (with its underflow part), difference and product give the mixed bound
+
+pub ce_close : (dout p t f d r : Float) (n : ℕ)
+    → N.◌<◌ 0 n
+    → canonicalize f ≡ F.div binary32 (rounded binary32 dout) (rounded binary32 (of_int binary32 (pos n)))
+    → canonicalize d ≡ F.sub binary32 (rounded binary32 p) (rounded binary32 t)
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 f) (rounded binary32 d)
+    → T (fits binary32 dout) → T (fits binary32 p) → T (fits binary32 t) → T (fits binary32 f) → T (fits binary32 d)
+    → IsFinite t → (val t ≡ Q.𝟘) ⊎ (val t ≡ Q.𝟙)
+    → CrossEntropyClose dout n (val t) p r
+ce_close dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf tcase small DF PF P0 P1 =
+    let X = of_int binary32 (pos n) in
+    let (XF, Xv) = of_int32_val n small in
+    let xh : T (fits binary32 X) = of_int-fits binary32 (pos n) in
+    let one_le : Q.◌≤◌ Q.𝟙 (val X) =
+      SR.lin (QL.nat_mono 1 n (omega only npos) & Xv) (reify SR.atom) unfold SR.follows in tt in
+    let Xpos : Q.◌<◌ Q.𝟘 (val X) = <_of_<_of_≤ Q.𝟘 Q.𝟙 (val X) zero-lt-one one_le in
+    let Xnz : ¬ (val X ≡ Q.𝟘) = λ z. <_irrefl Q.𝟘 (subst (λ w. Q.◌<◌ Q.𝟘 w) z Xpos) in
+    let a = Q.◌/◌ (val dout) (val X) in
+    let a_is : a ≡ Q.◌/◌ (val dout) (Q.nat n) = ap (λ w. Q.◌/◌ (val dout) w) Xv in
+    let a_range : InRange binary32 a =
+      range_of a (SR.lin (quotient_size (val dout) (val X) one_le & val_largest dout douth DF) (reify SR.atom)
+        unfold SR.follows in tt) in
+    let fq = div_val binary32 dout X DF XF Xnz a_range in
+    let f_has : HasVal f (fl binary32 a) =
+      has_of (result_of f _ (same_f ∙ ap₂ (F.div binary32) (operand_of dout douth DF) (operand_of X xh XF)) fq.0) fq in
+    let tlo : Q.◌≤◌ Q.𝟘 (val t) = elim tcase [
+      | inl t0 ↦ SR.lin t0 (reify SR.atom) unfold SR.follows in tt
+      | inr t1 ↦ SR.lin t1 (reify SR.atom) unfold SR.follows in tt
+    ] in
+    let thi : Q.◌≤◌ (val t) Q.𝟙 = elim tcase [
+      | inl t0 ↦ SR.lin t0 (reify SR.atom) unfold SR.follows in tt
+      | inr t1 ↦ SR.lin t1 (reify SR.atom) unfold SR.follows in tt
+    ] in
+    let b = Q.◌-◌ (val p) (val t) in
+    let b_range : InRange binary32 b =
+      (SR.lin (P0 & thi) (reify SR.atom) unfold SR.follows in tt,
+        SR.lin (val_largest p ph PF & tlo & Ord.≤-abs ℚ_algebra (val p)) (reify SR.atom) unfold SR.follows in tt) in
+    let dq = sub_val binary32 p t PF Tf b_range in
+    let d_has : HasVal d (fl binary32 b) =
+      has_of (result_of d _ (same_d ∙ ap₂ (F.sub binary32) (operand_of p ph PF) (operand_of t th Tf)) dq.0) dq in
+    let near_b = difference_near p t ph th PF Tf P0 tcase in
+    -- b and d lie in [-1, 1]
+    let bhi : Q.◌≤◌ b Q.𝟙 = SR.lin (P1 & tlo) (reify SR.atom) unfold SR.follows in tt in
+    let blo : Q.◌≤◌ (Q.neg Q.𝟙) b = SR.lin (P0 & thi) (reify SR.atom) unfold SR.follows in tt in
+    let b1 : Q.◌≤◌ (Q.abs b) Q.𝟙 =
+      Ord.abs-≤ ℚ_algebra _ _ bhi (SR.lin blo (reify SR.atom) unfold SR.follows in tt) in
+    let f1 : fl binary32 Q.𝟙 ≡ Q.𝟙 =
+      fl_near_one Q.𝟙 (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let up : Q.◌≤◌ (fl binary32 b) Q.𝟙 = subst (λ w. Q.◌≤◌ (fl binary32 b) w) f1 (fl_mono binary32 b Q.𝟙 bhi) in
+    let fm1 : fl binary32 (Q.neg Q.𝟙) ≡ Q.neg Q.𝟙 = fl-neg binary32 Q.𝟙 ∙ ap Q.neg f1 in
+    let lo : Q.◌≤◌ (Q.neg Q.𝟙) (fl binary32 b) = subst (λ w. Q.◌≤◌ w (fl binary32 b)) fm1 (fl_mono binary32 (Q.neg Q.𝟙) b blo) in
+    let d1 : Q.◌≤◌ (Q.abs (val d)) Q.𝟙 =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin (d_has.1 & up) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (d_has.1 & lo) (reify SR.atom) unfold SR.follows in tt) in
+    -- r = fl (f d), finite
+    let r_is : r ≡ F.mul binary32 f d =
+      result_of_number r _ (same_r ∙ ap₂ (F.mul binary32) (operand_of f fh f_has.0) (operand_of d dh d_has.0))
+        (mul_no_nan f d f_has.0 d_has.0) in
+    let pz = product_size f d (val_largest f fh f_has.0) d1 in
+    let fd_range : InRange binary32 (Q.◌*◌ (val f) (val d)) = range_of _ (SR.lin pz (reify SR.atom) unfold SR.follows in tt) in
+    let hr = mul_val binary32 f d f_has.0 d_has.0 fd_range in
+    let RF : IsFinite r = subst IsFinite (sym r_is) hr.0 in
+    let rv : val r ≡ fl binary32 (Q.◌*◌ (fl binary32 a) (val d)) =
+      ap val r_is ∙ hr.1 ∙ ap (λ w. fl binary32 (Q.◌*◌ w (val d))) f_has.1 in
+    let nb : Q.◌≤◌ (Q.abs (Q.◌-◌ (val d) b)) (Q.◌*◌ (unit_error binary32) (Q.abs b)) =
+      subst (λ w. Q.◌≤◌ (Q.abs (Q.◌-◌ w b)) (Q.◌*◌ (unit_error binary32) (Q.abs b))) (sym d_has.1) near_b in
+    let E = ce_close_err a b (val d) nb b1 in
+    let E' : abs (real r -ℝ rat a *ℝ rat b) ≤ℝ rat (bit 22) *ℝ abs (rat {R = ℝ} a *ℝ rat b) +ℝ rat (bit 148) =
+      subst (λ w. abs (rat {R = ℝ} w -ℝ rat a *ℝ rat b) ≤ℝ rat (bit 22) *ℝ abs (rat {R = ℝ} a *ℝ rat b) +ℝ rat (bit 148)) (sym rv) E in
+    let eq : rat {R = ℝ} a *ℝ rat b ≡ rat (Q.◌/◌ (val dout) (Q.nat n)) *ℝ (real p -ℝ rat (val t)) =
+      ap₂ (λ x y. x *ℝ y) (ap rat a_is) (rat-sub (val p) (val t)) in
+    let zero : Q.◌-◌ (val p) (val t) ≡ Q.𝟘 → val r ≡ Q.𝟘 = λ z.
+      let m0 : Q.◌*◌ (fl binary32 a) Q.𝟘 ≡ Q.𝟘 = SR.ring (reify SR.atom) unfold SR.alike in tt in
+      rv ∙ ap (λ w. fl binary32 (Q.◌*◌ (fl binary32 a) w)) (d_has.1 ∙ ap (fl binary32) z ∙ fl_zero) ∙ ap (fl binary32) m0 ∙ fl_zero in
+    ((RF, subst (λ w. abs (real r -ℝ w) ≤ℝ rat (bit 22) *ℝ abs w +ℝ rat (bit 148)) eq E'), zero)
+
 -- ---- The label test `c == labels[r] as usize`: the cast is `modulo l A`
 
 label_same : (l : ℤ) (c A : ℕ) → l <ℤ pos A → c ≡ modulo l A → pos 0 ≤ℤ l → pos c ≡ l
@@ -290,6 +376,9 @@ mod _ (dout p t f d r : Float) (n c A : ℕ) (l : ℤ)
       let v1 : val t ≡ Q.𝟙 = ap val t_is ∙ one_bits_val in
       (λ _. subst (λ q. CrossEntropyTerm dout n q p r) v1
           (ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inr v1)),
+        λ other. absurd (other (label_same l c A lt at nonneg)),
+        λ _. subst (λ q. CrossEntropyClose dout n q p r) v1
+          (ce_close dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inr v1)),
         λ other. absurd (other (label_same l c A lt at nonneg)))
 
   pub element_off_label : t ≡ of_bits binary32 0 → ¬ (c ≡ modulo l A) → CrossEntropyElement dout n l c p r
@@ -298,7 +387,10 @@ mod _ (dout p t f d r : Float) (n c A : ℕ) (l : ℤ)
       let v0 : val t ≡ Q.𝟘 = ap val t_is ∙ zero_bits_val in
       (λ same. absurd (label_other l c A clt off same),
         λ _. subst (λ q. CrossEntropyTerm dout n q p r) v0
-          (ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inl v0)))
+          (ce_term dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inl v0)),
+        λ same. absurd (label_other l c A clt off same),
+        λ _. subst (λ q. CrossEntropyClose dout n q p r) v0
+          (ce_close dout p t f d r n npos same_f same_d same_r douth ph th fh dh Tf (inl v0)))
 
 -- The inner loop: the rows before r are left alone, the element at column c is the one just written.
 pub cpu-cross_entropy_bwd-loop-c-preserved {𝓁} : cpu-cross_entropy_bwd-loop-c-preserved-goal {𝓁}
