@@ -1,65 +1,25 @@
 -- The goals of `layernorm_rows_bwd`: it lends the rows of dx one by one to `layernorm_row_bwd`. Writing row
 -- r leaves the rows before it alone and puts the row's elements at r * cols + c, so after the loop every
 -- element of every row has the clause of `layernorm_row_bwd`, on the slices of that row.
-from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take, ◌%◌, ◌++◌
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take
 mod LayerNormRows ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use cpu-layernorm_rows_bwd-loop-r-preserved-goal, cpu-layernorm_rows_bwd-returns-goal
+from Rattle.rt_tensor.crate.proofs.Splices use splice_left, splice_mid
 from Rattle.rt_tensor.specs use mul-suc-le
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement
 from Rattle.core.specs.Sequences.Slice use between
 from RattleLanguage.Target use address_space
-from RattleFloats.Ieee use Float, fin
-from RattleIntegers.Integer use pos
+from RattleFloats.Ieee use Float
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
 from native.Decide use dec_lt
-from native.List use
-    get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-take,
-    length-append, length-drop, length-take_of_le
+from native.List use get_elem?, get_elem?-eq-none, length-drop, length-take_of_le
 from native.Nat use mod-eq_of_lt, mul-le-mul_right
 from std.Bool use false
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
 some_same a b same = grind_qf
-
-zf : Float
-zf = fin false 0 (pos 0)
-
--- a list with the part from S to E replaced by P: before S it is the old list
-pub splice_left : (L P : List Float) (S E i : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → i < S
-    → get_elem? ((take S (take E L) ++ P) ++ drop E L) i ≡ get_elem? L i
-splice_left L P S E i se el lp is =
-    let lE : length (take E L) ≡ E = length-take_of_le E L el in
-    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
-    let M = take S (take E L) in
-    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
-    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
-    let lD : length (drop E L) ≡ length L - E = length-drop E L in
-    let iW : i < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, is, se, el) in
-    get_elem?-eq-get_or _ zf iW
-    ∙ ap Some (get_or-append (M ++ P) (drop E L) zf i (omega only (lMP, lM, is))
-        ∙ get_or-append M P zf i (omega only (lM, is))
-        ∙ get_or-take S (take E L) i zf is
-        ∙ get_or-take E L i zf (omega only (is, se)))
-    ∙ sym (get_elem?-eq-get_or L zf (omega only (is, se, el)))
-
--- and from S on, for E - S places, it is P
-pub splice_mid : (L P : List Float) (S E i : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → S ≤ i → i < E
-    → get_elem? ((take S (take E L) ++ P) ++ drop E L) i ≡ get_elem? P (i - S)
-splice_mid L P S E i se el lp si ie =
-    let lE : length (take E L) ≡ E = length-take_of_le E L el in
-    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
-    let M = take S (take E L) in
-    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
-    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
-    let lD : length (drop E L) ≡ length L - E = length-drop E L in
-    let iW : i < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, ie, se, el) in
-    get_elem?-eq-get_or _ zf iW
-    ∙ ap Some (get_or-append (M ++ P) (drop E L) zf i (omega only (lMP, lM, lp, ie, se))
-        ∙ get_or-append_right M P zf i (omega only (lM, si))
-        ∙ ap (λ k. get_or P k zf) (omega only (lM)))
-    ∙ sym (get_elem?-eq-get_or P zf (omega only (lp, si, ie)))
 
 pub cpu-layernorm_rows_bwd-loop-r-preserved {𝓁} : cpu-layernorm_rows_bwd-loop-r-preserved-goal {𝓁}
 cpu-layernorm_rows_bwd-loop-r-preserved known q c mu rs v q_lt c_lt mu_is rs_is v_is =

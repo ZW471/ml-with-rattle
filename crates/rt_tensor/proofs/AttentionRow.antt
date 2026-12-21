@@ -1,0 +1,237 @@
+-- The goals of `cpu::fill` and of the helpers of `cpu::attention_row_bwd`: `row_dot` folds the rounded
+-- products as `fsum` does (each step the IEEE sum of finite values, finite by `AttentionSums.dot_gen`),
+-- and `axpy_into` adds one rounded product into every element and leaves the rest alone.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+mod AttentionRow ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-fill-loop-i-preserved-goal, cpu-fill-returns-goal, cpu-row_dot-loop-e-init-goal, cpu-row_dot-loop-e-preserved-goal,
+    cpu-axpy_into-loop-e-preserved-goal, cpu-axpy_into-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AxpyElement, AxpyHyp, Bounded, DotHyp
+from Rattle.rt_tensor.crate.proofs.AttentionSums use dot_gen, prod_val
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_at
+from Rattle.rt_tensor.crate.proofs.Steps use add_step, mul_no_nan, mul_step
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, rounded
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat_mono
+from native.Decide use dec_lt
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an element read from a list is in it, and is its entry
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the fold's step, at k + 1
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k + 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k + 1 ≡ suc k = omega in ap (fsum x) e
+
+-- ---- fill: the elements before i are the value, and after the loop every element is
+
+pub cpu-fill-loop-i-preserved {𝓁} : cpu-fill-loop-i-preserved-goal {𝓁}
+cpu-fill-loop-i-preserved known j v j_lt v_is =
+    let i = known.loop-i.i in
+    let L = known.loop-i.x in
+    let w = known.args.value in
+    let small : i + 1 < address_space known.target = omega only (known.loop-i-test.is, known.len.range) in
+    let j_le : j < i + 1 = subst (λ k. j < k) (mod-eq_of_lt small) j_lt in
+    let i_in : i < length L = known.check_bound.ensures.value in
+    let len_set : length (set L i w) ≡ length L = length-set L i w in
+    elim (dec_lt j i) [
+    | yes earlier ↦
+        let j_in : j < length L = omega only (earlier, i_in) in
+        let j_set : j < length (set L i w) = omega only (j_in, len_set) in
+        let same : get_elem? (set L i w) j ≡ get_elem? L j =
+          get_elem?-eq-get_or (set L i w) v j_set
+          ∙ ap Some (get_or-set-ne L i j w v (λ e. omega only (e, earlier)))
+          ∙ sym (get_elem?-eq-get_or L v j_in) in
+        known.loop-i.invariant j v earlier (sym same ∙ v_is)
+    | no last ↦
+        let at_i : j ≡ i = omega only (j_le, last) in
+        let i_set : i < length (set L i w) = omega only (i_in, len_set) in
+        let set_at : get_elem? (set L i w) i ≡ Some w =
+          get_elem?-eq-get_or (set L i w) w i_set ∙ ap Some (get_or-set_same L i w w i_in) in
+        some_same _ _ (sym v_is ∙ ap (λ k. get_elem? (set L i w) k) at_i ∙ set_at)
+    ]
+
+pub cpu-fill-returns {𝓁} : cpu-fill-returns-goal {𝓁}
+cpu-fill-returns known =
+    let L = known.loop-i.x in
+    let len : length known.args.x.new ≡ length known.args.x.old = ap length known.end-x ∙ known.loop-i.x-keeps_length in
+    (len, λ i v v_is.
+      let v_at : get_elem? L i ≡ Some v = sym (ap (λ l. get_elem? l i) known.end-x) ∙ v_is in
+      elim (dec_lt i known.loop-i.i) [
+      | yes earlier ↦ known.loop-i.invariant i v earlier v_at
+      | no past ↦
+          let beyond : length L ≤ i =
+            omega only (past, known.loop-i-test.is, known.loop-i.x-keeps_length, known.len.ensures.value) in
+          let never : None ≡ Some v = sym (get_elem?-eq-none L beyond) ∙ v_at in
+          absurd (grind_qf only (never))
+      ])
+
+-- ---- row_dot: the literal 0.0 once rounded is +0, then each step is the IEEE sum of finite values
+
+pub cpu-row_dot-loop-e-init {𝓁} : cpu-row_dot-loop-e-init-goal {𝓁}
+unfolding fsum
+cpu-row_dot-loop-e-init known A B hyp = (λ never. absurd (omega only (never)), refl)
+
+pub cpu-row_dot-loop-e-preserved {𝓁} : cpu-row_dot-loop-e-preserved-goal {𝓁}
+unfolding fsum
+cpu-row_dot-loop-e-preserved known A B hyp =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let e = known.loop-e.e in
+    let n = length a in
+    let (small_n, A0, B0, cap, FA, FB) = hyp in
+    let e_lt : e < n = omega only (known.loop-e-test.is, known.len.ensures.value) in
+    let small : e + 1 < address_space known.target = omega only (known.loop-e-test.is, known.len.range) in
+    let (al, av_is) = entry_of a e known.element-a.value known.element-a.is in
+    let (bl, bv_is) = entry_of b e known.element-b.value known.element-b.is in
+    let (aF, aB) = bounded_at A a FA e al in
+    let (bF, bB) = bounded_at B b FB e bl in
+    let aF' : IsFinite known.element-a.value = subst IsFinite (sym av_is) aF in
+    let bF' : IsFinite known.element-b.value = subst IsFinite (sym bv_is) bF in
+    let prod_is : known.mul.result ≡ F.mul binary32 (entry a e) (entry b e) =
+      result_of_number _ _
+        (known.mul.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-a.value.0 aF') (operand_of _ known.ranges-b.value.0 bF')
+          ∙ ap₂ (F.mul binary32) av_is bv_is)
+        (mul_no_nan _ _ aF bF) in
+    -- the product and the next partial sum are finite
+    let AB0 : Q.◌≤◌ Q.𝟘 (Q.◌*◌ A B) = SR.lin (A0 ✕ B0) (reify SR.atom) unfold SR.follows in tt in
+    let N1 : Q.◌≤◌ (Q.nat 1) (Q.nat n) = nat_mono 1 n (omega only (e_lt)) in
+    let ab_small : Q.◌≤◌ (Q.abs (Q.◌*◌ (val (entry a e)) (val (entry b e)))) (Q.nat (2 ^ 127)) =
+      SR.lin (mul_le (val (entry a e)) (val (entry b e)) A B aB bB & N1 ✕ AB0 & cap) (reify SR.atom) unfold SR.follows in tt in
+    let hm = prod_val (entry a e) (entry b e) aF bF ab_small in
+    let FA' = λ (k : ℕ) (l : k < e + 1). bounded_at A a FA k (omega only (l, e_lt)) in
+    let FB' = λ (k : ℕ) (l : k < e + 1). bounded_at B b FB k (omega only (l, e_lt, known.requires)) in
+    let few : e + 1 ≤ 2 ^ 20 = omega only (e_lt, small_n) in
+    let e1 : e + 1 ≤ n = omega only (e_lt) in
+    let Ne : Q.◌≤◌ (Q.nat (e + 1)) (Q.nat n) = nat_mono (e + 1) n e1 in
+    let cap' : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (e + 1)) A) B) (Q.nat (2 ^ 123)) =
+      SR.lin (Ne ✕ AB0 & cap) (reify SR.atom) unfold SR.follows in tt in
+    let (S1, _, _, _) = dot_gen (entry a) (entry b) (e + 1) A B few A0 B0 cap' FA' FB' in
+    let inv : rounded binary32 known.loop-e.s ≡ fsum (prods (entry a) (entry b)) e = (known.loop-e.invariant A B hyp).1 in
+    let mul_round : rounded binary32 known.mul.result ≡ F.mul binary32 (entry a e) (entry b e) =
+      operand_of _ known.mul.range.0 (subst IsFinite (sym prod_is) hm.0) ∙ prod_is in
+    let sum_is : known.add-s.result ≡ fsum (prods (entry a) (entry b)) (e + 1) =
+      result_of _ _
+        (known.add-s.ensures.value ∙ ap₂ (F.add binary32) inv mul_round ∙ sym (fsum-next (prods (entry a) (entry b)) e)) S1 in
+    subst (λ k. (0 < k → known.add-s.result ≡ fsum (prods (entry a) (entry b)) k) × (rounded binary32 known.add-s.result ≡ fsum (prods (entry a) (entry b)) k))
+      (sym (mod-eq_of_lt small))
+      (λ _. sum_is, operand_of _ known.add-s.range.0 (subst IsFinite (sym sum_is) S1) ∙ sum_is)
+
+-- ---- axpy_into: turn e adds c * x[e] into dst[e]; the others stay
+
+pub cpu-axpy_into-loop-e-preserved {𝓁} : cpu-axpy_into-loop-e-preserved-goal {𝓁}
+cpu-axpy_into-loop-e-preserved known C X O hyp =
+    let L = known.loop-e.dst in
+    let e = known.loop-e.e in
+    let res = known.add-dst.result in
+    let c = known.args.c in
+    let x = known.args.x.now in
+    let D0 = known.args.dst.old in
+    let z = fin false 0 (pos 0) in
+    let (before, after) = known.loop-e.invariant C X O hyp in
+    let (C0, X0, O0, cF, cB, bx, bo, cap) = hyp in
+    let small : e + 1 < address_space known.target = omega only (known.loop-e-test.is, known.len.range) in
+    let e_L : e < length L = known.check_bound-2.ensures.value in
+    let len_set : length (set L e res) ≡ length L = length-set L e res in
+    let o_is : get_elem? D0 e ≡ Some known.element-dst.value = sym (after e omega) ∙ known.element-dst.is in
+    let (oF, oB) = bo e known.element-dst.value o_is in
+    let (vF, vB) = bx e known.element-x.value known.element-x.is in
+    let cv : Q.◌≤◌ (Q.abs (Q.◌*◌ (val c) (val known.element-x.value))) (Q.◌*◌ C X) = mul_le (val c) (val known.element-x.value) C X cB vB in
+    let cv_small : Q.◌≤◌ (Q.abs (Q.◌*◌ (val c) (val known.element-x.value))) (Q.nat (2 ^ 127)) =
+      SR.lin (cv & cap & O0) (reify SR.atom) unfold SR.follows in tt in
+    let P = mul_step known.mul.result c known.element-x.value known.ranges.c.0 cF known.ranges-x.value.0 vF
+        known.mul.ensures.value (in_range _ cv_small) in
+    let pb : Q.◌≤◌ (Q.abs (val known.mul.result)) (Q.nat (2 ^ 126)) =
+      subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 126))) (sym P.1)
+        (SR.lin (fl_le _ _ cv & cap & O0) (reify SR.atom) unfold SR.follows in tt) in
+    let sum_small : Q.◌≤◌ (Q.abs (Q.◌+◌ (val known.element-dst.value) (val known.mul.result))) (Q.nat (2 ^ 127)) =
+      SR.lin (Ord.abs-add ℚ_algebra (val known.element-dst.value) (val known.mul.result) & oB & pb & cap & C0 ✕ X0)
+        (reify SR.atom) unfold SR.follows in tt in
+    let S = add_step res known.element-dst.value known.mul.result known.ranges-dst.value.0 oF known.mul.range.0 P.0
+        known.add-dst.ensures.value (in_range _ sum_small) in
+    let el : AxpyElement c known.element-dst.value known.element-x.value res =
+      (S.0, S.1 ∙ ap (λ q. fl binary32 (Q.◌+◌ (val known.element-dst.value) q)) P.1) in
+    (λ k o v r k_lt o_is' v_is r_is.
+        let k_le : k < e + 1 = subst (λ m. k < m) (mod-eq_of_lt small) k_lt in
+        elim (dec_lt k e) [
+        | yes earlier ↦
+            let k_L : k < length L = omega only (earlier, e_L) in
+            let k_set : k < length (set L e res) = omega only (k_L, len_set) in
+            let same : get_elem? (set L e res) k ≡ get_elem? L k =
+              get_elem?-eq-get_or (set L e res) r k_set
+              ∙ ap Some (get_or-set-ne L e k res r (λ q. omega only (q, earlier)))
+              ∙ sym (get_elem?-eq-get_or L r k_L) in
+            before k o v r earlier o_is' v_is (sym same ∙ r_is)
+        | no last ↦
+            let at_e : k ≡ e = omega only (k_le, last) in
+            let e_set : e < length (set L e res) = omega only (e_L, len_set) in
+            let set_at : get_elem? (set L e res) e ≡ Some res =
+              get_elem?-eq-get_or (set L e res) res e_set ∙ ap Some (get_or-set_same L e res res e_L) in
+            let r_same : r ≡ res = some_same _ _ (sym r_is ∙ ap (λ m. get_elem? (set L e res) m) at_e ∙ set_at) in
+            let o_same : o ≡ known.element-dst.value = some_same _ _ (sym o_is' ∙ ap (λ m. get_elem? D0 m) at_e ∙ o_is) in
+            let v_same : v ≡ known.element-x.value = some_same _ _ (sym v_is ∙ ap (λ m. get_elem? x m) at_e ∙ known.element-x.is) in
+            subst (λ w. AxpyElement c w v r) (sym o_same)
+              (subst (λ w. AxpyElement c known.element-dst.value w r) (sym v_same)
+                (subst (λ w. AxpyElement c known.element-dst.value known.element-x.value w) (sym r_same) el))
+        ],
+      λ k k_ge.
+        let k_ge' : e + 1 ≤ k = subst (λ m. m ≤ k) (mod-eq_of_lt small) k_ge in
+        elim (dec_lt k (length L)) [
+        | yes k_L ↦
+            let k_set : k < length (set L e res) = omega only (k_L, len_set) in
+            get_elem?-eq-get_or (set L e res) z k_set
+            ∙ ap Some (get_or-set-ne L e k res z (λ q. omega only (q, k_ge')))
+            ∙ sym (get_elem?-eq-get_or L z k_L)
+            ∙ after k (omega only (k_ge'))
+        | no k_out ↦
+            get_elem?-eq-none (set L e res) (omega only (k_out, len_set))
+            ∙ sym (get_elem?-eq-none L (omega only (k_out)))
+            ∙ after k (omega only (k_ge'))
+        ])
+
+pub cpu-axpy_into-returns {𝓁} : cpu-axpy_into-returns-goal {𝓁}
+cpu-axpy_into-returns known C X O hyp =
+    let L = known.loop-e.dst in
+    let (before, after) = known.loop-e.invariant C X O hyp in
+    let len : length known.args.dst.new ≡ length known.args.dst.old = ap length known.end-dst ∙ known.loop-e.dst-keeps_length in
+    (len, λ e o v r o_is v_is r_is.
+      let r_at : get_elem? L e ≡ Some r = sym (ap (λ l. get_elem? l e) known.end-dst) ∙ r_is in
+      elim (dec_lt e known.loop-e.e) [
+      | yes earlier ↦ before e o v r earlier o_is v_is r_at
+      | no past ↦
+          let beyond : length known.args.x.now ≤ e = omega only (past, known.loop-e-test.is, known.len.ensures.value) in
+          let never : None ≡ Some v = sym (get_elem?-eq-none known.args.x.now beyond) ∙ v_is in
+          absurd (grind_qf only (never))
+      ])

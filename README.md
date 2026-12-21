@@ -94,11 +94,10 @@ for a 1000-line CUDA/cuBLAS shim in C.
   check. The autograd arena's rules (parameters first, inputs
   before their users, parameters never freed) are a proved type invariant.
   Over AnTT's real numbers, every backward formula (the unary ops, GLU, softmax, cross-entropy,
-  LayerNorm) is proved to be the derivative of its forward, and the unary, GLU, cross-entropy, softmax
-  and LayerNorm backward kernels are proved to compute those formulas exactly or to within a stated
-  rounding error, element by element; the attention backward kernel's gradients are checked by tests,
-  against finite differences. [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is
-  not proved.
+  LayerNorm, attention) is proved to be the derivative of its forward, and the unary, GLU,
+  cross-entropy, softmax, LayerNorm and attention backward kernels are proved to compute those formulas
+  exactly or to within a stated rounding error, element by element.
+  [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is not proved.
 
 ## Proved, not only tested
 
@@ -120,7 +119,7 @@ discipline are proved as contracts and type invariants.
 | Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in every CPU reference kernel but `permute4`; aborts with a message elsewhere |
 | Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant |
 | Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
-| A wrong gradient | Tests (gradcheck) | Proved, in two layers: every backward formula (unary ops, GLU, softmax, cross-entropy, LayerNorm) is the derivative of its forward over AnTT's reals, coordinate by coordinate and along any curve of the inputs, and the unary, GLU, cross-entropy, softmax and LayerNorm backward kernels are proved to compute those formulas to within a stated rounding error, element by element; the attention backward kernel's floats stay tested, by finite differences and CUDA against CPU |
+| A wrong gradient | Tests (gradcheck) | Proved, in two layers: every backward formula (unary ops, GLU, softmax, cross-entropy, LayerNorm, attention) is the derivative of its forward over AnTT's reals, coordinate by coordinate and along any curve of the inputs, and the unary, GLU, cross-entropy, softmax, LayerNorm and attention backward kernels are proved to compute those formulas to within a stated rounding error, element by element; the finite-difference and CUDA-against-CPU tests stay as a check on the proofs' hypotheses |
 | A NaN from finite inputs | Tests | Tests, plus two proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, and one row of the cross-entropy loss is not NaN for finite logits; the other numerics are tested only |
 | What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base |
 

@@ -1,0 +1,474 @@
+-- Attention's backward over the reals: one head of one batch item, n tokens of width m. The forward is
+-- the softmax of the scaled scores Q_i · K_j applied to the values; the backward the kernel computes is
+-- the softmax backward of each row composed with the two bilinear maps: dP = G V^T (G the upstream
+-- gradient of the output), dS the softmax vector-Jacobian product of `Rows.softmax_vjp` row by row,
+-- dQ = dS K, dK = dS^T Q and dV = P^T G. Each is proved to be the derivative of the weighted output
+-- Σ_i Σ_e G_ie O_ie: coordinate by coordinate (one entry of Q, K or V varies, `DerivAt` in one
+-- variable), and along a curve of all three inputs at once, in the style of `Curves`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum, sum-add, sum-scale
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, pos_of, rest, softmax, softmax_vjp, sum-rest, sum-upd, upd
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, DerivAt-scale_right, curve_after, softmax_curve, sum-ext, sum-onehot, sum-zero
+from std.Bool use Bool, cond, false, true
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. tools: the order of a double sum, a factor through a sum, a sum that picks one term
+
+-- Σ_i Σ_j f i j = Σ_j Σ_i f i j
+pub sum-swap : (f : ℕ → ℕ → ℝ) (n m : ℕ) → sum (λ i. sum (λ j. f i j) m) n ≡ sum (λ j. sum (λ i. f i j) n) m
+unfolding sum
+sum-swap f zero m = sym (sum-zero m)
+sum-swap f (suc k) m =
+    ap (λ u. u + sum (λ j. f k j) m) (sum-swap f k m) ∙ sym (sum-add (λ j. sum (λ i. f i j) k) (λ j. f k j) m)
+
+-- Σ_k A_k Σ_e B_e C_ke = Σ_e B_e Σ_k A_k C_ke
+pub dot-swap : (A B : ℕ → ℝ) (C : ℕ → ℕ → ℝ) (n m : ℕ)
+    → sum (λ k. A k * sum (λ e. B e * C k e) m) n ≡ sum (λ e. B e * sum (λ k. A k * C k e) n) m
+dot-swap A B C n m =
+    sum-ext _ _ n (λ k. sym (sum-scale (A k) (λ e. B e * C k e) m) ∙ sum-ext _ _ m (λ e. turn (A k) (B e) (C k e)))
+      ∙ sum-swap (λ k e. B e * (A k * C k e)) n m
+      ∙ sum-ext _ _ m (λ e. sum-scale (B e) (λ k. A k * C k e) n)
+  where
+    turn : (a b c : ℝ) → a * (b * c) ≡ b * (a * c)
+    turn = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- Σ_i Σ_e (A_i B_ie) C_e = Σ_e C_e Σ_i A_i B_ie
+pub dot-swap' : (A : ℕ → ℝ) (B : ℕ → ℕ → ℝ) (C : ℕ → ℝ) (n m : ℕ)
+    → sum (λ i. sum (λ e. A i * B i e * C e) m) n ≡ sum (λ e. C e * sum (λ i. A i * B i e) n) m
+dot-swap' A B C n m =
+    sum-swap (λ i e. A i * B i e * C e) n m
+      ∙ sum-ext _ _ m (λ e. sum-ext _ _ n (λ i. turn (A i * B i e) (C e)) ∙ sum-scale (C e) (λ i. A i * B i e) n)
+  where
+    turn : (x c : ℝ) → x * c ≡ c * x
+    turn = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- Σ_i [i = a] y = y
+pub sum-pick : (y : ℝ) (a n : ℕ) → a <ℕ n → sum (λ i. cond (eqb i a) y 𝟘) n ≡ y
+sum-pick y a n lt =
+    sum-rest (λ i. cond (eqb i a) y 𝟘) a n lt
+      ∙ ap (λ r. r + cond (eqb a a) y 𝟘) (sum-ext _ _ n (λ j. off (eqb j a)) ∙ sum-zero n)
+      ∙ rw ((eqb-eq-true_iff a a).1 refl) (zero_left y)
+  where
+    off : (b : Bool) → cond b 𝟘 (cond b y 𝟘) ≡ 𝟘
+    off true = refl
+    off false = refl
+
+    zero_left : (y : ℝ) → 𝟘 + y ≡ y
+    zero_left = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the derivative of an affine function of t
+pub affine_deriv : (c k t0 : ℝ) → DerivAt (λ t (u : Unit {0}). c + k * t) t0 tt k
+affine_deriv c k t0 =
+    DerivAt-same _ t0 tt _ _ (value k)
+      (DerivAt-add (λ t u. c) (λ t u. k * t) t0 tt 𝟘 (k * 𝟙)
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. constant c) t0 tt)
+        (DerivAt-scale_left k (λ t. t) t0 𝟙 (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) t0 tt)))
+  where
+    value : (k : ℝ) → 𝟘 + k * 𝟙 ≡ k
+    value = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 2. the model: one head of one batch item, n tokens of width m
+
+-- the raw score of query i against key j: their m coordinates dotted
+abbrev pub score : (Q K : ℕ → ℕ → ℝ) (m : ℕ) → ℕ → ℕ → ℝ
+score Q K m i j = sum (λ e. Q i e * K j e) m
+
+-- the attention weight of row i on token j: the softmax of row i's scaled scores
+abbrev pub attn : (s : ℝ) (Q K : ℕ → ℕ → ℝ) (m n : ℕ) → 0 <ℕ n → ℕ → ℕ → ℝ
+attn s Q K m n pos i j = softmax s (score Q K m i) n pos j
+
+-- the output: row i's weights applied to the values
+abbrev pub output : (s : ℝ) (Q K V : ℕ → ℕ → ℝ) (m n : ℕ) → 0 <ℕ n → ℕ → ℕ → ℝ
+output s Q K V m n pos i e = sum (λ j. attn s Q K m n pos i j * V j e) n
+
+-- the weighted output: the upstream gradient G dotted with the output over every token and coordinate
+abbrev pub loss : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n : ℕ) → 0 <ℕ n → ℝ
+loss s Q K V G m n pos = sum (λ i. sum (λ e. G i e * output s Q K V m n pos i e) m) n
+
+-- ---- 3. the backward formulas, as the kernel writes them
+
+-- dP_ij = G_i · V_j, the gradient of the weight of row i on token j
+abbrev pub dP : (G V : ℕ → ℕ → ℝ) (m : ℕ) → ℕ → ℕ → ℝ
+dP G V m i j = sum (λ e. G i e * V j e) m
+
+-- the softmax backward of row i: s P_ij (dP_ij - Σ_k dP_ik P_ik)
+abbrev pub dS : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) → ℕ → ℕ → ℝ
+dS s Q K V G m n pos i j =
+    s * attn s Q K m n pos i j * (dP G V m i j - sum (λ k. dP G V m i k * attn s Q K m n pos i k) n)
+
+-- dQ_ie = Σ_j dS_ij K_je
+abbrev pub dQ : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) → ℕ → ℕ → ℝ
+dQ s Q K V G m n pos i e = sum (λ j. dS s Q K V G m n pos i j * K j e) n
+
+-- dK_je = Σ_i dS_ij Q_ie
+abbrev pub dK : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) → ℕ → ℕ → ℝ
+dK s Q K V G m n pos j e = sum (λ i. dS s Q K V G m n pos i j * Q i e) n
+
+-- dV_je = Σ_i P_ij G_ie
+abbrev pub dV : (s : ℝ) (Q K G : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) → ℕ → ℕ → ℝ
+dV s Q K G m n pos j e = sum (λ i. attn s Q K m n pos i j * G i e) n
+
+-- ---- 4. the weighted output of a row is its weights dotted with dP
+
+-- Σ_e G_ie Σ_j P_j V_je = Σ_j dP_ij P_j, for any weights P
+pub row-dot : (P : ℕ → ℝ) (G V : ℕ → ℕ → ℝ) (m n i : ℕ)
+    → sum (λ e. G i e * sum (λ j. P j * V j e) n) m ≡ sum (λ j. dP G V m i j * P j) n
+row-dot P G V m n i =
+    sum-ext _ _ m (λ e. sym (sum-scale (G i e) (λ j. P j * V j e) n))
+      ∙ sum-swap (λ e j. G i e * (P j * V j e)) m n
+      ∙ sum-ext _ _ n (λ j. sum-ext _ _ m (λ e. turn (G i e) (P j) (V j e))
+                          ∙ sum-scale (P j) (λ e. G i e * V j e) m
+                          ∙ flip (P j) (dP G V m i j))
+  where
+    turn : (g p v : ℝ) → g * (p * v) ≡ p * (g * v)
+    turn = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    flip : (p d : ℝ) → p * d ≡ d * p
+    flip = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 5. one entry of an array replaced by t
+
+-- the array A with its entry (a, b) replaced by t
+abbrev pub upd2 : (ℕ → ℕ → ℝ) → ℕ → ℕ → ℝ → ℕ → ℕ → ℝ
+upd2 A a b t i e = cond (eqb i a) (upd (A i) b t e) (A i e)
+
+-- the rows other than a do not see the update
+pub upd2-other : (A : ℕ → ℕ → ℝ) (a b : ℕ) (t : ℝ) (i : ℕ) → i ≢ a → (λ e. upd2 A a b t i e) ≡ A i
+upd2-other A a b t i ne = fun_ext λ e. rw ((eqb-eq-false_iff i a).1 ne) refl
+
+-- row a is its update
+pub upd2-same : (A : ℕ → ℕ → ℝ) (a b : ℕ) (t : ℝ) → (λ e. upd2 A a b t a e) ≡ upd (A a) b t
+upd2-same A a b t = fun_ext λ e. rw ((eqb-eq-true_iff a a).1 refl) refl
+
+-- dP of the updated values, as a function of the token: the entry a is affine in t with the slope
+-- G_ib, the others stay
+pub dP-upd2 : (G V : ℕ → ℕ → ℝ) (m a b : ℕ) (t : ℝ) (i : ℕ) → b <ℕ m
+    → (λ j. dP G (upd2 V a b t) m i j) ≡ upd (dP G V m i) a (rest (λ e. G i e * V a e) b m + G i b * t)
+dP-upd2 G V m a b t i ltb = fun_ext λ j. go j (eqb j a) refl
+  where
+    go : (j : ℕ) (c : Bool) → eqb j a ≡ c
+        → sum (λ e. G i e * cond (eqb j a) (upd (V j) b t e) (V j e)) m
+          ≡ cond (eqb j a) (rest (λ e. G i e * V a e) b m + G i b * t) (dP G V m i j)
+    go j true e = rw (e, (eqb-eq-true_iff j a).0 e) (sum-upd (λ e u. G i e * u) (V a) b t m ltb)
+    go j false e = rw e refl
+
+-- the scores against the updated keys, as a function of the token: the score against a is affine in t
+-- with the slope Q_ib, the others stay
+pub score-K : (Q K : ℕ → ℕ → ℝ) (m a b : ℕ) (t : ℝ) (i : ℕ) → b <ℕ m
+    → score Q (upd2 K a b t) m i ≡ upd (score Q K m i) a (rest (λ e. Q i e * K a e) b m + Q i b * t)
+score-K Q K m a b t i ltb = fun_ext λ j. go j (eqb j a) refl
+  where
+    go : (j : ℕ) (c : Bool) → eqb j a ≡ c
+        → sum (λ e. Q i e * cond (eqb j a) (upd (K j) b t e) (K j e)) m
+          ≡ cond (eqb j a) (rest (λ e. Q i e * K a e) b m + Q i b * t) (score Q K m i j)
+    go j true e = rw (e, (eqb-eq-true_iff j a).0 e) (sum-upd (λ e u. Q i e * u) (K a) b t m ltb)
+    go j false e = rw e refl
+
+-- the scores of row a with the updated queries: every one is affine in t, with the slope K_jb
+pub score-Q-same : (Q K : ℕ → ℕ → ℝ) (m a b : ℕ) (t : ℝ) → b <ℕ m
+    → score (upd2 Q a b t) K m a ≡ (λ j. rest (λ e. Q a e * K j e) b m + K j b * t)
+score-Q-same Q K m a b t ltb = fun_ext λ j.
+    ap (λ f. sum (λ e. f e * K j e) m) (upd2-same Q a b t)
+      ∙ sum-upd (λ e u. u * K j e) (Q a) b t m ltb
+      ∙ ap (λ u. rest (λ e. Q a e * K j e) b m + u) (flip t (K j b))
+  where
+    flip : (x y : ℝ) → x * y ≡ y * x
+    flip = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- and at t = Q_ab they are the scores themselves
+pub score-Q-at : (Q K : ℕ → ℕ → ℝ) (m a b : ℕ) → b <ℕ m
+    → (λ j. rest (λ e. Q a e * K j e) b m + K j b * Q a b) ≡ score Q K m a
+score-Q-at Q K m a b ltb = fun_ext λ j.
+    ap (λ u. rest (λ e. Q a e * K j e) b m + u) (flip (K j b) (Q a b)) ∙ sym (sum-rest (λ e. Q a e * K j e) b m ltb)
+  where
+    flip : (x y : ℝ) → x * y ≡ y * x
+    flip = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the scores of the other rows do not move
+pub score-Q-other : (Q K : ℕ → ℕ → ℝ) (m a b : ℕ) (t : ℝ) (i : ℕ) → i ≢ a → score (upd2 Q a b t) K m i ≡ score Q K m i
+score-Q-other Q K m a b t i ne = fun_ext λ j. ap (λ f. sum (λ e. f e * K j e) m) (upd2-other Q a b t i ne)
+
+-- ---- 6. dV: one entry of the values varies
+
+-- the loss with V_ab replaced by t: each row is a constant plus its weight on a times the affine term
+pub loss-V : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) (a b : ℕ) (t : ℝ) → a <ℕ n → b <ℕ m
+    → loss s Q K (upd2 V a b t) G m n pos
+      ≡ sum (λ i. rest (λ j. dP G V m i j * attn s Q K m n pos i j) a n
+                  + (rest (λ e. G i e * V a e) b m + G i b * t) * attn s Q K m n pos i a) n
+loss-V s Q K V G m n pos a b t lt ltb =
+    sum-ext _ _ n λ i.
+      row-dot (attn s Q K m n pos i) G (upd2 V a b t) m n i
+        ∙ ap (λ f. sum (λ j. f j * attn s Q K m n pos i j) n) (dP-upd2 G V m a b t i ltb)
+        ∙ sum-upd (λ j u. u * attn s Q K m n pos i j) (dP G V m i) a (rest (λ e. G i e * V a e) b m + G i b * t) n lt
+
+pub attention_dV : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n a b : ℕ) (lt : a <ℕ n) → b <ℕ m
+    → DerivAt (λ t (k : Unit {0}). loss s Q K (upd2 V a b t) G m n (pos_of lt)) (V a b) tt
+        (dV s Q K G m n (pos_of lt) a b)
+attention_dV s Q K V G m n a b lt ltb =
+    DerivAt-same _ (V a b) tt _ _ (sum-ext _ _ n λ i. flip (G i b) (attn s Q K m n (pos_of lt) i a))
+      (DerivAt-fun (λ t. loss s Q K (upd2 V a b t) G m n (pos_of lt)) (λ t. sum (λ i. row i t) n) (V a b) _
+        (λ t. loss-V s Q K V G m n (pos_of lt) a b t lt ltb)
+        (DerivAt-sum row (λ i. G i b * attn s Q K m n (pos_of lt) i a) (V a b) n λ i l.
+          DerivAt-same _ (V a b) tt _ _ (zero_left (G i b * attn s Q K m n (pos_of lt) i a))
+            (DerivAt-add (λ t u. rest (λ j. dP G V m i j * attn s Q K m n (pos_of lt) i j) a n)
+              (λ t u. (rest (λ e. G i e * V a e) b m + G i b * t) * attn s Q K m n (pos_of lt) i a) (V a b) tt 𝟘 _
+              (DerivAt-of_DerivEverywhere _ _ (λ x y. constant (rest (λ j. dP G V m i j * attn s Q K m n (pos_of lt) i j) a n)) (V a b) tt)
+              (DerivAt-scale_right (attn s Q K m n (pos_of lt) i a) (λ t. rest (λ e. G i e * V a e) b m + G i b * t) (V a b) (G i b)
+                (affine_deriv (rest (λ e. G i e * V a e) b m) (G i b) (V a b))))))
+  where
+    row : ℕ → ℝ → ℝ
+    row i t = rest (λ j. dP G V m i j * attn s Q K m n (pos_of lt) i j) a n
+        + (rest (λ e. G i e * V a e) b m + G i b * t) * attn s Q K m n (pos_of lt) i a
+
+    flip : (g p : ℝ) → g * p ≡ p * g
+    flip = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    zero_left : (d : ℝ) → 𝟘 + d ≡ d
+    zero_left = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 7. dQ: one entry of the queries varies, so the scores of row a move, affinely
+
+pub attention_dQ : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n a b : ℕ) (lt : a <ℕ n) → b <ℕ m
+    → DerivAt (λ t (k : Unit {0}). loss s (upd2 Q a b t) K V G m n (pos_of lt)) (Q a b) tt
+        (dQ s Q K V G m n (pos_of lt) a b)
+attention_dQ s Q K V G m n a b lt ltb =
+    DerivAt-same _ (Q a b) tt _ _ (sum-pick (dQ s Q K V G m n (pos_of lt) a b) a n lt)
+      (DerivAt-fun (λ t. loss s (upd2 Q a b t) K V G m n (pos_of lt)) (λ t. sum (λ i. row i t) n) (Q a b) _
+        (λ t. sum-ext _ _ n λ i. row-dot (attn s (upd2 Q a b t) K m n (pos_of lt) i) G V m n i)
+        (DerivAt-sum row (λ i. cond (eqb i a) (dQ s Q K V G m n (pos_of lt) a b) 𝟘) (Q a b) n λ i l. go i (eqb i a) refl))
+  where
+    -- row i's weighted output, with Q_ab replaced by t
+    row : ℕ → ℝ → ℝ
+    row i t = sum (λ j. dP G V m i j * attn s (upd2 Q a b t) K m n (pos_of lt) i j) n
+
+    -- the scores of row a, as curves of t
+    x : ℕ → ℝ → ℝ
+    x j t = rest (λ e. Q a e * K j e) b m + K j b * t
+
+    -- row a: the softmax of the moving scores, weighted by dP_a
+    row_a : DerivAt (λ t (k : Unit {0}). row a t) (Q a b) tt (dQ s Q K V G m n (pos_of lt) a b)
+    row_a =
+        DerivAt-same _ (Q a b) tt _ _
+          (ap (λ f. sum (λ j. s * softmax s f n (pos_of lt) j
+                               * (dP G V m a j - sum (λ k. dP G V m a k * softmax s f n (pos_of lt) k) n) * K j b) n)
+             (score-Q-at Q K m a b ltb))
+          (DerivAt-fun (λ t. row a t) (λ t. sum (λ j. dP G V m a j * softmax s (λ i. x i t) n (pos_of lt) j) n) (Q a b) _
+            (λ t. ap (λ f. sum (λ j. dP G V m a j * softmax s f n (pos_of lt) j) n) (score-Q-same Q K m a b t ltb))
+            (softmax_curve s x (dP G V m a) (λ j. K j b) n (pos_of lt) (Q a b)
+              (λ j lj. affine_deriv (rest (λ e. Q a e * K j e) b m) (K j b) (Q a b))))
+
+    go : (i : ℕ) (c : Bool) → eqb i a ≡ c
+        → DerivAt (λ t (k : Unit {0}). row i t) (Q a b) tt (cond (eqb i a) (dQ s Q K V G m n (pos_of lt) a b) 𝟘)
+    go i true e =
+        subst (λ i'. DerivAt (λ t (k : Unit {0}). row i' t) (Q a b) tt (cond (eqb i' a) (dQ s Q K V G m n (pos_of lt) a b) 𝟘))
+          (sym ((eqb-eq-true_iff i a).0 e))
+          (subst (λ c. DerivAt (λ t (k : Unit {0}). row a t) (Q a b) tt (cond c (dQ s Q K V G m n (pos_of lt) a b) 𝟘))
+            (sym ((eqb-eq-true_iff a a).1 refl)) row_a)
+    go i false e =
+        subst (λ c. DerivAt (λ t (k : Unit {0}). row i t) (Q a b) tt (cond c (dQ s Q K V G m n (pos_of lt) a b) 𝟘)) (sym e)
+          (DerivAt-fun (λ t. row i t) (λ t. sum (λ j. dP G V m i j * attn s Q K m n (pos_of lt) i j) n) (Q a b) 𝟘
+            (λ t. ap (λ f. sum (λ j. dP G V m i j * softmax s f n (pos_of lt) j) n)
+                    (score-Q-other Q K m a b t i ((eqb-eq-false_iff i a).0 e)))
+            (DerivAt-of_DerivEverywhere _ _ (λ u w. constant (sum (λ j. dP G V m i j * attn s Q K m n (pos_of lt) i j) n)) (Q a b) tt))
+
+-- ---- 8. dK: one entry of the keys varies, so the score against a moves in every row, affinely
+
+pub attention_dK : (s : ℝ) (Q K V G : ℕ → ℕ → ℝ) (m n a b : ℕ) (lt : a <ℕ n) → b <ℕ m
+    → DerivAt (λ t (k : Unit {0}). loss s Q (upd2 K a b t) V G m n (pos_of lt)) (K a b) tt
+        (dK s Q K V G m n (pos_of lt) a b)
+attention_dK s Q K V G m n a b lt ltb =
+    DerivAt-fun (λ t. loss s Q (upd2 K a b t) V G m n (pos_of lt)) (λ t. sum (λ i. row i t) n) (K a b) _
+      (λ t. sum-ext _ _ n λ i. row-dot (attn s Q (upd2 K a b t) m n (pos_of lt) i) G V m n i)
+      (DerivAt-sum row (λ i. dS s Q K V G m n (pos_of lt) i a * Q i b) (K a b) n λ i l.
+        DerivAt-fun (λ t. row i t) (λ t. weighted i (rest (λ e. Q i e * K a e) b m + Q i b * t)) (K a b) _
+          (λ t. ap (λ f. sum (λ j. dP G V m i j * softmax s f n (pos_of lt) j) n) (score-K Q K m a b t i ltb))
+          (curve_after (weighted i) (λ t. rest (λ e. Q i e * K a e) b m + Q i b * t) (K a b) (Q i b)
+            (dS s Q K V G m n (pos_of lt) i a)
+            (subst (λ p. DerivAt (λ u (k : Unit {0}). weighted i u) p tt (dS s Q K V G m n (pos_of lt) i a))
+              (sum-rest (λ e. Q i e * K a e) b m ltb) (softmax_vjp s (score Q K m i) (dP G V m i) n a lt))
+            (affine_deriv (rest (λ e. Q i e * K a e) b m) (Q i b) (K a b))))
+  where
+    -- row i's weighted output, with K_ab replaced by t
+    row : ℕ → ℝ → ℝ
+    row i t = sum (λ j. dP G V m i j * attn s Q (upd2 K a b t) m n (pos_of lt) i j) n
+
+    -- row i's weighted output as a function of its score against a alone
+    weighted : ℕ → ℝ → ℝ
+    weighted i u = sum (λ j. dP G V m i j * softmax s (upd (score Q K m i) a u) n (pos_of lt) j) n
+
+-- ---- 9. along a curve: Q, K and V all move, and the loss has the three gradients dotted with the velocities
+
+-- one coordinate of a softmax row along a curve: the weighted sum with a one-hot weight
+pub softmax_coord_curve : (s : ℝ) (x : ℕ → ℝ → ℝ) (v : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (t0 : ℝ) (j : ℕ) → j <ℕ n
+    → ((k : ℕ) → k <ℕ n → DerivAt (λ t (u : Unit {0}). x k t) t0 tt (v k))
+    → DerivAt (λ t (u : Unit {0}). softmax s (λ i. x i t) n pos j) t0 tt
+        (sum (λ i. s * softmax s (λ k. x k t0) n pos i
+                     * (cond (eqb i j) 𝟙 𝟘 - sum (λ k. cond (eqb k j) 𝟙 𝟘 * softmax s (λ k. x k t0) n pos k) n) * v i) n)
+softmax_coord_curve s x v n pos t0 j lj dx =
+    DerivAt-fun (λ t. softmax s (λ i. x i t) n pos j) (λ t. sum (λ k. cond (eqb k j) 𝟙 𝟘 * softmax s (λ i. x i t) n pos k) n) t0 _
+      (λ t. sym (sum-onehot (λ k. softmax s (λ i. x i t) n pos k) j n lj))
+      (softmax_curve s x (λ k. cond (eqb k j) 𝟙 𝟘) v n pos t0 dx)
+
+pub attention_curve : (s : ℝ) (Q K V : ℕ → ℕ → ℝ → ℝ) (G : ℕ → ℕ → ℝ) (vQ vK vV : ℕ → ℕ → ℝ) (m n : ℕ) (pos : 0 <ℕ n) (t0 : ℝ)
+    → ((i e : ℕ) → i <ℕ n → e <ℕ m → DerivAt (λ t (k : Unit {0}). Q i e t) t0 tt (vQ i e))
+    → ((j e : ℕ) → j <ℕ n → e <ℕ m → DerivAt (λ t (k : Unit {0}). K j e t) t0 tt (vK j e))
+    → ((j e : ℕ) → j <ℕ n → e <ℕ m → DerivAt (λ t (k : Unit {0}). V j e t) t0 tt (vV j e))
+    → DerivAt (λ t (k : Unit {0}). loss s (λ i e. Q i e t) (λ j e. K j e t) (λ j e. V j e t) G m n pos) t0 tt
+        (sum (λ i. sum (λ e. dQ s (λ i e. Q i e t0) (λ j e. K j e t0) (λ j e. V j e t0) G m n pos i e * vQ i e) m) n
+          + sum (λ j. sum (λ e. dK s (λ i e. Q i e t0) (λ j e. K j e t0) (λ j e. V j e t0) G m n pos j e * vK j e) m) n
+          + sum (λ j. sum (λ e. dV s (λ i e. Q i e t0) (λ j e. K j e t0) G m n pos j e * vV j e) m) n)
+attention_curve s Q K V G vQ vK vV m n pos t0 dQ' dK' dV' =
+    DerivAt-same _ t0 tt _ _ total
+      (DerivAt-fun (λ t. loss s (Qt t) (Kt t) (Vt t) G m n pos) (λ t. sum (λ i. row i t) n) t0 _
+        (λ t. sum-ext _ _ n λ i. row-dot (P t i) G (Vt t) m n i ∙ split i t)
+        (DerivAt-sum row rowd t0 n rowD))
+  where
+    Qt : ℝ → ℕ → ℕ → ℝ
+    Qt t i e = Q i e t
+
+    Kt : ℝ → ℕ → ℕ → ℝ
+    Kt t j e = K j e t
+
+    Vt : ℝ → ℕ → ℕ → ℝ
+    Vt t j e = V j e t
+
+    -- the weights at time t
+    P : ℝ → ℕ → ℕ → ℝ
+    P t i j = attn s (Qt t) (Kt t) m n pos i j
+
+    -- the softmax backward at t0
+    D : ℕ → ℕ → ℝ
+    D i j = dS s (Qt t0) (Kt t0) (Vt t0) G m n pos i j
+
+    -- row i at time t: the weights applied to dP at t0, plus the weights applied to how far dP has moved
+    row : ℕ → ℝ → ℝ
+    row i t = sum (λ j. dP G (Vt t0) m i j * P t i j) n + sum (λ j. P t i j * (dP G (Vt t) m i j - dP G (Vt t0) m i j)) n
+
+    split : (i : ℕ) (t : ℝ) → sum (λ j. dP G (Vt t) m i j * P t i j) n ≡ row i t
+    split i t = sum-ext _ _ n (λ j. two (dP G (Vt t) m i j) (dP G (Vt t0) m i j) (P t i j)) ∙ sum-add _ _ n
+      where
+        two : (d d0 p : ℝ) → d * p ≡ d0 * p + p * (d - d0)
+        two = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    -- the velocity of the score (i, j): Σ_e (vQ_ie K_je + Q_ie vK_je)
+    vS : ℕ → ℕ → ℝ
+    vS i j = sum (λ e. vQ i e * K j e t0 + Q i e t0 * vK j e) m
+
+    scoreD : (i j : ℕ) → i <ℕ n → j <ℕ n → DerivAt (λ t (k : Unit {0}). score (Qt t) (Kt t) m i j) t0 tt (vS i j)
+    scoreD i j li lj =
+        DerivAt-sum (λ e t. Q i e t * K j e t) (λ e. vQ i e * K j e t0 + Q i e t0 * vK j e) t0 m
+          (λ e le. DerivAt-mul (λ t k. Q i e t) (λ t k. K j e t) t0 tt (vQ i e) (vK j e) (dQ' i e li le) (dK' j e lj le))
+
+    -- the velocity of dP_ij: Σ_e G_ie vV_je
+    vP : ℕ → ℕ → ℝ
+    vP i j = sum (λ e. G i e * vV j e) m
+
+    dPD : (i j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). dP G (Vt t) m i j) t0 tt (vP i j)
+    dPD i j lj =
+        DerivAt-sum (λ e t. G i e * V j e t) (λ e. G i e * vV j e) t0 m
+          (λ e le. DerivAt-scale_left (G i e) (λ t. V j e t) t0 (vV j e) (dV' j e lj le))
+
+    -- the first part of a row: the softmax of the moving scores, weighted by dP at t0
+    partA : (i : ℕ) → i <ℕ n
+        → DerivAt (λ t (k : Unit {0}). sum (λ j. dP G (Vt t0) m i j * P t i j) n) t0 tt (sum (λ j. D i j * vS i j) n)
+    partA i li = softmax_curve s (λ j t. score (Qt t) (Kt t) m i j) (dP G (Vt t0) m i) (vS i) n pos t0 (λ j lj. scoreD i j li lj)
+
+    -- the second part: each weight times how far its dP has moved, which vanishes at t0
+    partB : (i : ℕ) → i <ℕ n
+        → DerivAt (λ t (k : Unit {0}). sum (λ j. P t i j * (dP G (Vt t) m i j - dP G (Vt t0) m i j)) n) t0 tt
+            (sum (λ j. P t0 i j * vP i j) n)
+    partB i li =
+        DerivAt-sum (λ j t. P t i j * (dP G (Vt t) m i j - dP G (Vt t0) m i j)) (λ j. P t0 i j * vP i j) t0 n λ j lj.
+          DerivAt-same _ t0 tt _ _ (cancel _ (dP G (Vt t0) m i j) (P t0 i j) (vP i j))
+            (DerivAt-mul (λ t k. P t i j) (λ t k. dP G (Vt t) m i j - dP G (Vt t0) m i j) t0 tt _ (vP i j + 𝟘)
+              (softmax_coord_curve s (λ j' t. score (Qt t) (Kt t) m i j') (vS i) n pos t0 j lj (λ k lk. scoreD i k li lk))
+              (DerivAt-add (λ t k. dP G (Vt t) m i j) (λ t k. neg (dP G (Vt t0) m i j)) t0 tt (vP i j) 𝟘
+                (dPD i j lj)
+                (DerivAt-of_DerivEverywhere _ _ (λ a b. constant (neg (dP G (Vt t0) m i j))) t0 tt)))
+      where
+        cancel : (d c p w : ℝ) → d * (c - c) + p * (w + 𝟘) ≡ p * w
+        cancel = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    rowd : ℕ → ℝ
+    rowd i = sum (λ j. D i j * vS i j) n + sum (λ j. P t0 i j * vP i j) n
+
+    rowD : (i : ℕ) → i <ℕ n → DerivAt (λ t (k : Unit {0}). row i t) t0 tt (rowd i)
+    rowD i li =
+        DerivAt-add (λ t k. sum (λ j. dP G (Vt t0) m i j * P t i j) n)
+          (λ t k. sum (λ j. P t i j * (dP G (Vt t) m i j - dP G (Vt t0) m i j)) n) t0 tt _ _ (partA i li) (partB i li)
+
+    -- ---- the algebra: the rows' derivatives add up to the three gradients dotted with the velocities
+
+    flip : (x y : ℝ) → x * y ≡ y * x
+    flip = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    assoc : (d q k : ℝ) → d * (q * k) ≡ d * q * k
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    distrib : (d x y : ℝ) → d * (x + y) ≡ d * x + d * y
+    distrib = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    -- Σ_j D_ij vS_ij = Σ_j D_ij Σ_e vQ_ie K_je + Σ_j D_ij Σ_e Q_ie vK_je
+    part1-row : (i : ℕ)
+        → sum (λ j. D i j * vS i j) n
+          ≡ sum (λ j. D i j * sum (λ e. vQ i e * K j e t0) m) n + sum (λ j. D i j * sum (λ e. Q i e t0 * vK j e) m) n
+    part1-row i =
+        sum-ext _ _ n (λ j. ap (λ u. D i j * u) (sum-add (λ e. vQ i e * K j e t0) (λ e. Q i e t0 * vK j e) m)
+                            ∙ distrib (D i j) (sum (λ e. vQ i e * K j e t0) m) (sum (λ e. Q i e t0 * vK j e) m))
+          ∙ sum-add (λ j. D i j * sum (λ e. vQ i e * K j e t0) m) (λ j. D i j * sum (λ e. Q i e t0 * vK j e) m) n
+
+    -- the dQ part of a row: Σ_j D_ij Σ_e vQ_ie K_je = Σ_e dQ_ie vQ_ie
+    part1-Q : (i : ℕ)
+        → sum (λ j. D i j * sum (λ e. vQ i e * K j e t0) m) n
+          ≡ sum (λ e. dQ s (Qt t0) (Kt t0) (Vt t0) G m n pos i e * vQ i e) m
+    part1-Q i =
+        dot-swap (D i) (vQ i) (λ j e. K j e t0) n m
+          ∙ sum-ext _ _ m (λ e. flip (vQ i e) (sum (λ j. D i j * K j e t0) n))
+
+    -- the dK part over all rows: Σ_i Σ_j D_ij Σ_e Q_ie vK_je = Σ_j Σ_e dK_je vK_je
+    part1-K : sum (λ i. sum (λ j. D i j * sum (λ e. Q i e t0 * vK j e) m) n) n
+        ≡ sum (λ j. sum (λ e. dK s (Qt t0) (Kt t0) (Vt t0) G m n pos j e * vK j e) m) n
+    part1-K =
+        sum-ext _ _ n (λ i. sum-ext _ _ n (λ j.
+            sym (sum-scale (D i j) (λ e. Q i e t0 * vK j e) m) ∙ sum-ext _ _ m (λ e. assoc (D i j) (Q i e t0) (vK j e))))
+          ∙ sum-swap (λ i j. sum (λ e. D i j * Q i e t0 * vK j e) m) n n
+          ∙ sum-ext _ _ n (λ j. dot-swap' (λ i. D i j) (λ i e. Q i e t0) (vK j) n m
+                                ∙ sum-ext _ _ m (λ e. flip (vK j e) (sum (λ i. D i j * Q i e t0) n)))
+
+    part1 : sum (λ i. sum (λ j. D i j * vS i j) n) n
+        ≡ sum (λ i. sum (λ e. dQ s (Qt t0) (Kt t0) (Vt t0) G m n pos i e * vQ i e) m) n
+          + sum (λ j. sum (λ e. dK s (Qt t0) (Kt t0) (Vt t0) G m n pos j e * vK j e) m) n
+    part1 =
+        sum-ext _ _ n part1-row
+          ∙ sum-add (λ i. sum (λ j. D i j * sum (λ e. vQ i e * K j e t0) m) n) (λ i. sum (λ j. D i j * sum (λ e. Q i e t0 * vK j e) m) n) n
+          ∙ ap₂ (λ x y. x + y) (sum-ext _ _ n part1-Q) part1-K
+
+    -- the dV part: Σ_i Σ_j P_ij Σ_e G_ie vV_je = Σ_j Σ_e dV_je vV_je
+    part2 : sum (λ i. sum (λ j. P t0 i j * vP i j) n) n
+        ≡ sum (λ j. sum (λ e. dV s (Qt t0) (Kt t0) G m n pos j e * vV j e) m) n
+    part2 =
+        sum-ext _ _ n (λ i. sum-ext _ _ n (λ j.
+            sym (sum-scale (P t0 i j) (λ e. G i e * vV j e) m) ∙ sum-ext _ _ m (λ e. assoc (P t0 i j) (G i e) (vV j e))))
+          ∙ sum-swap (λ i j. sum (λ e. P t0 i j * G i e * vV j e) m) n n
+          ∙ sum-ext _ _ n (λ j. dot-swap' (λ i. P t0 i j) G (vV j) n m
+                                ∙ sum-ext _ _ m (λ e. flip (vV j e) (sum (λ i. P t0 i j * G i e) n)))
+
+    total : sum rowd n
+        ≡ sum (λ i. sum (λ e. dQ s (Qt t0) (Kt t0) (Vt t0) G m n pos i e * vQ i e) m) n
+          + sum (λ j. sum (λ e. dK s (Qt t0) (Kt t0) (Vt t0) G m n pos j e * vK j e) m) n
+          + sum (λ j. sum (λ e. dV s (Qt t0) (Kt t0) G m n pos j e * vV j e) m) n
+    total =
+        sum-add (λ i. sum (λ j. D i j * vS i j) n) (λ i. sum (λ j. P t0 i j * vP i j) n) n
+          ∙ ap₂ (λ x y. x + y) part1 part2

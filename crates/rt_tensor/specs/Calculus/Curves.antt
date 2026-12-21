@@ -479,7 +479,7 @@ layernorm_curve c eps x g v n t0 pos dx =
 --       every term lands on a node not yet processed, so at id = 0 only parameters remain:
 --         u_L = sum_(a, i) G_(a,i) * w_(a,i),
 --       and (a) at m = L gives the DerivAt above.
---   What is missing: the curve lemmas of the remaining ops (attention, modulate, the linear ops over
---   index sets), a ghost real-valued semantics of each node (the float tensors
---   are related to it only within rounding, see `Nearly`; the theorem is about the real formulas),
---   and the loop invariant (c) on `Graph::backward` in graph.rt.
+--   What is missing: the curve lemmas of the remaining ops (modulate, the linear ops over index sets;
+--   attention's is `Attention.attention_curve`, for one head of one batch item), a ghost real-valued
+--   semantics of each node (the float tensors are related to it only within rounding, see `Nearly`; the
+--   theorem is about the real formulas), and the loop invariant (c) on `Graph::backward` in graph.rt.

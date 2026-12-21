@@ -51,10 +51,29 @@ pub mod LayerNormBwd
 pub from Rattle.rt_tensor.crate.proofs.LayerNormBwd use
     cpu-layernorm_row_bwd-loop-c-init, cpu-layernorm_row_bwd-loop-c-preserved, cpu-layernorm_row_bwd-loop-c-2-preserved,
     cpu-layernorm_row_bwd-returns
+pub mod Splices
 pub mod LayerNormRows
 pub from Rattle.rt_tensor.crate.proofs.LayerNormRows use cpu-layernorm_rows_bwd-loop-r-preserved, cpu-layernorm_rows_bwd-returns
 pub mod SoftmaxMath
 pub mod SoftmaxGrad
+pub mod AttentionSums
+pub mod AttentionRowMath
+pub mod AttentionRow
+pub from Rattle.rt_tensor.crate.proofs.AttentionRow use
+    cpu-fill-loop-i-preserved, cpu-fill-returns, cpu-row_dot-loop-e-init, cpu-row_dot-loop-e-preserved,
+    cpu-axpy_into-loop-e-preserved, cpu-axpy_into-returns
+pub mod AttentionGlobal
+pub mod AttentionKernelMath
+pub mod AttentionErr
+pub mod AttentionLoops
+pub from Rattle.rt_tensor.crate.proofs.AttentionLoops use
+    cpu-attention_row_bwd-loop-j-preserved, cpu-attention_row_bwd-loop-j-2-init, cpu-attention_row_bwd-loop-j-2-preserved,
+    cpu-attention_row_bwd-loop-j-3-init, cpu-attention_row_bwd-loop-j-3-preserved, cpu-attention_row_bwd-loop-j-3-preserved-2,
+    cpu-attention_row_bwd-loop-j-4-init, cpu-attention_row_bwd-loop-j-4-preserved, cpu-attention_row_bwd-loop-j-4-preserved-2
+pub mod AttentionKernel
+pub from Rattle.rt_tensor.crate.proofs.AttentionKernel use
+    cpu-attention_bwd-loop-bi-init, cpu-attention_bwd-loop-hi-init, cpu-attention_bwd-loop-i-init,
+    cpu-attention_bwd-loop-i-preserved, cpu-attention_bwd-loop-bi-preserved, cpu-attention_bwd-returns
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
     cpu-softmax_rows_bwd-loop-r-preserved, cpu-softmax_row_bwd-loop-c-init, cpu-softmax_row_bwd-loop-c-preserved,
     cpu-softmax_row_bwd-loop-c-2-preserved, cpu-softmax_row_bwd-returns

@@ -1,0 +1,493 @@
+-- The errors of attention's backward, over ℚ. d scores against s W (dP - Σ_k dP W): the softmax backward
+-- step on rounded inputs, a mixed bound measured against |s| |W| (Σ_e |G V| + Σ_k Σ_e |G V| |W|), the size
+-- of its terms before the cancellation. Then the three gradients' folds against the exact bilinear maps,
+-- through `AttentionSums.dot_gen`. u is the unit error 2 ^ -24, η the underflow error 2 ^ -150.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+use Prim.Native.Nat as N
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat-add, nat-mul, nat_mono
+from std.List use List
+from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use
+    AttnHyp, DqG, Gv, KaG, KbG, KqG, KtG, Kv, PAG, PaG, PqG, QaG, QbG, QqG, QtG, Qv, SaG, SqG, VaG, Vv, VqG, Wv, WithinK, WithinQ,
+    WithinV, dKfold, dQfold, dSg, dVfold, dotg, epsQ, epsV, sPg, tauQ, tauV
+from Rattle.rt_tensor.crate.proofs.Sums use abs_qs, dabs, dsum, qs_nonneg
+from Rattle.rt_tensor.crate.proofs.SoftmaxMath use dot_err
+from Rattle.rt_tensor.crate.proofs.AttentionSums use dot_gen
+from Rattle.rt_tensor.crate.proofs.AttentionKernelMath use dSg_bd, dotg_bd, gv_bd, kv_bd, qv_bd, sPg_bd, vv_bd, wv_bd
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use abs_zero, err_mul, err_sub, fl_step
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use qs_const
+
+-- ---- sums of rationals
+
+pub qs_mono : (f g : ℕ → ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≤ g k) → qs f n ≤ qs g n
+unfolding qs
+qs_mono f g zero _ = lin tt (reify atom) unfold follows in tt
+qs_mono f g (suc k) h =
+    let a : qs f k ≤ qs g k = qs_mono f g k λ j l. h j omega in
+    let b : f k ≤ g k = h k omega in
+    let r : qs f k + f k ≤ qs g k + g k = lin (a & b) (reify atom) unfold follows in tt in
+    r
+
+pub qs_add : (f g : ℕ → ℚ) (n : ℕ) → qs (λ k. f k + g k) n ≡ qs f n + qs g n
+unfolding qs
+qs_add f g zero = SR.ring (reify atom) unfold alike in tt
+qs_add f g (suc k) =
+    let a : qs (λ j. f j + g j) k ≡ qs f k + qs g k = qs_add f g k in
+    let r : qs (λ j. f j + g j) k + (f k + g k) ≡ qs f k + f k + (qs g k + g k) =
+      SR.lin (a) (reify atom) unfold follows in tt in
+    r
+
+pub qs_scale : (c : ℚ) (f : ℕ → ℚ) (n : ℕ) → qs (λ k. c * f k) n ≡ c * qs f n
+unfolding qs
+qs_scale c f zero = SR.ring (reify atom) unfold alike in tt
+qs_scale c f (suc k) =
+    let a : qs (λ j. c * f j) k ≡ c * qs f k = qs_scale c f k in
+    let r : qs (λ j. c * f j) k + c * f k ≡ c * (qs f k + f k) = SR.lin (a) (reify atom) unfold follows in tt in
+    r
+
+pub qs_sub : (f g : ℕ → ℚ) (n : ℕ) → qs f n - qs g n ≡ qs (λ k. f k - g k) n
+unfolding qs
+qs_sub f g zero = SR.ring (reify atom) unfold alike in tt
+qs_sub f g (suc k) =
+    let a : qs f k - qs g k ≡ qs (λ j. f j - g j) k = qs_sub f g k in
+    let r : qs f k + f k - (qs g k + g k) ≡ qs (λ j. f j - g j) k + (f k - g k) = SR.lin (a) (reify atom) unfold follows in tt in
+    r
+
+-- a product of two bounded non-negative quantities
+pub mul_mono : (a b c d : ℚ) → 𝟘 ≤ a → a ≤ b → 𝟘 ≤ c → c ≤ d → a * c ≤ b * d
+mul_mono a b c d a0 ab c0 cd =
+    let b0 : 𝟘 ≤ b = lin (a0 & ab) (reify atom) unfold follows in tt in
+    lin (ab ✕ c0 & cd ✕ b0) (reify atom) unfold follows in tt
+
+-- ---- d scores on rounded inputs: the softmax backward step with its inputs off by the dot products' errors
+
+-- P and D are the rounded d weights and dot, Pq, Dq the exact ones, Pa and PA the sizes of their terms,
+-- p = fl (s W), q = fl (P - D), r = fl (p q); n and m count the tokens and the head's columns
+pub dS_err : (s W P Pq Pa D Dq PA p q r n m : ℚ)
+    → 𝟘 ≤ n → n ≤ nat (2 ^ℕ 20) → 𝟘 ≤ m → m ≤ nat (2 ^ℕ 20)
+    → abs W ≤ 𝟙 → 𝟘 ≤ Pa → 𝟘 ≤ PA → abs Pq ≤ Pa → abs Dq ≤ PA
+    → abs (P - Pq) ≤ (2 // 1 * m + 2 // 1) * unit_error binary32 * Pa + 3 // 1 * m * underflow_error binary32
+    → abs (D - Dq) ≤ (3 // 1 * n + 2 // 1 * m + 5 // 1) * unit_error binary32 * PA + (3 // 1 * n + 4 // 1 * (m * n)) * underflow_error binary32
+    → p ≡ fl binary32 (s * W) → q ≡ fl binary32 (P - D) → r ≡ fl binary32 (p * q)
+    → abs (r - s * W * (Pq - Dq))
+      ≤ (3 // 1 * n + 2 // 1 * m + 10 // 1) * unit_error binary32 * (abs s * abs W * (Pa + PA))
+        + bit 148 * (𝟙 + (Pa + PA)) + bit 106 * abs s
+dS_err s W P Pq Pa D Dq PA p q r n m N0 Nb M0 Mb Wb Pa0 PA0 hPq hDq hP hD pe qe re =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let X = Pa + PA in
+    let Y = Pq - Dq in
+    let SW = abs s * abs W in
+    let S0 = Ord.abs_nonneg ℚ_algebra s in
+    let W0 = Ord.abs_nonneg ℚ_algebra W in
+    let X0 : 𝟘 ≤ X = lin (Pa0 & PA0) (reify atom) unfold follows in tt in
+    let SW0 : 𝟘 ≤ SW = lin (S0 ✕ W0) (reify atom) unfold follows in tt in
+    let SWs : SW ≤ abs s = lin (Wb ✕ S0) (reify atom) unfold follows in tt in
+    let MN0 : 𝟘 ≤ m * n = lin (M0 ✕ N0) (reify atom) unfold follows in tt in
+    let MNb : m * n ≤ nat (2 ^ℕ 40) = lin (Mb ✕ N0 & Nb) (reify atom) unfold follows in tt in
+    -- |Pq - Dq| is at most the size X
+    let Ysp : Y ≡ Pq + neg Dq = SR.ring (reify atom) unfold alike in tt in
+    let Yb : abs Y ≤ X =
+      subst (λ v. abs v ≤ X) (sym Ysp)
+        (lin (Ord.abs-add ℚ_algebra Pq (neg Dq) & Ord.abs-neg ℚ_algebra Dq & hPq & hDq) (reify atom) unfold follows in tt) in
+    let Y0 = Ord.abs_nonneg ℚ_algebra Y in
+    -- the two input errors together, against X
+    let EB = (3 // 1 * n + 2 // 1 * m + 5 // 1) * u * X + (3 // 1 * n + 4 // 1 * (m * n) + 3 // 1 * m) * η in
+    let EB0 : 𝟘 ≤ EB = lin (N0 ✕ X0 & M0 ✕ X0 & X0 & N0 & M0 & MN0) (reify atom) unfold follows in tt in
+    let hE : abs (P - D - Y) ≤ EB =
+      let e0 = err_sub Pq Dq P D _ _ hP hD in
+      lin (e0 & N0 ✕ Pa0 & M0 ✕ Pa0 & Pa0 & N0 & M0) (reify atom) unfold follows in tt in
+    -- q = fl (P - D)
+    let hq0 = fl_step Y (P - D) EB hE in
+    let EQ = EB + u * (X + EB) + η in
+    let hq : abs (q - Y) ≤ EQ =
+      subst (λ v. abs (v - Y) ≤ EQ) (sym qe) (lin (hq0 & Yb) (reify atom) unfold follows in tt) in
+    -- p = fl (s W)
+    let sw0 : abs (s * W - s * W) ≤ 𝟘 = subst (λ v. abs v ≤ 𝟘) (sym (SR.ring (reify atom) unfold alike in tt)) abs_zero in
+    let hp0 = fl_step (s * W) (s * W) 𝟘 sw0 in
+    let aSW : abs (s * W) ≡ SW = Ord.abs-mul ℚ_algebra s W in
+    let EP = u * SW + η in
+    let hp : abs (p - s * W) ≤ EP =
+      subst (λ v. abs (v - s * W) ≤ EP) (sym pe) (lin (hp0 & aSW) (reify atom) unfold follows in tt) in
+    -- the product p q
+    let hpq0 = err_mul (s * W) Y p q EP EQ hp hq in
+    let hpq1 : abs (p * q - s * W * Y) ≤ EP * abs Y + SW * EQ + EP * EQ =
+      subst (λ v. abs (p * q - s * W * Y) ≤ EP * abs Y + v * EQ + EP * EQ) aSW hpq0 in
+    let EP0 : 𝟘 ≤ EP = lin (SW0) (reify atom) unfold follows in tt in
+    let EQ0 : 𝟘 ≤ EQ = lin (EB0 & X0) (reify atom) unfold follows in tt in
+    let t1 : EP * abs Y ≤ EP * X = lin (Yb ✕ EP0) (reify atom) unfold follows in tt in
+    let hpq' : abs (p * q - s * W * Y) ≤ EP * X + SW * EQ + EP * EQ =
+      lin (hpq1 & t1) (reify atom) unfold follows in tt in
+    -- r = fl (p q)
+    let hr0 = fl_step (s * W * Y) (p * q) (EP * X + SW * EQ + EP * EQ) hpq' in
+    let aSWY : abs (s * W * Y) ≡ SW * abs Y = Ord.abs-mul ℚ_algebra (s * W) Y ∙ ap (λ v. v * abs Y) aSW in
+    let swy : abs (s * W * Y) ≤ SW * X = lin (aSWY & Yb ✕ SW0) (reify atom) unfold follows in tt in
+    let hr : abs (r - s * W * Y) ≤ (EP * X + SW * EQ + EP * EQ) + u * (SW * X + (EP * X + SW * EQ + EP * EQ)) + η =
+      subst (λ v. abs (v - s * W * Y) ≤ (EP * X + SW * EQ + EP * EQ) + u * (SW * X + (EP * X + SW * EQ + EP * EQ)) + η) (sym re)
+        (lin (hr0 & swy) (reify atom) unfold follows in tt) in
+    -- the products of the error terms, spelled out
+    let SWX0 : 𝟘 ≤ SW * X = lin (SW0 ✕ X0) (reify atom) unfold follows in tt in
+    let SWEB0 : 𝟘 ≤ SW * EB = lin (SW0 ✕ EB0) (reify atom) unfold follows in tt in
+    let e1 : EP * X ≡ u * (SW * X) + η * X = SR.ring (reify atom) unfold alike in tt in
+    let e2 : SW * EQ ≡ SW * EB + u * (SW * X) + u * (SW * EB) + η * SW = SR.ring (reify atom) unfold alike in tt in
+    let e3 : EP * EQ ≡ u * (SW * EB) + u * u * (SW * X) + u * u * (SW * EB) + u * η * SW + η * EB + η * u * X + η * u * EB + η * η =
+      SR.ring (reify atom) unfold alike in tt in
+    -- SW EB, against SW X and SW
+    let e4 : SW * EB ≡ (3 // 1 * n + 2 // 1 * m + 5 // 1) * u * (SW * X) + (3 // 1 * n + 4 // 1 * (m * n) + 3 // 1 * m) * η * SW =
+      SR.ring (reify atom) unfold alike in tt in
+    let nSW : n * SW ≤ nat (2 ^ℕ 20) * SW = lin (Nb ✕ SW0) (reify atom) unfold follows in tt in
+    let mSW : m * SW ≤ nat (2 ^ℕ 20) * SW = lin (Mb ✕ SW0) (reify atom) unfold follows in tt in
+    let mnSW : m * n * SW ≤ nat (2 ^ℕ 40) * SW = lin (MNb ✕ SW0) (reify atom) unfold follows in tt in
+    let nSWX : n * (SW * X) ≤ nat (2 ^ℕ 20) * (SW * X) = lin (Nb ✕ SWX0) (reify atom) unfold follows in tt in
+    let mSWX : m * (SW * X) ≤ nat (2 ^ℕ 20) * (SW * X) = lin (Mb ✕ SWX0) (reify atom) unfold follows in tt in
+    let nX : n * X ≤ nat (2 ^ℕ 20) * X = lin (Nb ✕ X0) (reify atom) unfold follows in tt in
+    let mX : m * X ≤ nat (2 ^ℕ 20) * X = lin (Mb ✕ X0) (reify atom) unfold follows in tt in
+    -- SW EB ≤ (3 n + 2 m + 5) u SW X + 2 ^ 43 η SW, and EB ≤ 2 ^ 23 u X + 2 ^ 43 η
+    let swebB : SW * EB ≤ (3 // 1 * n + 2 // 1 * m + 5 // 1) * u * (SW * X) + nat (2 ^ℕ 43) * η * SW =
+      lin (e4 & nSW & mSW & mnSW & SW0) (reify atom) unfold follows in tt in
+    let ebB : EB ≤ nat (2 ^ℕ 23) * u * X + nat (2 ^ℕ 43) * η =
+      lin (nX & mX & X0 & Nb & Mb & MNb & N0 & M0) (reify atom) unfold follows in tt in
+    let final : abs (r - s * W * Y)
+        ≤ (3 // 1 * n + 2 // 1 * m + 10 // 1) * u * (SW * X) + bit 148 * (𝟙 + X) + bit 106 * abs s =
+      lin (hr & e1 & e2 & e3 & swebB & ebB & nSWX & mSWX & SWX0 & SWEB0 & SW0 & X0 & EB0 & SWs & N0 & M0 & Nb & Mb)
+        (reify atom) unfold follows in tt in
+    final
+
+-- ---- a fold of rounded products whose first factors are d scores: against the exact bilinear map
+
+-- a_j are the rounded d scores with their errors against Sq_j (sizes Sa_j, underflow sizes Pt_j), b_j the
+-- other factor; the fold is within (6 n + 3 m + 15) u of the size, plus the underflow parts
+pub acc_err : (a b : ℕ → Float) (Sq Sa Pt : ℕ → ℚ) (s : ℚ) (n m : ℕ)
+    → n ≤ℕ 2 ^ℕ 20 → m ≤ℕ 2 ^ℕ 20 → 𝟘 ≤ s
+    → ((j : ℕ) → j <ℕ n → IsFinite (a j) × (abs (val (a j)) ≤ nat (2 ^ℕ 86)))
+    → ((j : ℕ) → j <ℕ n → IsFinite (b j) × (abs (val (b j)) ≤ nat (2 ^ℕ 15)))
+    → ((j : ℕ) → j <ℕ n → 𝟘 ≤ Sa j) → ((j : ℕ) → j <ℕ n → 𝟘 ≤ Pt j) → ((j : ℕ) → j <ℕ n → abs (Sq j) ≤ Sa j)
+    → ((j : ℕ) → j <ℕ n → abs (val (a j) - Sq j)
+          ≤ (3 // 1 * nat n + 2 // 1 * nat m + 10 // 1) * unit_error binary32 * Sa j + bit 148 * (𝟙 + Pt j) + bit 106 * s)
+    → abs (val (fsum (prods a b) n) - qs (λ j. Sq j * val (b j)) n)
+      ≤ (6 // 1 * nat n + 3 // 1 * nat m + 15 // 1) * unit_error binary32 * qs (λ j. Sa j * abs (val (b j))) n
+        + bit 147 * qs (λ j. (𝟙 + Pt j) * abs (val (b j))) n + bit 105 * s * qs (λ j. abs (val (b j))) n + bit 128
+acc_err a b Sq Sa Pt s n m small smallm s0 FA FB Sa0 Pt0 SqB ES =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let N = nat n in
+    let M = nat m in
+    let N0 : 𝟘 ≤ N = nat_mono 0 n omega in
+    let Nb : N ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let M0 : 𝟘 ≤ M = nat_mono 0 m omega in
+    let Mb : M ≤ nat (2 ^ℕ 20) = nat_mono m (2 ^ℕ 20) smallm in
+    let cS = (3 // 1 * N + 2 // 1 * M + 10 // 1) * u in
+    let Qa = qs (λ j. Sa j * abs (val (b j))) n in
+    let Qt = qs (λ j. (𝟙 + Pt j) * abs (val (b j))) n in
+    let Qb = qs (λ j. abs (val (b j))) n in
+    -- the error term of every j, times |b_j|
+    let esb = λ (j : ℕ). cS * (Sa j * abs (val (b j))) + bit 148 * ((𝟙 + Pt j) * abs (val (b j))) + bit 106 * s * abs (val (b j)) in
+    let ESb = cS * Qa + bit 148 * Qt + bit 106 * s * Qb in
+    let esb_sum : qs esb n ≡ ESb =
+      qs_add (λ j. cS * (Sa j * abs (val (b j))) + bit 148 * ((𝟙 + Pt j) * abs (val (b j)))) (λ j. bit 106 * s * abs (val (b j))) n
+      ∙ ap₂ (λ x y. x + y)
+          (qs_add (λ j. cS * (Sa j * abs (val (b j)))) (λ j. bit 148 * ((𝟙 + Pt j) * abs (val (b j)))) n
+            ∙ ap₂ (λ x y. x + y) (qs_scale cS (λ j. Sa j * abs (val (b j))) n) (qs_scale (bit 148) (λ j. (𝟙 + Pt j) * abs (val (b j))) n))
+          (qs_scale (bit 106 * s) (λ j. abs (val (b j))) n) in
+    -- the terms of the dot product: |a_j b_j| ≤ Sa_j |b_j| + esb_j, and the error of each against Sq_j b_j
+    let term_size : (j : ℕ) → j <ℕ n → abs (val (a j) * val (b j)) ≤ Sa j * abs (val (b j)) + esb j =
+      λ j l.
+        let B0 = Ord.abs_nonneg ℚ_algebra (val (b j)) in
+        let d1 = Ord.≤-abs ℚ_algebra (val (a j) - Sq j) in
+        let d2 = Ord.neg-≤-abs ℚ_algebra (val (a j) - Sq j) in
+        let q1 = Ord.≤-abs ℚ_algebra (Sq j) in
+        let q2 = Ord.neg-≤-abs ℚ_algebra (Sq j) in
+        let aB : abs (val (a j)) ≤ Sa j + (cS * Sa j + bit 148 * (𝟙 + Pt j) + bit 106 * s) =
+          Ord.abs-≤ ℚ_algebra _ _ (lin (ES j l & d1 & q1 & SqB j l) (reify atom) unfold follows in tt)
+            (lin (ES j l & d2 & q2 & SqB j l) (reify atom) unfold follows in tt) in
+        lin (Ord.abs-mul ℚ_algebra (val (a j)) (val (b j)) & aB ✕ B0) (reify atom) unfold follows in tt in
+    let term_err : (j : ℕ) → j <ℕ n → abs (val (a j) * val (b j) - Sq j * val (b j)) ≤ esb j =
+      λ j l.
+        let B0 = Ord.abs_nonneg ℚ_algebra (val (b j)) in
+        let sp : val (a j) * val (b j) - Sq j * val (b j) ≡ (val (a j) - Sq j) * val (b j) = SR.ring (reify atom) unfold alike in tt in
+        subst (λ v. abs v ≤ esb j) (sym sp)
+          (lin (Ord.abs-mul ℚ_algebra (val (a j) - Sq j) (val (b j)) & ES j l ✕ B0) (reify atom) unfold follows in tt) in
+    -- the dot product's size and the fold's error (dot_gen), then the exact terms
+    let M86 : N * nat (2 ^ℕ 86) * nat (2 ^ℕ 15) ≤ nat (2 ^ℕ 123) = lin Nb (reify atom) unfold follows in tt in
+    let (S, E, _, _) = dot_gen a b n (nat (2 ^ℕ 86)) (nat (2 ^ℕ 15)) small
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) M86 FA FB in
+    let P = dabs a b n in
+    let PB : P ≤ Qa + ESb =
+      subst (λ v. P ≤ v) (ap (λ x. Qa + x) esb_sum)
+        (subst (λ v. P ≤ v) (qs_add (λ j. Sa j * abs (val (b j))) esb n) (qs_mono _ _ n term_size)) in
+    let DE : abs (dsum a b n - qs (λ j. Sq j * val (b j)) n) ≤ ESb =
+      subst (λ v. abs v ≤ ESb) (sym (qs_sub (λ j. val (a j) * val (b j)) (λ j. Sq j * val (b j)) n))
+        (subst (λ v. abs (qs (λ j. val (a j) * val (b j) - Sq j * val (b j)) n) ≤ v) esb_sum
+          (lin (abs_qs (λ j. val (a j) * val (b j) - Sq j * val (b j)) n & qs_mono _ _ n term_err) (reify atom) unfold follows in tt)) in
+    -- assembling
+    let Qa0 : 𝟘 ≤ Qa = qs_nonneg _ n λ j l. lin (Sa0 j l ✕ Ord.abs_nonneg ℚ_algebra (val (b j))) (reify atom) unfold follows in tt in
+    let Qt0 : 𝟘 ≤ Qt = qs_nonneg _ n λ j l.
+      let one_pt : 𝟘 ≤ 𝟙 + Pt j = lin (Pt0 j l) (reify atom) unfold follows in tt in
+      lin (one_pt ✕ Ord.abs_nonneg ℚ_algebra (val (b j))) (reify atom) unfold follows in tt in
+    let Qb0 : 𝟘 ≤ Qb = qs_nonneg _ n λ j _. Ord.abs_nonneg ℚ_algebra (val (b j)) in
+    let ESb0 : 𝟘 ≤ ESb = lin (N0 ✕ Qa0 & M0 ✕ Qa0 & Qa0 & Qt0 & s0 ✕ Qb0) (reify atom) unfold follows in tt in
+    let c = (2 // 1 * N + 2 // 1) * u in
+    let cB : c ≤ 1 // 4 = lin Nb (reify atom) unfold follows in tt in
+    let cES : c * ESb ≤ 1 // 4 * ESb = lin (cB ✕ ESb0) (reify atom) unfold follows in tt in
+    let c0 : 𝟘 ≤ c = lin N0 (reify atom) unfold follows in tt in
+    let cP : c * P ≤ c * Qa + 1 // 4 * ESb = lin (PB ✕ c0 & cES) (reify atom) unfold follows in tt in
+    let v = val (fsum (prods a b) n) in
+    let D = dsum a b n in
+    let Q = qs (λ j. Sq j * val (b j)) n in
+    let total : abs (v - Q) ≤ c * Qa + 1 // 4 * ESb + 3 // 1 * N * η + ESb =
+      let sp : v - Q ≡ (v - D) + (D - Q) = SR.ring (reify atom) unfold alike in tt in
+      subst (λ w. abs w ≤ c * Qa + 1 // 4 * ESb + 3 // 1 * N * η + ESb) (sym sp)
+        (lin (Ord.abs-add ℚ_algebra (v - D) (D - Q) & E & DE & cP) (reify atom) unfold follows in tt) in
+    lin (total & N0 ✕ Qa0 & M0 ✕ Qa0 & Qa0 & Qt0 & Qb0 & s0 ✕ Qb0 & N0 & M0 & Nb & Mb) (reify atom) unfold follows in tt
+
+-- ---- the kernel's folds, against the exact formulas, under the kernel's hypotheses
+
+mod _ (qkv w g : List Float) (d t h dh : ℕ) (scale : Float) (hyp : AttnHyp t d qkv w g scale) (hdh : N.◌*◌ h dh ≡ d)
+    (hpos : 0 <ℕ h) (bi hi : ℕ) where
+
+  abbrev u : ℚ
+  u = unit_error binary32
+
+  abbrev η : ℚ
+  η = underflow_error binary32
+
+  abbrev T : ℚ
+  T = nat t
+
+  abbrev M : ℚ
+  M = nat dh
+
+  dh20 : dh ≤ℕ 2 ^ℕ 20
+  dh20 = omega only (mul-suc-le 0 h dh hpos, hdh, hyp.1)
+
+  T0 : 𝟘 ≤ T
+  T0 = nat_mono 0 t omega
+
+  Tb : T ≤ nat (2 ^ℕ 20)
+  Tb = nat_mono t (2 ^ℕ 20) hyp.0
+
+  M0 : 𝟘 ≤ M
+  M0 = nat_mono 0 dh omega
+
+  Mb : M ≤ nat (2 ^ℕ 20)
+  Mb = nat_mono dh (2 ^ℕ 20) dh20
+
+  b15 : 𝟘 ≤ nat (2 ^ℕ 15)
+  b15 = lin tt (reify atom) unfold follows in tt
+
+  -- d weights[i, j] against G_i · V_j, with the sizes
+  pub sPg_err : (i j : ℕ)
+      → (abs (val (sPg qkv g d t dh bi hi i j) - PqG qkv g d t dh bi hi i j) ≤ (2 // 1 * M + 2 // 1) * u * PaG qkv g d t dh bi hi i j + 3 // 1 * M * η)
+        × (𝟘 ≤ PaG qkv g d t dh bi hi i j) × (abs (PqG qkv g d t dh bi hi i j) ≤ PaG qkv g d t dh bi hi i j)
+  sPg_err i j =
+      let cap : M * nat (2 ^ℕ 15) * nat (2 ^ℕ 15) ≤ nat (2 ^ℕ 123) = lin Mb (reify atom) unfold follows in tt in
+      let (_, E, _, _) = dot_gen (λ e. Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) e)) (λ e. Vv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) e)) dh (nat (2 ^ℕ 15)) (nat (2 ^ℕ 15))
+          dh20 b15 b15 cap (λ e _. gv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i _) (λ e _. vv_bd qkv w g d t h dh scale hyp hdh hpos bi hi j _) in
+      (lin E (reify atom) unfold follows in tt,
+        qs_nonneg _ dh λ e _. Ord.abs_nonneg ℚ_algebra _,
+        abs_qs (λ e. val (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) e)) * val (Vv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) e))) dh)
+
+  -- the sizes of a row: PAG, and |DqG| ≤ PAG
+  pub PAG_facts : (i : ℕ) → (𝟘 ≤ PAG qkv w g d t h dh bi hi i) × (abs (DqG qkv w g d t h dh bi hi i) ≤ PAG qkv w g d t h dh bi hi i)
+  PAG_facts i =
+      let PA0 : 𝟘 ≤ PAG qkv w g d t h dh bi hi i =
+        qs_nonneg _ t λ j _. lin ((sPg_err i j).1 ✕ Ord.abs_nonneg ℚ_algebra (val (Wv w h t bi hi i j))) (reify atom) unfold follows in tt in
+      let term : (j : ℕ) → j <ℕ t → abs (PqG qkv g d t dh bi hi i j * val (Wv w h t bi hi i j)) ≤ PaG qkv g d t dh bi hi i j * abs (val (Wv w h t bi hi i j)) =
+        λ j _. lin (Ord.abs-mul ℚ_algebra (PqG qkv g d t dh bi hi i j) (val (Wv w h t bi hi i j))
+                     & (sPg_err i j).2 ✕ Ord.abs_nonneg ℚ_algebra (val (Wv w h t bi hi i j))) (reify atom) unfold follows in tt in
+      (PA0, lin (abs_qs (λ j. PqG qkv g d t dh bi hi i j * val (Wv w h t bi hi i j)) t & qs_mono _ _ t term) (reify atom) unfold follows in tt)
+
+  -- the dot of row i against Σ_j dP_ij W_ij
+  pub dotg_err : (i : ℕ)
+      → abs (val (dotg qkv w g d t h dh bi hi i) - DqG qkv w g d t h dh bi hi i)
+        ≤ (3 // 1 * T + 2 // 1 * M + 5 // 1) * u * PAG qkv w g d t h dh bi hi i + (3 // 1 * T + 4 // 1 * (M * T)) * η
+  dotg_err i =
+      let P = λ (j : ℕ). sPg qkv g d t dh bi hi i j in
+      let W = λ (j : ℕ). Wv w h t bi hi i j in
+      let PA = PAG qkv w g d t h dh bi hi i in
+      let (PA0, _) = PAG_facts i in
+      let c2 = (2 // 1 * M + 2 // 1) * u in
+      let c20 : 𝟘 ≤ c2 = lin M0 (reify atom) unfold follows in tt in
+      let c2B : c2 ≤ 1 // 4 = lin Mb (reify atom) unfold follows in tt in
+      let c1 = (2 // 1 * T + 2 // 1) * u in
+      let c10 : 𝟘 ≤ c1 = lin T0 (reify atom) unfold follows in tt in
+      let c1B : c1 ≤ 1 // 4 = lin Tb (reify atom) unfold follows in tt in
+      -- every term: |P_j W_j| ≤ Pa_j |W_j| + e_j |W_j|, and |P_j W_j - Pq_j W_j| ≤ e_j |W_j|, e_j = c2 Pa_j + 3 M η
+      let e = λ (j : ℕ). c2 * PaG qkv g d t dh bi hi i j + 3 // 1 * M * η in
+      let term_size : (j : ℕ) → j <ℕ t → abs (val (P j) * val (W j)) ≤ PaG qkv g d t dh bi hi i j * abs (val (W j)) + e j * abs (val (W j)) =
+        λ j l.
+          let (E, Pa0, Pq) = sPg_err i j in
+          let W0 = Ord.abs_nonneg ℚ_algebra (val (W j)) in
+          let d1 = Ord.≤-abs ℚ_algebra (val (P j) - PqG qkv g d t dh bi hi i j) in
+          let d2 = Ord.neg-≤-abs ℚ_algebra (val (P j) - PqG qkv g d t dh bi hi i j) in
+          let q1 = Ord.≤-abs ℚ_algebra (PqG qkv g d t dh bi hi i j) in
+          let q2 = Ord.neg-≤-abs ℚ_algebra (PqG qkv g d t dh bi hi i j) in
+          let pB : abs (val (P j)) ≤ PaG qkv g d t dh bi hi i j + e j =
+            Ord.abs-≤ ℚ_algebra _ _ (lin (E & d1 & q1 & Pq) (reify atom) unfold follows in tt) (lin (E & d2 & q2 & Pq) (reify atom) unfold follows in tt) in
+          lin (Ord.abs-mul ℚ_algebra (val (P j)) (val (W j)) & pB ✕ W0) (reify atom) unfold follows in tt in
+      let term_err : (j : ℕ) → j <ℕ t → abs (val (P j) * val (W j) - PqG qkv g d t dh bi hi i j * val (W j)) ≤ e j * abs (val (W j)) =
+        λ j l.
+          let (E, _, _) = sPg_err i j in
+          let W0 = Ord.abs_nonneg ℚ_algebra (val (W j)) in
+          let sp : val (P j) * val (W j) - PqG qkv g d t dh bi hi i j * val (W j) ≡ (val (P j) - PqG qkv g d t dh bi hi i j) * val (W j) =
+            SR.ring (reify atom) unfold alike in tt in
+          subst (λ v. abs v ≤ e j * abs (val (W j))) (sym sp)
+            (lin (Ord.abs-mul ℚ_algebra (val (P j) - PqG qkv g d t dh bi hi i j) (val (W j)) & E ✕ W0) (reify atom) unfold follows in tt) in
+      -- Σ_j e_j |W_j| = c2 PA + 3 M η Σ_j |W_j| ≤ c2 PA + 3 M η T
+      let WB : qs (λ j. abs (val (W j))) t ≤ T * 𝟙 =
+        qs_const _ _ t (lin tt (reify atom) unfold follows in tt) λ j l. (wv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j).1 in
+      let W0s : 𝟘 ≤ qs (λ j. abs (val (W j))) t = qs_nonneg _ t λ j _. Ord.abs_nonneg ℚ_algebra _ in
+      let esum0 : qs (λ j. e j * abs (val (W j))) t ≡ qs (λ j. c2 * (PaG qkv g d t dh bi hi i j * abs (val (W j))) + 3 // 1 * M * η * abs (val (W j))) t =
+        ap (λ f. qs f t) (fun_ext λ j.
+          let r : e j * abs (val (W j)) ≡ c2 * (PaG qkv g d t dh bi hi i j * abs (val (W j))) + 3 // 1 * M * η * abs (val (W j)) =
+            SR.ring (reify atom) unfold alike in tt in
+          r) in
+      let esum : qs (λ j. e j * abs (val (W j))) t ≡ c2 * PA + 3 // 1 * M * η * qs (λ j. abs (val (W j))) t =
+        esum0
+        ∙ qs_add (λ j. c2 * (PaG qkv g d t dh bi hi i j * abs (val (W j)))) (λ j. 3 // 1 * M * η * abs (val (W j))) t
+        ∙ ap₂ (λ x y. x + y) (qs_scale c2 (λ j. PaG qkv g d t dh bi hi i j * abs (val (W j))) t) (qs_scale (3 // 1 * M * η) (λ j. abs (val (W j))) t) in
+      let E1 = c2 * PA + 3 // 1 * M * η * T in
+      let E10 : 𝟘 ≤ E1 = lin (c20 ✕ PA0 & M0 ✕ T0) (reify atom) unfold follows in tt in
+      let esumB : qs (λ j. e j * abs (val (W j))) t ≤ E1 = lin (esum & M0 ✕ WB & M0) (reify atom) unfold follows in tt in
+      -- the fold
+      let cap : T * nat (2 ^ℕ 51) * 𝟙 ≤ nat (2 ^ℕ 123) = lin Tb (reify atom) unfold follows in tt in
+      let (_, E, _, _) = dot_gen P W t (nat (2 ^ℕ 51)) 𝟙 hyp.0
+          (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) cap
+          (λ j _. sPg_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j) (λ j _. wv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j) in
+      let dabsB : dabs P W t ≤ PA + E1 =
+        lin (qs_mono _ _ t term_size & qs_add (λ j. PaG qkv g d t dh bi hi i j * abs (val (W j))) (λ j. e j * abs (val (W j))) t & esumB) (reify atom) unfold follows in tt in
+      let dsumE : abs (dsum P W t - DqG qkv w g d t h dh bi hi i) ≤ E1 =
+        subst (λ v. abs v ≤ E1) (sym (qs_sub (λ j. val (P j) * val (W j)) (λ j. PqG qkv g d t dh bi hi i j * val (W j)) t))
+          (lin (abs_qs (λ j. val (P j) * val (W j) - PqG qkv g d t dh bi hi i j * val (W j)) t & qs_mono _ _ t term_err & esumB) (reify atom) unfold follows in tt) in
+      let v = val (dotg qkv w g d t h dh bi hi i) in
+      let D = dsum P W t in
+      let Dq = DqG qkv w g d t h dh bi hi i in
+      let dab = dabs P W t in
+      let E' : abs (v - D) ≤ c1 * dab + 3 // 1 * T * η = lin E (reify atom) unfold follows in tt in
+      let c1PA0 : 𝟘 ≤ c1 * PA = lin (c10 ✕ PA0) (reify atom) unfold follows in tt in
+      let mt0 : 𝟘 ≤ M * T = lin (M0 ✕ T0) (reify atom) unfold follows in tt in
+      let c1E1 : c1 * E1 ≤ 1 // 4 * (c1 * PA) + 1 // 4 * (3 // 1 * M * η * T) =
+        lin (c2B ✕ c1PA0 & c1B ✕ mt0) (reify atom) unfold follows in tt in
+      let sp : v - Dq ≡ (v - D) + (D - Dq) = SR.ring (reify atom) unfold alike in tt in
+      let h1 : abs (v - Dq) ≤ c1 * dab + 3 // 1 * T * η + E1 =
+        subst (λ x. abs x ≤ c1 * dab + 3 // 1 * T * η + E1) (sym sp)
+          (lin (Ord.abs-add ℚ_algebra (v - D) (D - Dq) & E' & dsumE) (reify atom) unfold follows in tt) in
+      let h2 : c1 * dab ≤ c1 * PA + c1 * E1 = lin (dabsB ✕ c10) (reify atom) unfold follows in tt in
+      let h3 : abs (v - Dq) ≤ c1 * PA + 1 // 4 * (c1 * PA) + 1 // 4 * (3 // 1 * M * η * T) + 3 // 1 * T * η + E1 =
+        lin (h1 & h2 & c1E1) (reify atom) unfold follows in tt in
+      let TPA0 : 𝟘 ≤ T * PA = lin (T0 ✕ PA0) (reify atom) unfold follows in tt in
+      let MPA0 : 𝟘 ≤ M * PA = lin (M0 ✕ PA0) (reify atom) unfold follows in tt in
+      lin (h3 & PA0 & T0 & M0 & mt0 & TPA0 & MPA0) (reify atom) unfold follows in tt
+
+  -- d scores[i, j] against s W_ij (dP_ij - Σ_k dP_ik W_ik), with its size
+  pub dSg_err : (i j : ℕ)
+      → (abs (val (dSg qkv w g d t h dh scale bi hi i j) - SqG qkv w g d t h dh scale bi hi i j)
+          ≤ (3 // 1 * T + 2 // 1 * M + 10 // 1) * u * SaG qkv w g d t h dh scale bi hi i j
+            + bit 148 * (𝟙 + (PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i)) + bit 106 * abs (val scale))
+        × (𝟘 ≤ SaG qkv w g d t h dh scale bi hi i j) × (abs (SqG qkv w g d t h dh scale bi hi i j) ≤ SaG qkv w g d t h dh scale bi hi i j)
+  dSg_err i j =
+      let (P1, S2, P3, _) = dSg_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j in
+      let (E, Pa0, Pq) = sPg_err i j in
+      let (PA0, Dq) = PAG_facts i in
+      let (_, wB) = wv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j in
+      let s = val scale in
+      let W = val (Wv w h t bi hi i j) in
+      let err = dS_err s W (val (sPg qkv g d t dh bi hi i j)) (PqG qkv g d t dh bi hi i j) (PaG qkv g d t dh bi hi i j)
+          (val (dotg qkv w g d t h dh bi hi i)) (DqG qkv w g d t h dh bi hi i) (PAG qkv w g d t h dh bi hi i)
+          (val (F.mul binary32 scale (Wv w h t bi hi i j))) (val (F.sub binary32 (sPg qkv g d t dh bi hi i j) (dotg qkv w g d t h dh bi hi i)))
+          (val (dSg qkv w g d t h dh scale bi hi i j)) T M T0 Tb M0 Mb wB Pa0 PA0 Pq Dq E (dotg_err i) P1.1 S2.1 P3.1 in
+      let S0 = Ord.abs_nonneg ℚ_algebra s in
+      let W0 = Ord.abs_nonneg ℚ_algebra W in
+      let SW0 : 𝟘 ≤ abs s * abs W = lin (S0 ✕ W0) (reify atom) unfold follows in tt in
+      let X0 : 𝟘 ≤ PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i = lin (Pa0 & PA0) (reify atom) unfold follows in tt in
+      let Y = PqG qkv g d t dh bi hi i j - DqG qkv w g d t h dh bi hi i in
+      let Ysp : Y ≡ PqG qkv g d t dh bi hi i j + neg (DqG qkv w g d t h dh bi hi i) = SR.ring (reify atom) unfold alike in tt in
+      let Yb : abs Y ≤ PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i =
+        subst (λ v. abs v ≤ PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i) (sym Ysp)
+          (lin (Ord.abs-add ℚ_algebra (PqG qkv g d t dh bi hi i j) (neg (DqG qkv w g d t h dh bi hi i)) & Ord.abs-neg ℚ_algebra (DqG qkv w g d t h dh bi hi i) & Pq & Dq)
+            (reify atom) unfold follows in tt) in
+      let aSW : abs (s * W) ≡ abs s * abs W = Ord.abs-mul ℚ_algebra s W in
+      let m1 : abs (s * W * Y) ≡ abs s * abs W * abs Y = Ord.abs-mul ℚ_algebra (s * W) Y ∙ ap (λ v. v * abs Y) aSW in
+      let sizeS : abs (SqG qkv w g d t h dh scale bi hi i j) ≤ SaG qkv w g d t h dh scale bi hi i j =
+        lin (m1 & Yb ✕ SW0) (reify atom) unfold follows in tt in
+      (err, lin (SW0 ✕ X0) (reify atom) unfold follows in tt, sizeS)
+
+  -- the relative parts as the specification states them
+  epsQ_is : epsQ t dh ≡ (6 // 1 * T + 3 // 1 * M + 15 // 1) * u
+  epsQ_is =
+      let e1 : nat (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 t) (N.◌*◌ 3 dh)) 15) ≡ nat (N.◌+◌ (N.◌*◌ 6 t) (N.◌*◌ 3 dh)) + nat 15 = nat-add _ _ in
+      let e2 : nat (N.◌+◌ (N.◌*◌ 6 t) (N.◌*◌ 3 dh)) ≡ nat (N.◌*◌ 6 t) + nat (N.◌*◌ 3 dh) = nat-add _ _ in
+      let e3 : nat (N.◌*◌ 6 t) ≡ nat 6 * T = nat-mul 6 t in
+      let e4 : nat (N.◌*◌ 3 dh) ≡ nat 3 * M = nat-mul 3 dh in
+      SR.lin (e1 & e2 & e3 & e4) (reify atom) unfold follows in tt
+
+  epsV_is : epsV t ≡ (2 // 1 * T + 2 // 1) * u
+  epsV_is =
+      let e1 : nat (N.◌+◌ (N.◌*◌ 2 t) 2) ≡ nat (N.◌*◌ 2 t) + nat 2 = nat-add _ _ in
+      let e2 : nat (N.◌*◌ 2 t) ≡ nat 2 * T = nat-mul 2 t in
+      SR.lin (e1 & e2) (reify atom) unfold follows in tt
+
+  -- the query gradient of row i, column c
+  pub withinQ : (i c : ℕ) (r : Float) → HasVal r (val (dQfold qkv w g d t h dh scale bi hi i c)) → WithinQ qkv w g d t h dh scale bi hi i c r
+  withinQ i c r (_, rv) =
+      let Pt = λ (j : ℕ). PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i in
+      let acc = acc_err (dSg qkv w g d t h dh scale bi hi i) (λ j. Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c))
+          (SqG qkv w g d t h dh scale bi hi i) (SaG qkv w g d t h dh scale bi hi i) Pt (abs (val scale)) t dh hyp.0 dh20 (Ord.abs_nonneg ℚ_algebra (val scale))
+          (λ j _. let (_, _, P3, b3) = dSg_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j in (P3.0, b3))
+          (λ j _. kv_bd qkv w g d t h dh scale hyp hdh hpos bi hi j _)
+          (λ j _. (dSg_err i j).1)
+          (λ j _. let (E, Pa0, _) = sPg_err i j in let (PA0, _) = PAG_facts i in lin (Pa0 & PA0) (reify atom) unfold follows in tt)
+          (λ j _. (dSg_err i j).2)
+          (λ j _. (dSg_err i j).0) in
+      let acc' : abs (val (dQfold qkv w g d t h dh scale bi hi i c) - QqG qkv w g d t h dh scale bi hi i c)
+          ≤ (6 // 1 * T + 3 // 1 * M + 15 // 1) * u * QaG qkv w g d t h dh scale bi hi i c
+            + bit 147 * QtG qkv w g d t h dh bi hi i c + bit 105 * abs (val scale) * QbG qkv d t dh bi hi c + bit 128 = acc in
+      let bound : abs (val (dQfold qkv w g d t h dh scale bi hi i c) - QqG qkv w g d t h dh scale bi hi i c)
+          ≤ epsQ t dh * QaG qkv w g d t h dh scale bi hi i c + tauQ scale (QtG qkv w g d t h dh bi hi i c) (QbG qkv d t dh bi hi c) =
+        lin (acc' & multiple (QaG qkv w g d t h dh scale bi hi i c) epsQ_is) (reify atom) unfold follows in tt in
+      subst (λ v. abs (v - QqG qkv w g d t h dh scale bi hi i c)
+          ≤ epsQ t dh * QaG qkv w g d t h dh scale bi hi i c + tauQ scale (QtG qkv w g d t h dh bi hi i c) (QbG qkv d t dh bi hi c)) (sym rv) bound
+
+  -- the key gradient of token j, column c
+  pub withinK : (j c : ℕ) (r : Float) → HasVal r (val (dKfold qkv w g d t h dh scale bi hi j c)) → WithinK qkv w g d t h dh scale bi hi j c r
+  withinK j c r (_, rv) =
+      let Pt = λ (i : ℕ). PaG qkv g d t dh bi hi i j + PAG qkv w g d t h dh bi hi i in
+      let acc = acc_err (λ i. dSg qkv w g d t h dh scale bi hi i j) (λ i. Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))
+          (λ i. SqG qkv w g d t h dh scale bi hi i j) (λ i. SaG qkv w g d t h dh scale bi hi i j) Pt (abs (val scale)) t dh hyp.0 dh20 (Ord.abs_nonneg ℚ_algebra (val scale))
+          (λ i _. let (_, _, P3, b3) = dSg_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j in (P3.0, b3))
+          (λ i _. qv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i _)
+          (λ i _. (dSg_err i j).1)
+          (λ i _. let (E, Pa0, _) = sPg_err i j in let (PA0, _) = PAG_facts i in lin (Pa0 & PA0) (reify atom) unfold follows in tt)
+          (λ i _. (dSg_err i j).2)
+          (λ i _. (dSg_err i j).0) in
+      let acc' : abs (val (dKfold qkv w g d t h dh scale bi hi j c) - KqG qkv w g d t h dh scale bi hi j c)
+          ≤ (6 // 1 * T + 3 // 1 * M + 15 // 1) * u * KaG qkv w g d t h dh scale bi hi j c
+            + bit 147 * KtG qkv w g d t h dh bi hi j c + bit 105 * abs (val scale) * KbG qkv d t dh bi hi c + bit 128 = acc in
+      let bound : abs (val (dKfold qkv w g d t h dh scale bi hi j c) - KqG qkv w g d t h dh scale bi hi j c)
+          ≤ epsQ t dh * KaG qkv w g d t h dh scale bi hi j c + tauQ scale (KtG qkv w g d t h dh bi hi j c) (KbG qkv d t dh bi hi c) =
+        lin (acc' & multiple (KaG qkv w g d t h dh scale bi hi j c) epsQ_is) (reify atom) unfold follows in tt in
+      subst (λ v. abs (v - KqG qkv w g d t h dh scale bi hi j c)
+          ≤ epsQ t dh * KaG qkv w g d t h dh scale bi hi j c + tauQ scale (KtG qkv w g d t h dh bi hi j c) (KbG qkv d t dh bi hi c)) (sym rv) bound
+
+  -- the value gradient of token j, column c
+  pub withinV : (j c : ℕ) (r : Float) → HasVal r (val (dVfold w g d t h dh bi hi j c)) → WithinV w g d t h dh bi hi j c r
+  withinV j c r (_, rv) =
+      let cap : T * 𝟙 * nat (2 ^ℕ 15) ≤ nat (2 ^ℕ 123) = lin Tb (reify atom) unfold follows in tt in
+      let (_, E, _, _) = dot_gen (λ i. Wv w h t bi hi i j) (λ i. Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) c)) t 𝟙 (nat (2 ^ℕ 15)) hyp.0
+          (lin tt (reify atom) unfold follows in tt) b15 cap
+          (λ i _. wv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i j) (λ i _. gv_bd qkv w g d t h dh scale hyp hdh hpos bi hi i _) in
+      let E' : abs (val (dVfold w g d t h dh bi hi j c) - VqG w g d t h dh bi hi j c) ≤ (2 // 1 * T + 2 // 1) * u * VaG w g d t h dh bi hi j c + 3 // 1 * T * η = E in
+      let bound : abs (val (dVfold w g d t h dh bi hi j c) - VqG w g d t h dh bi hi j c) ≤ epsV t * VaG w g d t h dh bi hi j c + tauV t =
+        lin (E' & multiple (VaG w g d t h dh bi hi j c) epsV_is) (reify atom) unfold follows in tt in
+      subst (λ v. abs (v - VqG w g d t h dh bi hi j c) ≤ epsV t * VaG w g d t h dh bi hi j c + tauV t) (sym rv) bound

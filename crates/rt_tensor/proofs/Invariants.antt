@@ -4,15 +4,21 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
 from RattleIeee.Float use Float
 
-from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
+from RattleFloats.Value use HasVal, val
+use RattleFloats.Ieee as F
+from std.Bool use false, true
+from reals.Rational.Rat use ℚ
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
 from RattleFloats.Ieee use binary32, rounded
 from std.Bool use true
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌, ◌<◌
+use reals.Rational.Rat as Q
 from native.List use length, take, get_or, get_elem?
 from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
 from std.Path use ◌≡◌
@@ -25,6 +31,80 @@ shape-impl-Shape-new = record {
       × (now.numel ≡ product (take now.i now.all))
       × ((now.i + 1 ≤ length now.dims.now) → now.rows ≡ product (take now.i now.all))
       × ((length now.dims.now ≤ now.i) → now.rows ≡ product (take (now.i - 1) now.all));
+}
+
+-- fill writes value into every element; the elements before i are value.
+abbrev pub cpu-fill {𝓁} : cpu-fill-given {𝓁, _}
+cpu-fill = record {
+  loop-i = λ now. (j : ℕ) (v : Float) → j < now.i → get_elem? now.x.old j ≡ Some v → v ≡ now.value;
+}
+
+-- row_dot folds the rounded products into s: the literal 0.0 once rounded is +0, then one rounded addition
+-- per term, under the hypotheses that keep every partial sum finite.
+abbrev pub cpu-row_dot {𝓁} : cpu-row_dot-given {𝓁, _}
+cpu-row_dot = record {
+  loop-e = λ now. (A B : ℚ) → DotHyp A B now.a.now now.b.now
+      → (0 < now.e → now.s ≡ fsum (prods (entry now.a.now) (entry now.b.now)) now.e)
+        × (rounded binary32 now.s ≡ fsum (prods (entry now.a.now) (entry now.b.now)) now.e);
+}
+
+-- axpy_into adds c * x[e] into dst[e]: the elements before e are done, the rest are as they were.
+abbrev pub cpu-axpy_into {𝓁} : cpu-axpy_into-given {𝓁, _}
+cpu-axpy_into = record {
+  loop-e = λ now. (C X O : ℚ) → AxpyHyp C X O now.c now.x.now now.dst-initial.old
+      → ((k : ℕ) (o v r : Float) → k < now.e → get_elem? now.dst-initial.old k ≡ Some o → get_elem? now.x.now k ≡ Some v
+          → get_elem? now.dst.old k ≡ Some r → AxpyElement now.c o v r)
+        × ((k : ℕ) → now.e ≤ k → get_elem? now.dst.old k ≡ get_elem? now.dst-initial.old k);
+}
+
+-- attention_row_bwd, one query row of one head, under the row's hypotheses: the first loop fills dw with
+-- d weights[i, j] (the fold sP) and adds weights[i, j] y into the value windows of the tokens before j;
+-- the second turns dw into d scores (dot is the fold dotv); the third folds d scores[i, j] k_j[c] into
+-- row i's query window, from 0; the fourth adds d scores[i, j] q_i into the key windows before j.
+abbrev pub cpu-attention_row_bwd {𝓁} : cpu-attention_row_bwd-given {𝓁, _}
+cpu-attention_row_bwd = record {
+  loop-j = λ now. RowHyp now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.i now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale now.args.dtokens.old
+      → ((j : ℕ) → j < now.j → entry now.dw.old j ≡ sP now.args.tokens.now now.args.y.now now.args.d now.args.head (now.args.head_end - now.args.head) j)
+        × RowState now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale
+            now.args.i now.j 0 false now.args.dtokens.old now.dtokens.old;
+  loop-j-2 = λ now. RowHyp now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.i now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale now.args.dtokens.old
+      → (now.dot ≡ dotv now.args.tokens.now now.args.y.now now.args.wrow.now now.args.d now.args.head (now.args.head_end - now.args.head) now.args.t)
+        × ((j : ℕ) → j < now.j → entry now.dw.old j ≡ dSv now.args.tokens.now now.args.y.now now.args.wrow.now now.args.d now.args.head (now.args.head_end - now.args.head) now.args.t now.args.scale j)
+        × ((j : ℕ) → now.j ≤ j → j < now.args.t → entry now.dw.old j ≡ sP now.args.tokens.now now.args.y.now now.args.d now.args.head (now.args.head_end - now.args.head) j);
+  loop-j-3 = λ now. RowHyp now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.i now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale now.args.dtokens.old
+      → (c : ℕ) (r : Float) → c < now.args.head_end - now.args.head → get_elem? now.dq_i.old c ≡ Some r
+        → HasVal r (val (fsum (λ j. F.mul binary32
+              (dSv now.args.tokens.now now.args.y.now now.args.wrow.now now.args.d now.args.head (now.args.head_end - now.args.head) now.args.t now.args.scale j)
+              (kv now.args.tokens.now now.args.d now.args.head j c)) now.j));
+  loop-j-4 = λ now. RowHyp now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.i now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale now.args.dtokens.old
+      → RowState now.args.t now.args.d now.args.head (now.args.head_end - now.args.head) now.args.tokens.now now.args.wrow.now now.args.y.now now.args.scale
+          now.args.i now.args.t now.j true now.args.dtokens.old now.dtokens.old;
+}
+
+-- attention_bwd, under the kernel's hypotheses: the batch items before bi are done and the rest still 0
+-- (every head's three windows); within batch item bi, lent as dtokens, the heads before hi are done and
+-- the rest 0; within head hi, the rows before i have their query gradients and the key and value
+-- windows hold the folds over those rows.
+abbrev pub cpu-attention_bwd {𝓁} : cpu-attention_bwd-given {𝓁, _}
+cpu-attention_bwd = record {
+  loop-bi = λ now. AttnHyp now.args.t now.args.d now.args.qkv.now now.args.weights.now now.args.dout.now now.args.scale
+      → ((bi : ℕ) → bi < now.bi
+          → BatchDone now.args.qkv.now now.args.weights.now now.args.dout.now now.args.d now.args.t now.args.h (now.args.d / now.args.h) now.args.scale
+              bi (bi * (now.args.t * (3 * now.args.d))) now.dqkv.old)
+        × ((bi : ℕ) → now.bi ≤ bi → bi < now.args.b
+          → BatchZero now.args.d now.args.t now.args.h (now.args.d / now.args.h) (bi * (now.args.t * (3 * now.args.d))) now.dqkv.old);
+  loop-hi = λ now. AttnHyp now.args.t now.args.d now.args.qkv.now now.args.weights.now now.args.dout.now now.args.scale
+      → ((hi : ℕ) → hi < now.hi
+          → HeadDone now.args.qkv.now now.args.weights.now now.args.dout.now now.args.d now.args.t now.args.h (now.args.d / now.args.h) now.args.scale
+              now.bi hi 0 now.dtokens.old)
+        × ((hi : ℕ) → now.hi ≤ hi → hi < now.args.h → HeadZero now.args.d now.args.t (now.args.d / now.args.h) hi 0 now.dtokens.old);
+  loop-i = λ now. AttnHyp now.args.t now.args.d now.args.qkv.now now.args.weights.now now.args.dout.now now.args.scale
+      → ((hi : ℕ) → hi < now.hi
+          → HeadDone now.args.qkv.now now.args.weights.now now.args.dout.now now.args.d now.args.t now.args.h (now.args.d / now.args.h) now.args.scale
+              now.bi hi 0 now.dtokens.old)
+        × ((hi : ℕ) → now.hi < hi → hi < now.args.h → HeadZero now.args.d now.args.t (now.args.d / now.args.h) hi 0 now.dtokens.old)
+        × HeadPart now.args.qkv.now now.args.weights.now now.args.dout.now now.args.d now.args.t now.args.h (now.args.d / now.args.h) now.args.scale
+            now.bi now.hi now.i 0 now.dtokens.old;
 }
 
 -- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n.

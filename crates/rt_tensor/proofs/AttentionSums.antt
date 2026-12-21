@@ -1,0 +1,141 @@
+-- The folds of attention's backward, on ℚ: a bound on the rounded dot product of n terms bounded by A
+-- and B, the fits of a fold, and the fold's steps on values (one more term; a term whose value is 0,
+-- which the kernel skips; the accumulator of `axpy_into` at the value of a fold).
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fits
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use add_val, mul_val
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat-suc, nat_mono
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+from Rattle.rt_tensor.crate.proofs.Sums use abs_qs, cnt, cnt_nat, dabs, dot_close, dsum, grow, grow_le, grow_small, qs_nonneg
+from Rattle.rt_tensor.crate.proofs.SoftmaxMath use dot_err
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use abs_zero, in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le, qs_const
+
+-- ---- the rounded dot product of n terms bounded by A and B
+
+-- with at most 2 ^ 20 terms and n A B at most 2 ^ 123 the fold is finite, within (2 n + 2) u Σ |a_k b_k| + 3 n η
+-- of the exact dot product, and at most 5 / 4 n A B (plus 2 ^ -128) in magnitude
+pub dot_gen : (a b : ℕ → Float) (n : ℕ) (A B : ℚ)
+    → n ≤ℕ 2 ^ℕ 20 → 𝟘 ≤ A → 𝟘 ≤ B → nat n * A * B ≤ nat (2 ^ℕ 123)
+    → ((k : ℕ) → k <ℕ n → IsFinite (a k) × (abs (val (a k)) ≤ A))
+    → ((k : ℕ) → k <ℕ n → IsFinite (b k) × (abs (val (b k)) ≤ B))
+    → IsFinite (fsum (prods a b) n)
+      × (abs (val (fsum (prods a b) n) - dsum a b n) ≤ dot_err n (dabs a b n))
+      × (dabs a b n ≤ nat n * A * B)
+      × (abs (val (fsum (prods a b) n)) ≤ 5 // 4 * (nat n * A * B) + bit 128)
+dot_gen a b n A B small A0 B0 cap FA FB =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let P = dabs a b n in
+    let D = dsum a b n in
+    let N = nat n in
+    let AB0 : 𝟘 ≤ A * B = lin (A0 ✕ B0) (reify atom) unfold follows in tt in
+    let term : (k : ℕ) → k <ℕ n → abs (val (a k) * val (b k)) ≤ A * B =
+      λ k l. mul_le (val (a k)) (val (b k)) A B (FA k l).1 (FB k l).1 in
+    let PB : P ≤ N * (A * B) = qs_const _ _ n AB0 term in
+    let M : N ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let M0 : 𝟘 ≤ N = nat_mono 0 n omega in
+    let P0 : 𝟘 ≤ P = qs_nonneg _ n λ k _. Ord.abs_nonneg ℚ_algebra _ in
+    let cap' : N * (A * B) ≤ nat (2 ^ℕ 123) = lin cap (reify atom) unfold follows in tt in
+    let P123 : P ≤ nat (2 ^ℕ 123) = lin (PB & cap') (reify atom) unfold follows in tt in
+    let cs : cnt (suc n) ≡ 𝟙 + N = cnt_nat (suc n) ∙ nat-suc n in
+    let G1 : grow (suc n) ≤ 𝟙 + 2 // 1 * cnt (suc n) * u =
+      grow_le (suc n) (lin (cs & M) (reify atom) unfold follows in tt) in
+    let G0 : grow n ≤ 𝟙 + 2 // 1 * N * u = grow_small n small in
+    let G2 : grow (suc n) ≤ 2 // 1 = lin (G1 & cs & M) (reify atom) unfold follows in tt in
+    let B0' : 𝟘 ≤ P + 2 // 1 * N * η = lin (P0 & M0) (reify atom) unfold follows in tt in
+    let H : grow (suc n) * (P + 2 // 1 * N * η) ≤ largest binary32 =
+      lin (G2 ✕ B0' & P123 & M) (reify atom) unfold follows in tt in
+    let (S, E) = dot_close a b n (λ k l. (FA k l).0) (λ k l. (FB k l).0) H in
+    let err : abs (val (fsum (prods a b) n) - D) ≤ dot_err n P =
+      let p1 : (grow (suc n) - 𝟙) * P ≤ (2 // 1 * N + 2 // 1) * u * P =
+        lin (G1 ✕ P0 & multiple P cs) (reify atom) unfold follows in tt in
+      let p2 : 2 // 1 * grow n * N * η ≤ 3 // 1 * N * η =
+        lin (G0 ✕ M0 & M ✕ M0 & M0) (reify atom) unfold follows in tt in
+      lin (E & p1 & p2) (reify atom) unfold follows in tt in
+    let DP : abs D ≤ P = abs_qs (λ k. val (a k) * val (b k)) n in
+    let v = val (fsum (prods a b) n) in
+    let size : abs v ≤ 5 // 4 * (N * (A * B)) + bit 128 =
+      Ord.abs-≤ ℚ_algebra _ _
+        (lin (err & DP & PB & P123 & M ✕ P0 & M & P0 & Ord.≤-abs ℚ_algebra (v - D) & Ord.≤-abs ℚ_algebra D)
+          (reify atom) unfold follows in tt)
+        (lin (err & DP & PB & P123 & M ✕ P0 & M & P0 & Ord.neg-≤-abs ℚ_algebra (v - D) & Ord.neg-≤-abs ℚ_algebra D)
+          (reify atom) unfold follows in tt) in
+    (S, err, lin PB (reify atom) unfold follows in tt, lin size (reify atom) unfold follows in tt)
+
+-- two folds whose terms agree are equal
+pub fsum_ext : (x x' : ℕ → Float) (n : ℕ) → ((k : ℕ) → k <ℕ n → x k ≡ x' k) → fsum x n ≡ fsum x' n
+unfolding fsum
+fsum_ext x x' zero _ = refl
+fsum_ext x x' (suc k) h = ap₂ (F.add binary32) (fsum_ext x x' k λ j l. h j omega) (h k omega)
+
+-- ---- the fold's steps, on values
+
+-- a fold starts at +0 and every step is an IEEE sum: it fits the format
+pub fits_fsum : (x : ℕ → Float) (k : ℕ) → T (fits binary32 (fsum x k))
+unfolding fsum fits
+fits_fsum x zero = tt
+fits_fsum x (suc k) = add-fits binary32 (fsum x k) (x k)
+
+-- so rounding fixes the value of a finite fold
+pub fl_fsum : (x : ℕ → Float) (k : ℕ) → IsFinite (fsum x k) → fl binary32 (val (fsum x k)) ≡ val (fsum x k)
+fl_fsum x k finite = fl-val binary32 (fsum x k) (fits_fsum x k) finite
+
+-- one more term, with the partial sum and the term finite and in range: the rounded sum of the values
+pub fsum_step : (x : ℕ → Float) (k : ℕ)
+    → IsFinite (fsum x k) → abs (val (fsum x k)) ≤ nat (2 ^ℕ 126) → IsFinite (x k) → abs (val (x k)) ≤ nat (2 ^ℕ 126)
+    → HasVal (fsum x (suc k)) (fl binary32 (val (fsum x k) + val (x k)))
+unfolding fsum
+fsum_step x k S sb X xb =
+    let r : abs (val (fsum x k) + val (x k)) ≤ nat (2 ^ℕ 127) =
+      lin (Ord.abs-add ℚ_algebra (val (fsum x k)) (val (x k)) & sb & xb) (reify atom) unfold follows in tt in
+    add_val binary32 (fsum x k) (x k) S X (in_range _ r)
+
+-- a term whose value is 0 leaves the value of the sum alone
+pub fsum_skip : (x : ℕ → Float) (k : ℕ)
+    → IsFinite (fsum x k) → abs (val (fsum x k)) ≤ nat (2 ^ℕ 126) → IsFinite (x k) → val (x k) ≡ 𝟘
+    → HasVal (fsum x (suc k)) (val (fsum x k))
+fsum_skip x k S sb X z =
+    let xb : abs (val (x k)) ≤ nat (2 ^ℕ 126) =
+      subst (λ q. abs q ≤ nat (2 ^ℕ 126)) (sym z) (lin abs_zero (reify atom) unfold follows in tt) in
+    let h = fsum_step x k S sb X xb in
+    let plain : val (fsum x k) + 𝟘 ≡ val (fsum x k) = SR.ring (reify atom) unfold alike in tt in
+    let e : fl binary32 (val (fsum x k) + val (x k)) ≡ val (fsum x k) =
+      ap (λ q. fl binary32 (val (fsum x k) + q)) z ∙ ap (fl binary32) plain ∙ fl_fsum x k S in
+    (h.0, h.1 ∙ e)
+
+-- the rounded product of two finite values in range
+pub prod_val : (a b : Float) → IsFinite a → IsFinite b → abs (val a * val b) ≤ nat (2 ^ℕ 127)
+    → HasVal (F.mul binary32 a b) (fl binary32 (val a * val b))
+prod_val a b A B r = mul_val binary32 a b A B (in_range _ r)
+
+-- `axpy_into` adds fl (c v) into an accumulator whose value is a fold's: the result has the value of the
+-- fold with the term fl (c v) appended
+pub axpy_fold : (x : ℕ → Float) (k : ℕ) (c v o r : Float)
+    → x k ≡ F.mul binary32 c v
+    → IsFinite c → IsFinite v → abs (val c * val v) ≤ nat (2 ^ℕ 125)
+    → IsFinite (fsum x k) → abs (val (fsum x k)) ≤ nat (2 ^ℕ 125)
+    → val o ≡ val (fsum x k)
+    → HasVal r (fl binary32 (val o + fl binary32 (val c * val v)))
+    → HasVal r (val (fsum x (suc k)))
+axpy_fold x k c v o r xk C V cv S sb oe (R, re) =
+    let p = prod_val c v C V (lin cv (reify atom) unfold follows in tt) in
+    let pb : abs (val (F.mul binary32 c v)) ≤ nat (2 ^ℕ 126) =
+      subst (λ q. abs q ≤ nat (2 ^ℕ 126)) (sym p.1) (lin (fl_le _ _ cv) (reify atom) unfold follows in tt) in
+    let X : IsFinite (x k) = subst IsFinite (sym xk) p.0 in
+    let xb : abs (val (x k)) ≤ nat (2 ^ℕ 126) = subst (λ w. abs (val w) ≤ nat (2 ^ℕ 126)) (sym xk) pb in
+    let s = fsum_step x k S (lin sb (reify atom) unfold follows in tt) X xb in
+    (R, re ∙ ap (λ q. fl binary32 (val o + q)) (sym p.1) ∙ ap (λ q. fl binary32 (q + val (F.mul binary32 c v))) oe
+          ∙ ap (λ w. fl binary32 (val (fsum x k) + val w)) (sym xk) ∙ sym s.1)

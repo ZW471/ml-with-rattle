@@ -39,6 +39,8 @@ pub mod Curves
 pub mod Folds
 pub mod LayerNormBwd
 pub mod SoftmaxGrad
+pub mod Attention
+pub mod AttentionBwd
 
 -- -1.0
 abbrev pub minus_one : Float
