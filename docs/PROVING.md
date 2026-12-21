@@ -885,6 +885,22 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and Permute4 are stated for any semantics with those local gradients (the `vjp` and `nin` equations, `refl` where the
   constructor unfolds), and Permute4's takes the copy in its index map's form (`pσ`): the kernel's `Permuted4` through
   `inverse_perm`'s list is not reindexed to it yet.
+- **The op layer on the CPU values, the elementwise backward, the broadcasts and GLU.** `ops.rt` gives
+  `unary_bwd`, `binary_bcast_row`, `binary_bcast_col`, `binary_bcast_mid`, `glu` and `glu_bwd` the clause of
+  `unary` above: the result's shape (for `glu`, x's dimension count and rows, and rows times half its last
+  dimension of values), that the result is on its inputs' device, and, for any lists the tensors hold on the
+  CPU, their lengths and the kernel's own clause, its integer arguments written on the input's shape fields
+  (`rows`, the last dimension `item_or dims (ndim - 1) 0`, `dim(i)` as `item_or dims i 0`, and for GLU the
+  half width `h`, the last dimension over 2). `unary_bwd`: every element is the IEEE product of the upstream
+  gradient and a value `DerivModel` describes for the input (`BackwardElement`). The row, column and middle
+  broadcasts: the element at `r cols + c`, `r cols + c` and `(o mid + m) inner + i` is `BinElement` of a's
+  element there and `b[c]`, `b[r]` and `b[o inner + i]`, one IEEE operation on finite operands. `glu`: the
+  element at `r h + j` is within `2^-21 |a| σ(b) + 2^-150` of `a σ(b)` for `a = x[r, j]` and `b = x[r, h + j]`
+  of at least -64 (`GluForward`). `glu_bwd`: the gradients at `x[r, j]` and `x[r, h + j]` are within a part in
+  `2^21` of `d σ(b)` and within `2^-20 |d a| σ(b) + 2^-148` of `d a σ(b) (1 - σ(b))`, with `d = dout[r, j]`
+  (`GluElement`). The default tactic proves the six clauses alone, the accessors' `ensures` (`rows`, `cols`,
+  `dim`, `with_cols`) carrying the shape fields into the kernels' indices; `add`, `sub`, `mul` and `div` keep
+  `binary`'s clause, and the code of the operations is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 

@@ -15,6 +15,10 @@ ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement };
 ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement };
 ghost { from Rattle.rt_tensor.types use ops-BinOp as BinOpT };
+ghost { from Rattle.rt_tensor.specs.Calculus use BackwardElement };
+ghost { from Rattle.rt_tensor.specs.Calculus use GluElement };
+ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use GluForward };
+ghost { from native.List use get_or as item_or };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -182,8 +186,21 @@ pub fn div(a: &Tensor, b: &Tensor) -> Tensor
     binary(BinOp::Div, a, b)
 }
 
-/// a[.., c] op b[c]: `b` has the length of a's last dimension.
-pub fn binary_bcast_row(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
+/// a[.., c] op b[c]: `b` has the length of a's last dimension. The clause: the result has a's shape and is on a's
+/// device, as `b` is, and when the three tensors are on the CPU it has as many values as `a`, which has rows times
+/// columns of them, `b` has one per column, and each value at row r and column c is `BinElement` of a[r, c] and
+/// b[c] (`cpu::binary_bcast_row`'s clause, read through `cpu_values`, with a's rows and last dimension).
+pub fn binary_bcast_row(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length xs ≡ a.now.shape.rows * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0)
+             × (length ys ≡ item_or a.now.shape.dims (a.now.shape.ndim - 1) 0)
+             × ((r c : ℕ) (x y z : Float) → r < a.now.shape.rows → c < item_or a.now.shape.dims (a.now.shape.ndim - 1) 0
+                → item_at xs (r * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0 + c) ≡ Some x → item_at ys c ≡ Some y
+                → item_at os (r * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0 + c) ≡ Some z → BinElement op x y z))
+    }
+{
     same_device(a, b, "binary_bcast_row");
     let rows = a.shape.rows();
     let cols = a.shape.cols();
@@ -197,8 +214,21 @@ pub fn binary_bcast_row(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
     out
 }
 
-/// a[r, ..] op b[r]: `b` has one value per row of `a` (all dimensions but the last).
-pub fn binary_bcast_col(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
+/// a[r, ..] op b[r]: `b` has one value per row of `a` (all dimensions but the last). The clause: the result has a's
+/// shape and is on a's device, as `b` is, and when the three tensors are on the CPU it has as many values as `a`,
+/// which has rows times columns of them, `b` has one per row, and each value at row r and column c is `BinElement`
+/// of a[r, c] and b[r] (`cpu::binary_bcast_col`'s clause, read through `cpu_values`, with a's rows and last dimension).
+pub fn binary_bcast_col(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length xs ≡ a.now.shape.rows * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0)
+             × (length ys ≡ a.now.shape.rows)
+             × ((r c : ℕ) (x y z : Float) → r < a.now.shape.rows → c < item_or a.now.shape.dims (a.now.shape.ndim - 1) 0
+                → item_at xs (r * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0 + c) ≡ Some x → item_at ys r ≡ Some y
+                → item_at os (r * item_or a.now.shape.dims (a.now.shape.ndim - 1) 0 + c) ≡ Some z → BinElement op x y z))
+    }
+{
     same_device(a, b, "binary_bcast_col");
     let rows = a.shape.rows();
     let cols = a.shape.cols();
@@ -212,8 +242,22 @@ pub fn binary_bcast_col(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
     out
 }
 
-/// a[o, m, i] op b[o, i]: `a` is 3-d, `b` is [outer, inner].
-pub fn binary_bcast_mid(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
+/// a[o, m, i] op b[o, i]: `a` is 3-d, `b` is [outer, inner]. The clause: the result has a's shape and is on a's
+/// device, as `b` is, and when the three tensors are on the CPU it has as many values as `a`, which has outer times
+/// mid times inner of them, `b` has outer times inner, and each value at (o, m, i) is `BinElement` of a[o, m, i] and
+/// b[o, i] (`cpu::binary_bcast_mid`'s clause, read through `cpu_values`, with a's three dimensions).
+pub fn binary_bcast_mid(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length xs ≡ item_or a.now.shape.dims 0 0 * item_or a.now.shape.dims 1 0 * item_or a.now.shape.dims 2 0)
+             × (length ys ≡ item_or a.now.shape.dims 0 0 * item_or a.now.shape.dims 2 0)
+             × ((o m i : ℕ) (x y z : Float) → o < item_or a.now.shape.dims 0 0 → m < item_or a.now.shape.dims 1 0 → i < item_or a.now.shape.dims 2 0
+                → item_at xs ((o * item_or a.now.shape.dims 1 0 + m) * item_or a.now.shape.dims 2 0 + i) ≡ Some x
+                → item_at ys (o * item_or a.now.shape.dims 2 0 + i) ≡ Some y
+                → item_at os ((o * item_or a.now.shape.dims 1 0 + m) * item_or a.now.shape.dims 2 0 + i) ≡ Some z → BinElement op x y z))
+    }
+{
     same_device(a, b, "binary_bcast_mid");
     assert!(a.shape.ndim() == 3, "binary_bcast_mid: a must be 3-d");
     let outer = a.shape.dim(0);
@@ -248,8 +292,17 @@ pub fn unary(op: UnOp, x: &Tensor, p0: f32, p1: f32) -> Tensor
     out
 }
 
-/// dout * f'(x) elementwise.
-pub fn unary_bwd(op: UnOp, dout: &Tensor, x: &Tensor, p0: f32, p1: f32) -> Tensor {
+/// dout * f'(x) elementwise. The clause: the result has x's shape and is on dout's device, as `x` is, and when the
+/// three tensors are on the CPU it has as many values as `x`, as `dout` has, each `BackwardElement` of its upstream
+/// gradient and its input (`cpu::unary_bwd`'s clause, read through `cpu_values`).
+pub fn unary_bwd(op: UnOp, dout: &Tensor, x: &Tensor, p0: f32, p1: f32) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu x.now.storage ≡ on_cpu dout.now.storage)
+        × ((ds xs os : List Float) → cpu_values dout.now.storage ≡ Some ds → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ds ≡ length xs)
+             × ((i : ℕ) (g v r : Float) → item_at ds i ≡ Some g → item_at xs i ≡ Some v → item_at os i ≡ Some r → BackwardElement op p0 p1 g v r))
+    }
+{
     same_device(dout, x, "unary_bwd");
     assert!(dout.numel() == x.numel(), "unary_bwd: sizes differ");
     let mut out = output(x.shape, x.device());
@@ -286,8 +339,23 @@ pub fn add_scalar(x: &Tensor, term: f32) -> Tensor {
     unary(UnOp::AddScalar, x, term, 0.0)
 }
 
-/// Gated linear unit over the last dimension: x is [.., 2c], out is [.., c].
-pub fn glu(x: &Tensor) -> Tensor {
+/// Gated linear unit over the last dimension: x is [.., 2c], out is [.., c]. The clause: the result has x's number
+/// of dimensions and rows, rows times c values, and x's device, and when both are on the CPU `x` has rows times 2c
+/// values, the result rows times c, and the value at row r and column c' < c is `GluForward` of x[r, c'] and
+/// x[r, c + c'] (`cpu::glu`'s clause, read through `cpu_values`, with c half of x's last dimension).
+pub fn glu(x: &Tensor) -> Tensor
+    ensures {
+        (result.shape.ndim ≡ x.now.shape.ndim) × (result.shape.rows ≡ x.now.shape.rows)
+        × (result.shape.numel ≡ x.now.shape.rows * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length xs ≡ x.now.shape.rows * 2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2))
+             × (length os ≡ x.now.shape.rows * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2))
+             × ((r c : ℕ) (a b g : Float) → c < (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)
+                → item_at xs (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + c) ≡ Some a
+                → item_at xs (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2) + c) ≡ Some b
+                → item_at os (r * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2) + c) ≡ Some g → GluForward a b g))
+    }
+{
     let rows = x.shape.rows();
     let cols2 = x.shape.cols();
     let cols = cols2 / 2;
@@ -301,8 +369,25 @@ pub fn glu(x: &Tensor) -> Tensor {
     out
 }
 
-/// The gradient of `glu` with respect to its input.
-pub fn glu_bwd(dout: &Tensor, x: &Tensor) -> Tensor {
+/// The gradient of `glu` with respect to its input. The clause: the result has x's shape and is on dout's device, as
+/// `x` is, and when the three tensors are on the CPU it has as many values as `x`, which has rows times 2c of them,
+/// `dout` has rows times c, and the pair of values at row r and columns c' < c and c + c' is `GluElement` of x's
+/// pair there and dout[r, c'] (`cpu::glu_bwd`'s clause, read through `cpu_values`, with c half of x's last dimension).
+pub fn glu_bwd(dout: &Tensor, x: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu x.now.storage ≡ on_cpu dout.now.storage)
+        × ((ds xs os : List Float) → cpu_values dout.now.storage ≡ Some ds → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length xs ≡ x.now.shape.rows * 2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2))
+             × (length ds ≡ x.now.shape.rows * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2))
+             × ((r c : ℕ) (a b d g1 g2 : Float) → c < (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)
+                → item_at xs (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + c) ≡ Some a
+                → item_at xs (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2) + c) ≡ Some b
+                → item_at ds (r * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2) + c) ≡ Some d
+                → item_at os (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + c) ≡ Some g1
+                → item_at os (r * (2 * (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2)) + (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 / 2) + c) ≡ Some g2
+                → GluElement a b d g1 g2))
+    }
+{
     same_device(dout, x, "glu_bwd");
     let rows = x.shape.rows();
     let cols = x.shape.cols() / 2;
