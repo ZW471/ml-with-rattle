@@ -83,6 +83,12 @@ abbrev pub cpu_values : Storage → Option (List Float)
 cpu_values (Cpu values) = Some values
 cpu_values (Cuda _) = None
 
+-- Whether a tensor's storage is on the CPU: the op layer's clauses say that a result is where its
+-- inputs are, so that a caller that keeps every tensor on the CPU can read their values.
+abbrev pub on_cpu : Storage → Bool
+on_cpu (Cpu values) = true
+on_cpu (Cuda _) = false
+
 -- ---- The ranges of Adam's inputs, for the numerics of `cpu::adam_step`
 
 abbrev pub plus_zero : Float

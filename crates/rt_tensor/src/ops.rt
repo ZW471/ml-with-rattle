@@ -1,10 +1,20 @@
 #![dialect(Rust)]
 //! Tensor operations. Each checks shapes and devices, allocates its result, and dispatches to the
-//! CPU kernels or the CUDA shim.
+//! CPU kernels or the CUDA shim. An operation with a clause states the result's shape, that the result is on
+//! its inputs' device (`on_cpu` in `specs/Lib.antt`), and, for the values its tensors hold on the CPU
+//! (`cpu_values`), its kernel's clause, quantified over those values so that a caller owes nothing.
 
 use crate::cpu;
 use crate::cuda;
 use crate::{output, shift_window, window_fits, Device, Indices, Shape, Storage, Tensor};
+
+ghost { from native.List use get_elem? as item_at };
+ghost { from Rattle.rt_tensor.specs use cpu_values, on_cpu };
+ghost { from Rattle.rt_tensor.specs.Calculus use ForwardModel };
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement };
+ghost { from Rattle.rt_tensor.types use ops-BinOp as BinOpT };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -101,8 +111,17 @@ fn same_device(a: &Tensor, b: &Tensor, what: &str) {
 
 // ---------------------------------------------------------------- elementwise
 
-/// a op b, elementwise, for equal shapes.
-pub fn binary(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
+/// a op b, elementwise, for equal shapes. The clause: the result has a's shape and is on a's device, as `b` is,
+/// and when the three tensors are on the CPU it has as many values as `a`, each `BinElement` of its operands
+/// (`cpu::binary`'s clause, read through `cpu_values`).
+pub fn binary(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ys ≡ length xs)
+             × ((i : ℕ) (x y r : Float) → item_at xs i ≡ Some x → item_at ys i ≡ Some y → item_at os i ≡ Some r → BinElement op x y r))
+    }
+{
     same_device(a, b, "binary");
     assert!(a.shape.same(&b.shape), "binary: shapes {} and {} differ", a.shape.text(), b.shape.text());
     let mut out = output(a.shape, a.device());
@@ -115,19 +134,51 @@ pub fn binary(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
     out
 }
 
-pub fn add(a: &Tensor, b: &Tensor) -> Tensor {
+/// a + b; the clause is `binary`'s with `Add`.
+pub fn add(a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ys ≡ length xs)
+             × ((i : ℕ) (x y r : Float) → item_at xs i ≡ Some x → item_at ys i ≡ Some y → item_at os i ≡ Some r → BinElement BinOpT.Add x y r))
+    }
+{
     binary(BinOp::Add, a, b)
 }
 
-pub fn sub(a: &Tensor, b: &Tensor) -> Tensor {
+/// a - b; the clause is `binary`'s with `Sub`.
+pub fn sub(a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ys ≡ length xs)
+             × ((i : ℕ) (x y r : Float) → item_at xs i ≡ Some x → item_at ys i ≡ Some y → item_at os i ≡ Some r → BinElement BinOpT.Sub x y r))
+    }
+{
     binary(BinOp::Sub, a, b)
 }
 
-pub fn mul(a: &Tensor, b: &Tensor) -> Tensor {
+/// a * b; the clause is `binary`'s with `Mul`.
+pub fn mul(a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ys ≡ length xs)
+             × ((i : ℕ) (x y r : Float) → item_at xs i ≡ Some x → item_at ys i ≡ Some y → item_at os i ≡ Some r → BinElement BinOpT.Mul x y r))
+    }
+{
     binary(BinOp::Mul, a, b)
 }
 
-pub fn div(a: &Tensor, b: &Tensor) -> Tensor {
+/// a / b; the clause is `binary`'s with `Div`.
+pub fn div(a: &Tensor, b: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ a.now.shape) × (on_cpu result.storage ≡ on_cpu a.now.storage) × (on_cpu b.now.storage ≡ on_cpu a.now.storage)
+        × ((xs ys os : List Float) → cpu_values a.now.storage ≡ Some xs → cpu_values b.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × (length ys ≡ length xs)
+             × ((i : ℕ) (x y r : Float) → item_at xs i ≡ Some x → item_at ys i ≡ Some y → item_at os i ≡ Some r → BinElement BinOpT.Div x y r))
+    }
+{
     binary(BinOp::Div, a, b)
 }
 
@@ -178,8 +229,15 @@ pub fn binary_bcast_mid(op: BinOp, a: &Tensor, b: &Tensor) -> Tensor {
     out
 }
 
-/// f(x) elementwise.
-pub fn unary(op: UnOp, x: &Tensor, p0: f32, p1: f32) -> Tensor {
+/// f(x) elementwise. The clause: the result has x's shape and is on x's device, and when both are on the CPU it
+/// has as many values as `x`, each `ForwardModel` of its input (`cpu::unary`'s clause, read through `cpu_values`).
+pub fn unary(op: UnOp, x: &Tensor, p0: f32, p1: f32) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × ((i : ℕ) (v r : Float) → item_at xs i ≡ Some v → item_at os i ≡ Some r → ForwardModel op p0 p1 v r))
+    }
+{
     let mut out = output(x.shape, x.device());
     let n = x.numel();
     match (&mut out.storage, &x.storage) {
@@ -259,8 +317,17 @@ pub fn glu_bwd(dout: &Tensor, x: &Tensor) -> Tensor {
     out
 }
 
-/// y += a * x, in place.
-pub fn axpy_(a: f32, x: &Tensor, y: &mut Tensor) {
+/// y += a * x, in place. The clause: `y` keeps its shape and its device, which is x's, and when both tensors are
+/// on the CPU its number of values, and every new value is `FmaElement` of `a`, x's value and the old one
+/// (`cpu::axpy`'s clause).
+pub fn axpy_(a: f32, x: &Tensor, y: &mut Tensor)
+    ensures {
+        (y.new.shape ≡ y.old.shape) × (on_cpu y.new.storage ≡ on_cpu y.old.storage) × (on_cpu x.now.storage ≡ on_cpu y.old.storage)
+        × ((xs ys zs : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values y.old.storage ≡ Some ys → cpu_values y.new.storage ≡ Some zs
+           → (length zs ≡ length ys) × (length xs ≡ length ys)
+             × ((e : ℕ) (o v r : Float) → item_at ys e ≡ Some o → item_at xs e ≡ Some v → item_at zs e ≡ Some r → FmaElement a v o r))
+    }
+{
     same_device(x, y, "axpy_");
     assert!(x.numel() == y.numel(), "axpy_: sizes differ");
     let n = x.numel();
