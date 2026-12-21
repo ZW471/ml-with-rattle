@@ -1,0 +1,129 @@
+-- The exponentials of attention's forward: x = fl (s - m) for a score s at most the row's maximum m, and the
+-- library's exp of x, a float that rounds a rational within a part in 2 ^ 52 of the real exp x. Then, where x
+-- is within G ≤ 1/16 of an exact exponent y, that float is within (2 u + 9/4 G) exp y + η of exp y.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32
+from RattleFloats.Proofs.FloatOps use sub_val
+from RattleFloats.Proofs.Real use of_abs_le, rat-add, rat-mul, rat_mono, rat_reflects, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use bit_le_one, val-round_rat
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Rounds use RoundsWithin, Within, bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from reals.Analysis.Exp use exp, exp-≤-one, exp_near, exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.crate.proofs.Glue use finite_of_small, value_close
+from Rattle.rt_tensor.crate.proofs.Numerics use nonpos_of_has
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+
+-- the relative error of the library's exp once rounded: 2 ^ -52 + u + 2 ^ -52 u
+abbrev pub rho : ℚ
+rho = Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32))
+
+-- the value of a finite float that rounds a rational near a non-negative real is not negative
+pub nonneg_of_within : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r → IsFinite r → 𝟘 ≤ y → Q.◌≤◌ Q.𝟘 (val r)
+unfolding RoundsWithin Within
+nonneg_of_within f e y r h R Y = QL.stable _ _ λ k. h λ (q, w, is).
+    let (lower, _) = of_abs_le _ _ w in
+    let ay : abs y ≡ y = Ord.abs_of_nonneg ℝ_algebra y Y in
+    let B : rat {R = ℝ} (bit e) ≤ 𝟙 = rat_mono _ _ (bit_le_one e) in
+    let qn : rat {R = ℝ} Q.𝟘 ≤ rat q =
+      lin (lower & multiple (rat (bit e)) (of_≡ ay) & Y ✕ B) (reify atom) unfold follows in tt in
+    let v : val r ≡ fl f q = ap val (sym is) ∙ val-round_rat f q (subst IsFinite (sym is) R) in
+    k (subst (λ z. Q.◌≤◌ Q.𝟘 z) (sym v) (fl_nonneg f q (rat_reflects _ _ qn)))
+
+-- one exponential: x = fl (s - m) ≤ 0 is finite and within u |s - m| + η of s - m, and its exp e is finite,
+-- in [0, 1 + 2 ^ -20], and within ρ exp x + η of exp x ≤ 1
+pub exp_step : (s m e : Float)
+    → IsFinite s → IsFinite m → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ℕ 62)) → Q.◌≤◌ (Q.abs (val m)) (Q.nat (2 ^ℕ 62))
+    → Q.◌≤◌ (val s) (val m)
+    → RoundsWithin binary32 52 (exp (real (F.sub binary32 s m))) e
+    → IsFinite (F.sub binary32 s m) × Q.◌≤◌ (val (F.sub binary32 s m)) Q.𝟘
+      × Q.◌≤◌ (Q.abs (Q.◌-◌ (val (F.sub binary32 s m)) (Q.◌-◌ (val s) (val m))))
+          (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs (Q.◌-◌ (val s) (val m)))) (underflow_error binary32))
+      × IsFinite e × Q.◌≤◌ Q.𝟘 (val e) × Q.◌≤◌ (val e) (Q.◌+◌ Q.𝟙 (bit 20))
+      × (exp (real (F.sub binary32 s m)) ≤ 𝟙)
+      × (abs (real e - exp (real (F.sub binary32 s m))) ≤ rat rho * exp (real (F.sub binary32 s m)) + rat (underflow_error binary32))
+exp_step s m e S M sb mb le near =
+    let x = F.sub binary32 s m in
+    let d = Q.◌-◌ (val s) (val m) in
+    let db : Q.◌≤◌ (Q.abs d) (Q.nat (2 ^ℕ 127)) =
+      SR.lin (Ord.abs-add ℚ_algebra (val s) (Q.neg (val m)) & Ord.abs-neg ℚ_algebra (val m) & sb & mb)
+        (reify SR.atom) unfold SR.follows in tt in
+    let hx : HasVal x (fl binary32 d) = sub_val binary32 s m S M (in_range d db) in
+    let dn : Q.◌≤◌ d Q.𝟘 = SR.lin le (reify SR.atom) unfold SR.follows in tt in
+    let xn : Q.◌≤◌ (val x) Q.𝟘 = nonpos_of_has hx dn in
+    let (n1, n2) = fl_error binary32 d in
+    let xe : Q.◌≤◌ (Q.abs (Q.◌-◌ (val x) d)) (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs d)) (underflow_error binary32)) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin (n1 & n2 & hx.1) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (n1 & n2 & hx.1) (reify SR.atom) unfold SR.follows in tt) in
+    let ex = exp (real x) in
+    let X1 : ex ≤ 𝟙 = exp-≤-one (real x) (rat_mono _ _ xn) in
+    let X0 : 𝟘 ≤ ex = exp_nonneg (real x) in
+    let aex : abs ex ≡ ex = Ord.abs_of_nonneg ℝ_algebra ex X0 in
+    let L : rat {R = ℝ} (Q.nat (2 ^ℕ 2)) ≤ rat (largest binary32) = rat_mono _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let B : rat {R = ℝ} (bit 52) ≤ 𝟙 = rat_mono _ _ (bit_le_one 52) in
+    let small : abs ex + rat (bit 52) * abs ex ≤ rat (largest binary32) =
+      lin (of_≡ aex & X1 & X0 & B ✕ X0 & B ✕ X1 & L) (reify atom) unfold follows in tt in
+    let EF : IsFinite e = finite_of_small binary32 52 ex e near small in
+    let E0 : Q.◌≤◌ Q.𝟘 (val e) = nonneg_of_within binary32 52 ex e near EF X0 in
+    let vc = value_close binary32 52 ex e near EF in
+    let close : abs (real e - ex) ≤ rat rho * ex + rat (underflow_error binary32) =
+      lin (vc & multiple (rat rho) (of_≡ aex)) (reify atom) unfold follows in tt in
+    let R0 : 𝟘 ≤ rat {R = ℝ} rho = rat_nonneg _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let Rb : rat {R = ℝ} rho ≤ rat (bit 21) = rat_mono _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let up : real e ≤ rat (Q.◌+◌ Q.𝟙 (bit 20)) =
+      let (_, c2) = of_abs_le _ _ close in
+      let eq : rat {R = ℝ} (Q.◌+◌ Q.𝟙 (bit 20)) ≡ 𝟙 + rat (bit 20) = rat-add _ _ in
+      lin (c2 & R0 ✕ X1 & Rb & X1 & of_≡ eq) (reify atom) unfold follows in tt in
+    (hx.0, xn, xe, EF, E0, rat_reflects _ _ up, X1, close)
+
+-- ρ as a real: the sum of its three parts, each a number to the solver
+pub rho_real : rat {R = ℝ} rho ≡ rat (bit 52) + rat (unit_error binary32) + rat (bit 52) * rat (unit_error binary32)
+rho_real = rat-add _ _ ∙ ap (λ z. z + rat {R = ℝ} (Q.◌*◌ (bit 52) (unit_error binary32))) (rat-add _ _) ∙ ap (λ z. rat (bit 52) + rat (unit_error binary32) + z) (rat-mul _ _)
+
+-- the exp's relative part against an exact exponent within G: 2 u + 9/4 G
+abbrev pub theta : ℚ → ℚ
+theta G = Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (unit_error binary32)) (Q.◌*◌ (9 Q.// 4) G)
+
+-- where x is within G ≤ 1/16 of y, a float within ρ exp x + η of exp x is within (2 u + 9/4 G) exp y + η of exp y
+pub exp_close : (x : ℝ) (y G : ℚ) (e : Float)
+    → abs (x - rat y) ≤ rat G → Q.◌≤◌ Q.𝟘 G → Q.◌≤◌ G (1 Q.// 16)
+    → abs (real e - exp x) ≤ rat rho * exp x + rat (underflow_error binary32)
+    → abs (real e - exp (rat y)) ≤ rat (theta G) * exp (rat y) + rat (underflow_error binary32)
+exp_close x y G e d G0 G16 c =
+    let g = rat {R = ℝ} G in
+    let X = exp x in
+    let Y = exp (rat {R = ℝ} y) in
+    let (d1, d2) = of_abs_le _ _ d in
+    let g0 : 𝟘 ≤ g = rat_nonneg G G0 in
+    let g16 : g ≤ rat (1 Q.// 16) = rat_mono _ _ G16 in
+    let g1 : g ≤ 𝟙 = lin g16 (reify atom) unfold follows in tt in
+    let h1 : X ≤ Y * (𝟙 + whole 2 * g) = exp_near x (rat y) g (lin d2 (reify atom) unfold follows in tt) g0 g1 in
+    let h2 : Y ≤ X * (𝟙 + whole 2 * g) = exp_near (rat y) x g (lin d1 (reify atom) unfold follows in tt) g0 g1 in
+    let X0 : 𝟘 ≤ X = exp_nonneg x in
+    let Y0 : 𝟘 ≤ Y = exp_nonneg (rat y) in
+    let (c1, c2) = of_abs_le _ _ c in
+    let ρe = rho_real in
+    let t : rat {R = ℝ} (theta G) ≡ rat (2 Q.// 1) * rat (unit_error binary32) + rat (9 Q.// 4) * g =
+      rat-add _ _ ∙ ap (λ z. z + rat {R = ℝ} (Q.◌*◌ (9 Q.// 4) G)) (rat-mul _ _) ∙ ap (λ z. rat (2 Q.// 1) * rat (unit_error binary32) + z) (rat-mul _ _) in
+    let Yg0 : 𝟘 ≤ Y * g = lin (Y0 ✕ g0) (reify atom) unfold follows in tt in
+    let Xg0 : 𝟘 ≤ X * g = lin (X0 ✕ g0) (reify atom) unfold follows in tt in
+    let ab : abs (real e - Y) ≤ rat (theta G) * Y + rat (underflow_error binary32) =
+      Ord.abs-≤ ℝ_algebra _ _
+        (lin (c2 & h1 & h2 & of_≡ ρe & multiple Y (of_≡ t) & g16 ✕ Y0 & g16 ✕ Yg0 & h1 ✕ g0 & g0 ✕ X0 & g16 ✕ X0 & g16 ✕ Xg0 & X0 & Y0 & g0)
+          (reify atom) unfold follows in tt)
+        (lin (c1 & h1 & h2 & of_≡ ρe & multiple Y (of_≡ t) & g16 ✕ Y0 & g16 ✕ Yg0 & h1 ✕ g0 & g0 ✕ X0 & g16 ✕ X0 & g16 ✕ Xg0 & X0 & Y0 & g0)
+          (reify atom) unfold follows in tt) in
+    ab

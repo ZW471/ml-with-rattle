@@ -1,0 +1,80 @@
+-- The scores of attention's forward, over ℚ: the scaled dot product fl (fsum (prods a b) dh * σ) of a query
+-- and a key with dh ≤ 2 ^ 20 coordinates bounded by 2 ^ 15 and a scale bounded by 2 ^ 10 is finite, at most
+-- 2 ^ 62 in magnitude, and within (2 dh + 4) u of the size |σ| Σ_e |a_e b_e| of its terms, plus 2 ^ 33 η, of
+-- the exact σ Σ_e a_e b_e. u is the unit error 2 ^ -24, η the underflow error 2 ^ -150.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.FloatOps use mul_val
+from RattleFloats.Value use IsFinite, fl, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat_mono
+from std.Path use subst, sym, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use scoreF
+from Rattle.rt_tensor.crate.proofs.Sums use abs_qs, dabs, dsum, qs_nonneg
+from Rattle.rt_tensor.crate.proofs.AttentionSums use dot_gen
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use fl_step, in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le
+
+-- the score's relative part: (2 dh + 4) u
+abbrev pub epsS : ℕ → ℚ
+epsS dh = (2 // 1 * nat dh + 4 // 1) * unit_error binary32
+
+pub score_ok : (a b : ℕ → Float) (dh : ℕ) (σ : Float)
+    → dh ≤ℕ 2 ^ℕ 20
+    → ((k : ℕ) → k <ℕ dh → IsFinite (a k) × (abs (val (a k)) ≤ nat (2 ^ℕ 15)))
+    → ((k : ℕ) → k <ℕ dh → IsFinite (b k) × (abs (val (b k)) ≤ nat (2 ^ℕ 15)))
+    → IsFinite σ → abs (val σ) ≤ nat (2 ^ℕ 10)
+    → IsFinite (scoreF a b dh σ)
+      × (abs (val (scoreF a b dh σ) - val σ * dsum a b dh)
+          ≤ epsS dh * (abs (val σ) * dabs a b dh) + nat (2 ^ℕ 33) * underflow_error binary32)
+      × (abs (val σ) * dabs a b dh ≤ nat (2 ^ℕ 60))
+      × (abs (val (scoreF a b dh σ)) ≤ nat (2 ^ℕ 62))
+score_ok a b dh σ small FA FB SF SB =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let N = nat dh in
+    let P0 = dabs a b dh in
+    let D = fsum (prods a b) dh in
+    let S = abs (val σ) in
+    let M : N ≤ nat (2 ^ℕ 20) = nat_mono dh (2 ^ℕ 20) small in
+    let M0 : 𝟘 ≤ N = nat_mono 0 dh omega in
+    let S0 : 𝟘 ≤ S = Ord.abs_nonneg ℚ_algebra (val σ) in
+    let cap : N * nat (2 ^ℕ 15) * nat (2 ^ℕ 15) ≤ nat (2 ^ℕ 123) = lin M (reify atom) unfold follows in tt in
+    let (DF, DE, DP, DB) = dot_gen a b dh (nat (2 ^ℕ 15)) (nat (2 ^ℕ 15)) small
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) cap FA FB in
+    let P00 : 𝟘 ≤ P0 = qs_nonneg _ dh λ k _. Ord.abs_nonneg ℚ_algebra _ in
+    let P50 : P0 ≤ nat (2 ^ℕ 50) = lin (DP & M) (reify atom) unfold follows in tt in
+    let DB' : abs (val D) ≤ nat (2 ^ℕ 51) = lin (DB & M) (reify atom) unfold follows in tt in
+    let q = val D * val σ in
+    let qb : abs q ≤ nat (2 ^ℕ 61) = lin (mul_le (val D) (val σ) _ _ DB' SB) (reify atom) unfold follows in tt in
+    let hv = mul_val binary32 D σ DF SF (in_range q (lin qb (reify atom) unfold follows in tt)) in
+    let P = val σ * dsum a b dh in
+    let Dd : abs (dsum a b dh) ≤ P0 = abs_qs (λ k. val (a k) * val (b k)) dh in
+    let Pa : abs P ≤ S * P0 = lin (mul_le (val σ) (dsum a b dh) S P0 (lin tt (reify atom) unfold follows in tt) Dd) (reify atom) unfold follows in tt in
+    let α = S * ((2 // 1 * N + 2 // 1) * u * P0 + 3 // 1 * N * η) in
+    let diff : q - P ≡ (val D - dsum a b dh) * val σ = SR.ring (reify atom) unfold alike in tt in
+    let qa : abs (q - P) ≤ α =
+      subst (λ z. abs z ≤ α) (sym diff)
+        (lin (mul_le (val D - dsum a b dh) (val σ) _ S DE (lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt) in
+    let st = fl_step P q α qa in
+    let v : val (scoreF a b dh σ) ≡ fl binary32 q = hv.1 in
+    let SP0 : 𝟘 ≤ S * P0 = lin (S0 ✕ P00) (reify atom) unfold follows in tt in
+    let SN0 : 𝟘 ≤ S * N = lin (S0 ✕ M0) (reify atom) unfold follows in tt in
+    let NS : S * N ≤ nat (2 ^ℕ 30) = lin (SB ✕ M0 & M ✕ S0 & SB & M) (reify atom) unfold follows in tt in
+    let small2 : (2 // 1 * N + 2 // 1) * u ≤ 𝟙 = lin M (reify atom) unfold follows in tt in
+    let uSP0 : 𝟘 ≤ u * (S * P0) = lin SP0 (reify atom) unfold follows in tt in
+    let err : abs (val (scoreF a b dh σ) - P) ≤ epsS dh * (S * P0) + nat (2 ^ℕ 33) * η =
+      let st' : abs (fl binary32 q - P) ≤ α + u * (abs P + α) + η = st in
+      let st'' : abs (val (scoreF a b dh σ) - P) ≤ α + u * (abs P + α) + η =
+        subst (λ z. abs (z - P) ≤ α + u * (abs P + α) + η) (sym v) st' in
+      lin (st'' & Pa & small2 ✕ uSP0 & NS & SN0) (reify atom) unfold follows in tt in
+    let SPb : S * P0 ≤ nat (2 ^ℕ 60) = lin (SB ✕ P00 & P50 ✕ S0 & SB & P50) (reify atom) unfold follows in tt in
+    let sb : abs (val (scoreF a b dh σ)) ≤ nat (2 ^ℕ 62) =
+      let fb : abs (fl binary32 q) ≤ nat (2 ^ℕ 61) + u * nat (2 ^ℕ 61) + η = fl_le q _ qb in
+      subst (λ z. abs z ≤ nat (2 ^ℕ 62)) (sym v) (lin fb (reify atom) unfold follows in tt) in
+    (hv.0, err, SPb, sb)

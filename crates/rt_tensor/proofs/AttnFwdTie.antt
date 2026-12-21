@@ -1,0 +1,130 @@
+-- The weights of attention's forward are at most 1: the tie 1 + 2 ^ -24 rounds to 1 in binary32 (to the even
+-- neighbour), a fold of non-negative floats is at least each of them, and a float that rounds a rational fits the
+-- format.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, fits
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use add_val, val-zero
+from RattleFloats.Proofs.RoundRat use round_rat-fits
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Rounds use RoundsWithin, bit
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, grid_of, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use abs, nat, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat_mono
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+from Rattle.rt_tensor.crate.proofs.Sums use asum, fsum_close_simple, qsum
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fl_fsum
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.AttnFwdSoftmax use fold_fin, qs_ext
+from Rattle.rt_tensor.crate.proofs.AttnFwdRow use e_ok, inv_ok
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use scoreF, wF
+from RattleFloats.Proofs.FloatOps use mul_val
+from RattleFloats.Rounds use real
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use qs_const
+from native.Decide use dec_lt
+
+-- ---- the tie
+
+g_pos : grid_of binary32 (𝟙 + bit 24) ≡ 2 ^ℕ 149
+unfolding grid_of ◌+◌ ◌//◌
+g_pos = refl
+
+g_neg : grid_of binary32 (neg (𝟙 + bit 24)) ≡ 0
+unfolding grid_of neg ◌+◌ ◌//◌
+g_neg = refl
+
+pub tie : fl binary32 (𝟙 + bit 24) ≡ 𝟙
+unfolding fl
+tie =
+    let c : (2 ^ℕ 149) // (2 ^ℕ F.low binary32) - 0 // (2 ^ℕ F.low binary32) ≡ 𝟙 = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    ap (λ a. a // (2 ^ℕ F.low binary32) - grid_of binary32 (neg (𝟙 + bit 24)) // (2 ^ℕ F.low binary32)) g_pos
+    ∙ ap (λ a. (2 ^ℕ 149) // (2 ^ℕ F.low binary32) - a // (2 ^ℕ F.low binary32)) g_neg ∙ c
+
+-- ---- a float that rounds a rational fits the format
+
+stable_T : (b : Bool) → ((T b → ⊥) → ⊥) → T b
+stable_T true _ = tt
+stable_T false n = absurd (n λ never. never)
+
+pub fits_of_within : (f : Format) (e : ℕ) (y : ℝ) (r : Float) → RoundsWithin f e y r → T (fits f r)
+unfolding RoundsWithin
+fits_of_within f e y r h = stable_T (fits f r) λ n. h λ (q, _, is). n (subst (λ z. T (fits f z)) is (round_rat-fits f q))
+
+-- ---- a fold of non-negative floats is at least each of them
+
+pub fold_ge : (E : ℕ → Float) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
+    → ((k : ℕ) → k <ℕ n → IsFinite (E k) × (𝟘 ≤ val (E k)) × (val (E k) ≤ 𝟙 + bit 20))
+    → ((k : ℕ) → k <ℕ n → T (fits binary32 (E k)))
+    → (𝟘 ≤ val (fsum E n)) × ((j : ℕ) → j <ℕ n → val (E j) ≤ val (fsum E n))
+unfolding fsum
+fold_ge E zero _ _ _ =
+    (subst (λ z. 𝟘 ≤ z) (sym (val-zero false (pos 0))) (lin tt (reify atom) unfold follows in tt), λ j l. absurd (omega only (l)))
+fold_ge E (suc k) small FE FT =
+    let (S0, Sge) = fold_ge E k (omega only (small)) (λ j l. FE j (omega only (l))) (λ j l. FT j (omega only (l))) in
+    let S = fsum E k in
+    let SF : IsFinite S = fold_fin E k (omega only (small)) (λ j l. FE j (omega only (l))) in
+    let same : asum E k ≡ qsum E k = qs_ext _ _ k λ j l. Ord.abs_of_nonneg ℚ_algebra (val (E j)) (FE j (omega only (l))).1 in
+    let Qb : qsum E k ≤ nat k * (𝟙 + bit 20) = qs_const _ _ k (lin tt (reify atom) unfold follows in tt) λ j l. (FE j (omega only (l))).2 in
+    let M : nat k ≤ nat (2 ^ℕ 20) = nat_mono k (2 ^ℕ 20) (omega only (small)) in
+    let total : asum E k ≤ nat (2 ^ℕ 100) = lin (same & Qb & M) (reify atom) unfold follows in tt in
+    let (_, Sb, _) = fsum_close_simple E k (λ j l. (FE j (omega only (l))).0) (omega only (small)) total in
+    let klt : k <ℕ suc k = omega in
+    let (EF, E0, E1) = FE k klt in
+    let a = val S + val (E k) in
+    let ab : abs a ≤ nat (2 ^ℕ 127) =
+      lin (Ord.abs-add ℚ_algebra (val S) (val (E k)) & Sb & Ord.abs_of_nonneg ℚ_algebra (val (E k)) E0 & E1 & same & Qb & M) (reify atom) unfold follows in tt in
+    let (_, hv) = add_val binary32 S (E k) SF EF (in_range a ab) in
+    let up1 : val S ≤ fl binary32 a =
+      subst (λ z. z ≤ fl binary32 a) (fl_fsum E k SF) (fl_mono binary32 _ _ (lin E0 (reify atom) unfold follows in tt)) in
+    let up2 : val (E k) ≤ fl binary32 a =
+      subst (λ z. z ≤ fl binary32 a) (fl-val binary32 (E k) (FT k klt) EF) (fl_mono binary32 _ _ (lin S0 (reify atom) unfold follows in tt)) in
+    let v : val (F.add binary32 S (E k)) ≡ fl binary32 a = hv in
+    (subst (λ z. 𝟘 ≤ z) (sym v) (lin (S0 & up1) (reify atom) unfold follows in tt),
+      λ j l.
+        subst (λ z. val (E j) ≤ z) (sym v)
+          (elim (dec_lt j k) [
+          | yes earlier ↦ lin (Sge j earlier & up1) (reify atom) unfold follows in tt
+          | no last ↦
+              let at_k : j ≡ k = omega only (l, last) in
+              subst (λ m. val (E m) ≤ fl binary32 a) (sym at_k) up2
+          ]))
+
+-- ---- one row's weights are at most 1
+
+mod _ (n dh k0 : ℕ) (q : ℕ → Float) (kk : ℕ → ℕ → Float) (σ m : Float) (E : ℕ → Float)
+    (small : n ≤ℕ 2 ^ℕ 20) (smalld : dh ≤ℕ 2 ^ℕ 20) (k0n : k0 <ℕ n)
+    (FQ : (e : ℕ) → e <ℕ dh → IsFinite (q e) × (abs (val (q e)) ≤ nat (2 ^ℕ 15)))
+    (FK : (k e : ℕ) → k <ℕ n → e <ℕ dh → IsFinite (kk k e) × (abs (val (kk k e)) ≤ nat (2 ^ℕ 15)))
+    (SF : IsFinite σ) (SB : abs (val σ) ≤ nat (2 ^ℕ 10))
+    (mk : m ≡ scoreF q (kk k0) dh σ)
+    (mmax : (k : ℕ) → k <ℕ n → val (scoreF q (kk k) dh σ) ≤ val m)
+    (near : (k : ℕ) → k <ℕ n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (scoreF q (kk k) dh σ) m))) (E k)) where
+
+  -- e_j ≤ b, so e_j r ≤ b r ≤ 1 + u, and fl (1 + u) = 1
+  pub w_le_one : (one : Float) (j : ℕ) → IsFinite one → val one ≡ 𝟙 → j <ℕ n → val (wF E one n j) ≤ 𝟙
+  w_le_one one j OF ov jn =
+      let eo = e_ok n dh k0 q kk σ m E small smalld k0n FQ FK SF SB mk mmax near in
+      let (EF, E0, E1) = eo j jn in
+      let r = F.div binary32 one (fsum E n) in
+      let (RF, r0, r15, rb) = inv_ok n dh k0 q kk σ m E small smalld k0n FQ FK SF SB mk mmax near one OF ov in
+      let (_, ge) = fold_ge E n small eo (λ k l. fits_of_within binary32 52 _ (E k) (near k l)) in
+      let eb : val (E j) ≤ val (fsum E n) = ge j jn in
+      let p = val (E j) * val r in
+      let rb' : val r * val (fsum E n) ≤ 𝟙 + bit 24 = lin (Ord.≤-abs ℚ_algebra (val r * val (fsum E n) - 𝟙) & rb) (reify atom) unfold follows in tt in
+      let pb : p ≤ 𝟙 + bit 24 = lin (eb ✕ r0 & rb') (reify atom) unfold follows in tt in
+      let p0 : 𝟘 ≤ p = lin (E0 ✕ r0) (reify atom) unfold follows in tt in
+      let range = in_range p (lin (Ord.abs_of_nonneg ℚ_algebra p p0 & pb) (reify atom) unfold follows in tt) in
+      let (_, wv) = mul_val binary32 (E j) r EF RF range in
+      subst (λ z. z ≤ 𝟙) (sym wv) (subst (λ z. fl binary32 p ≤ z) tie (fl_mono binary32 _ _ pb))

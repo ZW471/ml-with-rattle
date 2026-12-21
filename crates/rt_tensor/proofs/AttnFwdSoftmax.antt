@@ -1,0 +1,134 @@
+-- One softmax row of attention's forward, as the kernel computes it from the exponentials e_k (finite, in
+-- [0, 1 + 2 ^ -20], the one of the maximum at least 1 - 2 ^ -20): their sum b, folded from +0, is finite and in
+-- [3/4, 2 n]; its inverse r = fl (1 / b) is finite with r b within u of 1; each weight fl (e_j r) is finite and
+-- in [0, 2]. Then, over the reals, where each e_k is within θ E_k + η of an exact exponential E_k, the weight is
+-- within a part 5/2 (θ + φ) + 3 u of the exact softmax E_j / Σ_k E_k, plus 4 η and the sum's absolute part.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.FloatOps use div_val, mul_val
+from RattleFloats.Proofs.Real use of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_normal, fl_nonneg
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, least_normal, underflow_error, unit_error, val
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use inv-pos, nat_mono
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, qs
+from Rattle.rt_tensor.crate.proofs.Sums use asum, fsum_close_simple, qs_nonneg, qs_term, qsum
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use nonzero_of_pos, qs_const
+
+-- two sums whose terms agree are equal
+pub qs_ext : (f g : ℕ → ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≡ g k) → qs f n ≡ qs g n
+unfolding qs
+qs_ext f g zero _ = refl
+qs_ext f g (suc k) h = ap₂ (λ x y. x + y) (qs_ext f g k λ j l. h j omega) (h k omega)
+
+-- ---- 1. the sum of the exponentials
+
+pub smx_sum : (E : ℕ → Float) (n k0 : ℕ)
+    → n ≤ℕ 2 ^ℕ 20 → k0 <ℕ n
+    → ((k : ℕ) → k <ℕ n → IsFinite (E k) × (𝟘 ≤ val (E k)) × (val (E k) ≤ 𝟙 + bit 20))
+    → 𝟙 - bit 20 ≤ val (E k0)
+    → IsFinite (fsum E n)
+      × (abs (val (fsum E n) - qsum E n)
+          ≤ 2 // 1 * nat n * unit_error binary32 * qsum E n + 2 // 1 * nat n * underflow_error binary32)
+      × (3 // 4 ≤ val (fsum E n)) × (val (fsum E n) ≤ 2 // 1 * nat n) × (𝟘 ≤ qsum E n)
+      × (qsum E n ≤ (𝟙 + bit 20) * nat n)
+smx_sum E n k0 small k0n FE big =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let N = nat n in
+    let Q = qsum E n in
+    let same : asum E n ≡ Q = qs_ext _ _ n λ k l. Ord.abs_of_nonneg ℚ_algebra (val (E k)) (FE k l).1 in
+    let Q0 : 𝟘 ≤ Q = qs_nonneg _ n λ k l. (FE k l).1 in
+    let Qb : Q ≤ N * (𝟙 + bit 20) = qs_const _ _ n (lin tt (reify atom) unfold follows in tt) λ k l. (FE k l).2 in
+    let M : N ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let M0 : 𝟘 ≤ N = nat_mono 0 n omega in
+    let total : asum E n ≤ nat (2 ^ℕ 100) = lin (same & Qb & M) (reify atom) unfold follows in tt in
+    let (S, _, Err) = fsum_close_simple E n (λ k l. (FE k l).0) small total in
+    let Err' : abs (val (fsum E n) - Q) ≤ 2 // 1 * N * u * Q + 2 // 1 * N * η =
+      subst (λ z. abs (val (fsum E n) - Q) ≤ 2 // 1 * N * u * z + 2 // 1 * N * η) same Err in
+    let low : val (E k0) ≤ Q = qs_term (λ k. val (E k)) n k0 (λ k l. (FE k l).1) k0n in
+    let NQ : N * Q ≤ nat (2 ^ℕ 20) * Q = lin (M ✕ Q0) (reify atom) unfold follows in tt in
+    let e1 = Ord.≤-abs ℚ_algebra (val (fsum E n) - Q) in
+    let e2 = Ord.neg-≤-abs ℚ_algebra (val (fsum E n) - Q) in
+    let lo : 3 // 4 ≤ val (fsum E n) = lin (Err' & e2 & NQ & low & big & M) (reify atom) unfold follows in tt in
+    let hi : val (fsum E n) ≤ 2 // 1 * N = lin (Err' & e1 & NQ & Qb & M & M0) (reify atom) unfold follows in tt in
+    (S, Err', lo, hi, Q0, lin Qb (reify atom) unfold follows in tt)
+
+-- a fold of n ≤ 2 ^ 20 floats in [0, 1 + 2 ^ -20] is finite
+pub fold_fin : (E : ℕ → Float) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
+    → ((k : ℕ) → k <ℕ n → IsFinite (E k) × (𝟘 ≤ val (E k)) × (val (E k) ≤ 𝟙 + bit 20))
+    → IsFinite (fsum E n)
+fold_fin E n small FE =
+    let same : asum E n ≡ qsum E n = qs_ext _ _ n λ k l. Ord.abs_of_nonneg ℚ_algebra (val (E k)) (FE k l).1 in
+    let Qb : qsum E n ≤ nat n * (𝟙 + bit 20) = qs_const _ _ n (lin tt (reify atom) unfold follows in tt) λ k l. (FE k l).2 in
+    let M : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let total : asum E n ≤ nat (2 ^ℕ 100) = lin (same & Qb & M) (reify atom) unfold follows in tt in
+    (fsum_close_simple E n (λ k l. (FE k l).0) small total).0
+
+-- ---- 2. the inverse of the sum, and one weight
+
+pub smx_inv : (one b : Float) (n : ℕ)
+    → IsFinite one → val one ≡ 𝟙 → IsFinite b → 3 // 4 ≤ val b → val b ≤ 2 // 1 * nat n → n ≤ℕ 2 ^ℕ 20
+    → IsFinite (F.div binary32 one b) × (𝟘 ≤ val (F.div binary32 one b)) × (val (F.div binary32 one b) ≤ 3 // 2)
+      × (abs (val (F.div binary32 one b) * val b - 𝟙) ≤ unit_error binary32)
+smx_inv one b n OF ov BF b34 b2n small =
+    let u = unit_error binary32 in
+    let B = val b in
+    let N = nat n in
+    let M : N ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let Bpos : 𝟘 < B = λ h. lin (h & b34) (reify atom) unfold follows in tt in
+    let I = inv B in
+    let BI : B * I ≡ 𝟙 = QL.mul-inv B (nonzero_of_pos B Bpos) in
+    let I0 : 𝟘 ≤ I = QL.total _ _ (inv-pos B Bpos) in
+    let q = val one / B in
+    let one_I : 𝟙 * I ≡ I = SR.ring (reify atom) unfold alike in tt in
+    let qI : q ≡ I = ap (λ z. z * I) ov ∙ one_I in
+    let IB : I * B ≡ B * I = SR.ring (reify atom) unfold alike in tt in
+    let qB : q * B ≡ 𝟙 = ap (λ z. z * B) qI ∙ IB ∙ BI in
+    let q0 : 𝟘 ≤ q = subst (λ z. 𝟘 ≤ z) (sym qI) I0 in
+    let q43 : q ≤ 4 // 3 = lin (qB & b34 ✕ q0) (reify atom) unfold follows in tt in
+    let q21 : bit 21 ≤ q = lin (qB & b2n ✕ q0 & M ✕ q0) (reify atom) unfold follows in tt in
+    let range = in_range q (lin (Ord.abs_of_nonneg ℚ_algebra q q0 & q43) (reify atom) unfold follows in tt) in
+    let nz : ¬ (val b ≡ 𝟘) = nonzero_of_pos B Bpos in
+    let (DF, dv) = div_val binary32 one b OF BF nz range in
+    let normal : least_normal binary32 ≤ abs q = lin (Ord.abs_of_nonneg ℚ_algebra q q0 & q21) (reify atom) unfold follows in tt in
+    let (n1, n2) = fl_error_normal binary32 q normal in
+    let aq : abs q ≡ q = Ord.abs_of_nonneg ℚ_algebra q q0 in
+    let B0 : 𝟘 ≤ B = lin b34 (reify atom) unfold follows in tt in
+    let r = val (F.div binary32 one b) in
+    let lo : 𝟘 ≤ r = lin (dv & n1 & n2 & aq & q43 & q0) (reify atom) unfold follows in tt in
+    let hi : r ≤ 3 // 2 = lin (dv & n1 & n2 & aq & q43 & q0) (reify atom) unfold follows in tt in
+    let m1 : (fl binary32 q - q) * B ≤ u * q * B = lin (n1 ✕ B0 & n2 ✕ B0 & multiple B aq) (reify atom) unfold follows in tt in
+    let m2 : (q - fl binary32 q) * B ≤ u * q * B = lin (n1 ✕ B0 & n2 ✕ B0 & multiple B aq) (reify atom) unfold follows in tt in
+    let close : abs (r * B - 𝟙) ≤ u =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (m1 & m2 & qB & multiple B dv) (reify atom) unfold follows in tt)
+        (lin (m1 & m2 & qB & multiple B dv) (reify atom) unfold follows in tt) in
+    (DF, lo, hi, close)
+
+pub smx_w : (a r : Float)
+    → IsFinite a → 𝟘 ≤ val a → val a ≤ 𝟙 + bit 20 → IsFinite r → 𝟘 ≤ val r → val r ≤ 3 // 2
+    → IsFinite (F.mul binary32 a r) × (𝟘 ≤ val (F.mul binary32 a r)) × (val (F.mul binary32 a r) ≤ 2 // 1)
+      × (abs (val (F.mul binary32 a r) - val a * val r) ≤ unit_error binary32 * (val a * val r) + underflow_error binary32)
+smx_w a r AF a0 a1 RF r0 r1 =
+    let p = val a * val r in
+    let p0 : 𝟘 ≤ p = lin (a0 ✕ r0) (reify atom) unfold follows in tt in
+    let p2 : p ≤ 7 // 4 = lin (a1 ✕ r0 & r1 ✕ a0 & a1 & r1) (reify atom) unfold follows in tt in
+    let ap0 : abs p ≡ p = Ord.abs_of_nonneg ℚ_algebra p p0 in
+    let range = in_range p (lin (ap0 & p2) (reify atom) unfold follows in tt) in
+    let (WF, wv) = mul_val binary32 a r AF RF range in
+    let (n1, n2) = fl_error binary32 p in
+    let w0 : 𝟘 ≤ val (F.mul binary32 a r) = subst (λ z. 𝟘 ≤ z) (sym wv) (fl_nonneg binary32 p p0) in
+    let w2 : val (F.mul binary32 a r) ≤ 2 // 1 = lin (wv & n1 & n2 & ap0 & p2 & p0) (reify atom) unfold follows in tt in
+    let close : abs (val (F.mul binary32 a r) - p) ≤ unit_error binary32 * p + underflow_error binary32 =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (wv & n1 & n2 & ap0) (reify atom) unfold follows in tt)
+        (lin (wv & n1 & n2 & ap0) (reify atom) unfold follows in tt) in
+    (WF, w0, w2, close)

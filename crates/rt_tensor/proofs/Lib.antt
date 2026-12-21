@@ -155,6 +155,21 @@ pub from Rattle.rt_tensor.crate.proofs.SoftmaxFwd use
     cpu-softmax_row-loop-c-preserved, cpu-softmax_row-loop-c-2-init, cpu-softmax_row-loop-c-2-preserved,
     cpu-softmax_row-loop-c-3-preserved, cpu-softmax_row-returns, cpu-softmax_rows-loop-r-preserved,
     cpu-softmax_causal_row-returns, cpu-softmax_causal-loop-r-preserved
+pub mod AttnFwdScore
+pub mod AttnFwdExp
+pub mod AttnFwdSoftmax
+pub mod AttnFwdReal
+pub mod AttnFwdRow
+pub mod AttnFwdTie
+pub mod AttnFwdOut
+pub mod AttnFwdLoops
+pub from Rattle.rt_tensor.crate.proofs.AttnFwdLoops use
+    cpu-attention_row-loop-j-preserved, cpu-attention_row-loop-j-2-init, cpu-attention_row-loop-j-2-preserved,
+    cpu-attention_row-loop-j-3-preserved, cpu-attention_row-loop-j-4-init, cpu-attention_row-loop-j-4-preserved,
+    cpu-attention_row-returns
+pub mod AttnFwdKernel
+pub from Rattle.rt_tensor.crate.proofs.AttnFwdKernel use
+    cpu-attention_fwd-loop-i-preserved, cpu-attention_fwd-loop-hi-preserved, cpu-attention_fwd-loop-bi-preserved
 
 pub mod GemmFloats
 pub mod GemmLists

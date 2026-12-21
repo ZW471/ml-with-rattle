@@ -32,6 +32,7 @@ ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElemen
 ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
+ghost { from Rattle.rt_tensor.specs.Calculus.AttentionFwd use RowFwdHyp, RowFwdOut, AttnFwdHyp, AttnFwdOut };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, simd_op, AxpyFma, GluForward };
 ghost { from Rattle.rt_tensor.specs.Calculus.Reductions use SumHyp, TermsHyp, SumAllValue, SumAllNear, SumSqNear, MaxOf, ReduceModel, row_at, ColsSum, MidSum, AddElement };
@@ -1417,12 +1418,17 @@ pub fn cross_entropy_bwd(dx: &mut [f32], probs: &[f32], labels: &[i32], dout: f3
 
 /// Multi-head attention over a fused projection qkv [b, t, 3 * d] (query, key and value of each token
 /// side by side) into out [b, t, d]; weights [b * h, t, t] receives the softmax for the backward pass.
+/// The clause (`AttnFwdOut` in `specs/Calculus/AttentionFwd.antt`): with at most 2^20 tokens and channels,
+/// every qkv entry finite and at most 2^15 in magnitude and the scale finite and at most 2^10, every saved
+/// weight and every output column of every head and query row satisfies the row clause of `attention_row`
+/// on that row's tokens, head columns and tokens seen (i + 1 when causal, t otherwise).
 #[never_panics]
 pub fn attention_fwd(out: &mut [f32], weights: &mut [f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32, causal: bool)
     requires {
         (0 < h) × (h * (d / h) ≡ d)
         × (length qkv.now ≡ b * (t * (3 * d))) × (length out.old ≡ b * (t * d)) × (length weights.old ≡ b * h * (t * t))
     }
+    ensures { AttnFwdHyp t d qkv.now scale → AttnFwdOut b t d h (d / h) causal qkv.now scale weights.new out.new }
 {
     if b == 0 || t == 0 {
         return;
@@ -1461,13 +1467,22 @@ fn head_range(hi: usize, h: usize, dh: usize, d: usize) -> (usize, usize)
 
 /// One query row of one head: the scores of token `i` against tokens 0..limit, their softmax into
 /// `wrow` (zero beyond `limit`), and the weighted sum of the values into `o`. `tokens` holds the t
-/// fused projections of one batch item; the head's values are the columns head..head_end.
+/// fused projections of one batch item; the head's values are the columns head..head_end. The scores'
+/// dot products, the zeroing of `o` and its accumulation are `row_dot`, `fill` and `axpy_into`, the same
+/// operations in the same order. The clause (`RowFwdHyp`, `RowFwdOut` in `specs/Calculus/AttentionFwd.antt`):
+/// with at most 2^20 tokens and head columns, finite tokens at most 2^15 and a finite scale at most 2^10,
+/// every weight past `limit` is 0; every other one is finite, in [0, 1], and for every bound M on the sizes
+/// |scale| sum_e |q_e k_je| of the scores within (24 dh + 7 limit + 100) 2^-24 (1 + M) P_j + 2^10 ((2 dh + 7)
+/// 2^-24 (1 + M))^2 + 2^-125 of the exact softmax P_j of the real scaled scores; every output column c is
+/// finite and within (30 dh + 11 limit + 128) 2^-24 (1 + M) sum_j P_j |v_jc| + (2^11 ((2 dh + 7) 2^-24
+/// (1 + M))^2 + 2^-124) sum_j |v_jc| + 2^-128 of sum_j P_j v_jc.
 #[never_panics]
 fn attention_row(o: &mut [f32], wrow: &mut [f32], tokens: &[f32], i: usize, limit: usize, t: usize, d: usize, head: usize, head_end: usize, scale: f32)
     requires {
         (length tokens.now ≡ t * (3 * d)) × (length wrow.old ≡ t) × (length o.old ≡ head_end - head)
         × (i < t) × (limit ≤ t) × (head ≤ head_end) × (head_end ≤ d)
     }
+    ensures { RowFwdHyp t (head_end - head) tokens.now scale → RowFwdOut d head (head_end - head) i limit tokens.now scale wrow.new o.new }
 {
     let width = 3 * d;
     let token_i = &tokens[i * width..(i + 1) * width];
@@ -1476,10 +1491,7 @@ fn attention_row(o: &mut [f32], wrow: &mut [f32], tokens: &[f32], i: usize, limi
     for j in 0..limit {
         let token_j = &tokens[j * width..(j + 1) * width];
         let key = &token_j[d + head..d + head_end];
-        let mut s = 0.0f32;
-        for e in 0..q.len() {
-            s += q[e] * key[e];
-        }
+        let mut s = row_dot(q, key);
         s *= scale;
         wrow[j] = s;
         if s > m {
@@ -1500,16 +1512,12 @@ fn attention_row(o: &mut [f32], wrow: &mut [f32], tokens: &[f32], i: usize, limi
     for j in 0..limit {
         wrow[j] *= inv;
     }
-    for e in 0..o.len() {
-        o[e] = 0.0;
-    }
+    fill(o, 0.0);
     for j in 0..limit {
         let wij = wrow[j];
         let token_j = &tokens[j * width..(j + 1) * width];
         let value = &token_j[2 * d + head..2 * d + head_end];
-        for e in 0..o.len() {
-            o[e] += wij * value[e];
-        }
+        axpy_into(o, wij, value);
     }
 }
 

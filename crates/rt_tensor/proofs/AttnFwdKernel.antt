@@ -1,0 +1,305 @@
+-- The goals of `cpu::attention_fwd`: each batch item's outputs are lent to the loop over heads, each head's
+-- square of weights to the loop over rows, and each row of weights and the head's window of the row's output
+-- token to `attention_row`, whose clause on the slices the kernel hands it is the kernel's clause for that
+-- row (`RowWeight`, `RowOutput` on `tokens_of`); the rows done stay done through the later lendings.
+from RattleGenerated.Prelude use ThisTarget, ◌++◌, inl, inr
+mod AttnFwdKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-attention_fwd-loop-i-preserved-goal, cpu-attention_fwd-loop-hi-preserved-goal, cpu-attention_fwd-loop-bi-preserved-goal
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use Bounded
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use ORowDone, RowFwdHyp, RowFwdOut, WRowDone, seen, tokens_of
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.crate.proofs.Splices use length_between, lend2_in, lend2_same, splice_left, splice_mid
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_between
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, length, take
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- the tokens row i sees, from the kernel's test
+seen_true : (cz : Bool) (t i n : ℕ) → cz ≡ true → n ≡ i + 1 → n ≡ seen cz t i
+seen_true cz t i n c e = e ∙ ap (λ z. cond z (i + 1) t) (sym c)
+
+seen_false : (cz : Bool) (t i n : ℕ) → cz ≡ false → n ≡ t → n ≡ seen cz t i
+seen_false cz t i n c e = e ∙ ap (λ z. cond z (i + 1) t) (sym c)
+
+-- ---- a row: the row helper's clause, on the kernel's terms, and the rows done before it
+
+pub cpu-attention_fwd-loop-i-preserved {𝓁} : cpu-attention_fwd-loop-i-preserved-goal {𝓁}
+cpu-attention_fwd-loop-i-preserved known hyp =
+    let qkv = known.args.qkv.now in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let σ = known.args.scale in
+    let cz = known.args.causal in
+    let DH = d / h in
+    let (hpos, hdh, lqkv, lout, lw) = known.requires in
+    let (tsm, dsm, bq, sF, sB) = hyp in
+    let dh_is : known.dh.result ≡ DH = known.dh.is in
+    let str_is : known.stride.result ≡ t * (3 * d) = known.stride.is ∙ ap (λ m. t * m) known.width.is in
+    let BI = known.loop-bi.bi in
+    let HI = known.loop-hi.hi in
+    let I = known.loop-i.i in
+    let It : I < t = known.loop-i-test.is in
+    let A = address_space known.target in
+    let small : I + 1 < A = omega only (It, known.ranges.t) in
+    let I1 : (I + 1) % A ≡ I + 1 = mod-eq_of_lt small in
+    let head = known.head_range-head.result.0 in
+    let he = known.head_range-head.result.1 in
+    let (head_dh, he_is, he_le) = known.head_range-head.ensures.value in
+    let headDH : head ≡ HI * DH = head_dh ∙ ap (λ m. HI * m) dh_is in
+    let dh' : he - head ≡ DH = omega only (he_is, dh_is) in
+    -- the row helper's clause, on the kernel's terms
+    let tok = known.checked_subslice-tokens.result.now in
+    let tok_is : tok ≡ tokens_of qkv t d BI =
+      known.checked_subslice-tokens.ensures.picks ∙ ap₂ (λ a e. drop a (take e qkv)) (ap (λ m. BI * m) str_is) (ap (λ m. (BI + 1) * m) str_is) in
+    let lim_is : known.if-causal.limit ≡ seen cz t I =
+      elim known.if-causal.branch [
+      | inl way ↦ seen_true cz t I _ way.if-causal.is (way.limit-is ∙ way.limit.is)
+      | inr way ↦ seen_false cz t I _ way.if-causal.is way.limit-is
+      ] in
+    let btok : Bounded (Q.nat (2 ^ 15)) tok =
+      subst (Bounded (Q.nat (2 ^ 15))) (sym known.checked_subslice-tokens.ensures.picks)
+        (bounded_between _ qkv _ _ (known.checked_subslice-tokens.ensures.fits).1 bq) in
+    let rh : RowFwdHyp t (he - head) tok σ = (tsm, omega only (he_le, he_is, dsm), btok, sF, sB) in
+    let wn = known.borrow-attention_row-2.new in
+    let on = known.borrow-attention_row.new in
+    let out0 : RowFwdOut d head (he - head) I known.if-causal.limit tok σ wn on = known.attention_row.ensures.value rh in
+    let out : RowFwdOut d (HI * DH) DH I (seen cz t I) (tokens_of qkv t d BI) σ wn on =
+      subst (λ z. RowFwdOut d (HI * DH) DH I (seen cz t I) z σ wn on) tok_is
+        (subst (λ z. RowFwdOut d (HI * DH) DH I z tok σ wn on) lim_is
+          (subst (λ z. RowFwdOut d z DH I known.if-causal.limit tok σ wn on) headDH
+            (subst (λ z. RowFwdOut d head z I known.if-causal.limit tok σ wn on) dh' out0))) in
+    let (wOut, oOut) = out in
+    let (doneW, doneO1, doneO2) = known.loop-i.invariant hyp in
+    -- the weights: row I of the head's square, lent as wrow
+    let Lw = known.loop-i.w in
+    let Lw' = known.borrow-checked_subslice-3.new in
+    let (wrow_old, Lw'_is) = known.checked_subslice-wrow.ensures.picks in
+    let (sw, ew) = known.checked_subslice-wrow.ensures.fits in
+    let Sw = I * t in
+    let Ew = (I + 1) * t in
+    let lPw : length known.checked_subslice-wrow.result.new ≡ Ew - Sw =
+      known.checked_subslice-wrow.range-last_length ∙ ap length wrow_old ∙ length_between Lw Sw Ew sw ew in
+    let Lw'_is' : Lw' ≡ (take Sw (take Ew Lw) ++ wn) ++ drop Ew Lw = Lw'_is ∙ ap (λ p. (take Sw (take Ew Lw) ++ p) ++ drop Ew Lw) known.end-wrow in
+    let lPw' : length wn ≡ Ew - Sw = sym (ap length known.end-wrow) ∙ lPw in
+    let partW : (i : ℕ) → i < (I + 1) % A → WRowDone t d DH cz qkv σ BI HI i (i * t) Lw' =
+      λ i lt.
+        let lt' : i < I + 1 = subst (λ z. i < z) I1 lt in
+        elim (dec_lt i I) [
+        | yes earlier ↦ λ j w jt is.
+            let below : i * t + j < Sw = omega only (mul-suc-le i I t earlier, jt) in
+            doneW i earlier j w jt (sym (ap (λ l. get_elem? l (i * t + j)) Lw'_is' ∙ splice_left Lw wn Sw Ew (i * t + j) sw ew lPw' below) ∙ is)
+        | no last ↦
+            let at_I : i ≡ I = omega only (lt', last) in
+            subst (λ z. WRowDone t d DH cz qkv σ BI HI z (z * t) Lw') (sym at_I)
+              (λ j w jt is.
+                let mid : get_elem? Lw' (I * t + j) ≡ get_elem? wn j =
+                  ap (λ l. get_elem? l (I * t + j)) Lw'_is' ∙ splice_mid Lw wn Sw Ew (I * t + j) sw ew lPw' (omega) (omega only (jt, add-mul I 1 t, one-mul t))
+                  ∙ ap (λ m. get_elem? wn m) (omega) in
+                wOut j w (sym mid ∙ is))
+        ] in
+    -- the outputs: the head's window of token I, lent as out_token and o
+    let Lo = known.loop-i.outb in
+    let Lo' = known.borrow-checked_subslice-4.new in
+    let Bo = known.checked_subslice-out_token.result.old in
+    let Bn = known.borrow-checked_subslice-5.new in
+    let Po = known.checked_subslice-o.result.old in
+    let (bo_is, Lo'_is) = known.checked_subslice-out_token.ensures.picks in
+    let (s1e1, e1L) = known.checked_subslice-out_token.ensures.fits in
+    let (po_is, Bn_is) = known.checked_subslice-o.ensures.picks in
+    let (s2e2, e2B) = known.checked_subslice-o.ensures.fits in
+    let S1 = I * d in
+    let E1 = (I + 1) * d in
+    let Lo'_is' : Lo' ≡ (take S1 (take E1 Lo) ++ Bn) ++ drop E1 Lo = Lo'_is ∙ ap (λ p. (take S1 (take E1 Lo) ++ p) ++ drop E1 Lo) known.end-out_token in
+    let Bn_is' : Bn ≡ (take head (take he Bo) ++ on) ++ drop he Bo = Bn_is ∙ ap (λ p. (take head (take he Bo) ++ p) ++ drop he Bo) known.end-o in
+    let lpn : length on ≡ length Po = known.borrow-attention_row.length in
+    let lbn : length Bn ≡ length Bo = known.borrow-checked_subslice-5.length in
+    let same = λ (p : ℕ) (outside : S1 ≤ p → p < E1 → S1 + head ≤ p → p < S1 + he → ⊥).
+      lend2_same Lo Lo' Bo Bn Po on S1 E1 head he p s1e1 e1L bo_is Lo'_is' s2e2 e2B po_is Bn_is' lpn lbn outside in
+    let inW = λ (c : ℕ) (cl : c < he - head).
+      lend2_in Lo Lo' Bo Bn Po on S1 E1 head he c s1e1 e1L bo_is Lo'_is' s2e2 e2B po_is Bn_is' lpn lbn cl in
+    let other_row : (i : ℕ) (hi c : ℕ) → ¬ (i ≡ I) → hi < h → c < DH → get_elem? Lo' (i * d + (hi * DH + c)) ≡ get_elem? Lo (i * d + (hi * DH + c)) =
+      λ i hi c ne hih cl.
+        let fit : hi * DH + DH ≤ d = omega only (mul-suc-le hi h DH hih, hdh) in
+        same _ (λ a b _ _. elim (dec_lt i I) [
+          | yes lt ↦ absurd (omega only (a, mul-suc-le i I d lt, cl, fit))
+          | no nlt ↦ absurd (omega only (b, mul-suc-le I i d (omega only (nlt, ne)), add-mul I 1 d, one-mul d))
+          ]) in
+    let other_head : (hi c : ℕ) → hi < HI → c < DH → get_elem? Lo' (I * d + (hi * DH + c)) ≡ get_elem? Lo (I * d + (hi * DH + c)) =
+      λ hi c lt cl. same _ (λ _ _ c3 _. absurd (omega only (c3, headDH, mul-suc-le hi HI DH lt, cl))) in
+    let partO1 : (hi i : ℕ) → hi < HI → i < t → ORowDone t d DH cz qkv σ BI hi i (i * d) Lo' =
+      λ hi i hl it c r cl is.
+        let hih : hi < h = omega only (hl, known.loop-hi-test.is) in
+        elim (dec_lt i I) [
+        | yes lt ↦ doneO1 hi i hl it c r cl (sym (other_row i hi c (λ e. omega only (e, lt)) hih cl) ∙ is)
+        | no nlt ↦ elim (dec_lt I i) [
+            | yes gt ↦ doneO1 hi i hl it c r cl (sym (other_row i hi c (λ e. omega only (e, gt)) hih cl) ∙ is)
+            | no ngt ↦
+                let at_I : i ≡ I = omega only (nlt, ngt) in
+                doneO1 hi i hl it c r cl
+                  (sym (subst (λ z. get_elem? Lo' (z * d + (hi * DH + c)) ≡ get_elem? Lo (z * d + (hi * DH + c))) (sym at_I) (other_head hi c hl cl)) ∙ is)
+            ]
+        ] in
+    let partO2 : (i : ℕ) → i < (I + 1) % A → ORowDone t d DH cz qkv σ BI HI i (i * d) Lo' =
+      λ i lt.
+        let lt' : i < I + 1 = subst (λ z. i < z) I1 lt in
+        elim (dec_lt i I) [
+        | yes earlier ↦ λ c r cl is.
+            doneO2 i earlier c r cl (sym (other_row i HI c (λ e. omega only (e, earlier)) known.loop-hi-test.is cl) ∙ is)
+        | no last ↦
+            let at_I : i ≡ I = omega only (lt', last) in
+            subst (λ z. ORowDone t d DH cz qkv σ BI HI z (z * d) Lo') (sym at_I)
+              (λ c r cl is.
+                let (newc, _) = inW c (omega only (cl, dh')) in
+                let pos_is : S1 + head + c ≡ I * d + (HI * DH + c) = omega only (headDH) in
+                oOut c r cl (sym newc ∙ ap (λ m. get_elem? Lo' m) pos_is ∙ is))
+        ] in
+    (partW, partO1, partO2)
+
+-- a position of row i of (batch item bi', head hi') of the weights lies below the square of (BI, HI) when
+-- (bi', hi') comes first
+pub wpos_below : (bi' hi' i j BI HI h t : ℕ) → bi' * h + hi' < BI * h + HI → i < t → j < t
+    → (bi' * h + hi') * (t * t) + i * t + j < (BI * h + HI) * (t * t)
+wpos_below bi' hi' i j BI HI h t lt it jt =
+    omega only (mul-suc-le (bi' * h + hi') (BI * h + HI) (t * t) lt, mul-suc-le i t t it, jt)
+
+-- ---- a head: its square of weights goes back, its rows are done
+
+pub cpu-attention_fwd-loop-hi-preserved {𝓁} : cpu-attention_fwd-loop-hi-preserved-goal {𝓁}
+cpu-attention_fwd-loop-hi-preserved known hyp =
+    let qkv = known.args.qkv.now in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let σ = known.args.scale in
+    let cz = known.args.causal in
+    let DH = d / h in
+    let BI = known.loop-bi.bi in
+    let HI = known.loop-hi.hi in
+    let HIh : HI < h = known.loop-hi-test.is in
+    let A = address_space known.target in
+    let small : HI + 1 < A = omega only (HIh, known.ranges.h) in
+    let H1 : (HI + 1) % A ≡ HI + 1 = mod-eq_of_lt small in
+    let sq_is : known.square.result ≡ t * t = known.square.is in
+    let (A0, B0, C0) = known.loop-hi.invariant hyp in
+    let iEnd : known.loop-i.i ≡ t = omega only (known.loop-i-test.is, known.loop-i.is-between) in
+    let (W, O1, O2) = known.loop-i.invariant hyp in
+    let L = known.loop-hi.weights in
+    let L' = known.borrow-checked_subslice-2.new in
+    let (w_old, L'_is) = known.checked_subslice-w.ensures.picks in
+    let (se, eL) = known.checked_subslice-w.ensures.fits in
+    let S = (BI * h + HI) * known.square.result in
+    let E = (BI * h + HI + 1) * known.square.result in
+    let lP : length known.checked_subslice-w.result.new ≡ E - S =
+      known.checked_subslice-w.range-last_length ∙ ap length w_old ∙ length_between L S E se eL in
+    let L'_is' : L' ≡ (take S (take E L) ++ known.loop-i.w) ++ drop E L = L'_is ∙ ap (λ p. (take S (take E L) ++ p) ++ drop E L) known.end-w in
+    let lP' : length known.loop-i.w ≡ E - S = sym (ap length known.end-w) ∙ lP in
+    let Ssq : S ≡ (BI * h + HI) * (t * t) = ap (λ m. (BI * h + HI) * m) sq_is in
+    let Esq : E ≡ (BI * h + HI) * (t * t) + t * t =
+      ap (λ m. (BI * h + HI + 1) * m) sq_is ∙ add-mul (BI * h + HI) 1 (t * t) ∙ ap (λ m. (BI * h + HI) * (t * t) + m) (one-mul (t * t)) in
+    let left : (p : ℕ) → p < S → get_elem? L' p ≡ get_elem? L p =
+      λ p pl. ap (λ l. get_elem? l p) L'_is' ∙ splice_left L known.loop-i.w S E p se eL lP' pl in
+    let partA : (bi hi i : ℕ) → bi < BI → hi < h → i < t
+        → WRowDone t d DH cz qkv σ bi hi i ((bi * h + hi) * (t * t) + i * t) L' =
+      λ bi hi i lt hih it j w jt is.
+        let below : (bi * h + hi) * (t * t) + i * t + j < S =
+          subst (λ z. (bi * h + hi) * (t * t) + i * t + j < z) (sym Ssq)
+            (wpos_below bi hi i j BI HI h t (omega only (mul-suc-le bi BI h lt, hih)) it jt) in
+        A0 bi hi i lt hih it j w jt (sym (left _ below) ∙ is) in
+    let partB : (hi i : ℕ) → hi < (HI + 1) % A → i < t
+        → WRowDone t d DH cz qkv σ BI hi i ((BI * h + hi) * (t * t) + i * t) L' =
+      λ hi i lt it.
+        let lt' : hi < HI + 1 = subst (λ z. hi < z) H1 lt in
+        elim (dec_lt hi HI) [
+        | yes earlier ↦ λ j w jt is.
+            let below : (BI * h + hi) * (t * t) + i * t + j < S =
+              subst (λ z. (BI * h + hi) * (t * t) + i * t + j < z) (sym Ssq) (wpos_below BI hi i j BI HI h t (omega only (earlier)) it jt) in
+            B0 hi i earlier it j w jt (sym (left _ below) ∙ is)
+        | no last ↦
+            let at_HI : hi ≡ HI = omega only (lt', last) in
+            subst (λ z. WRowDone t d DH cz qkv σ BI z i ((BI * h + z) * (t * t) + i * t) L') (sym at_HI)
+              (λ j w jt is.
+                let p = (BI * h + HI) * (t * t) + i * t + j in
+                let mid : get_elem? L' p ≡ get_elem? known.loop-i.w (i * t + j) =
+                  ap (λ l. get_elem? l p) L'_is' ∙ splice_mid L known.loop-i.w S E p se eL lP' (omega only (Ssq))
+                    (omega only (Esq, mul-suc-le i t t it, jt))
+                  ∙ ap (λ m. get_elem? known.loop-i.w m) (omega only (Ssq)) in
+                W i (omega only (it, iEnd)) j w jt (sym mid ∙ is))
+        ] in
+    let partC : (hi i : ℕ) → hi < (HI + 1) % A → i < t → ORowDone t d DH cz qkv σ BI hi i (i * d) known.loop-i.outb =
+      λ hi i lt it.
+        let lt' : hi < HI + 1 = subst (λ z. hi < z) H1 lt in
+        elim (dec_lt hi HI) [
+        | yes earlier ↦ O1 hi i earlier it
+        | no last ↦
+            let at_HI : hi ≡ HI = omega only (lt', last) in
+            subst (λ z. ORowDone t d DH cz qkv σ BI z i (i * d) known.loop-i.outb) (sym at_HI) (O2 i (omega only (it, iEnd)))
+        ] in
+    (partA, partB, partC)
+
+-- ---- a batch item: its outputs go back, its heads are done
+
+pub cpu-attention_fwd-loop-bi-preserved {𝓁} : cpu-attention_fwd-loop-bi-preserved-goal {𝓁}
+cpu-attention_fwd-loop-bi-preserved known hyp =
+    let qkv = known.args.qkv.now in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let σ = known.args.scale in
+    let cz = known.args.causal in
+    let DH = d / h in
+    let (hpos, hdh, lqkv, lout, lw) = known.requires in
+    let BI = known.loop-bi.bi in
+    let BIb : BI < known.args.b = known.loop-bi-test.is in
+    let A = address_space known.target in
+    let small : BI + 1 < A = omega only (BIb, known.ranges.b) in
+    let B1 : (BI + 1) % A ≡ BI + 1 = mod-eq_of_lt small in
+    let ost_is : known.ostride.result ≡ t * d = known.ostride.is in
+    let done = known.loop-bi.invariant hyp in
+    let hEnd : known.loop-hi.hi ≡ h = omega only (known.loop-hi-test.is, known.loop-hi.is-between) in
+    let (A0, B0, C0) = known.loop-hi.invariant hyp in
+    let L = known.loop-bi.out in
+    let L' = known.borrow-checked_subslice.new in
+    let (ob_old, L'_is) = known.checked_subslice-outb.ensures.picks in
+    let (se, eL) = known.checked_subslice-outb.ensures.fits in
+    let S = BI * known.ostride.result in
+    let E = (BI + 1) * known.ostride.result in
+    let lP : length known.checked_subslice-outb.result.new ≡ E - S =
+      known.checked_subslice-outb.range-last_length ∙ ap length ob_old ∙ length_between L S E se eL in
+    let L'_is' : L' ≡ (take S (take E L) ++ known.loop-hi.outb) ++ drop E L = L'_is ∙ ap (λ p. (take S (take E L) ++ p) ++ drop E L) known.end-outb in
+    let lP' : length known.loop-hi.outb ≡ E - S = sym (ap length known.end-outb) ∙ lP in
+    let Sd : S ≡ BI * (t * d) = ap (λ m. BI * m) ost_is in
+    let Ed : E ≡ BI * (t * d) + t * d = ap (λ m. (BI + 1) * m) ost_is ∙ add-mul BI 1 (t * d) ∙ ap (λ m. BI * (t * d) + m) (one-mul (t * d)) in
+    -- an output column of token i, head hi: inside the token's d values
+    let col : (i hi c : ℕ) → i < t → hi < h → c < DH → i * d + (hi * DH + c) < t * d =
+      λ i hi c it hih cl. omega only (mul-suc-le i t d it, mul-suc-le hi h DH hih, cl, hdh) in
+    λ bi hi i lt hih it.
+      let lt' : bi < BI + 1 = subst (λ z. bi < z) B1 lt in
+      elim (dec_lt bi BI) [
+      | yes earlier ↦
+          let (dW, dO) = done bi hi i earlier hih it in
+          (A0 bi hi i earlier hih it,
+            λ c r cl is.
+              let p = bi * (t * d) + i * d + (hi * DH + c) in
+              let below : p < S = subst (λ z. p < z) (sym Sd) (omega only (mul-suc-le bi BI (t * d) earlier, col i hi c it hih cl)) in
+              dO c r cl (sym (ap (λ l. get_elem? l p) L'_is' ∙ splice_left L known.loop-hi.outb S E p se eL lP' below) ∙ is))
+      | no last ↦
+          let at_BI : bi ≡ BI = omega only (lt', last) in
+          subst (λ z. WRowDone t d DH cz qkv σ z hi i ((z * h + hi) * (t * t) + i * t) known.loop-hi.weights
+              × ORowDone t d DH cz qkv σ z hi i (z * (t * d) + i * d) L') (sym at_BI)
+            (B0 hi i (omega only (hih, hEnd)) it,
+              λ c r cl is.
+                let p = BI * (t * d) + i * d + (hi * DH + c) in
+                let cin = col i hi c it hih cl in
+                let mid : get_elem? L' p ≡ get_elem? known.loop-hi.outb (i * d + (hi * DH + c)) =
+                  ap (λ l. get_elem? l p) L'_is' ∙ splice_mid L known.loop-hi.outb S E p se eL lP' (omega only (Sd)) (omega only (Ed, cin))
+                  ∙ ap (λ m. get_elem? known.loop-hi.outb m) (omega only (Sd)) in
+                C0 hi i (omega only (hih, hEnd)) it c r cl (sym mid ∙ is))
+      ]

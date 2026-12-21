@@ -1,0 +1,69 @@
+-- One softmax weight of attention's forward against the exact softmax, over the reals: a weight w = fl (a r)
+-- with r b within u of 1, the sum b within φ Z + T of Z = Σ_k E_k, the exponential a within θ E + η of E = P Z,
+-- is within (5/2 (θ + φ) + 3 u) P + 4 η + 4 T of P.
+from RattleFloats.Ieee use binary32
+from RattleFloats.Proofs.Real use of_abs_le, ℝ_algebra
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use underflow_error, unit_error
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use ◌//◌
+use reals.Solver.Order as Ord
+from std.Path use ◌≡◌
+
+-- a weight w = fl (a r) with r b within u of 1, the sum b within φ Z + T of Z = Σ E, the exponential a within
+-- θ E + η of E = P Z: w is within (5/2 (θ + φ) + 3 u) P + 4 η + 4 T of P
+pub smx_close : (a b r w E Z P θ φ T : ℝ)
+    → ◌≤◌ (abs (◌-◌ w (◌*◌ a r))) (◌+◌ (◌*◌ (rat (unit_error binary32)) (◌*◌ a r)) (rat (underflow_error binary32)))
+    → ◌≤◌ (abs (◌-◌ (◌*◌ r b) 𝟙)) (rat (unit_error binary32))
+    → ◌≤◌ (abs (◌-◌ b Z)) (◌+◌ (◌*◌ φ Z) T)
+    → ◌≤◌ (abs (◌-◌ a E)) (◌+◌ (◌*◌ θ E) (rat (underflow_error binary32)))
+    → ◌*◌ P Z ≡ E → ◌≤◌ 𝟘 P → ◌≤◌ P 𝟙 → ◌≤◌ (rat (7 // 8)) Z
+    → ◌≤◌ 𝟘 θ → ◌≤◌ θ (rat (1 // 4)) → ◌≤◌ 𝟘 φ → ◌≤◌ φ (rat (1 // 2))
+    → ◌≤◌ 𝟘 T → ◌≤◌ T (rat (bit 100))
+    → ◌≤◌ 𝟘 r → ◌≤◌ r (rat (3 // 2)) → ◌≤◌ 𝟘 a
+    → ◌≤◌ (abs (◌-◌ w P))
+        (◌+◌ (◌+◌ (◌*◌ (◌+◌ (◌*◌ (rat (5 // 2)) (◌+◌ θ φ)) (◌*◌ (rat (3 // 1)) (rat (unit_error binary32)))) P)
+            (◌*◌ (rat (4 // 1)) (rat (underflow_error binary32)))) (◌*◌ (rat (4 // 1)) T))
+smx_close a b r w E Z P θ φ T H1 H2 H3 H4 PZ P0 P1 Z78 θ0 θ1 φ0 φ1 T0 T1 r0 r1 a0 =
+    let (h1a, h1b) = of_abs_le _ _ H1 in
+    let (h2a, h2b) = of_abs_le _ _ H2 in
+    let (h3a, h3b) = of_abs_le _ _ H3 in
+    let (h4a, h4b) = of_abs_le _ _ H4 in
+    let Z0 : ◌≤◌ 𝟘 Z = lin Z78 (reify atom) unfold follows in tt in
+    let rZ0 : ◌≤◌ 𝟘 (◌*◌ r Z) = lin (r0 ✕ Z0) (reify atom) unfold follows in tt in
+    -- r Z ≤ 9/4: r (Z - b) ≤ r (φ Z + T), r b ≤ 1 + u, r φ Z ≤ r Z / 2
+    let s1 : ◌≤◌ (◌*◌ r Z) (rat (9 // 4)) =
+      lin (h3a ✕ r0 & h2b & φ1 ✕ rZ0 & r1 ✕ T0 & T1 & r0) (reify atom) unfold follows in tt in
+    let rP0 : ◌≤◌ 𝟘 (◌*◌ r P) = lin (r0 ✕ P0) (reify atom) unfold follows in tt in
+    -- the three parts of a r - P = r (a - E) + r P (Z - b) + P (r b - 1)
+    let u1 : ◌≤◌ (◌*◌ r (◌-◌ a E)) (◌+◌ (◌*◌ r (◌*◌ θ E)) (◌*◌ r (rat (underflow_error binary32)))) =
+      lin (h4b ✕ r0) (reify atom) unfold follows in tt in
+    let l1 : ◌≤◌ (neg (◌+◌ (◌*◌ r (◌*◌ θ E)) (◌*◌ r (rat (underflow_error binary32))))) (◌*◌ r (◌-◌ a E)) =
+      lin (h4a ✕ r0) (reify atom) unfold follows in tt in
+    let u2 : ◌≤◌ (◌*◌ (◌*◌ r P) (◌-◌ Z b)) (◌+◌ (◌*◌ (◌*◌ r P) (◌*◌ φ Z)) (◌*◌ (◌*◌ r P) T)) =
+      lin (h3a ✕ rP0) (reify atom) unfold follows in tt in
+    let l2 : ◌≤◌ (neg (◌+◌ (◌*◌ (◌*◌ r P) (◌*◌ φ Z)) (◌*◌ (◌*◌ r P) T))) (◌*◌ (◌*◌ r P) (◌-◌ Z b)) =
+      lin (h3b ✕ rP0) (reify atom) unfold follows in tt in
+    let u3 : ◌≤◌ (◌*◌ P (◌-◌ (◌*◌ r b) 𝟙)) (◌*◌ P (rat (unit_error binary32))) =
+      lin (h2b ✕ P0) (reify atom) unfold follows in tt in
+    let l3 : ◌≤◌ (neg (◌*◌ P (rat (unit_error binary32)))) (◌*◌ P (◌-◌ (◌*◌ r b) 𝟙)) =
+      lin (h2a ✕ P0) (reify atom) unfold follows in tt in
+    -- the sizes: r θ E + r P φ Z = r Z P (θ + φ) ≤ 9/4 P (θ + φ)
+    let Pθφ : ◌≤◌ 𝟘 (◌*◌ P (◌+◌ θ φ)) = lin (P0 ✕ θ0 & P0 ✕ φ0) (reify atom) unfold follows in tt in
+    let big : ◌≤◌ (◌+◌ (◌*◌ r (◌*◌ θ E)) (◌*◌ (◌*◌ r P) (◌*◌ φ Z))) (◌*◌ (rat (9 // 4)) (◌*◌ P (◌+◌ θ φ))) =
+      lin (s1 ✕ Pθφ & multiple (◌*◌ r θ) (of_≡ PZ)) (reify atom) unfold follows in tt in
+    let rP32 : ◌≤◌ (◌*◌ r P) (rat (3 // 2)) = lin (r1 ✕ P0 & P1) (reify atom) unfold follows in tt in
+    let small : ◌≤◌ (◌+◌ (◌*◌ r (rat (underflow_error binary32))) (◌*◌ (◌*◌ r P) T)) (◌+◌ (◌*◌ (rat (3 // 2)) (rat (underflow_error binary32))) (◌*◌ (rat (3 // 2)) T)) =
+      lin (r1 & r0 & rP32 ✕ T0) (reify atom) unfold follows in tt in
+    let Dup = ◌+◌ (◌+◌ (◌*◌ (rat (9 // 4)) (◌*◌ P (◌+◌ θ φ))) (◌+◌ (◌*◌ (rat (3 // 2)) (rat (underflow_error binary32))) (◌*◌ (rat (3 // 2)) T)))
+        (◌*◌ P (rat (unit_error binary32))) in
+    let dU : ◌≤◌ (◌-◌ (◌*◌ a r) P) Dup =
+      lin (u1 & u2 & u3 & big & small & multiple r (of_≡ PZ)) (reify atom) unfold follows in tt in
+    let dL : ◌≤◌ (neg Dup) (◌-◌ (◌*◌ a r) P) =
+      lin (l1 & l2 & l3 & big & small & multiple r (of_≡ PZ)) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (h1b & dU & dL & Pθφ & P0 & T0) (reify atom) unfold follows in tt)
+      (lin (h1a & dU & dL & Pθφ & P0 & T0) (reify atom) unfold follows in tt)

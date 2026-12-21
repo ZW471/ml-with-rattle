@@ -38,6 +38,13 @@ use reals.Rational.Rat as Q
 from native.List use length, take, get_or, get_elem?
 from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
 from std.Path use ◌≡◌
+from Rattle.rt_tensor.crate.given use cpu-attention_row-given, cpu-attention_fwd-given
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use RowFwdHyp, AttnFwdHyp, ORowDone, WRowDone, scoreF, wF
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use qv, vv
+from RattleFloats.Rounds use RoundsWithin, real
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
 
 -- Shape::new copies the dimensions into `all` and multiplies them up; at turn i the first i entries are
 -- in place, numel is their product, and rows is the product of all but the last dimension seen so far.
@@ -534,4 +541,62 @@ cpu-cross_entropy = record {
       → (Lf : ℕ → Float)
         × ((q : ℕ) → q < now.r → RowLossValue (row_of now.args.cols now.args.logits.now q) (pos (lab_of now.args.labels.now q)) (Lf q))
         × (rounded binary32 now.total ≡ fsum Lf now.r);
+-- attention_row, one query row of one head, under the row's hypotheses: the first loop writes the scores of
+-- the tokens before j (`scoreF`) and keeps their maximum in m (-inf before the first); the second writes the
+-- exponentials of the scores less m below the limit, 0 above it, and folds the exponentials into sum; the third
+-- multiplies the exponentials before j by inv, which gives the weights `wF`; the fourth folds the rounded products of the weights and the
+-- values into the output.
+abbrev pub cpu-attention_row {𝓁} : cpu-attention_row-given {𝓁, _}
+cpu-attention_row = record {
+  loop-j = λ now. RowFwdHyp now.args.t (now.args.head_end - now.args.head) now.args.tokens.now now.args.scale
+      → ((k : ℕ) → k < now.j → entry now.wrow.old k
+          ≡ scoreF (qv now.args.tokens.now now.args.d now.args.head now.args.i) (kv now.args.tokens.now now.args.d now.args.head k)
+              (now.args.head_end - now.args.head) now.args.scale)
+        × (now.j ≡ 0 → now.m ≡ now.m-initial)
+        × (0 < now.j → IsFinite now.m × ((k : ℕ) → k < now.j → Q.◌≤◌ (val (entry now.wrow.old k)) (val now.m))
+            × ((k0 : ℕ) × (k0 < now.j) × (now.m ≡ entry now.wrow.old k0)));
+  loop-j-2 = λ now. RowFwdHyp now.args.t (now.args.head_end - now.args.head) now.args.tokens.now now.args.scale
+      → ((k : ℕ) → k < now.j → k < now.args.limit
+          → RoundsWithin binary32 52 (exp (real (F.sub binary32
+              (scoreF (qv now.args.tokens.now now.args.d now.args.head now.args.i) (kv now.args.tokens.now now.args.d now.args.head k)
+                (now.args.head_end - now.args.head) now.args.scale) now.m))) (entry now.wrow.old k))
+        × ((k : ℕ) → now.j ≤ k → k < now.args.limit → entry now.wrow.old k
+            ≡ scoreF (qv now.args.tokens.now now.args.d now.args.head now.args.i) (kv now.args.tokens.now now.args.d now.args.head k)
+                (now.args.head_end - now.args.head) now.args.scale)
+        × ((k : ℕ) → k < now.j → now.args.limit ≤ k → HasVal (entry now.wrow.old k) Q.𝟘)
+        × (now.j ≤ now.args.limit → rounded binary32 now.sum ≡ fsum (entry now.wrow.old) now.j)
+        × (now.args.limit ≤ now.j → rounded binary32 now.sum ≡ fsum (entry now.wrow.old) now.args.limit);
+  loop-j-3 = λ now. RowFwdHyp now.args.t (now.args.head_end - now.args.head) now.args.tokens.now now.args.scale
+      → ((k : ℕ) → k < now.j → entry now.wrow.old k ≡ wF (entry now.wrow-initial.old) (rounded binary32 (F.of_bits binary32 1065353216)) now.args.limit k)
+        × ((k : ℕ) → now.j ≤ k → entry now.wrow.old k ≡ entry now.wrow-initial.old k);
+  loop-j-4 = λ now. RowFwdHyp now.args.t (now.args.head_end - now.args.head) now.args.tokens.now now.args.scale
+      → (c : ℕ) (r : Float) → c < now.args.head_end - now.args.head → get_elem? now.o.old c ≡ Some r
+      → HasVal r (val (fsum (prods (entry now.wrow.old) (λ j. vv now.args.tokens.now now.args.d now.args.head j c)) now.j));
+-- attention_fwd, under the kernel's hypotheses: the batch items before bi are done (their weights and output
+-- columns); within batch item bi, whose outputs are lent as outb, the heads before hi are done; within head hi,
+-- whose weights are lent as w, the rows before i are done.
+abbrev pub cpu-attention_fwd {𝓁} : cpu-attention_fwd-given {𝓁, _}
+cpu-attention_fwd = record {
+  loop-bi = λ now. AttnFwdHyp now.args.t now.args.d now.args.qkv.now now.args.scale
+      → (bi hi i : ℕ) → bi < now.bi → hi < now.args.h → i < now.args.t
+      → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale bi hi i
+          ((bi * now.args.h + hi) * (now.args.t * now.args.t) + i * now.args.t) now.weights.old
+        × ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale bi hi i
+          (bi * (now.args.t * now.args.d) + i * now.args.d) now.out.old;
+  loop-hi = λ now. AttnFwdHyp now.args.t now.args.d now.args.qkv.now now.args.scale
+      → ((bi hi i : ℕ) → bi < now.bi → hi < now.args.h → i < now.args.t
+          → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale bi hi i
+              ((bi * now.args.h + hi) * (now.args.t * now.args.t) + i * now.args.t) now.weights.old)
+        × ((hi i : ℕ) → hi < now.hi → i < now.args.t
+          → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi hi i
+              ((now.bi * now.args.h + hi) * (now.args.t * now.args.t) + i * now.args.t) now.weights.old)
+          → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi hi i
+              (i * now.args.d) now.outb.old);
+  loop-i = λ now. AttnFwdHyp now.args.t now.args.d now.args.qkv.now now.args.scale
+      → ((i : ℕ) → i < now.i
+          → WRowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi now.hi i
+              (i * now.args.t) now.w.old)
+              (i * now.args.d) now.outb.old)
+        × ((i : ℕ) → i < now.i
+          → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi now.hi i
 }
