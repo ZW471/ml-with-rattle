@@ -744,6 +744,19 @@ relation between each kernel's f32 result and its real formula. Both are checked
   shape, and `push` checks the new node's sizes (`check_sizes`, a few integer products per node, which
   can fail only for an input whose value `backward` has freed). The gradient checks, the parity test
   and short runs of the examples pass.
+- **The op layer on the CPU values, first operations.** `crates/rt_tensor/src/ops.rt` gives `unary`,
+  `binary` (and its wrappers `add`, `sub`, `mul`, `div`) and `axpy_` a clause that says three things: the
+  result's shape (the input's), that the result is on its inputs' device (`on_cpu`, `specs/Lib.antt`), and,
+  for any lists of values the tensors hold on the CPU (`cpu_values`), that the lengths agree and that
+  every element satisfies the kernel's own clause, so a caller owes nothing. `unary`: every element is
+  `ForwardModel` of its input, the relation `un_scalar` carries above (exact, correctly rounded, or the
+  rounding of a value within a part in `2^52`, `2^2000`, `2^23`, `2^22` or `2^21` of the formula, op by
+  op). `binary`, `add`, `sub`, `mul` and `div`: every element is the IEEE sum, difference, product or
+  quotient of its two finite operands, one rounding (`BinElement`; a divisor other than 0). `axpy_`: every
+  new element of `y` is the fused multiply-add of `a`, the element of `x` and the old element, rounded
+  once (`FmaElement`). The default tactic proves the seven clauses alone, from the match arm's storage
+  equations, the `has_elements` facts of the slices the kernel saw and the `Tensor` invariant; the code
+  of the operations is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 
