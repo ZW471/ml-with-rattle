@@ -213,6 +213,13 @@ Rel_matmul_batched a b trans_a trans_b res =
               cs os (op_rows trans_a a.shape.dims 1 2 * op_cols trans_b b.shape.dims 0 1)
               (op_rows trans_a a.shape.dims 1 2) (op_cols trans_b b.shape.dims 0 1) (op_cols trans_a a.shape.dims 1 2)
               (get_or a.shape.dims 0 0)))
+    × (a.shape.ndim ≡ 3) × ((b.shape.ndim ≡ 2) ⊎ (b.shape.ndim ≡ 3))
+    × (get_or res.shape.dims 0 0 ≡ get_or a.shape.dims 0 0) × (get_or res.shape.dims 1 0 ≡ op_rows trans_a a.shape.dims 1 2)
+    × (b.shape.ndim ≡ 3
+       → (get_or b.shape.dims 0 0 ≡ get_or a.shape.dims 0 0) × (op_rows trans_b b.shape.dims 1 2 ≡ op_cols trans_a a.shape.dims 1 2)
+         × (get_or res.shape.dims 2 0 ≡ op_cols trans_b b.shape.dims 1 2))
+    × (b.shape.ndim ≡ 2
+       → (op_rows trans_b b.shape.dims 0 1 ≡ op_cols trans_a a.shape.dims 1 2) × (get_or res.shape.dims 2 0 ≡ op_cols trans_b b.shape.dims 0 1))
 
 -- ops::reduce_rows
 abbrev pub Rel_reduce_rows : ReduceOp → Tensor → Tensor → Type 0
@@ -332,6 +339,12 @@ Rel_transpose x res =
          × (x.shape.ndim ≡ 2 → TransposedBatched 1 (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) xs os)
          × (x.shape.ndim ≡ 3
             → TransposedBatched (get_or x.shape.dims 0 0) (get_or x.shape.dims 1 0) (get_or x.shape.dims 2 0) xs os))
+    × ((x.shape.ndim ≡ 2) ⊎ (x.shape.ndim ≡ 3))
+    × (x.shape.ndim ≡ 2
+       → (get_or res.shape.dims 0 0 ≡ get_or x.shape.dims 1 0) × (get_or res.shape.dims 1 0 ≡ get_or x.shape.dims 0 0))
+    × (x.shape.ndim ≡ 3
+       → (get_or res.shape.dims 0 0 ≡ get_or x.shape.dims 0 0) × (get_or res.shape.dims 1 0 ≡ get_or x.shape.dims 2 0)
+         × (get_or res.shape.dims 2 0 ≡ get_or x.shape.dims 1 0))
 
 -- ops::permute4
 abbrev pub Rel_permute4 : Tensor → List ℕ → Tensor → Type 0
@@ -347,6 +360,10 @@ Rel_permute4 x perm res =
          × (length os ≡ get_or x.shape.dims (get_or perm 0 0) 0 * get_or x.shape.dims (get_or perm 1 0) 0
               * get_or x.shape.dims (get_or perm 2 0) 0 * get_or x.shape.dims (get_or perm 3 0) 0)
          × Permuted4 x.shape.dims perm xs os)
+    × (get_or res.shape.dims 0 0 ≡ get_or x.shape.dims (get_or perm 0 0) 0)
+    × (get_or res.shape.dims 1 0 ≡ get_or x.shape.dims (get_or perm 1 0) 0)
+    × (get_or res.shape.dims 2 0 ≡ get_or x.shape.dims (get_or perm 2 0) 0)
+    × (get_or res.shape.dims 3 0 ≡ get_or x.shape.dims (get_or perm 3 0) 0)
 
 -- ops::inverse_perm
 abbrev pub Rel_inverse_perm : List ℕ → List ℕ → Type 0
@@ -392,6 +409,7 @@ Rel_scatter_add_rows src idx rows res =
          × (length ss ≡ length idx.values * get_or src.shape.dims (src.shape.ndim - 1) 0)
          × ScatterAdded rows (get_or src.shape.dims (src.shape.ndim - 1) 0) idx.values ss
              (replicate (rows * get_or src.shape.dims (src.shape.ndim - 1) 0) plus_zero) os)
+    × (get_or res.shape.dims 0 0 ≡ rows) × (get_or res.shape.dims 1 0 ≡ get_or src.shape.dims (src.shape.ndim - 1) 0)
 
 -- ops::patchify
 abbrev pub Rel_patchify : Tensor → ℕ → Tensor → Type 0
@@ -411,6 +429,9 @@ Rel_patchify img p res =
               ≡ get_or img.shape.dims 0 0 * (get_or img.shape.dims 2 0 / p * (get_or img.shape.dims 3 0 / p)) * (get_or img.shape.dims 1 0 * p * p))
          × Patchified (get_or img.shape.dims 0 0) (get_or img.shape.dims 1 0)
              (get_or img.shape.dims 2 0 / p) (get_or img.shape.dims 3 0 / p) p xs os)
+    × (get_or res.shape.dims 0 0 ≡ get_or img.shape.dims 0 0)
+    × (get_or res.shape.dims 1 0 ≡ get_or img.shape.dims 2 0 / p * (get_or img.shape.dims 3 0 / p))
+    × (get_or res.shape.dims 2 0 ≡ get_or img.shape.dims 1 0 * p * p)
 
 -- ops::unpatchify
 abbrev pub Rel_unpatchify : Tensor → ℕ → ℕ → ℕ → ℕ → Tensor → Type 0
@@ -424,6 +445,8 @@ Rel_unpatchify patches channels h w p res =
        → (length xs ≡ get_or patches.shape.dims 0 0 * (h / p * (w / p * (channels * (p * p)))))
          × (length os ≡ get_or patches.shape.dims 0 0 * channels * h * w)
          × Unpatchified (get_or patches.shape.dims 0 0) channels (h / p) (w / p) p xs os)
+    × (get_or res.shape.dims 0 0 ≡ get_or patches.shape.dims 0 0) × (get_or res.shape.dims 1 0 ≡ channels)
+    × (get_or res.shape.dims 2 0 ≡ h) × (get_or res.shape.dims 3 0 ≡ w)
 
 -- ops::softmax_causal
 abbrev pub Rel_softmax_causal : Tensor → Float → Tensor → Type 0
@@ -493,6 +516,7 @@ Rel_attention_fwd qkv heads scale causal res0 res1 =
          × (AttnFwdHyp (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) xs scale
             → AttnFwdOut (get_or qkv.shape.dims 0 0) (get_or qkv.shape.dims 1 0) (get_or qkv.shape.dims 2 0 / 3) heads
                 ((get_or qkv.shape.dims 2 0 / 3) / heads) causal xs scale ws os))
+    × (get_or res0.shape.dims 0 0 ≡ get_or qkv.shape.dims 0 0) × (get_or res0.shape.dims 1 0 ≡ get_or qkv.shape.dims 1 0)
 
 -- ops::attention_bwd
 abbrev pub Rel_attention_bwd : Tensor → Tensor → Tensor → ℕ → Float → Tensor → Type 0

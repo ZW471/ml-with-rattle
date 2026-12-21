@@ -53,19 +53,25 @@ impl Shape {
     }
 
     pub fn d2(a: usize, b: usize) -> Shape
-        ensures { (result.ndim ≡ 2) × (result.numel ≡ a * b) × (result.rows ≡ a) }
+        ensures { (result.ndim ≡ 2) × (result.numel ≡ a * b) × (result.rows ≡ a) × (item_or result.dims 0 0 ≡ a) × (item_or result.dims 1 0 ≡ b) }
     {
         Shape::new(&[a, b])
     }
 
     pub fn d3(a: usize, b: usize, c: usize) -> Shape
-        ensures { (result.ndim ≡ 3) × (result.numel ≡ a * b * c) × (result.rows ≡ a * b) }
+        ensures {
+            (result.ndim ≡ 3) × (result.numel ≡ a * b * c) × (result.rows ≡ a * b)
+            × (item_or result.dims 0 0 ≡ a) × (item_or result.dims 1 0 ≡ b) × (item_or result.dims 2 0 ≡ c)
+        }
     {
         Shape::new(&[a, b, c])
     }
 
     pub fn d4(a: usize, b: usize, c: usize, d: usize) -> Shape
-        ensures { (result.ndim ≡ 4) × (result.numel ≡ a * b * c * d) × (result.rows ≡ a * b * c) }
+        ensures {
+            (result.ndim ≡ 4) × (result.numel ≡ a * b * c * d) × (result.rows ≡ a * b * c)
+            × (item_or result.dims 0 0 ≡ a) × (item_or result.dims 1 0 ≡ b) × (item_or result.dims 2 0 ≡ c) × (item_or result.dims 3 0 ≡ d)
+        }
     {
         Shape::new(&[a, b, c, d])
     }

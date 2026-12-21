@@ -11,20 +11,21 @@ from RattleGenerated.Prelude use ThisTarget
 mod OpsMovement ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use ops-permute4-returns-goal, ops-permute4-loop-p-preserved-goal, ops-scatter_add_rows-returns-goal
+from Rattle.rt_tensor.crate.needs use ops-unpatchify-returns-goal
 from Rattle.rt_tensor.crate.proofs use default_tactic
 from Rattle.rt_tensor.specs use cpu_values, on_cpu, plus_zero
-from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, ScatterAdded
+from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, ScatterAdded, Unpatchified
 from Rattle.rt_tensor.types use Storage, Cpu, Cuda
 from RattleIeee.Float use Float
-from Prim.Native.Nat use suc, suc-le-suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from native.Nat use eq_of_mul-eq-mul_left, eq-or-lt_of_le, le_of_suc-le-suc, not-suc-le-zero, zero-lt-suc
+from Prim.Native.Nat use suc, suc-le-suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌, ◌/◌
+from native.Nat use eq_of_mul-eq-mul_left, eq-or-lt_of_le, le_of_suc-le-suc, mul_assoc, not-suc-le-zero, zero-lt-suc
 from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, replicate, set
 from RattleIntegers.Integer use ℤ
 from std.Bool use Bool, false, true, true≢false
 from std.List use List, [], ◌∷◌
 from std.Option use Option, some, none
 from std.Logic use inl, inr, ◌≢◌
-from std.Path use ap, refl, subst, subst₂, subst₃, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, subst₂, subst₃, sym, ◌∙◌, ◌≡◌
 
 -- `some` is injective
 some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
@@ -114,7 +115,8 @@ ops-permute4-returns known =
          (grind default_tactic, grind default_tactic,
           subst₃ (λ l a b. Permuted4 l known.args.perm a b) dims_is x_now o_new way.permute4.ensures.value)
      | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
-     ])
+     ],
+   grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic)
 
 -- scatter_add_rows: scatter_add_rows_'s fold over the zeros, at src's width
 pub ops-scatter_add_rows-returns {𝓁} : ops-scatter_add_rows-returns-goal {𝓁}
@@ -137,7 +139,8 @@ ops-scatter_add_rows-returns known =
      (grind default_tactic, grind default_tactic,
       scatter_width _ _ _ _ _ _ _ width
         (subst₂ (λ n l. ScatterAdded n (get_or known.zeros-out.result.shape.dims (known.zeros-out.result.shape.ndim - 1) 0)
-                          known.args.idx.now.values ss l os) rows_is zs_is g)))
+                          known.args.idx.now.values ss l os) rows_is zs_is g)),
+   grind default_tactic, grind default_tactic)
 
 
 -- permute4's check, one entry more: the iterator gave p, below 4 and not yet seen, which is perm's entry k
@@ -177,3 +180,45 @@ ops-permute4-loop-p-preserved known =
      | inr jl ↦ get_or-set-ne known.loop-p.seen known.in-Some.field-0.now (get_or known.args.perm j 0) true false (λ e. ne j jl (sym e))
                 ∙ inv.5 j jl
      ])
+
+-- a * (b c) * (d p p) multiplied out to the right
+arith_unp : (a b c d p : ℕ) → a * (b * c) * (d * p * p) ≡ a * (b * (c * (d * (p * p))))
+arith_unp a b c d p =
+    mul_assoc a (b * c) (d * p * p) ∙ ap (λ r. a * r) (mul_assoc b c (d * p * p)) ∙ ap (λ r. a * (b * (c * r))) (mul_assoc d p p)
+
+-- unpatchify: the clause the tactic proved alone before `Shape::d4` stated the dimensions, whose four more facts now
+-- take its search past its limit; the values' lengths step by step (the patches' count from their invariant and
+-- shape, the result's from d4's), the fold moved onto the op's sizes, and the result's dimensions from d4's
+pub ops-unpatchify-returns {𝓁} : ops-unpatchify-returns-goal {𝓁}
+ops-unpatchify-returns known =
+  (grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+   grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+   λ xs os hx ho.
+     elim known.after-match.branch [
+     | inl way ↦
+         let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
+         let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value.0 ho in
+         let x_now : way.deref.result.now ≡ xs = grind_qf only (way.deref.ensures.value, xs_is) in
+         let o_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+         let lx : length xs ≡ known.args.patches.now.shape.numel = grind default_tactic in
+         let lo : length os ≡ known.output-out.result.shape.numel = grind default_tactic in
+         let u0 : Unpatchified known.dim-batch.result known.args.channels known.hp.result known.wp.result known.args.p
+                    way.deref.result.now way.deref_mut.result.new = way.unpatchify.ensures.value in
+         let da = known.args.patches.now.shape.dims in
+         let nx : known.args.patches.now.shape.numel ≡ get_or da 0 0 * get_or da 1 0 * get_or da 2 0 = grind default_tactic in
+         let d1 : get_or da 1 0 ≡ known.hp.result * known.wp.result = sym known.assert!dim.ensures.value.1 ∙ known.assert!if-dim-mul.is in
+         let d2 : get_or da 2 0 ≡ known.args.channels * known.args.p * known.args.p =
+           sym known.assert!dim-then-dim-mul.ensures.value.1 ∙ known.assert!if-dim-mul-then-dim-mul.is in
+         (lx ∙ nx ∙ ap₂ (λ u v. get_or da 0 0 * u * v) d1 d2 ∙ arith_unp (get_or da 0 0) known.hp.result known.wp.result known.args.channels known.args.p
+            ∙ ap₂ (λ u v. get_or da 0 0 * (u * (v * (known.args.channels * (known.args.p * known.args.p))))) known.hp.is known.wp.is,
+          grind default_tactic,
+          subst₃ (λ q a b. Unpatchified (get_or known.args.patches.now.shape.dims 0 0) known.args.channels q (known.args.w / known.args.p) known.args.p a b)
+            known.hp.is x_now o_new
+            (subst₂ (λ c r. Unpatchified c known.args.channels known.hp.result r known.args.p way.deref.result.now way.deref_mut.result.new)
+               known.dim-batch.ensures.value.1 known.wp.is u0))
+     | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+     ],
+   ap (λ s. get_or s.dims 0 0) known.output-out.ensures.value ∙ known.d4.ensures.value.3 ∙ known.dim-batch.ensures.value.1,
+   ap (λ s. get_or s.dims 1 0) known.output-out.ensures.value ∙ known.d4.ensures.value.4,
+   ap (λ s. get_or s.dims 2 0) known.output-out.ensures.value ∙ known.d4.ensures.value.5,
+   ap (λ s. get_or s.dims 3 0) known.output-out.ensures.value ∙ known.d4.ensures.value.6)

@@ -17,6 +17,7 @@ from Rattle.rt_nn.specs.Chain use chain_init_at, chain_step_at
 from Rattle.rt_nn.specs.Values use GradsOk, values_ok, values_ok-regrad, values_ok-free, set-set, get?-set-same, with_grad
 from Rattle.rt_nn.types use graph-Node as Node
 from Rattle.rt_nn.specs.Float use float_bound_of_run
+from Rattle.rt_nn.specs.FloatFinal use concrete_bound_of_run
 from Rattle.rt_nn.specs.Walk use BackwardRan, WalkAt-exit, AccSeq, Freed, Processed, freed_node, FStep, FStep-none, FStep-param, FStep-proc, FStep-skip, InnerAt-exit, InnerAt-step, SeedVals, WalkAt-init, WalkAt-step
 from RattleGenerated.Prelude use List, None, Some, [], true, ◌∷◌, ◌^◌, ◌<◌, ◌≤◌
 from native.List use get_elem?, set
@@ -238,7 +239,8 @@ graph-impl-Graph-backward-loop-var-preserved known =
        known.borrow-accumulate-2.new.device known.args.self.old.device known.loop-var.invariant.1 nx acc.2 acc.4,
      tt)
 
--- the end: the walk of L + 1 iterations, and so the composed float bound (`specs/Float.antt`)
+-- the end: the walk of L + 1 iterations, and so the composed float bound (`specs/Float.antt`) and its concrete form
+-- (`specs/FloatFinal.antt`)
 pub graph-impl-Graph-backward-returns {𝓁} : graph-impl-Graph-backward-returns-goal {𝓁}
 graph-impl-Graph-backward-returns known =
     let A0 = 2 ^ usize_bits in
@@ -250,4 +252,6 @@ graph-impl-Graph-backward-returns known =
         (sym (ap (λ s. s.nodes) known.end-self)) w in
     (grind default_tactic, grind default_tactic, grind default_tactic, BR,
      float_bound_of_run A0 known.args.self.old.device known.args.self.old.nodes known.args.self.old.persistent known.args.loss.field-0
+       known.args.self.new.nodes BR,
+     concrete_bound_of_run A0 known.args.self.old.device known.args.self.old.nodes known.args.self.old.persistent known.args.loss.field-0
        known.args.self.new.nodes BR)

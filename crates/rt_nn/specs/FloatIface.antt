@@ -1,12 +1,12 @@
 -- The interface between the composed float bound (`Float.antt`) and the op layer's clauses, operation by
 -- operation. `perturb_of` gives every node the perturbation data (`Calculus/Perturb.antt`) of the semantics
--- `sem_of` builds for it: the instance of its family, or `no_range` (no point in range) for the causal softmax and
--- `permute4`, which have none, and for a LayerNorm whose eps is not positive. `FwdOp` and `BwdOp` are the forward
+-- `sem_of` builds for it: the instance of its family (the causal softmax's and `permute4`'s included), or `no_range`
+-- (no point in range) for a leaf and for a LayerNorm whose eps is not positive. `FwdOp` and `BwdOp` are the forward
 -- and the backward residual of one operation at the op level, as the composed bound uses them: from the clause the
 -- forward method proved (`OpRel`) or the clause of the gradient `local_gradients` hands an input (`GradRel`), with
 -- the inputs in range, the output (or the gradient) is within a residual of the node's real formula (`FwdRes`,
--- `BwdRes` of `Calculus/Residual.antt`). The family modules (`FloatFwd*.antt`, `FloatBwd*.antt`) prove them under the
--- kernels' own hypotheses; an operation they do not cover keeps them as hypotheses of the theorem.
+-- `BwdRes` of `Calculus/Residual.antt`). The family modules (`FloatFwd*.antt`, `FloatBwd*.antt`) prove them for every
+-- operation under the kernels' own hypotheses, and `FloatFinal.antt` assembles the concrete theorem from them.
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, eqb, false, length, true, ℕ, ◌<◌, ◌≡◌, ◌/◌
 from RattleIeee.Float use Float

@@ -112,7 +112,7 @@ ops-matmul-returns known =
       | inr way ↦ way.value-field-1-is ∙ way.dim-else-trans_b-2.ensures.value.1 ∙ sym (ap (λ t. op_cols t db 0 1) way.if-trans_b.is)
       ] in
     let out_is = known.output-out.ensures.value in
-    let (d_ndim, d_numel, d_rows) = known.d2.ensures.value in
+    let (d_ndim, d_numel, d_rows, d_d0, d_d1) = known.d2.ensures.value in
     (ap (λ s. s.ndim) out_is ∙ d_ndim,
      ap (λ s. s.rows) out_is ∙ d_rows ∙ M_is,
      ap (λ s. s.numel) out_is ∙ d_numel ∙ ap₂ (λ x y. x * y) M_is N_is,
@@ -190,8 +190,14 @@ ops-matmul_batched-returns known =
       λ e3. N_of ∙ ap₂ (λ x y. cond tb x y) (three e3).0 (three e3).1 in
     let N2 : nd ≡ 2 → known.if-trans_b.value-field-1 ≡ op_cols tb db 0 1 =
       λ e2. N_of ∙ ap₂ (λ x y. cond tb x y) (two e2).0 (two e2).1 in
+    let KB_of : known.if-trans_b.value-field-0 ≡ cond tb C R =
+      elim known.if-trans_b.branch [
+      | inl way ↦ way.value-field-0-is ∙ sym (ap (λ t. cond t C R) way.if-trans_b.is)
+      | inr way ↦ way.value-field-0-is ∙ sym (ap (λ t. cond t C R) way.if-trans_b.is)
+      ] in
+    let KB : cond tb C R ≡ op_cols ta da 1 2 = sym KB_of ∙ sym known.assert!if-k-kb.is ∙ K_is in
     let out_is = known.output-out.ensures.value in
-    let (d_ndim, d_numel, d_rows) = known.d3.ensures.value in
+    let (d_ndim, d_numel, d_rows, d_d0, d_d1, d_d2) = known.d3.ensures.value in
     (ap (λ s. s.ndim) out_is ∙ d_ndim,
      ap (λ s. s.rows) out_is ∙ d_rows ∙ ap₂ (λ x y. x * y) B_is M_is,
      (λ e3. ap (λ s. s.numel) out_is ∙ d_numel ∙ ap₂ (λ x y. x * y) (ap₂ (λ x y. x * y) B_is M_is) (N3 e3)),
@@ -235,4 +241,20 @@ ops-matmul_batched-returns known =
                  fold cs in
                (grind default_tactic, grind default_tactic, p.0, p.1)))
        | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
-       ])
+       ],
+     sym known.assert!ndim.ensures.value ∙ known.assert!if-ndim-eq3.is,
+     elim known.if-ndim-eq3.branch [
+     | inl way ↦ inr (sym known.ndim.ensures.value ∙ way.if-ndim-eq3.is)
+     | inr way ↦ inl (sym way.assert!ndim-else-ndim-eq3.ensures.value ∙ way.assert!if-ndim-eq2.is)
+     ],
+     ap (λ s. get_or s.dims 0 0) out_is ∙ d_d0 ∙ B_is,
+     ap (λ s. get_or s.dims 1 0) out_is ∙ d_d1 ∙ M_is,
+     (λ e3. elim known.if-ndim-eq3.branch [
+       | inl way ↦
+           (sym way.assert!dim.ensures.value.1 ∙ way.assert!if-dim-batch.is ∙ B_is,
+            ap₂ (λ x y. cond tb x y) (sym (three e3).1) (sym (three e3).0) ∙ KB,
+            ap (λ s. get_or s.dims 2 0) out_is ∙ d_d2 ∙ N3 e3)
+       | inr way ↦ absurd (way.if-ndim-eq3.is (known.ndim.ensures.value ∙ e3))
+       ]),
+     (λ e2. (ap₂ (λ x y. cond tb x y) (sym (two e2).1) (sym (two e2).0) ∙ KB,
+             ap (λ s. get_or s.dims 2 0) out_is ∙ d_d2 ∙ N2 e2)))
