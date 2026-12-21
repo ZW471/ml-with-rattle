@@ -220,6 +220,7 @@ pub mod OpsMovement
 pub mod OpsRows
 pub mod OpsFlow
 pub from Rattle.rt_tensor.crate.proofs.OpsFlow use shift_window-returns
+pub mod ZeroCases
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
 from native.List use take-suc, take-set_of_le, get_or-set_same, take-length, length-set, take-take, length-take_of_le, get_elem?-eq-get_or, get_or-take

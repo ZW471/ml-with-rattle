@@ -10,6 +10,7 @@ from Rattle.rt_tensor.crate.needs use
     cpu-un_scalar-returns-in-Sin-goal, cpu-un_scalar-returns-in-Square-goal
 from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
 from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number
+from Rattle.rt_tensor.crate.proofs.ZeroCases use add_zero, mul_zero, sin_zero, zero_left
 from Rattle.rt_tensor.specs.Calculus use ForwardModel
 use Rattle.core.specs.Numbers.Elementary as E
 from Rattle.core.specs.Numbers.Elementary.Functions use ln-log
@@ -91,33 +92,39 @@ div_no_nan _ _ _ never _ = absurd never
 -- x * x
 square_case : (x r : Float) → T (fits binary32 x)
     → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 x)
-    → IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (real x * real x) r
-square_case x r held same finite nonzero =
+    → IsFinite x → (¬ (val x ≡ Q.𝟘) → Rounds binary32 (real x * real x) r) × (val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+square_case x r held same finite =
     let is : r ≡ F.mul binary32 x x =
       result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x held finite) (operand_of x held finite))
         (mul_no_nan x x finite finite) in
-    rounds_of _ _ r (rat-mul (val x) (val x))
-      (is ∙ mul_rounds binary32 x x finite finite (square_ne_zero (val x) nonzero))
+    (λ nonzero. rounds_of _ _ r (rat-mul (val x) (val x))
+       (is ∙ mul_rounds binary32 x x finite finite (square_ne_zero (val x) nonzero)),
+     λ z. let H = mul_zero x x finite finite (zero_left (val x) (val x) z) in
+       (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1))
 
 -- x * p0
 scale_case : (x p r : Float) → T (fits binary32 x) → T (fits binary32 p)
     → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 p)
-    → IsFinite x → IsFinite p → ¬ (Q.◌*◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x * real p) r
-scale_case x p r x_held p_held same x_finite p_finite nonzero =
+    → IsFinite x → IsFinite p
+    → (¬ (Q.◌*◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x * real p) r) × (Q.◌*◌ (val x) (val p) ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+scale_case x p r x_held p_held same x_finite p_finite =
     let is : r ≡ F.mul binary32 x p =
       result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x x_held x_finite) (operand_of p p_held p_finite))
         (mul_no_nan x p x_finite p_finite) in
-    rounds_of _ _ r (rat-mul (val x) (val p)) (is ∙ mul_rounds binary32 x p x_finite p_finite nonzero)
+    (λ nonzero. rounds_of _ _ r (rat-mul (val x) (val p)) (is ∙ mul_rounds binary32 x p x_finite p_finite nonzero),
+     λ z. let H = mul_zero x p x_finite p_finite z in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1))
 
 -- x + p0
 add_case : (x p r : Float) → T (fits binary32 x) → T (fits binary32 p)
     → canonicalize r ≡ F.add binary32 (rounded binary32 x) (rounded binary32 p)
-    → IsFinite x → IsFinite p → ¬ (Q.◌+◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x + real p) r
-add_case x p r x_held p_held same x_finite p_finite nonzero =
+    → IsFinite x → IsFinite p
+    → (¬ (Q.◌+◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x + real p) r) × (Q.◌+◌ (val x) (val p) ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+add_case x p r x_held p_held same x_finite p_finite =
     let is : r ≡ F.add binary32 x p =
       result_of_number r _ (same ∙ ap₂ (F.add binary32) (operand_of x x_held x_finite) (operand_of p p_held p_finite))
         (add_no_nan x p (finite_no_nan x x_finite) p_finite) in
-    rounds_of _ _ r (rat-add (val x) (val p)) (is ∙ add_rounds binary32 x p x_finite p_finite nonzero)
+    (λ nonzero. rounds_of _ _ r (rat-add (val x) (val p)) (is ∙ add_rounds binary32 x p x_finite p_finite nonzero),
+     λ z. let H = add_zero x p x_finite p_finite z in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1))
 
 -- The literal 1.0 of the kernel, as the goal writes it: converted to a `MaybeNan`.
 abbrev lit_one : Float
@@ -152,13 +159,17 @@ recip_case x r held same finite apart =
       sym (inv_unique (real x) _ apart (sym (rat-mul (val x) _) ∙ ap rat unit)) in
     rounds_of _ _ r exact (is ∙ div_rounds binary32 lit_one x tt finite nonzero quotient_nonzero)
 
--- sin x
-sin_case : (x r : Float) → E.Near32 (E.sin x) r
+-- sin x: away from 0, within a part in 2 ^ 52 of the real sine; at 0, a 0
+sin_near : (x r : Float) → E.Near32 (E.sin x) r
     → IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) r
-sin_case (fin _ (suc _) _) _ near _ _ = near
-sin_case (fin s zero e) _ _ _ nonzero = absurd (nonzero (val-zero s e))
-sin_case (inf _) _ _ never _ = absurd never
-sin_case (nan _ _ _) _ _ never _ = absurd never
+sin_near (fin _ (suc _) _) _ near _ _ = near
+sin_near (fin s zero e) _ _ _ nonzero = absurd (nonzero (val-zero s e))
+sin_near (inf _) _ _ never _ = absurd never
+sin_near (nan _ _ _) _ _ never _ = absurd never
+
+sin_case : (x r : Float) → E.Near32 (E.sin x) r
+    → IsFinite x → (¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) r) × (val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+sin_case x r near X = (λ nonzero. sin_near x r near X nonzero, λ z. sin_zero x r near X z)
 
 -- ln x
 log_case : (x r : Float) → E.Near32 (E.ln x) r

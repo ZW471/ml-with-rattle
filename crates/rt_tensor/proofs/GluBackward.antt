@@ -13,6 +13,7 @@ from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
 from Rattle.rt_tensor.crate.proofs.Numerics use in_range, operand_of
 from Rattle.rt_tensor.crate.proofs.Reals use sigmoid-le-one, sigmoid-pos
 from Rattle.rt_tensor.crate.proofs.Steps use fl_size, lit_one, mul_no_nan, mul_step, nonzero_of_pos, product_ne_zero
+from Rattle.rt_tensor.crate.proofs.ZeroCases use mul_zero, zero_left
 from Rattle.rt_tensor.specs.Calculus use GluElement, Nearly, SigmoidModel, Tame
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
 from Prim.Native.Nat use ℕ, ◌^◌
@@ -139,6 +140,17 @@ glu_a_case b d s r dh sh model same D nz tame =
     RoundsWithin-of_Close binary32 21 _ (real d * sigmoid (real b)) (Q.◌*◌ (val d) (val s)) r rounding cm
       (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
 
+-- d = 0: the product with the finite sigmoid is a 0
+glu_a_zero : (b d s r : Float) → T (fits binary32 d) → T (fits binary32 s) → SigmoidModel b s
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 d) (rounded binary32 s)
+    → IsFinite d → Tame b → val d ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘)
+glu_a_zero b d s r dh sh model same D tame z =
+    let (_, S, _, _) = sigma_facts b s sh model tame in
+    let is : r ≡ F.mul binary32 d s =
+      result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of d dh D) (operand_of s sh S)) (mul_no_nan d s D S) in
+    let H = mul_zero d s D S (zero_left (val d) (val s) z) in
+    (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1)
+
 -- ---- d * a * s * (1.0 - s): |d a| ≤ 2 ^ 127, so every product stays below 0.52 * 2 ^ 128
 
 glu_b_case : (a b d s m n u p : Float)
@@ -186,5 +198,7 @@ cpu-glu_elem_bwd-returns known =
       glu_b_case known.args.a known.args.b known.args.d known.sigmoid-s.result known.mul-2.result known.mul-3.result
         known.sub.result known.mul-4.result known.ranges.a.0 known.ranges.d.0 known.sigmoid-s.range.0
         known.mul-2.range.0 known.mul-3.range.0 known.sub.range.0 known.sigmoid-s.ensures.value
-        known.mul-2.ensures.value known.mul-3.ensures.value known.sub.ensures.value known.mul-4.ensures.value)
+        known.mul-2.ensures.value known.mul-3.ensures.value known.sub.ensures.value known.mul-4.ensures.value,
+      glu_a_zero known.args.b known.args.d known.sigmoid-s.result known.mul.result known.ranges.d.0
+        known.sigmoid-s.range.0 known.sigmoid-s.ensures.value known.mul.ensures.value)
 

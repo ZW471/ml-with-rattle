@@ -1,0 +1,123 @@
+-- The zero cases of the elementwise kernels' clauses. Where an operation's exact value is 0, a rounding of it
+-- describes nothing (a result may be -0, which no rational rounds to), so the clauses state the result itself:
+-- a finite float whose value is 0. A product or a sum of finite floats whose exact value is 0 is such a float
+-- (`mul_zero`, `add_zero`: the IEEE result is the rounding of 0, which `fl` keeps at 0), and the library's `sin`
+-- and `tanh` return a 0 of their argument's sign at a 0 (`sin_zero`, `tanh_zero`, through `Elementary`'s
+-- `through_zero`); at 0 the real `tanh` is 0 too (`tanh_at_zero`). A float with a significand other than 0 has a
+-- value other than 0 (`val_suc_nonzero`), which splits the cases on the float itself.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, down, fin, inf, low, nan, up
+from RattleFloats.Proofs.FloatOps use InRange, abs_val, add_val, mul_val, neg_val, val-zero
+from RattleFloats.Rounds use real
+from RattleFloats.Value use HasVal, IsFinite, fl, grid_of, val
+from RattleIntegers.Integer use pos, ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+use Rattle.core.specs.Numbers.Elementary as E
+use Rattle.core.specs.Numbers.Elementary.Functions as Functions
+from Rattle.rt_tensor.specs.Calculus.Unary use cosh, cosh-pos, tanh-library
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, ½, 𝟘, ◌*◌, ◌-◌
+from std.Logic use inr
+from RattleFloats.Solve.Real use alike, ring
+use RattleFloats.Solve.Real as SRe
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use //-mul, //_nonneg, nat_reflects, ≤_antisymm, ℚ_algebra
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌✕◌
+from native.Rat use <_irrefl
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 0 in ℚ and in binary32
+
+neg_zero : Q.neg Q.𝟘 ≡ Q.𝟘
+neg_zero = ≤_antisymm _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+sub_self : (a : Q.ℚ) → Q.◌-◌ a a ≡ Q.𝟘
+sub_self a = ≤_antisymm _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- 0 rounds to 0
+pub fl_zero32 : fl binary32 Q.𝟘 ≡ Q.𝟘
+unfolding fl
+fl_zero32 =
+    ap (λ z. Q.◌-◌ (Q.◌//◌ (grid_of binary32 Q.𝟘) (2 ^ low binary32)) (Q.◌//◌ (grid_of binary32 z) (2 ^ low binary32))) neg_zero
+    ∙ sub_self _
+
+pub zero_range : InRange binary32 Q.𝟘
+zero_range = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+
+-- ---- a product or a sum whose exact value is 0
+
+pub mul_zero : (x y : Float) → IsFinite x → IsFinite y → Q.◌*◌ (val x) (val y) ≡ Q.𝟘
+    → IsFinite (F.mul binary32 x y) × (val (F.mul binary32 x y) ≡ Q.𝟘)
+mul_zero x y X Y z =
+    let H = mul_val binary32 x y X Y (subst (λ q. InRange binary32 q) (sym z) zero_range) in
+    (H.0, H.1 ∙ ap (fl binary32) z ∙ fl_zero32)
+
+pub add_zero : (x y : Float) → IsFinite x → IsFinite y → Q.◌+◌ (val x) (val y) ≡ Q.𝟘
+    → IsFinite (F.add binary32 x y) × (val (F.add binary32 x y) ≡ Q.𝟘)
+add_zero x y X Y z =
+    let H = add_val binary32 x y X Y (subst (λ q. InRange binary32 q) (sym z) zero_range) in
+    (H.0, H.1 ∙ ap (fl binary32) z ∙ fl_zero32)
+
+-- the product with a factor of value 0 has value 0
+pub zero_left : (a b : Q.ℚ) → a ≡ Q.𝟘 → Q.◌*◌ a b ≡ Q.𝟘
+zero_left a b z = subst (λ w. Q.◌*◌ w b ≡ Q.𝟘) (sym z) (≤_antisymm _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt))
+
+pub zero_right : (a b : Q.ℚ) → b ≡ Q.𝟘 → Q.◌*◌ a b ≡ Q.𝟘
+zero_right a b z = subst (λ w. Q.◌*◌ a w ≡ Q.𝟘) (sym z) (≤_antisymm _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt))
+
+-- the negation of a float of value 0 is one too
+pub neg_zero_has : (x : Float) → IsFinite x × (val x ≡ Q.𝟘) → IsFinite (F.neg x) × (val (F.neg x) ≡ Q.𝟘)
+neg_zero_has x (X, z) = let H = neg_val x X in (H.0, H.1 ∙ ap Q.neg z ∙ neg_zero)
+
+-- ---- a significand other than 0
+
+size_pos' : (m : ℕ) (e : ℤ) → Q.◌<◌ Q.𝟘 (val (fin false (suc m) e))
+unfolding val
+size_pos' m e h =
+    let whole = //-mul (N.◌*◌ (suc m) (up e)) (down e) (down_pos e) in
+    let none : Q.◌≤◌ (Q.nat (N.◌*◌ (suc m) (up e))) (Q.nat 0) =
+      subst (λ z. Q.◌≤◌ z (Q.nat 0)) whole (go _ _ h (//_nonneg (down e) 1)) in
+    let small = nat_reflects _ _ none in
+    let large = native.Nat.mul-le-mul {n₁ = 1} {m₁ = 1} {n₂ = suc m} {m₂ = up e} omega (up_pos e) in
+    omega
+  where
+    go : (a b : Q.ℚ) → Q.◌≤◌ a Q.𝟘 → Q.◌≤◌ Q.𝟘 b → Q.◌≤◌ (Q.◌*◌ a b) Q.𝟘
+    go a b h k = lin (h ✕ k) (reify atom) unfold follows in tt
+
+pub val_suc_nonzero : (s : Bool) (m : ℕ) (e : ℤ) → ¬ (val (fin s (suc m) e) ≡ Q.𝟘)
+val_suc_nonzero s m e z =
+    let a = abs_val (fin s (suc m) e) tt in
+    let z' : val (fin false (suc m) e) ≡ Q.𝟘 = a.1 ∙ ap Q.abs z ∙ Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (lin tt (reify atom) unfold follows in tt) in
+    <_irrefl Q.𝟘 (subst (λ w. Q.◌<◌ Q.𝟘 w) z' (size_pos' m e))
+
+-- ---- the library's sin and tanh at 0: a 0 of the argument's sign
+
+pub sin_zero : (x r : Float) → E.Near32 (E.sin x) r → IsFinite x → val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘)
+sin_zero (fin s zero e) r near _ _ = (subst (λ w. IsFinite w) (sym near) tt, ap val near ∙ val-zero s (pos 0))
+sin_zero (fin s (suc m) e) _ _ _ z = absurd (val_suc_nonzero s m e z)
+sin_zero (inf _) _ _ never _ = absurd never
+sin_zero (nan _ _ _) _ _ never _ = absurd never
+
+pub tanh_zero : (x r : Float) → E.Near32 (E.tanh x) r → IsFinite x → val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘)
+tanh_zero (fin s zero e) r near _ _ = (subst (λ w. IsFinite w) (sym near) tt, ap val near ∙ val-zero s (pos 0))
+tanh_zero (fin s (suc m) e) _ _ _ z = absurd (val_suc_nonzero s m e z)
+tanh_zero (inf _) _ _ never _ = absurd never
+tanh_zero (nan _ _ _) _ _ never _ = absurd never
+
+-- ---- the reals at 0
+
+pub real_zero : (x : Float) → val x ≡ Q.𝟘 → real x ≡ 𝟘
+real_zero x z = ap rat z ∙ SRe.to_≡ (SRe.lin tt (reify SRe.atom) unfold SRe.follows in tt)
+
+-- tanh 0 = sinh 0 / cosh 0 = 0
+pub tanh_at_zero : Functions.tanh 𝟘 ≡ 𝟘
+tanh_at_zero =
+    let e : exp (neg {R = ℝ} 𝟘) ≡ exp 𝟘 = ap exp (SRe.to_≡ (SRe.lin tt (reify SRe.atom) unfold SRe.follows in tt)) in
+    sym (tanh-library 𝟘)
+    ∙ subst (λ w. ½ * (exp 𝟘 - w) * inv (cosh 𝟘) (inr (cosh-pos 𝟘)) ≡ 𝟘) (sym e) (ring (reify SRe.atom) unfold alike in tt)

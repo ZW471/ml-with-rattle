@@ -19,6 +19,7 @@ from Rattle.rt_tensor.crate.proofs.ForwardRounded use rounds_exact
 from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number, sub_no_nan
 from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
 from Rattle.rt_tensor.crate.proofs.Steps use div_no_nan, mul_no_nan, product_ne_zero
+from Rattle.rt_tensor.crate.proofs.ZeroCases use add_zero, mul_zero, zero_left
 from Prim.Native.Nat use ℕ, ◌<◌
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, is_nan, nan, of_bits, rounded, with_sign
@@ -141,24 +142,27 @@ cpu-un_simd-returns-in-Relu known = rw known.in-Relu.is (λ _ k v q r p1 hv hq h
     (r_fin, r_val ∙ ap (λ w. Q.max (val v) w) zero_val))
 
 pub cpu-un_simd-returns-in-Square {𝓁} : cpu-un_simd-returns-in-Square-goal {𝓁}
-cpu-un_simd-returns-in-Square known = rw known.in-Square.is (λ _ k v q r p1 hv hq hr V nz.
+cpu-un_simd-returns-in-Square known = rw known.in-Square.is (λ _ k v q r p1 hv hq hr V.
     let is : r ≡ F.mul binary32 v v =
       result_of_number r _ (lane_of (F.mul binary32) known.args.x known.args.x known.mul.result k v v r known.mul.ensures.value hv hv hr)
         (mul_no_nan v v V V) in
-    rounds_of _ _ r (rat-mul (val v) (val v)) (is ∙ mul_rounds binary32 v v V V (product_ne_zero (val v) (val v) nz nz)))
+    (λ nz. rounds_of _ _ r (rat-mul (val v) (val v)) (is ∙ mul_rounds binary32 v v V V (product_ne_zero (val v) (val v) nz nz)),
+     λ z. let H = mul_zero v v V V (zero_left (val v) (val v) z) in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1)))
 
 pub cpu-un_simd-returns-in-Scale {𝓁} : cpu-un_simd-returns-in-Scale-goal {𝓁}
-cpu-un_simd-returns-in-Scale known = rw known.in-Scale.is (λ _ k v q r p1 hv hq hr V P nz.
+cpu-un_simd-returns-in-Scale known = rw known.in-Scale.is (λ _ k v q r p1 hv hq hr V P.
     let is : r ≡ F.mul binary32 v q =
       result_of_number r _
         (lane_of (F.mul binary32) known.args.x known.args.p0 known.mul-in-Scale.result k v q r known.mul-in-Scale.ensures.value hv hq hr)
         (mul_no_nan v q V P) in
-    rounds_of _ _ r (rat-mul (val v) (val q)) (is ∙ mul_rounds binary32 v q V P nz))
+    (λ nz. rounds_of _ _ r (rat-mul (val v) (val q)) (is ∙ mul_rounds binary32 v q V P nz),
+     λ z. let H = mul_zero v q V P z in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1)))
 
 pub cpu-un_simd-returns-in-AddScalar {𝓁} : cpu-un_simd-returns-in-AddScalar-goal {𝓁}
-cpu-un_simd-returns-in-AddScalar known = rw known.in-AddScalar.is (λ _ k v q r p1 hv hq hr V P nz.
+cpu-un_simd-returns-in-AddScalar known = rw known.in-AddScalar.is (λ _ k v q r p1 hv hq hr V P.
     let is : r ≡ F.add binary32 v q =
       result_of_number r _
         (lane_of (F.add binary32) known.args.x known.args.p0 known.add.result k v q r known.add.ensures.value hv hq hr)
         (add_no_nan v q (finite_no_nan v V) P) in
-    rounds_of _ _ r (rat-add (val v) (val q)) (is ∙ add_rounds binary32 v q V P nz))
+    (λ nz. rounds_of _ _ r (rat-add (val v) (val q)) (is ∙ add_rounds binary32 v q V P nz),
+     λ z. let H = add_zero v q V P z in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1)))

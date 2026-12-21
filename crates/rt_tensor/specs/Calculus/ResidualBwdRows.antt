@@ -38,6 +38,7 @@ from std.Option use some as Some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT, le_or_lt
 from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.ResidualUnary use real_zero, zero_or, zero_res
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, ins_of, vals
 from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, softmax
 from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
@@ -489,20 +490,28 @@ glu_err G B =
     (rat (bit 21) + rat (unit_error binary32) + rat (bit 21) * rat (unit_error binary32)) * G + rat (underflow_error binary32)
       + (rat (bit 20) * (G * B) + rat (bit 148))
 
--- the gradient to a: d sigmoid(b) rounded within a part in 2^21
-pub glu_a_err : (a b d g1 g2 : Float) (G : ℝ) → GluElement a b d g1 g2 → IsFinite d → ¬ (val d ≡ Q.𝟘) → Tame b
+-- the gradient to a: d sigmoid(b) rounded within a part in 2^21, and a 0 where d is 0; finite
+pub glu_a_err : (a b d g1 g2 : Float) (G : ℝ) → GluElement a b d g1 g2 → IsFinite d → Tame b
     → abs (real d) ≤ G → G ≤ rat (Q.nat (2 ^ 120))
-    → abs (real g1 - real d * sigmoid (real b))
-      ≤ (rat (bit 21) + rat (unit_error binary32) + rat (bit 21) * rat (unit_error binary32)) * G + rat (underflow_error binary32)
-glu_a_err a b d g1 g2 G E hd hn ht hg hb =
+    → IsFinite g1 × (abs (real g1 - real d * sigmoid (real b))
+      ≤ (rat (bit 21) + rat (unit_error binary32) + rat (bit 21) * rat (unit_error binary32)) * G + rat (underflow_error binary32))
+glu_a_err a b d g1 g2 G E hd ht hg hb =
     let hY : abs (real d * sigmoid (real b)) ≤ G = le_times_one _ _ G hg (sig_abs (real b)) in
-    let (F, R) = rw_close 21 (real d * sigmoid (real b)) g1 (E.0 hd hn ht) (lin (hY & hb) (reify atom) unfold follows in tt) in
-    lin (R & hY) (reify atom) unfold follows in tt
+    elim (zero_or (val d)) [
+      | inl z ↦
+          let G0 : 𝟘 ≤ G = lin (abs_nonneg (real d) & hg) (reify atom) unfold follows in tt in
+          zero_res g1 (real d * sigmoid (real b)) _ (E.2 hd ht z)
+            (subst (λ w. w * sigmoid (real b) ≡ 𝟘) (sym (real_zero d z)) (to_≡ (lin tt (reify atom) unfold follows in tt)))
+            (lin G0 (reify atom) unfold follows in tt)
+      | inr hn ↦
+          let (F, R) = rw_close 21 (real d * sigmoid (real b)) g1 (E.0 hd hn ht) (lin (hY & hb) (reify atom) unfold follows in tt) in
+          (F, lin (R & hY) (reify atom) unfold follows in tt)
+    ]
 
 -- the gradient to b: d a s (1 - s) within 2^-20 |d a| s + 2^-148
 pub glu_b_err : (a b d g1 g2 : Float) (G B : ℝ) → GluElement a b d g1 g2 → IsFinite a → IsFinite d → Tame b
     → abs (real d) ≤ G → abs (real a) ≤ B → G * B ≤ rat (Q.nat (2 ^ 120))
-    → abs (real g2 - real d * real a * (sigmoid (real b) * (𝟙 - sigmoid (real b)))) ≤ rat (bit 20) * (G * B) + rat (bit 148)
+    → IsFinite g2 × (abs (real g2 - real d * real a * (sigmoid (real b) * (𝟙 - sigmoid (real b)))) ≤ rat (bit 20) * (G * B) + rat (bit 148))
 glu_b_err a b d g1 g2 G B E ha hd ht hg hb hgb =
     let P : abs (real d * real a) ≤ G * B = mul_le _ _ G B hg hb in
     let e : rat {R = ℝ} (Q.abs (Q.◌*◌ (val d) (val a))) ≡ abs (real d * real a) = rat-abs ℝ_algebra _ ∙ ap abs (rat-mul (val d) (val a)) in
@@ -512,7 +521,7 @@ glu_b_err a b d g1 g2 G B E ha hd ht hg hb hgb =
     let s0 = sig_nonneg (real b) in
     let s1 = sig_le_one (real b) in
     let A0 = abs_nonneg (real d * real a) in
-    lin (N.1 & P & s1 ✕ A0) (reify atom) unfold follows in tt
+    (N.0, lin (N.1 & P & s1 ✕ A0) (reify atom) unfold follows in tt)
 
 -- the kernel's clause with the input row's width written m (the kernel writes 2 * cols, the node cols + cols)
 abbrev pub GluClause : ℕ → ℕ → List Float → List Float → List Float → Type 0
@@ -545,7 +554,7 @@ glu_at rows cols r c xs dout gs lx ld lg cl lr lc =
 pub glu_core : (rows cols : ℕ) (xs dout gs : List Float) (B G : ℝ)
     → length xs ≡ rows *ℕ (cols +ℕ cols) → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ (cols +ℕ cols)
     → GluClause (cols +ℕ cols) cols xs dout gs
-    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf) × ¬ (val (get_or dout k zf) ≡ Q.𝟘))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf))
     → ((r c : ℕ) → r <ℕ rows → c <ℕ cols
         → IsFinite (get_or xs (r *ℕ (cols +ℕ cols) +ℕ c) zf) × Tame (get_or xs (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ c) zf))
     → Within (vals xs) (rows *ℕ (cols +ℕ cols)) B → Within (vals dout) (rows *ℕ cols) G
@@ -570,7 +579,7 @@ glu_core rows cols xs dout gs B G lx ld lg cl hd hx wx wd hg hgb c l =
             (reify atom) unfold follows in tt in
           let B0 : 𝟘 ≤ B = lin (abs_nonneg (vals xs (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols))) & wx _ ia)
             (reify atom) unfold follows in tt in
-          let R = glu_b_err _ _ _ _ _ G B E X.0 H.0 X.1 (wd _ id) (wx _ ia) hgb in
+          let R = (glu_b_err _ _ _ _ _ G B E X.0 H X.1 (wd _ id) (wx _ ia) hgb).1 in
           let ei : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) ≡ c = omega in
           let er : (u w s : ℝ) → u * w * (s * (𝟙 - s)) ≡ u * w * s * (𝟙 - s) = λ u w s. ring (reify atom) unfold alike in tt in
           subst (λ z. abs (vals gs z - glu_grad (vals xs) (vals dout) cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))) ≤ glu_err G B) ei
@@ -589,7 +598,7 @@ glu_core rows cols xs dout gs B G lx ld lg cl hd hx wx wd hg hgb c l =
             (reify atom) unfold follows in tt in
           let B0 : 𝟘 ≤ B = lin (abs_nonneg (vals xs (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ c %ℕ (cols +ℕ cols))) & wx _ ia)
             (reify atom) unfold follows in tt in
-          let R = glu_a_err _ _ _ _ _ G E H.0 H.1 X.1 (wd _ id) hg in
+          let R = (glu_a_err _ _ _ _ _ G E H X.1 (wd _ id) hg).1 in
           subst (λ z. abs (vals gs z - glu_grad (vals xs) (vals dout) cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))) ≤ glu_err G B) dm
             (subst (λ z. abs (vals gs (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ c %ℕ (cols +ℕ cols)) - z) ≤ glu_err G B)
               (sym (glu_grad_a (vals xs) (vals dout) cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols)) lt))
@@ -597,13 +606,13 @@ glu_core rows cols xs dout gs B G lx ld lg cl hd hx wx wd hg hgb c l =
       ]
 
 -- GLU (any node whose fields are GLU's): the kernel's clause (`glu_bwd`'s ensures, rows of 2 * cols inputs), every
--- upstream gradient finite and not 0 and every a finite and b tame (the clause's hypotheses), inputs at most B and
+-- upstream gradient finite and every a finite and b tame (the clause's hypotheses), inputs at most B and
 -- upstream gradients at most G in size, with G and G B at most 2^120, give the backward residual glu_err:
 -- (2^-21 + 2^-24 + 2^-45) G + 2^-150 + 2^-20 G B + 2^-148.
 pub glu_bwd_spec : (S : NodeSem) (rows cols : ℕ) (Gs : GluSpec S rows cols) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
     → length (ls 0) ≡ rows *ℕ (2 *ℕ cols) → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ (2 *ℕ cols)
     → GluClause (2 *ℕ cols) cols (ls 0) dout gs
-    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf) × ¬ (val (get_or dout k zf) ≡ Q.𝟘))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf))
     → ((r c : ℕ) → r <ℕ rows → c <ℕ cols
         → IsFinite (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ c) zf) × Tame (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ cols +ℕ c) zf))
     → Within (ins_of ls 0) (rows *ℕ (cols +ℕ cols)) B → Within (vals dout) (rows *ℕ cols) G
@@ -624,13 +633,64 @@ glu_bwd_spec S rows cols Gs ls dout gs B G lx ld lg cl hd hx wx wd hg hgb dm sm 
 pub glu_bwd_res : (x rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
     → length (ls 0) ≡ rows *ℕ (2 *ℕ cols) → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ (2 *ℕ cols)
     → GluClause (2 *ℕ cols) cols (ls 0) dout gs
-    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf) × ¬ (val (get_or dout k zf) ≡ Q.𝟘))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf))
     → ((r c : ℕ) → r <ℕ rows → c <ℕ cols
         → IsFinite (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ c) zf) × Tame (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ cols +ℕ c) zf))
     → Within (ins_of ls 0) (rows *ℕ (cols +ℕ cols)) B → Within (vals dout) (rows *ℕ cols) G
     → G ≤ rat (Q.nat (2 ^ 120)) → G * B ≤ rat (Q.nat (2 ^ 120))
     → BwdRes (glu_sem x rows cols) ls dout 0 gs (glu_err G B)
 glu_bwd_res x rows cols = glu_bwd_spec (glu_sem x rows cols) rows cols (glu_spec x rows cols)
+
+-- every gradient GLU writes is finite (the same hypotheses as `glu_core`)
+pub glu_core_fin : (rows cols : ℕ) (xs dout gs : List Float) (B G : ℝ)
+    → length xs ≡ rows *ℕ (cols +ℕ cols) → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ (cols +ℕ cols)
+    → GluClause (cols +ℕ cols) cols xs dout gs
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf))
+    → ((r c : ℕ) → r <ℕ rows → c <ℕ cols
+        → IsFinite (get_or xs (r *ℕ (cols +ℕ cols) +ℕ c) zf) × Tame (get_or xs (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ c) zf))
+    → Within (vals xs) (rows *ℕ (cols +ℕ cols)) B → Within (vals dout) (rows *ℕ cols) G
+    → G ≤ rat (Q.nat (2 ^ 120)) → G * B ≤ rat (Q.nat (2 ^ 120))
+    → (c : ℕ) → c <ℕ rows *ℕ (cols +ℕ cols) → IsFinite (get_or gs c zf)
+glu_core_fin rows cols xs dout gs B G lx ld lg cl hd hx wx wd hg hgb c l =
+    let pR : 0 <ℕ cols +ℕ cols = cols-pos c l in
+    let lr : c /ℕ (cols +ℕ cols) <ℕ rows = row-lt c l in
+    let lj : c %ℕ (cols +ℕ cols) <ℕ cols +ℕ cols = mod-lt c pR in
+    let dm : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ c %ℕ (cols +ℕ cols) ≡ c = div-add-mod' c (cols +ℕ cols) in
+    elim (le_or_lt cols (c %ℕ (cols +ℕ cols))) [
+      | inl ge ↦
+          let lc : c %ℕ (cols +ℕ cols) -ℕ cols <ℕ cols = omega in
+          let E = glu_at rows cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols) -ℕ cols) xs dout gs lx ld lg cl lr lc in
+          let id : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ lr lc in
+          let ia : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ (cols +ℕ cols) =
+            flat-lt {R = rows} {C = cols +ℕ cols} _ _ lr omega in
+          let X = hx _ _ lr lc in
+          let ei : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) ≡ c = omega in
+          subst (λ z. IsFinite (get_or gs z zf)) ei (glu_b_err _ _ _ _ _ G B E X.0 (hd _ id) X.1 (wd _ id) (wx _ ia) hgb).0
+      | inr lt ↦
+          let E = glu_at rows cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols)) xs dout gs lx ld lg cl lr lt in
+          let id : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ c %ℕ (cols +ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ lr lt in
+          let X = hx _ _ lr lt in
+          subst (λ z. IsFinite (get_or gs z zf)) dm (glu_a_err _ _ _ _ _ G E (hd _ id) X.1 (wd _ id) hg).0
+      ]
+
+-- the same at the node's sizes (rows of 2 * cols inputs and gradients)
+pub glu_bwd_fin : (rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length (ls 0) ≡ rows *ℕ (2 *ℕ cols) → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ (2 *ℕ cols)
+    → GluClause (2 *ℕ cols) cols (ls 0) dout gs
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or dout k zf))
+    → ((r c : ℕ) → r <ℕ rows → c <ℕ cols
+        → IsFinite (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ c) zf) × Tame (get_or (ls 0) (r *ℕ (2 *ℕ cols) +ℕ cols +ℕ c) zf))
+    → Within (ins_of ls 0) (rows *ℕ (cols +ℕ cols)) B → Within (vals dout) (rows *ℕ cols) G
+    → G ≤ rat (Q.nat (2 ^ 120)) → G * B ≤ rat (Q.nat (2 ^ 120))
+    → (c : ℕ) → c <ℕ rows *ℕ (cols +ℕ cols) → IsFinite (get_or gs c zf)
+glu_bwd_fin rows cols ls dout gs B G lx ld lg cl hd hx wx wd hg hgb =
+    let e2 : 2 *ℕ cols ≡ cols +ℕ cols = omega in
+    glu_core_fin rows cols (ls 0) dout gs B G
+      (subst (λ m. length (ls 0) ≡ rows *ℕ m) e2 lx) ld (subst (λ m. length gs ≡ rows *ℕ m) e2 lg)
+      (subst (λ m. GluClause m cols (ls 0) dout gs) e2 cl) hd
+      (subst (λ m. (r c : ℕ) → r <ℕ rows → c <ℕ cols
+          → IsFinite (get_or (ls 0) (r *ℕ m +ℕ c) zf) × Tame (get_or (ls 0) (r *ℕ m +ℕ cols +ℕ c) zf)) e2 hx)
+      wx wd hg hgb
 
 -- ---- 4. the unary operations: the kernel multiplies the upstream gradient by a derivative value
 

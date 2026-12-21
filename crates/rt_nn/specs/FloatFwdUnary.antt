@@ -1,0 +1,408 @@
+-- The forward residuals of the elementwise family at the op level (`FwdOp` of `FloatIface.antt`), proved from the
+-- op layer's clauses: `Op.Unary` (the eighteen `UnOp` cases), `Op.Binary`, `Op.BcastRow`, `Op.BcastCol`,
+-- `Op.BcastMid` (add, sub, mul, div) and `Op.Glu`. Each node's forward clause (`OpRel`: `ops::unary`,
+-- `ops::binary`, the three broadcasts, `ops::glu`) is read on its CPU lists (`NodeFacts`), its sizes on the node's
+-- `Dims` (the size rule and the shapes), the range of its perturbation data (`perturb_of`) gives the bounds on its
+-- inputs (the `-within` and `-range` accessors), and the residual lemmas of `ResidualUnary.antt` give the residual.
+-- The conditions `FwdCond_*` are the caps the clauses need on the range's bound B and margin M and on the node's
+-- parameters: B ≤ 2^127 under the rounding (`room`), B ≤ 64 under the sigmoid (SiLU, the sigmoid, GLU's gate), a
+-- positive margin where a domain or a divisor's gap is read off the range (log, sqrt, 1 / sqrt, powers, 1 / x, the
+-- divisions), and finite parameters (scale, the scalar, the exponent, the clamp's bounds); nothing about a value
+-- being other than 0 (the clauses state the exact results at 0, `ForwardModel`'s zero cases).
+-- The residuals `kappa_*` are the residual lemmas' constants at B.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌/◌ as ◌/ℕ◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, cond, false, length, true, ⊤, ◌≡◌
+from native.List use get_elem?, get_or
+from native.Nat use mul-div_cancel_left
+from RattleIeee.Float use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from reals.Analysis.Exp use exp
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Tensor, ops-BinOp as BinOp, ops-UnOp as UnOp
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, GluForward
+from Rattle.rt_nn.specs.Chain use Dims, dims_of
+from Rattle.rt_nn.specs.FloatIface use FwdOp, NodeFacts, binary_perturb_of, bcast_row_perturb_of, bcast_col_perturb_of, bcast_mid_perturb_of
+from Rattle.rt_tensor.specs.Calculus.PerturbBinary use RangeAB, RangeDiv, perturb_binary_open
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Arena use zero_or_pos
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use
+    BinClause, ColClause, Fins, GluClause, MidClause, RowClause, UnaryClause, at0, div_range_of, item_below, nz_range_of,
+    pos_range_of, rel, room, tames_of
+from Rattle.rt_tensor.specs.Calculus.ResidualUnary use
+    abs_res, add_res, add_scalar_res, bcast_col_add_res, bcast_col_div_res, bcast_col_mul_res, bcast_col_sub_res,
+    bcast_mid_add_res, bcast_mid_div_res, bcast_mid_mul_res, bcast_mid_sub_res, bcast_row_add_res, bcast_row_div_res,
+    bcast_row_mul_res, bcast_row_sub_res, clamp_res, cos_res, div_res, exp_res, glu_res, log_res, mul_res, neg_res, pow_res,
+    recip_res, relu_res, rsqrt_res, scale_res, sigmoid_res, silu_res, sin_res, sqrt_res, square_res, sub_res, tanh_res
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use
+    abs_perturb-within, clamp_perturb-within, cos_perturb-within, exp_perturb-within, log_perturb-range, neg_perturb-within,
+    pow_perturb-range, recip_perturb-range, relu_perturb-within, rsqrt_perturb-range, scale_perturb-within,
+    add_scalar_perturb-within, sigmoid_perturb-within, silu_perturb-within, sin_perturb-within, sqrt_perturb-range,
+    square_perturb-within, tanh_perturb-within
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use glu_perturb-range
+from Rattle.rt_tensor.specs.Calculus.NodesRows use glu_sem-n
+
+-- ---- 1. a node's lists: finite elements by flat index, and the unary clause with the lengths in the node's size
+
+-- every element below n of a finite list of n elements is finite
+pub fins_of : (xs : List Float) (n : ℕ) → AllFinite xs → length xs ≡ n → Fins xs n
+fins_of xs n af e c l = af c (at0 xs c) (subst (λ m. c <ℕ m) (sym e) l) (item_below xs n c e l)
+
+-- `unary`'s clause on the node's lists, the lists' lengths at the node's size d.numel, and finite inputs
+pub un_facts : (A0 : ℕ) (op : UnOp) (v : Var) (p0 p1 : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.Unary op v p0 p1) d at t x y ls ts
+    → UnaryClause (ForwardModel op p0 p1) (ls 0) ts × (length (ls 0) ≡ d.numel) × (length ts ≡ d.numel) × Fins (ls 0) d.numel
+un_facts A0 op v p0 p1 d at t x y ls ts nf =
+    let rel = nf.0.2 (ls 0) ts nf.3 nf.2 in
+    let lt : length ts ≡ d.numel = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) in
+    let l0 : length (ls 0) ≡ d.numel = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1 in
+    (rel.1, l0, lt, fins_of (ls 0) d.numel nf.6 l0)
+
+-- ---- 2. Op.Unary: the conditions and the residuals, op by op
+
+-- what each op's clause needs of the range (B, M) and of the parameters
+abbrev pub FwdCond_unary : UnOp → Float → Float → ℝ → ℝ → Type 0
+FwdCond_unary UnOp.Neg p0 p1 B M = ⊤
+FwdCond_unary UnOp.Exp p0 p1 B M = exp B ≤ room
+FwdCond_unary UnOp.Log p0 p1 B M = (𝟘 < M) × (B ≤ room)
+FwdCond_unary UnOp.Sqrt p0 p1 B M = (𝟘 < M) × (B ≤ room)
+FwdCond_unary UnOp.Rsqrt p0 p1 B M = (𝟘 < M) × (B ≤ room)
+FwdCond_unary UnOp.Square p0 p1 B M = B * B ≤ room
+FwdCond_unary UnOp.Relu p0 p1 B M = ⊤
+FwdCond_unary UnOp.Silu p0 p1 B M = B ≤ rat (Q.nat 64)
+FwdCond_unary UnOp.Tanh p0 p1 B M = ⊤
+FwdCond_unary UnOp.Sin p0 p1 B M = ⊤
+FwdCond_unary UnOp.Cos p0 p1 B M = ⊤
+FwdCond_unary UnOp.Scale p0 p1 B M = IsFinite p0 × (B * abs (real p0) ≤ room)
+FwdCond_unary UnOp.AddScalar p0 p1 B M = IsFinite p0 × (B + abs (real p0) ≤ room)
+FwdCond_unary UnOp.Pow p0 p1 B M = IsFinite p0 × (𝟘 < M) × (exp (abs (real p0) * B) ≤ room)
+FwdCond_unary UnOp.Clamp p0 p1 B M = IsFinite p0 × IsFinite p1
+FwdCond_unary UnOp.Abs p0 p1 B M = ⊤
+FwdCond_unary UnOp.Sigmoid p0 p1 B M = B ≤ rat (Q.nat 64)
+FwdCond_unary UnOp.Recip p0 p1 B M = (𝟘 < M) × (B ≤ room)
+
+-- the residual: 0 for the exact ops, one rounding (2^-24 Y + 2^-150) or a part in 2^e (rel e Y + 2^-150) of a
+-- bound Y on the formula
+abbrev pub kappa_unary : UnOp → Float → Float → ℝ → ℝ → ℝ
+kappa_unary UnOp.Neg p0 p1 B M = 𝟘
+kappa_unary UnOp.Exp p0 p1 B M = rel 52 * exp B + rat (bit 150)
+kappa_unary UnOp.Log p0 p1 B M = rel 52 * B + rat (bit 150)
+kappa_unary UnOp.Sqrt p0 p1 B M = rel 2000 * B + rat (bit 150)
+kappa_unary UnOp.Rsqrt p0 p1 B M = rel 23 * B + rat (bit 150)
+kappa_unary UnOp.Square p0 p1 B M = rat (bit 24) * (B * B) + rat (bit 150)
+kappa_unary UnOp.Relu p0 p1 B M = 𝟘
+kappa_unary UnOp.Silu p0 p1 B M = rel 21 * B + rat (bit 150)
+kappa_unary UnOp.Tanh p0 p1 B M = rel 52 + rat (bit 150)
+kappa_unary UnOp.Sin p0 p1 B M = rel 52 + rat (bit 150)
+kappa_unary UnOp.Cos p0 p1 B M = rel 52 + rat (bit 150)
+kappa_unary UnOp.Scale p0 p1 B M = rat (bit 24) * (B * abs (real p0)) + rat (bit 150)
+kappa_unary UnOp.AddScalar p0 p1 B M = rat (bit 24) * (B + abs (real p0)) + rat (bit 150)
+kappa_unary UnOp.Pow p0 p1 B M = rel 52 * exp (abs (real p0) * B) + rat (bit 150)
+kappa_unary UnOp.Clamp p0 p1 B M = 𝟘
+kappa_unary UnOp.Abs p0 p1 B M = 𝟘
+kappa_unary UnOp.Sigmoid p0 p1 B M = rel 22 + rat (bit 150)
+kappa_unary UnOp.Recip p0 p1 B M = rat (bit 24) * B + rat (bit 150)
+
+-- B ≤ 64 leaves room
+pub small_room : (B : ℝ) → B ≤ rat (Q.nat 64) → B ≤ room
+small_room B h = lin h (reify atom) unfold follows in tt
+
+pub fwd_unary : (A0 : ℕ) (op : UnOp) (v : Var) (p0 p1 : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_unary op p0 p1 B M
+    → FwdOp A0 (Op.Unary op v p0 p1) d at t x y B M (kappa_unary op p0 p1 B M)
+fwd_unary A0 UnOp.Neg v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Neg v p0 p1 d at t x y ls ts nf in
+    neg_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Exp v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Exp v p0 p1 d at t x y ls ts nf in
+    exp_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B (exp_perturb-within v.field-0 d.numel B M (ins_of ls) r) c
+fwd_unary A0 UnOp.Log v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Log v p0 p1 d at t x y ls ts nf in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (log_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    log_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B P.0 P.1 c.1
+fwd_unary A0 UnOp.Sqrt v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Sqrt v p0 p1 d at t x y ls ts nf in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (sqrt_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    sqrt_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B P.0 P.1 c.1
+fwd_unary A0 UnOp.Rsqrt v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Rsqrt v p0 p1 d at t x y ls ts nf in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (rsqrt_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    rsqrt_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B P.0 P.1 c.1
+fwd_unary A0 UnOp.Square v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Square v p0 p1 d at t x y ls ts nf in
+    square_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B (square_perturb-within v.field-0 d.numel B M (ins_of ls) r) c
+fwd_unary A0 UnOp.Relu v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Relu v p0 p1 d at t x y ls ts nf in
+    relu_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Silu v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Silu v p0 p1 d at t x y ls ts nf in
+    let W = silu_perturb-within v.field-0 d.numel B M (ins_of ls) r in
+    silu_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B W (tames_of (ls 0) d.numel B W c) (small_room B c)
+fwd_unary A0 UnOp.Tanh v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Tanh v p0 p1 d at t x y ls ts nf in
+    tanh_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Sin v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Sin v p0 p1 d at t x y ls ts nf in
+    sin_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Cos v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Cos v p0 p1 d at t x y ls ts nf in
+    cos_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Scale v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Scale v p0 p1 d at t x y ls ts nf in
+    scale_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B (scale_perturb-within v.field-0 d.numel (real p0) B M (ins_of ls) r) c.0 c.1
+fwd_unary A0 UnOp.AddScalar v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.AddScalar v p0 p1 d at t x y ls ts nf in
+    add_scalar_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B (add_scalar_perturb-within v.field-0 d.numel (real p0) B M (ins_of ls) r)
+      c.0 c.1
+fwd_unary A0 UnOp.Pow v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Pow v p0 p1 d at t x y ls ts nf in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.1 (pow_perturb-range v.field-0 d.numel (real p0) B M (ins_of ls) r) in
+    pow_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B P.0 c.0 P.1 c.2
+fwd_unary A0 UnOp.Clamp v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Clamp v p0 p1 d at t x y ls ts nf in
+    clamp_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 c.0 c.1
+fwd_unary A0 UnOp.Abs v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Abs v p0 p1 d at t x y ls ts nf in
+    abs_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+fwd_unary A0 UnOp.Sigmoid v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Sigmoid v p0 p1 d at t x y ls ts nf in
+    sigmoid_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3
+      (tames_of (ls 0) d.numel B (sigmoid_perturb-within v.field-0 d.numel B M (ins_of ls) r) c)
+fwd_unary A0 UnOp.Recip v p0 p1 d at t x y B M c ls ts nf r =
+    let F = un_facts A0 UnOp.Recip v p0 p1 d at t x y ls ts nf in
+    let P = nz_range_of (ins_of ls 0) d.numel B M c.0 (recip_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    recip_res v.field-0 d.numel p0 p1 ls ts F.0 F.1 F.2 F.3 B P.0 P.1 c.1
+
+-- ---- 3. the binary operations and their broadcasts: the ranges of their instances (both inputs at most B, and a
+-- divisor's gap), read where the instances unfold
+
+abbrev pub BinRange : BinOp → ℝ → ℝ → ℕ → ℕ → (ℕ → RT) → Type 1
+BinRange BinOp.Add B M na nb ins = RangeAB B na nb ins
+BinRange BinOp.Sub B M na nb ins = RangeAB B na nb ins
+BinRange BinOp.Mul B M na nb ins = RangeAB B na nb ins
+BinRange BinOp.Div B M na nb ins = RangeDiv B M na nb ins
+
+pub binary_range : (op : BinOp) (a b n : ℕ) (B M : ℝ) (ins : ℕ → RT) → (binary_perturb_of op a b n).Range B M ins
+    → BinRange op B M n n ins
+unfolding perturb_binary_open
+binary_range BinOp.Add a b n B M ins r = r
+binary_range BinOp.Sub a b n B M ins r = r
+binary_range BinOp.Mul a b n B M ins r = r
+binary_range BinOp.Div a b n B M ins r = r
+
+pub bcast_row_range : (op : BinOp) (a b rows cols : ℕ) (B M : ℝ) (ins : ℕ → RT) → (bcast_row_perturb_of op a b rows cols).Range B M ins
+    → BinRange op B M (rows *ℕ cols) cols ins
+unfolding perturb_binary_open
+bcast_row_range BinOp.Add a b rows cols B M ins r = r
+bcast_row_range BinOp.Sub a b rows cols B M ins r = r
+bcast_row_range BinOp.Mul a b rows cols B M ins r = r
+bcast_row_range BinOp.Div a b rows cols B M ins r = r
+
+pub bcast_col_range : (op : BinOp) (a b rows cols : ℕ) (B M : ℝ) (ins : ℕ → RT) → (bcast_col_perturb_of op a b rows cols).Range B M ins
+    → BinRange op B M (rows *ℕ cols) rows ins
+unfolding perturb_binary_open
+bcast_col_range BinOp.Add a b rows cols B M ins r = r
+bcast_col_range BinOp.Sub a b rows cols B M ins r = r
+bcast_col_range BinOp.Mul a b rows cols B M ins r = r
+bcast_col_range BinOp.Div a b rows cols B M ins r = r
+
+pub bcast_mid_range : (op : BinOp) (a b O Mi I : ℕ) (B M : ℝ) (ins : ℕ → RT) → (bcast_mid_perturb_of op a b O Mi I).Range B M ins
+    → BinRange op B M (O *ℕ (Mi *ℕ I)) (O *ℕ I) ins
+unfolding perturb_binary_open
+bcast_mid_range BinOp.Add a b O Mi I B M ins r = r
+bcast_mid_range BinOp.Sub a b O Mi I B M ins r = r
+bcast_mid_range BinOp.Mul a b O Mi I B M ins r = r
+bcast_mid_range BinOp.Div a b O Mi I B M ins r = r
+
+-- ---- 4. the clauses of `binary` and of the broadcasts on a node's lists, at the node's sizes
+
+pub bin_facts : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.Binary op a b) d at t x y ls ts
+    → BinClause (BinElement op) (ls 0) (ls 1) ts × (length (ls 0) ≡ d.numel) × (length (ls 1) ≡ d.numel) × (length ts ≡ d.numel)
+      × Fins (ls 0) d.numel × Fins (ls 1) d.numel
+bin_facts A0 op a b d at t x y ls ts nf =
+    let rel = nf.0.3 (ls 0) (ls 1) ts nf.3 nf.4 nf.2 in
+    let lt : length ts ≡ d.numel = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) in
+    let l0 : length (ls 0) ≡ d.numel = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.0 in
+    let l1 : length (ls 1) ≡ d.numel = nf.10 ∙ sym (ap (λ e. e.numel) nf.13) ∙ sym nf.1.1 in
+    (rel.2, l0, l1, lt, fins_of (ls 0) d.numel nf.6 l0, fins_of (ls 1) d.numel nf.7 l1)
+
+pub row_facts : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.BcastRow op a b) d at t x y ls ts
+    → RowClause (BinElement op) (ls 0) (ls 1) ts d.rows d.cols × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length (ls 1) ≡ d.cols)
+      × (length ts ≡ d.rows *ℕ d.cols) × Fins (ls 0) (d.rows *ℕ d.cols) × Fins (ls 1) d.cols
+row_facts A0 op a b d at t x y ls ts nf =
+    let rel = nf.0.3 (ls 0) (ls 1) ts nf.3 nf.4 nf.2 in
+    let ed : d ≡ dims_of x.shape = nf.11 ∙ ap dims_of nf.0.0 in
+    let lt : length ts ≡ d.rows *ℕ d.cols = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let l0 : length (ls 0) ≡ d.rows *ℕ d.cols = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.1.0 in
+    let l1 : length (ls 1) ≡ d.cols = nf.10 ∙ sym (ap (λ e. e.numel) nf.13) ∙ sym nf.1.1.1 in
+    (subst (λ e. RowClause (BinElement op) (ls 0) (ls 1) ts e.rows e.cols) (sym ed) rel.3, l0, l1, lt,
+     fins_of (ls 0) _ nf.6 l0, fins_of (ls 1) _ nf.7 l1)
+
+pub col_facts : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.BcastCol op a b) d at t x y ls ts
+    → ColClause (BinElement op) (ls 0) (ls 1) ts d.rows d.cols × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length (ls 1) ≡ d.rows)
+      × (length ts ≡ d.rows *ℕ d.cols) × Fins (ls 0) (d.rows *ℕ d.cols) × Fins (ls 1) d.rows
+col_facts A0 op a b d at t x y ls ts nf =
+    let rel = nf.0.3 (ls 0) (ls 1) ts nf.3 nf.4 nf.2 in
+    let ed : d ≡ dims_of x.shape = nf.11 ∙ ap dims_of nf.0.0 in
+    let lt : length ts ≡ d.rows *ℕ d.cols = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let l0 : length (ls 0) ≡ d.rows *ℕ d.cols = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.1.0 in
+    let l1 : length (ls 1) ≡ d.rows = nf.10 ∙ sym (ap (λ e. e.numel) nf.13) ∙ sym nf.1.1.1 in
+    (subst (λ e. ColClause (BinElement op) (ls 0) (ls 1) ts e.rows e.cols) (sym ed) rel.3, l0, l1, lt,
+     fins_of (ls 0) _ nf.6 l0, fins_of (ls 1) _ nf.7 l1)
+
+pub mid_facts : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ls : ℕ → List Float) (ts : List Float)
+    → NodeFacts A0 (Op.BcastMid op a b) d at t x y ls ts
+    → MidClause (BinElement op) (ls 0) (ls 1) ts d.d0 d.d1 d.d2 × (length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2)) × (length (ls 1) ≡ d.d0 *ℕ d.d2)
+      × (length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2)) × Fins (ls 0) (d.d0 *ℕ (d.d1 *ℕ d.d2)) × Fins (ls 1) (d.d0 *ℕ d.d2)
+mid_facts A0 op a b d at t x y ls ts nf =
+    let rel = nf.0.3 (ls 0) (ls 1) ts nf.3 nf.4 nf.2 in
+    let ed : d ≡ dims_of x.shape = nf.11 ∙ ap dims_of nf.0.0 in
+    let lt : length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let l0 : length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.1.0 in
+    let l1 : length (ls 1) ≡ d.d0 *ℕ d.d2 = nf.10 ∙ sym (ap (λ e. e.numel) nf.13) ∙ sym nf.1.1.1 in
+    (subst (λ e. MidClause (BinElement op) (ls 0) (ls 1) ts e.d0 e.d1 e.d2) (sym ed) rel.3, l0, l1, lt,
+     fins_of (ls 0) _ nf.6 l0, fins_of (ls 1) _ nf.7 l1)
+
+-- ---- 5. Op.Binary and the broadcasts: one exact IEEE operation, so one rounding of a bound on the exact result
+-- (2 B for add and sub, B B for mul and div)
+
+abbrev pub FwdCond_binary : BinOp → ℝ → ℝ → Type 0
+FwdCond_binary BinOp.Add B M = B + B ≤ room
+FwdCond_binary BinOp.Sub B M = B + B ≤ room
+FwdCond_binary BinOp.Mul B M = B * B ≤ room
+FwdCond_binary BinOp.Div B M = (𝟘 < M) × (B * B ≤ room)
+
+abbrev pub kappa_binary : BinOp → ℝ → ℝ → ℝ
+kappa_binary BinOp.Add B M = rat (bit 24) * (B + B) + rat (bit 150)
+kappa_binary BinOp.Sub B M = rat (bit 24) * (B + B) + rat (bit 150)
+kappa_binary BinOp.Mul B M = rat (bit 24) * (B * B) + rat (bit 150)
+kappa_binary BinOp.Div B M = rat (bit 24) * (B * B) + rat (bit 150)
+
+pub fwd_binary : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_binary op B M
+    → FwdOp A0 (Op.Binary op a b) d at t x y B M (kappa_binary op B M)
+fwd_binary A0 BinOp.Add a b d at t x y B M c ls ts nf r =
+    let F = bin_facts A0 BinOp.Add a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Add a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    add_res a.field-0 b.field-0 d.numel ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_binary A0 BinOp.Sub a b d at t x y B M c ls ts nf r =
+    let F = bin_facts A0 BinOp.Sub a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Sub a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    sub_res a.field-0 b.field-0 d.numel ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_binary A0 BinOp.Mul a b d at t x y B M c ls ts nf r =
+    let F = bin_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Mul a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    mul_res a.field-0 b.field-0 d.numel ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_binary A0 BinOp.Div a b d at t x y B M c ls ts nf r =
+    let F = bin_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let D = div_range_of B M d.numel d.numel (ins_of ls) (binary_range BinOp.Div a.field-0 b.field-0 d.numel B M (ins_of ls) r) c.0 in
+    div_res a.field-0 b.field-0 d.numel ls ts F.0 F.1 F.2 F.3 F.4 F.5 B D.0 D.1 D.2 c.1
+
+pub fwd_bcast_row : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_binary op B M
+    → FwdOp A0 (Op.BcastRow op a b) d at t x y B M (kappa_binary op B M)
+fwd_bcast_row A0 BinOp.Add a b d at t x y B M c ls ts nf r =
+    let F = row_facts A0 BinOp.Add a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Add a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_row_add_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_row A0 BinOp.Sub a b d at t x y B M c ls ts nf r =
+    let F = row_facts A0 BinOp.Sub a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Sub a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_row_sub_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_row A0 BinOp.Mul a b d at t x y B M c ls ts nf r =
+    let F = row_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_row_mul_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_row A0 BinOp.Div a b d at t x y B M c ls ts nf r =
+    let F = row_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.cols (ins_of ls) (bcast_row_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r) c.0 in
+    bcast_row_div_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B D.0 D.1 D.2 c.1
+
+pub fwd_bcast_col : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_binary op B M
+    → FwdOp A0 (Op.BcastCol op a b) d at t x y B M (kappa_binary op B M)
+fwd_bcast_col A0 BinOp.Add a b d at t x y B M c ls ts nf r =
+    let F = col_facts A0 BinOp.Add a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Add a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_col_add_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_col A0 BinOp.Sub a b d at t x y B M c ls ts nf r =
+    let F = col_facts A0 BinOp.Sub a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Sub a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_col_sub_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_col A0 BinOp.Mul a b d at t x y B M c ls ts nf r =
+    let F = col_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    bcast_col_mul_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_col A0 BinOp.Div a b d at t x y B M c ls ts nf r =
+    let F = col_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.rows (ins_of ls) (bcast_col_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r) c.0 in
+    bcast_col_div_res a.field-0 b.field-0 d.rows d.cols ls ts F.0 F.1 F.2 F.3 F.4 F.5 B D.0 D.1 D.2 c.1
+
+pub fwd_bcast_mid : (A0 : ℕ) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_binary op B M
+    → FwdOp A0 (Op.BcastMid op a b) d at t x y B M (kappa_binary op B M)
+fwd_bcast_mid A0 BinOp.Add a b d at t x y B M c ls ts nf r =
+    let F = mid_facts A0 BinOp.Add a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    bcast_mid_add_res a.field-0 b.field-0 d.d0 d.d1 d.d2 ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_mid A0 BinOp.Sub a b d at t x y B M c ls ts nf r =
+    let F = mid_facts A0 BinOp.Sub a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    bcast_mid_sub_res a.field-0 b.field-0 d.d0 d.d1 d.d2 ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_mid A0 BinOp.Mul a b d at t x y B M c ls ts nf r =
+    let F = mid_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    bcast_mid_mul_res a.field-0 b.field-0 d.d0 d.d1 d.d2 ls ts F.0 F.1 F.2 F.3 F.4 F.5 B R.ra R.rb c
+fwd_bcast_mid A0 BinOp.Div a b d at t x y B M c ls ts nf r =
+    let F = mid_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let D = div_range_of B M (d.d0 *ℕ (d.d1 *ℕ d.d2)) (d.d0 *ℕ d.d2) (ins_of ls)
+      (bcast_mid_range BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r) c.0 in
+    bcast_mid_div_res a.field-0 b.field-0 d.d0 d.d1 d.d2 ls ts F.0 F.1 F.2 F.3 F.4 F.5 B D.0 D.1 D.2 c.1
+
+-- ---- 6. Op.Glu: out[r, c] = a σ(b), GluForward's mixed bound, b at least -64 for B ≤ 64
+
+abbrev pub FwdCond_glu : ℝ → ℝ → Type 0
+FwdCond_glu B M = B ≤ rat (Q.nat 64)
+
+abbrev pub kappa_glu : ℝ → ℝ → ℝ
+kappa_glu B M = rat (bit 21) * B + rat (bit 150)
+
+-- a product cancels its positive factor
+pub cancel_left : (r c h : ℕ) → zero <ℕ r → r *ℕ c ≡ r *ℕ h → c ≡ h
+cancel_left r c h pos e = sym (mul-div_cancel_left c pos) ∙ ap (λ z. z /ℕ r) e ∙ mul-div_cancel_left h pos
+
+pub fwd_glu : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_glu B M
+    → FwdOp A0 (Op.Glu v) d at t x y B M (kappa_glu B M)
+fwd_glu A0 v d at t x y B M c ls ts nf r =
+    let rel = nf.0.4 (ls 0) ts nf.3 nf.2 in
+    let lx : length (ls 0) ≡ d.rows *ℕ (d.cols +ℕ d.cols) = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.1 in
+    let lo : length ts ≡ d.rows *ℕ d.cols = nf.8 ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let W : Within (ins_of ls 0) (d.rows *ℕ (d.cols +ℕ d.cols)) B = glu_perturb-range v.field-0 d.rows d.cols B M (ins_of ls) r in
+    elim (zero_or_pos d.rows) [
+      | inl z ↦ λ dm k l.
+          let l' : k <ℕ d.rows *ℕ d.cols = subst (λ m. k <ℕ m) (glu_sem-n v.field-0 d.rows d.cols) l in
+          absurd (omega only (subst (λ q. k <ℕ q *ℕ d.cols) z l'))
+      | inr pos ↦
+          let E : d.rows *ℕ d.cols ≡ d.rows *ℕ (get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2) =
+            nf.1.0 ∙ ap (λ e. e.numel) nf.11 ∙ nf.0.2
+            ∙ ap (λ q. q *ℕ (get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2)) (sym nf.0.1 ∙ sym (ap (λ e. e.rows) nf.11)) in
+          let h : d.cols ≡ get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2 = cancel_left d.rows _ _ pos E in
+          glu_res v.field-0 d.rows d.cols ls ts (subst (λ m. GluClause GluForward (ls 0) ts m) (sym h) rel.2) lx lo
+            (fins_of (ls 0) _ nf.6 lx) (tames_of (ls 0) _ B W c) B W
+    ]

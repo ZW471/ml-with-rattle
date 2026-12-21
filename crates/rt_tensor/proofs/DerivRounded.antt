@@ -8,6 +8,7 @@ from Rattle.rt_tensor.crate.needs use
     cpu-un_deriv-returns-in-Cos-goal, cpu-un_deriv-returns-in-Log-goal, cpu-un_deriv-returns-in-Square-goal
 from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
 from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
+from Rattle.rt_tensor.crate.proofs.ZeroCases use mul_zero, neg_zero_has, sin_zero, zero_right
 from Rattle.rt_tensor.specs.Calculus use DerivModel
 from Rattle.rt_tensor.types use ops-UnOp as UnOp
 use Rattle.core.specs.Numbers.Elementary as E
@@ -113,20 +114,23 @@ at_op {o} {p0} {p1} {x} {r} c same holds = subst (λ u. DerivModel u p0 p1 x r) 
 -- 2.0 * x: the rounding of 2 * val x.
 square_case : (x r : Float) → T (fits binary32 x)
     → canonicalize r ≡ F.mul binary32 lit_two (rounded binary32 x)
-    → IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (whole 2 * real x) r
-square_case x r held same finite nonzero =
-    let product_nonzero : ¬ (Q.◌*◌ (val lit_two) (val x) ≡ Q.𝟘) = λ vanishes.
-      nonzero (zero_of_double (val x) (subst (λ a. Q.◌*◌ a (val x) ≡ Q.𝟘) lit_two_val vanishes)) in
+    → IsFinite x → (¬ (val x ≡ Q.𝟘) → Rounds binary32 (whole 2 * real x) r) × (val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+square_case x r held same finite =
     let is_product : r ≡ F.mul binary32 lit_two x =
       result_of_number r _ (same ∙ ap (F.mul binary32 lit_two) (operand_of x held finite))
         (mul_no_nan lit_two x tt finite) in
-    let is_rounding : r ≡ round_rat binary32 (Q.◌*◌ (val lit_two) (val x)) =
-      is_product ∙ mul_rounds binary32 lit_two x tt finite product_nonzero in
-    let exact : rat (Q.◌*◌ (val lit_two) (val x)) ≡ whole 2 * real x =
-      rat-mul (val lit_two) (val x) ∙ ap (λ a. rat a * real x) lit_two_val in
-    subst (λ y. Rounds binary32 y r) exact
-      (subst (Rounds binary32 (rat (Q.◌*◌ (val lit_two) (val x)))) (sym is_rounding)
-        (rounds_exact binary32 (Q.◌*◌ (val lit_two) (val x))))
+    (λ nonzero.
+      let product_nonzero : ¬ (Q.◌*◌ (val lit_two) (val x) ≡ Q.𝟘) = λ vanishes.
+        nonzero (zero_of_double (val x) (subst (λ a. Q.◌*◌ a (val x) ≡ Q.𝟘) lit_two_val vanishes)) in
+      let is_rounding : r ≡ round_rat binary32 (Q.◌*◌ (val lit_two) (val x)) =
+        is_product ∙ mul_rounds binary32 lit_two x tt finite product_nonzero in
+      let exact : rat (Q.◌*◌ (val lit_two) (val x)) ≡ whole 2 * real x =
+        rat-mul (val lit_two) (val x) ∙ ap (λ a. rat a * real x) lit_two_val in
+      subst (λ y. Rounds binary32 y r) exact
+        (subst (Rounds binary32 (rat (Q.◌*◌ (val lit_two) (val x)))) (sym is_rounding)
+          (rounds_exact binary32 (Q.◌*◌ (val lit_two) (val x)))),
+     λ z. let H = mul_zero lit_two x tt finite (zero_right (val lit_two) (val x) z) in
+       (subst (λ w. IsFinite w) (sym is_product) H.0, ap val is_product ∙ H.1))
 
 -- 1.0 / x: the rounding of 1 / val x, which is the real inverse of x.
 log_case : (x r : Float) → T (fits binary32 x)
@@ -155,13 +159,20 @@ log_case x r held same finite h =
 
 -- -x.sin(): the negation is exact, so negated again it is the `sin` result, near sin x where x is
 -- finite and not 0.
-cos_case : (x s : Float) → E.Near32 (E.sin x) s
+cos_near : (x s : Float) → E.Near32 (E.sin x) s
     → IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) (F.neg (F.neg s))
-cos_case (fin t zero e) _ _ _ nonzero = absurd (nonzero (val-zero t e))
-cos_case (fin t (suc m) e) s near _ _ =
+cos_near (fin t zero e) _ _ _ nonzero = absurd (nonzero (val-zero t e))
+cos_near (fin t (suc m) e) s near _ _ =
     subst (RoundsWithin binary32 52 (Trig.sin (real (fin t (suc m) e)))) (sym (neg_neg s)) near
-cos_case (inf _) _ _ never _ = absurd never
-cos_case (nan _ _ _) _ _ never _ = absurd never
+cos_near (inf _) _ _ never _ = absurd never
+cos_near (nan _ _ _) _ _ never _ = absurd never
+
+-- at x = 0, sin returns a 0, and so does its negation
+cos_case : (x s : Float) → E.Near32 (E.sin x) s
+    → IsFinite x
+    → (¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) (F.neg (F.neg s)))
+      × (val x ≡ Q.𝟘 → IsFinite (F.neg s) × (val (F.neg s) ≡ Q.𝟘))
+cos_case x s near X = (λ nonzero. cos_near x s near X nonzero, λ z. neg_zero_has s (sin_zero x s near X z))
 
 -- ---- The goals
 

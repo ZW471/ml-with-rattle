@@ -13,6 +13,7 @@ from Rattle.rt_tensor.crate.proofs.Glue use Close-mul, Close-refl, budget, facto
 from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
 from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
 from Rattle.rt_tensor.crate.proofs.Reals use sigmoid-pos, sigmoid_lower
+from Rattle.rt_tensor.crate.proofs.ZeroCases use mul_zero, tanh_zero, val_suc_nonzero, zero_left
 from Rattle.rt_tensor.crate.proofs.Steps use
     div_no_nan, lit_one, lit_one_val, mul_no_nan, nonzero_of_pos, product_ne_zero, tanh_case
 from Rattle.rt_tensor.specs.Calculus use ForwardModel, SigmoidModel, Tame, rsqrt
@@ -111,10 +112,10 @@ cpu-un_scalar-returns-in-Rsqrt known =
 
 -- ---- x * sigmoid(x)
 
-silu_case : (x s r : Float) → T (fits binary32 x) → T (fits binary32 s) → SigmoidModel x s
+silu_near : (x s r : Float) → T (fits binary32 x) → T (fits binary32 s) → SigmoidModel x s
     → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 s)
     → Tame x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 21 (real x * sigmoid (real x)) r
-silu_case x s r xh sh model same tame nz =
+silu_near x s r xh sh model same tame nz =
     let (w, S, spos, _) = model tame in
     let (X, L) = tame in
     let σ = sigmoid (real x) in
@@ -131,6 +132,18 @@ silu_case x s r xh sh model same tame nz =
     RoundsWithin-of_Close binary32 21 _ (real x * σ) (Q.◌*◌ (val x) (val s)) r rounding cm
       (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
 
+-- at x = 0 the product with the finite sigmoid is a 0
+silu_case : (x s r : Float) → T (fits binary32 x) → T (fits binary32 s) → SigmoidModel x s
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 s)
+    → Tame x → (¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 21 (real x * sigmoid (real x)) r) × (val x ≡ Q.𝟘 → IsFinite r × (val r ≡ Q.𝟘))
+silu_case x s r xh sh model same tame =
+    let (_, S, _, _) = model tame in
+    let X = tame.0 in
+    let is : r ≡ F.mul binary32 x s =
+      result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x xh X) (operand_of s sh S)) (mul_no_nan x s X S) in
+    (λ nz. silu_near x s r xh sh model same tame nz,
+     λ z. let H = mul_zero x s X S (zero_left (val x) (val s) z) in (subst (λ w. IsFinite w) (sym is) H.0, ap val is ∙ H.1))
+
 pub cpu-un_scalar-returns-in-Silu {𝓁} : cpu-un_scalar-returns-in-Silu-goal {𝓁}
 cpu-un_scalar-returns-in-Silu known =
     at_op UnOp.Silu known.in-Silu.is
@@ -141,7 +154,9 @@ cpu-un_scalar-returns-in-Silu known =
 
 pub cpu-un_scalar-returns-in-Tanh {𝓁} : cpu-un_scalar-returns-in-Tanh-goal {𝓁}
 cpu-un_scalar-returns-in-Tanh known =
-    at_op UnOp.Tanh known.in-Tanh.is (tanh_case known.args.x known.tanh.result known.tanh.ensures.near)
+    at_op UnOp.Tanh known.in-Tanh.is λ X.
+      (λ nz. tanh_case known.args.x known.tanh.result known.tanh.ensures.near X nz,
+       λ z. tanh_zero known.args.x known.tanh.result known.tanh.ensures.near X z)
 
 -- ---- x.powf(p0): for a positive x and an exponent other than 0, the library is within a part in 2 ^ 52
 -- of exp (p0 ln x), which is pow; at x = 1 it returns exactly 1, which is pow too
@@ -197,6 +212,15 @@ pow_case (nan _ _ _) _ _ _ never _ _ _ = absurd never
 pow_case _ (inf _) _ _ _ never _ _ = absurd never
 pow_case _ (nan _ _ _) _ _ _ never _ _ = absurd never
 
+-- an exponent of value 0: `powf` returns exactly 1.0, whatever its base
+pow_zero_case : (x p r : Float) → E.Near32 (E.powf x p) r → IsFinite p → val p ≡ Q.𝟘 → r ≡ fin false 1 (pos 0)
+pow_zero_case x (fin t zero d) r near _ _ = near
+pow_zero_case x (fin t (suc n) d) r near _ z = absurd (val_suc_nonzero t n d z)
+pow_zero_case x (inf _) _ _ never _ = absurd never
+pow_zero_case x (nan _ _ _) _ _ never _ = absurd never
+
 pub cpu-un_scalar-returns-in-Pow {𝓁} : cpu-un_scalar-returns-in-Pow-goal {𝓁}
 cpu-un_scalar-returns-in-Pow known =
-    at_op UnOp.Pow known.in-Pow.is (pow_case known.args.x known.args.p0 known.powf.result known.powf.ensures.near)
+    at_op UnOp.Pow known.in-Pow.is λ X P h.
+      (λ nz. pow_case known.args.x known.args.p0 known.powf.result known.powf.ensures.near X P h nz,
+       λ z. pow_zero_case known.args.x known.args.p0 known.powf.result known.powf.ensures.near P z)

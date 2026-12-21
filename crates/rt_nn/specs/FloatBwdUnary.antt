@@ -1,0 +1,386 @@
+-- The backward residuals of the elementwise family at the op level (`BwdOp` of `FloatIface.antt`), proved from the
+-- clause of each gradient `local_gradients` hands an input (`GradRel`): `Op.Unary` (`ops::unary_bwd`, the eighteen
+-- `UnOp` cases) and `Op.Glu` (`ops::glu_bwd`) here, the binary operations and their broadcasts in `FloatBwdBinary.antt`.
+-- The gradient is a CPU list (its clause keeps the upstream gradient's device), of the input's size, finite (the
+-- residual lemmas of `ResidualBwdRowsUnary.antt` give the products finite for G times the derivative's bound at most
+-- 2^120) and within the residual lemma's constant of the local gradient. The conditions `BwdCond_*` are what the
+-- lemmas ask of the range (B, M) and of the upstream gradient's bound G: a positive margin (the node's domain and its
+-- kinks are read off the range, `PerturbSem.dom` and `.sm`), the caps of the derivative's clause on B (2^100 for the
+-- exponential, the square and the logarithm, 64 under the sigmoid, B^3 ≤ 2^100 and B ≤ 2^100 for 1 / sqrt x, which
+-- keep its inputs normal, 2^50 for 1 / x), Pow's exponent finite with |p0| ≤ 2^10 and room (1 + |p0|) L ≤ 2^120 for
+-- the bound L = exp (|p0 - 1| B) on x^(p0 - 1), and G times the derivative's bound at most 2^120. The constants are
+-- the lemmas' `un_err G FB E` with the derivative bounds at B (L = B for log, sqrt, 1 / sqrt and 1 / x, where the
+-- range gives x B ≥ 1).
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌/◌ as ◌/ℕ◌, ◌^◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, length, true, ⊤, ◌≡◌
+from native.List use get_elem?, get_or
+from RattleIeee.Float use Float
+from RattleFloats.Ieee use binary32
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, least_normal, val
+from RattleFloats.Proofs.Real use rat_reflects
+from RattleFloats.Proofs.Sizes use rat-abs
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_of_<
+from reals.Analysis.Exp use exp
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt
+from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, of_≡, ◌&◌, ◌✕◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Tensor, ops-UnOp as UnOp
+from Rattle.rt_tensor.specs use AllFinite, cpu_values
+from Rattle.rt_nn.specs.Chain use Dims, dims_of
+from Rattle.rt_nn.specs.Values use Rel_unary_bwd
+from Rattle.rt_nn.specs.FloatIface use BwdOp, NodeFacts
+from Rattle.rt_nn.specs.FloatRun use cpu_of_on, list_of, on_of_cpu
+from Rattle.rt_nn.specs.FloatFwdUnary use fins_of, un_facts
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use opt_or
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use un_err
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsUnary use
+    UnBwd, UnaryClause, abs_bwd_res, add_scalar_bwd_res, clamp_bwd_res, cos_bwd_res, e52, ee, exp_bwd_res, log_bwd_res,
+    neg_bwd_res, recip_bwd_res, relu_bwd_res, rsqrt_bwd_res, scale_bwd_res, sigmoid_bwd_res, silu_bwd_res, sin_bwd_res,
+    sqrt_bwd_res, square_bwd_res, tanh_bwd_res
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdPow use pow_bwd_res_gen, pow_err
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use pos_range_of, nz_range_of
+from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use abs_hi, abs_nn, log_size, one_le, pow_size, sqrt_big
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use
+    abs_sem-view, add_scalar_sem-view, clamp_sem-view, cos_sem-view, exp_sem-view, log_sem-view, neg_sem-view, pow_sem-view,
+    recip_sem-view, relu_sem-view, rsqrt_sem-view, scale_sem-view, sigmoid_sem-view, silu_sem-view, sin_sem-view,
+    sqrt_sem-view, square_sem-view, tanh_sem-view
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use
+    exp_perturb-within, log_perturb-range, pow_perturb-range, recip_perturb-range, rsqrt_perturb-range,
+    silu_perturb-within, sigmoid_perturb-within, sqrt_perturb-range, square_perturb-within
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use tames_of
+from Rattle.rt_tensor.specs.Calculus.PerturbUnary use
+    abs_perturb, add_scalar_perturb, clamp_perturb, cos_perturb, exp_perturb, log_perturb, neg_perturb, pow_perturb,
+    recip_perturb, relu_perturb, rsqrt_perturb, scale_perturb, sigmoid_perturb, silu_perturb, sin_perturb, sqrt_perturb,
+    square_perturb, tanh_perturb
+from reals.Field.FieldLaws use ≤_refl
+from Rattle.rt_tensor.specs.Calculus use Tame
+from Rattle.rt_tensor.specs.Calculus.Arena use zero_or_pos
+from Rattle.rt_tensor.specs.Calculus.NodesRows use flat-lt, glu_sem, glu_sem-ar, glu_sem-n, glu_sem-nin
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use glu_perturb-range
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use GluClause, glu_bwd_fin, glu_bwd_res, glu_err
+from Rattle.rt_nn.specs.FloatFwdUnary use cancel_left
+
+-- ---- 1. a gradient's list: on the CPU where the upstream gradient is, finite, of the input's size
+
+-- a list of n elements that are finite below n is finite
+pub allfin_of : (xs : List Float) (n : ℕ) → length xs ≡ n → ((c : ℕ) → c <ℕ n → IsFinite (get_or xs c zf)) → AllFinite xs
+allfin_of xs n e f i v l h =
+    let E : get_elem? xs i ≡ Some (get_or xs i zf) = elem_at xs i l in
+    let ev : get_or xs i zf ≡ v = ap (λ o. opt_or o zf) (sym E ∙ h) in
+    subst (λ w. IsFinite w) ev (f i (subst (λ m. i <ℕ m) e l))
+
+-- the facts `unary_bwd`'s clause gives on the node's lists: the gradient's list cs, the clause, the lengths at the
+-- node's size, finite upstream gradients and inputs
+pub unb_facts : (A0 : ℕ) (op : UnOp) (v : Var) (p0 p1 : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.Unary op v p0 p1) d at t x y ls ts
+    → (g : Tensor) (gs : List Float) → cpu_values g.storage ≡ Some gs → AllFinite gs → length gs ≡ t.shape.numel
+    → (c : Tensor) → Rel_unary_bwd op g x p0 p1 c
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × (length (ls 0) ≡ d.numel) × (length gs ≡ d.numel)
+      × (length cs ≡ d.numel) × UnaryClause op p0 p1 (ls 0) gs cs
+      × ((i : ℕ) → i <ℕ d.numel → IsFinite (get_or gs i zf)) × ((i : ℕ) → i <ℕ d.numel → IsFinite (get_or (ls 0) i zf))
+unb_facts A0 op v p0 p1 d at t x y ls ts nf g gs gc gf gl c rel =
+    let cc : cpu_values c.storage ≡ Some (list_of (cpu_values c.storage)) =
+      cpu_of_on c.storage (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let R = rel.3 gs (ls 0) (list_of (cpu_values c.storage)) gc nf.3 cc in
+    let F = un_facts A0 op v p0 p1 d at t x y ls ts nf in
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    (list_of (cpu_values c.storage), cc, F.1, lg, R.0 ∙ F.1, R.2, fins_of gs d.numel gf lg, F.3)
+
+-- a unary node's gradient, from its residual lemma (`UnBwd`: the residual and the gradients finite at any point of
+-- the domain off the kinks, which the range gives at a positive margin), at the one input position
+pub un_finish : (S : NodeSem) (P : PerturbSem S) (n : ℕ) (ls : ℕ → List Float) (gs cs : List Float) (K B M : ℝ) (c : Tensor)
+    → S.ar ≡ 1 → ((q : ℕ) → S.nin q ≡ n) → 𝟘 < M → P.Range B M (ins_of ls)
+    → cpu_values c.storage ≡ Some cs → length cs ≡ n
+    → UnBwd S ls gs cs n K
+    → (p : ℕ) → p <ℕ S.ar
+    → (cs' : List Float) × (cpu_values c.storage ≡ Some cs') × AllFinite cs' × (length cs' ≡ S.nin p) × BwdRes S ls gs p cs' K
+un_finish S P n ls gs cs K B M c ar nin pm r cc lc U p lp =
+    let p0 : p ≡ 0 = omega only (subst (λ m. p <ℕ m) ar lp) in
+    (cs, cc, allfin_of cs n lc (U.1 (P.dom B M (ins_of ls) pm r) (P.sm B M (ins_of ls) pm r)), lc ∙ sym (nin p),
+     subst (λ q. BwdRes S ls gs q cs K) (sym p0) U.0)
+
+-- ---- 2. the ranges of the ops with a domain, as the residual lemmas take them
+
+-- 1 ≤ x B and x ≤ B (the range of log, sqrt, 1 / sqrt and powers, `pos_range_of`): x > 0, B ≥ 1, and B x ≥ 1
+pub pos_facts' : (u B : ℝ) → abs u ≤ B → 𝟙 ≤ u * B → (𝟘 ≤ B) × (u ≤ B) × (𝟘 < u) × (𝟙 ≤ B) × (𝟙 ≤ B * u)
+pos_facts' u B hb hm =
+    let hB : 𝟘 ≤ B = lin (hb & abs_nn u) (reify atom) unfold follows in tt in
+    let le : u ≤ B = lin (hb & abs_hi u) (reify atom) unfold follows in tt in
+    let pos : 𝟘 < u = Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal.pos_of_bound u B hB hm in
+    (hB, le, pos, one_le u B hm le hB, lin hm (reify atom) unfold follows in tt)
+
+-- B ≤ 2^e with 1 ≤ x B and x ≥ 0: x ≥ 2^-e
+pub inv_floor : (u B K : ℝ) → 𝟘 ≤ u → 𝟙 ≤ u * B → B ≤ K → 𝟙 ≤ u * K
+inv_floor u B K u0 hm hK = lin (hm & u0 ✕ hK) (reify atom) unfold follows in tt
+
+-- ---- 3. Op.Unary: the conditions and the constants, op by op
+
+-- Pow's bound on x^(p0 - 1) for x in [1 / B, B] (|ln x| ≤ B), and the part of its derivative's general clause
+abbrev pub powL : Float → ℝ → ℝ
+powL p0 B = exp (abs (real p0 - 𝟙) * B)
+
+abbrev pub powE : Float → Q.ℚ
+powE p0 = Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)
+
+-- 2^120, the room the products g d keep below the largest float
+abbrev pub cap120 : ℝ
+cap120 = rat (Q.nat (2 ^ 120))
+
+abbrev pub BwdCond_unary : UnOp → Float → Float → ℝ → ℝ → ℝ → Type 0
+BwdCond_unary UnOp.Neg p0 p1 B M G = (𝟘 < M) × (G * 𝟙 ≤ cap120)
+BwdCond_unary UnOp.Exp p0 p1 B M G = (𝟘 < M) × (exp B ≤ rat (Q.nat (2 ^ 100))) × (G * (exp B + e52 (exp B)) ≤ cap120)
+BwdCond_unary UnOp.Log p0 p1 B M G = (𝟘 < M) × (B ≤ rat (Q.nat (2 ^ 100))) × (G * (B + e52 B) ≤ cap120)
+BwdCond_unary UnOp.Sqrt p0 p1 B M G = (𝟘 < M) × (B ≤ rat (Q.nat (2 ^ 100))) × (G * (½ * B + ee 23 (½ * B)) ≤ cap120)
+BwdCond_unary UnOp.Rsqrt p0 p1 B M G =
+    (𝟘 < M) × (B ≤ rat (Q.nat (2 ^ 100))) × (B * B * B ≤ rat (Q.nat (2 ^ 100)))
+    × (G * (½ * (B * B * B) + ee 21 (½ * (B * B * B))) ≤ cap120)
+BwdCond_unary UnOp.Square p0 p1 B M G = (𝟘 < M) × (B ≤ rat (Q.nat (2 ^ 100))) × (G * (whole 2 * B + e52 (whole 2 * B)) ≤ cap120)
+BwdCond_unary UnOp.Relu p0 p1 B M G = (𝟘 < M) × (G * 𝟙 ≤ cap120)
+BwdCond_unary UnOp.Silu p0 p1 B M G =
+    (𝟘 < M) × (B ≤ rat (Q.nat 64)) × (G * (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) ≤ cap120)
+BwdCond_unary UnOp.Tanh p0 p1 B M G = (𝟘 < M) × (G * (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) ≤ cap120)
+BwdCond_unary UnOp.Sin p0 p1 B M G = (𝟘 < M) × (G * (𝟙 + e52 𝟙) ≤ cap120)
+BwdCond_unary UnOp.Cos p0 p1 B M G = (𝟘 < M) × (G * (𝟙 + e52 𝟙) ≤ cap120)
+BwdCond_unary UnOp.Scale p0 p1 B M G = (𝟘 < M) × IsFinite p0 × (G * abs (real p0) ≤ cap120)
+BwdCond_unary UnOp.AddScalar p0 p1 B M G = (𝟘 < M) × (G * 𝟙 ≤ cap120)
+BwdCond_unary UnOp.Pow p0 p1 B M G =
+    (𝟘 < M) × IsFinite p0 × Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) × ((𝟙 + abs (real p0)) * powL p0 B ≤ cap120)
+    × (G * (abs (real p0) * powL p0 B + pow_err (powE p0) (abs (real p0) * powL p0 B)) ≤ cap120)
+BwdCond_unary UnOp.Clamp p0 p1 B M G = (𝟘 < M) × IsFinite p0 × IsFinite p1 × (G * 𝟙 ≤ cap120)
+BwdCond_unary UnOp.Abs p0 p1 B M G = (𝟘 < M) × (G * 𝟙 ≤ cap120)
+BwdCond_unary UnOp.Sigmoid p0 p1 B M G = (𝟘 < M) × (B ≤ rat (Q.nat 64)) × (G * (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) ≤ cap120)
+BwdCond_unary UnOp.Recip p0 p1 B M G =
+    (𝟘 < M) × (B ≤ rat (Q.nat (2 ^ 50))) × (B * B ≤ rat (Q.nat (2 ^ 100))) × (G * (B * B + ee 23 (B * B)) ≤ cap120)
+
+-- the residual: u G FB + 2^-150 + G E (`un_err`) for a derivative value at most FB within E of the derivative
+abbrev pub kappa'_unary : UnOp → Float → Float → ℝ → ℝ → ℝ → ℝ
+kappa'_unary UnOp.Neg p0 p1 B M G = un_err G 𝟙 𝟘
+kappa'_unary UnOp.Exp p0 p1 B M G = un_err G (exp B + e52 (exp B)) (e52 (exp B))
+kappa'_unary UnOp.Log p0 p1 B M G = un_err G (B + e52 B) (e52 B)
+kappa'_unary UnOp.Sqrt p0 p1 B M G = un_err G (½ * B + ee 23 (½ * B)) (ee 23 (½ * B))
+kappa'_unary UnOp.Rsqrt p0 p1 B M G = un_err G (½ * (B * B * B) + ee 21 (½ * (B * B * B))) (ee 21 (½ * (B * B * B)))
+kappa'_unary UnOp.Square p0 p1 B M G = un_err G (whole 2 * B + e52 (whole 2 * B)) (e52 (whole 2 * B))
+kappa'_unary UnOp.Relu p0 p1 B M G = un_err G 𝟙 𝟘
+kappa'_unary UnOp.Silu p0 p1 B M G = un_err G (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) (rat (bit 20) * (𝟙 + B) + rat (bit 148))
+kappa'_unary UnOp.Tanh p0 p1 B M G = un_err G (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘)
+kappa'_unary UnOp.Sin p0 p1 B M G = un_err G (𝟙 + e52 𝟙) (e52 𝟙)
+kappa'_unary UnOp.Cos p0 p1 B M G = un_err G (𝟙 + e52 𝟙) (e52 𝟙)
+kappa'_unary UnOp.Scale p0 p1 B M G = un_err G (abs (real p0)) 𝟘
+kappa'_unary UnOp.AddScalar p0 p1 B M G = un_err G 𝟙 𝟘
+kappa'_unary UnOp.Pow p0 p1 B M G =
+    un_err G (abs (real p0) * powL p0 B + pow_err (powE p0) (abs (real p0) * powL p0 B)) (pow_err (powE p0) (abs (real p0) * powL p0 B))
+kappa'_unary UnOp.Clamp p0 p1 B M G = un_err G 𝟙 𝟘
+kappa'_unary UnOp.Abs p0 p1 B M G = un_err G 𝟙 𝟘
+kappa'_unary UnOp.Sigmoid p0 p1 B M G = un_err G (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) (rat (bit 20) * 𝟙 + rat (bit 149))
+kappa'_unary UnOp.Recip p0 p1 B M G = un_err G (B * B + ee 23 (B * B)) (ee 23 (B * B))
+
+pub bwd_unary : (A0 : ℕ) (dev : Device) (op : UnOp) (v : Var) (p0 p1 : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_unary op p0 p1 B M G
+    → BwdOp A0 dev (Op.Unary op v p0 p1) d at t x y B M G (kappa'_unary op p0 p1 B M G)
+bwd_unary A0 dev UnOp.Neg v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Neg v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = neg_sem-view v.field-0 d.numel in
+    un_finish _ (neg_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (neg_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.AddScalar v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.AddScalar v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = add_scalar_sem-view v.field-0 d.numel (real p0) in
+    un_finish _ (add_scalar_perturb v.field-0 d.numel (real p0)) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (add_scalar_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Scale v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Scale v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = scale_sem-view v.field-0 d.numel (real p0) in
+    un_finish _ (scale_perturb v.field-0 d.numel (real p0)) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (scale_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 c.1 (subst (λ m. Within (vals gs) m G) V.size gw) c.2) p lp
+bwd_unary A0 dev UnOp.Relu v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Relu v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = relu_sem-view v.field-0 d.numel in
+    un_finish _ (relu_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (relu_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Abs v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Abs v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = abs_sem-view v.field-0 d.numel in
+    un_finish _ (abs_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (abs_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Clamp v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Clamp v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = clamp_sem-view v.field-0 d.numel (real p0) (real p1) in
+    un_finish _ (clamp_perturb v.field-0 d.numel (real p0) (real p1)) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (clamp_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 c.1 c.2 (subst (λ m. Within (vals gs) m G) V.size gw) c.3)
+      p lp
+bwd_unary A0 dev UnOp.Exp v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Exp v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = exp_sem-view v.field-0 d.numel in
+    un_finish _ (exp_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (exp_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6 U.7 (exp_perturb-within v.field-0 d.numel B M (ins_of ls) r)
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.1 c.2) p lp
+bwd_unary A0 dev UnOp.Sin v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Sin v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = sin_sem-view v.field-0 d.numel in
+    un_finish _ (sin_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (sin_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Cos v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Cos v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = cos_sem-view v.field-0 d.numel in
+    un_finish _ (cos_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (cos_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Tanh v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Tanh v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = tanh_sem-view v.field-0 d.numel in
+    un_finish _ (tanh_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (tanh_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 U.7 (subst (λ m. Within (vals gs) m G) V.size gw) c.1) p lp
+bwd_unary A0 dev UnOp.Square v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Square v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = square_sem-view v.field-0 d.numel in
+    un_finish _ (square_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (square_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6 U.7
+        (square_perturb-within v.field-0 d.numel B M (ins_of ls) r) (subst (λ m. Within (vals gs) m G) V.size gw) c.1 c.2) p lp
+bwd_unary A0 dev UnOp.Sigmoid v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Sigmoid v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = sigmoid_sem-view v.field-0 d.numel in
+    let T = tames_of (ls 0) d.numel B (sigmoid_perturb-within v.field-0 d.numel B M (ins_of ls) r) c.1 in
+    un_finish _ (sigmoid_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (sigmoid_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 G U.2 U.3 U.4 U.5 U.6 (λ i l. (U.7 i l, T i l))
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.2) p lp
+bwd_unary A0 dev UnOp.Silu v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Silu v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = silu_sem-view v.field-0 d.numel in
+    let W = silu_perturb-within v.field-0 d.numel B M (ins_of ls) r in
+    let T = tames_of (ls 0) d.numel B W c.1 in
+    un_finish _ (silu_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (silu_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6 (λ i l. (U.7 i l, T i l)) W
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.2) p lp
+bwd_unary A0 dev UnOp.Log v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Log v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = log_sem-view v.field-0 d.numel in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (log_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    un_finish _ (log_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (log_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6 U.7
+        (λ i l. lin (P.1 i l) (reify atom) unfold follows in tt)
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.1 c.2) p lp
+bwd_unary A0 dev UnOp.Sqrt v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Sqrt v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = sqrt_sem-view v.field-0 d.numel in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (sqrt_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    un_finish _ (sqrt_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (sqrt_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6 U.7
+        (λ i h l.
+          let F = pos_facts' (vals (ls 0) i) B (P.0 i l) (P.1 i l) in
+          lin (sqrt_big (vals (ls 0) i) B (≤_of_< _ _ F.2) (P.1 i l) F.3) (reify atom) unfold follows in tt)
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.1 c.2) p lp
+bwd_unary A0 dev UnOp.Rsqrt v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Rsqrt v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = rsqrt_sem-view v.field-0 d.numel in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (rsqrt_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    un_finish _ (rsqrt_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (rsqrt_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6
+        (λ i l.
+          let F = pos_facts' (vals (ls 0) i) B (P.0 i l) (P.1 i l) in
+          let lo : 𝟙 ≤ vals (ls 0) i * rat (Q.nat (2 ^ 100)) = inv_floor (vals (ls 0) i) B _ (≤_of_< _ _ F.2) (P.1 i l) c.1 in
+          (U.7 i l,
+           rat_reflects _ _ (lin lo (reify atom) unfold follows in tt),
+           rat_reflects _ _ (lin (F.1 & c.1) (reify atom) unfold follows in tt)))
+        (λ i h l.
+          let F = pos_facts' (vals (ls 0) i) B (P.0 i l) (P.1 i l) in
+          lin (sqrt_big (vals (ls 0) i) B (≤_of_< _ _ F.2) (P.1 i l) F.3) (reify atom) unfold follows in tt)
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.2 c.3) p lp
+bwd_unary A0 dev UnOp.Recip v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Recip v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = recip_sem-view v.field-0 d.numel in
+    let P = nz_range_of (ins_of ls 0) d.numel B M c.0 (recip_perturb-range v.field-0 d.numel B M (ins_of ls) r) in
+    un_finish _ (recip_perturb v.field-0 d.numel) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (recip_bwd_res v.field-0 d.numel p0 p1 ls gs U.0 B G U.2 U.3 U.4 U.5 U.6
+        (λ i l.
+          let u = vals (ls 0) i in
+          let lo : 𝟙 ≤ abs u * rat (Q.nat (2 ^ 50)) = inv_floor (abs u) B _ (abs_nn u) (P.1 i l) c.1 in
+          let ea : rat {R = ℝ} (Q.abs (val (get_or (ls 0) i zf))) ≡ abs u = rat-abs ℝ_algebra (val (get_or (ls 0) i zf)) in
+          (U.7 i l,
+           rat_reflects _ _ (subst (λ z. rat (bit 63) ≤ z) (sym ea) (lin lo (reify atom) unfold follows in tt)),
+           rat_reflects _ _ (subst (λ z. z ≤ rat (Q.nat (2 ^ 63))) (sym ea) (lin (P.0 i l & c.1) (reify atom) unfold follows in tt))))
+        (λ i l. lin (P.1 i l) (reify atom) unfold follows in tt)
+        (subst (λ m. Within (vals gs) m G) V.size gw) c.2 c.3) p lp
+bwd_unary A0 dev UnOp.Pow v p0 p1 d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let U = unb_facts A0 UnOp.Pow v p0 p1 d at t x y ls ts nf g gs gc gf gl cg rel in
+    let V = pow_sem-view v.field-0 d.numel (real p0) in
+    let P = pos_range_of (ins_of ls 0) d.numel B M c.0 (pow_perturb-range v.field-0 d.numel (real p0) B M (ins_of ls) r) in
+    un_finish _ (pow_perturb v.field-0 d.numel (real p0)) d.numel ls gs U.0 _ B M cg V.ar V.size_in c.0 r U.1 U.4
+      (pow_bwd_res_gen v.field-0 d.numel p0 p1 ls gs U.0 (powL p0 B) G U.2 U.3 U.4 U.5 U.6 U.7 c.1 c.2
+        (λ i h l.
+          let u = vals (ls 0) i in
+          let F = pos_facts' u B (P.0 i l) (P.1 i l) in
+          let lg = log_size u B B h (P.1 i l) F.1 (≤_refl B) in
+          lin (pow_size (real p0 - 𝟙) u B h lg & abs_hi (pow u h (real p0 - 𝟙))) (reify atom) unfold follows in tt)
+        c.3 (subst (λ m. Within (vals gs) m G) V.size gw) c.4) p lp
+
+-- ---- 4. Op.Glu: the gradient of a and b in one list (`glu_bwd`), finite, within glu_err of the local gradient
+
+abbrev pub BwdCond_glu : ℝ → ℝ → ℝ → Type 0
+BwdCond_glu B M G = (B ≤ rat (Q.nat 64)) × (G ≤ cap120) × (G * B ≤ cap120)
+
+abbrev pub kappa'_glu : ℝ → ℝ → ℝ → ℝ
+kappa'_glu B M G = glu_err G B
+
+pub bwd_glu : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_glu B M G
+    → BwdOp A0 dev (Op.Glu v) d at t x y B M G (kappa'_glu B M G)
+bwd_glu A0 dev v d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let cc : cpu_values cg.storage ≡ Some (list_of (cpu_values cg.storage)) =
+      cpu_of_on cg.storage (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let R = rel.3 gs (ls 0) (list_of (cpu_values cg.storage)) gc nf.3 cc in
+    let lx : length (ls 0) ≡ d.rows *ℕ (d.cols +ℕ d.cols) = nf.9 ∙ sym (ap (λ e. e.numel) nf.12) ∙ sym nf.1.1 in
+    let lc : length (list_of (cpu_values cg.storage)) ≡ d.rows *ℕ (d.cols +ℕ d.cols) = R.0 ∙ lx in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let p0 : p ≡ 0 = omega only (subst (λ m. p <ℕ m) (glu_sem-ar v.field-0 d.rows d.cols) lp) in
+    let nin : length (list_of (cpu_values cg.storage)) ≡ (glu_sem v.field-0 d.rows d.cols).nin p = lc ∙ sym (glu_sem-nin v.field-0 d.rows d.cols p) in
+    let W : Within (ins_of ls 0) (d.rows *ℕ (d.cols +ℕ d.cols)) B = glu_perturb-range v.field-0 d.rows d.cols B M (ins_of ls) r in
+    let e2 : 2 *ℕ d.cols ≡ d.cols +ℕ d.cols = omega in
+    elim (zero_or_pos d.rows) [
+      | inl z ↦
+          (list_of (cpu_values cg.storage), cc,
+           allfin_of _ _ lc (λ k l. absurd (omega only (subst (λ q. k <ℕ q *ℕ (d.cols +ℕ d.cols)) z l))), nin,
+           λ dm sm k l. absurd (omega only (subst (λ q. k <ℕ q *ℕ (d.cols +ℕ d.cols)) z
+             (subst (λ m. k <ℕ m) (glu_sem-nin v.field-0 d.rows d.cols p) l))))
+      | inr pos ↦
+          let E : d.rows *ℕ d.cols ≡ d.rows *ℕ (get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2) =
+            nf.1.0 ∙ ap (λ e. e.numel) nf.11 ∙ nf.0.2
+            ∙ ap (λ q. q *ℕ (get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2)) (sym nf.0.1 ∙ sym (ap (λ e. e.rows) nf.11)) in
+          let h : d.cols ≡ get_or x.shape.dims (x.shape.ndim -ℕ 1) 0 /ℕ 2 = cancel_left d.rows _ _ pos E in
+          let cl : GluClause (2 *ℕ d.cols) d.cols (ls 0) gs (list_of (cpu_values cg.storage)) =
+            subst (λ m. GluClause (2 *ℕ m) m (ls 0) gs (list_of (cpu_values cg.storage))) (sym h) R.3 in
+          let lx2 : length (ls 0) ≡ d.rows *ℕ (2 *ℕ d.cols) = lx ∙ ap (λ m. d.rows *ℕ m) (sym e2) in
+          let lc2 : length (list_of (cpu_values cg.storage)) ≡ d.rows *ℕ (2 *ℕ d.cols) = lc ∙ ap (λ m. d.rows *ℕ m) (sym e2) in
+          let FX = fins_of (ls 0) _ nf.6 lx in
+          let T = tames_of (ls 0) _ B W c.0 in
+          let hd : (k : ℕ) → k <ℕ d.rows *ℕ d.cols → IsFinite (get_or gs k zf) = fins_of gs _ gf lg in
+          let hx : (rr cc' : ℕ) → rr <ℕ d.rows → cc' <ℕ d.cols
+              → IsFinite (get_or (ls 0) (rr *ℕ (2 *ℕ d.cols) +ℕ cc') zf) × Tame (get_or (ls 0) (rr *ℕ (2 *ℕ d.cols) +ℕ d.cols +ℕ cc') zf) =
+            λ rr cc' lr lcc.
+              let ia0 : rr *ℕ (d.cols +ℕ d.cols) +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols) =
+                flat-lt {R = d.rows} {C = d.cols +ℕ d.cols} rr cc' lr (omega only (lcc)) in
+              let ib0 : rr *ℕ (d.cols +ℕ d.cols) +ℕ (d.cols +ℕ cc') <ℕ d.rows *ℕ (d.cols +ℕ d.cols) =
+                flat-lt {R = d.rows} {C = d.cols +ℕ d.cols} rr (d.cols +ℕ cc') lr (omega only (lcc)) in
+              let ib1 : rr *ℕ (d.cols +ℕ d.cols) +ℕ d.cols +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols) = omega only (ib0) in
+              let ia : rr *ℕ (2 *ℕ d.cols) +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols) =
+                subst (λ m. rr *ℕ m +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols)) (sym e2) ia0 in
+              let ib : rr *ℕ (2 *ℕ d.cols) +ℕ d.cols +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols) =
+                subst (λ m. rr *ℕ m +ℕ d.cols +ℕ cc' <ℕ d.rows *ℕ (d.cols +ℕ d.cols)) (sym e2) ib1 in
+              (FX _ ia, (FX _ ib, T _ ib)) in
+          let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (glu_sem-n v.field-0 d.rows d.cols) gw in
+          (list_of (cpu_values cg.storage), cc,
+           allfin_of _ _ lc (glu_bwd_fin d.rows d.cols ls gs (list_of (cpu_values cg.storage)) B G lx2 lg lc2 cl hd hx W wd c.1 c.2),
+           nin,
+           subst (λ q. BwdRes (glu_sem v.field-0 d.rows d.cols) ls gs q (list_of (cpu_values cg.storage)) (glu_err G B)) (sym p0)
+             (glu_bwd_res v.field-0 d.rows d.cols ls gs (list_of (cpu_values cg.storage)) B G lx2 lg lc2 cl hd hx W wd c.1 c.2))
+    ]
