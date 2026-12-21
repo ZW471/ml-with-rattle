@@ -993,6 +993,22 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and `attention_perturbsem-range` (`mod_range`, `att_range`, through PerturbFlow's `modulate_perturb-range` and
   `attention_perturb-range`); and `softmax_perturb-range`, `cross_entropy_perturb-range`, `glu_perturb-range` and
   `layernorm_perturb-range` (the input at most B, 0 < cols, and for cross-entropy 0 < rows and every label below cols).
+- **Two backward gaps closed: `powf` and causal attention.** `DerivModel`'s `Pow` case gains a fifth part: for
+  a finite `x > 0` and a finite `p0` with `|p0| ≤ 2^10`, the derivative value is finite when `(1 + |p0|) x^(p0 - 1)
+  ≤ 2^120` (`pow_finite` in `proofs/PowDerivative.antt`: `x^e` is within `307800 2^-24` of `x^(p0 - 1)` relatively,
+  `pow_q_near`, so `powf`'s result is finite and its product with `p0` is in range); the four bounds keep their
+  finiteness premise. `specs/Calculus/ResidualBwdPow.antt` then proves Pow's backward residual for inputs with
+  `x^(p0 - 1) ≤ L` and `(1 + |p0|) L ≤ 2^120`: u G FB + 2^-150 + G E with FB = |p0| L + E and E = 2^-5 |p0| L +
+  2^-139 (`pow_bwd_res`), 2^-22 |p0| L + 2^-139 where `p0 - 1.0` is exact (`pow_bwd_res_exact`), or (4 + 301 |p0 -
+  1|) 2^-24 |p0| L + 2^-139 (`pow_bwd_res_gen`). `specs/Calculus/ResidualBwdCausalAttn.antt` proves causal
+  attention's: `attention_bwd` folds over all T tokens with the saved weights, and at the exact prefix weights
+  extended by 0 (`wexc`) its formulas are the causal local gradient `att_vjp s true` (`kphi_exc`: a term with a
+  zero weight is 0, and the folds over T are the folds over the prefix); the saved weights are within δ of those
+  below each prefix and exactly 0 past it, so `attn_causal_bwd_spec` has the non-causal constant errQK + errV + att_L.
+  `attn_causal_bwd_kernels` takes δ and the zeros from the forward kernel's clause (`attention_weights`), δ =
+  `att_wkappa T dh s B 1`, which makes the constant explicit in T, dh, s, B and G; `NodesFlow/ResidualBwdAttn.antt`
+  states both cases on `attention_sem` itself (`attention_bwd_res`, `attention_causal_bwd_res`,
+  `attention_causal_bwd_kernels_res`).
 
 ## What is not proved yet, and how it is covered instead
 

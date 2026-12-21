@@ -95,6 +95,8 @@ pub mod ResidualBwdLinearSum
 pub mod ResidualBwdLinearDiv
 pub mod ResidualBwdLinearFlow
 pub mod ResidualBwdLinear
+pub mod ResidualBwdPow
+pub mod ResidualBwdCausalAttn
 
 -- -1.0
 abbrev pub minus_one : Float
@@ -135,7 +137,9 @@ SigmoidModel x r =
 -- (`powf`'s part in 2 ^ 52 and two roundings); where that exponent is exact, e = p0 - 1 (every whole p0
 -- of size at most 2 ^ 23 and every p0 from 1 / 2 to 2 ^ 23, `Calculus.PowExponent`), it is that close to
 -- D itself; and in general it is within (4 + 301 |p0 - 1|) 2 ^ -24 of D relatively, with the exponent's error
--- kept as 2 ^ -24 |p0 - 1| rather than its worst case.
+-- kept as 2 ^ -24 |p0 - 1| rather than its worst case. A fifth statement says when the result is finite: when the
+-- exact power and the derivative have room, (1 + |p0|) x ^ (p0 - 1) ≤ 2 ^ 120 (then x ^ e, within 2 % of
+-- x ^ (p0 - 1), is far from overflowing, and so is the product with p0).
 abbrev pub DerivModel : UnOp → Float → Float → Float → Float → Type 0
 DerivModel UnOp.Neg p0 p1 x r = r ≡ minus_one
 DerivModel UnOp.Exp p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Exp.exp (real x)) r
@@ -158,14 +162,16 @@ DerivModel UnOp.Cos p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsW
 DerivModel UnOp.Scale p0 p1 x r = r ≡ p0
 DerivModel UnOp.AddScalar p0 p1 x r = r ≡ one
 DerivModel UnOp.Pow p0 p1 x r =
-    IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) → IsFinite r
-    → Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
-      × Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real (F.sub binary32 p0 one))))
-          (real p0 * pow (real x) h (real (F.sub binary32 p0 one))) r
-      × (val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
-          → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
-      × Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
-          (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
+    IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10))
+    → (IsFinite r
+        → Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
+          × Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real (F.sub binary32 p0 one))))
+              (real p0 * pow (real x) h (real (F.sub binary32 p0 one))) r
+          × (val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
+              → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
+          × Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
+              (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
+      × ((𝟙 + abs (real p0)) * pow (real x) h (real p0 - 𝟙) ≤ rat (Q.nat (2 ^ 120)) → IsFinite r)
 DerivModel UnOp.Clamp p0 p1 x r =
     IsFinite x → IsFinite p0 → IsFinite p1
     → (real p0 < real x → real x < real p1 → r ≡ one) × (real x < real p0 → r ≡ plus_zero) × (real p1 < real x → r ≡ plus_zero)

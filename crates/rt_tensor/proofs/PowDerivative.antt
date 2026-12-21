@@ -57,6 +57,10 @@ from native.Rat use <_irrefl, <_of_<_of_≤
 from std.Bool use Bool, cond, false, true
 from std.Logic use inr, ◌⊎◌
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use range_of, rw_close
+from RattleFloats.Proofs.FloatOps use mul_val
+from RattleFloats.Proofs.Real use rat_reflects
+from RattleFloats.Value use largest
 
 -- ---- Over the reals
 -- the logarithm of a positive value of binary32 (between 2 ^ -150 and 2 ^ 128) is at most 150 in size
@@ -278,6 +282,45 @@ pow_value_err B p P r ps Pc re =
           & Ord.abs_nonneg ℝ_algebra rp ✕ Ord.abs_nonneg ℝ_algebra B & Ord.abs_nonneg ℝ_algebra rp)
         (reify atom) unfold follows in tt)
 
+-- the power at the rounded exponent q = fl (p - 1) is the power at p - 1 to within a part 307800 / 2 ^ 24 (the
+-- first steps of `pow_deriv_err`)
+pub pow_q_near : (x : ℝ) (h : 𝟘 < x) (p q : ℚ)
+    → rat (bit 150) ≤ x → x ≤ rat (Q.nat (N.◌^◌ 2 128))
+    → Q.◌≤◌ (Q.abs p) (Q.nat (N.◌^◌ 2 10))
+    → q ≡ fl binary32 (Q.◌-◌ p Q.𝟙)
+    → abs (pow x h (rat q) - pow x h (rat p - 𝟙)) ≤ rat (307800 Q.// 2 ^ 24) * pow x h (rat p - 𝟙)
+pow_q_near x h p q lo hi ps qe =
+    let ue = rat {R = ℝ} (unit_error binary32) in
+    let uf = rat {R = ℝ} (underflow_error binary32) in
+    let rp = rat {R = ℝ} p in
+    let a = rp - 𝟙 in
+    let d = rat {R = ℝ} q - a in
+    let L = log x h in
+    let pa : abs rp ≤ rat (Q.nat (N.◌^◌ 2 10)) =
+      subst (λ w. w ≤ rat (Q.nat (N.◌^◌ 2 10))) (rat-abs ℝ_algebra p) (rat_mono _ _ ps) in
+    let v = Q.◌-◌ p Q.𝟙 in
+    let ev : rat {R = ℝ} v ≡ rp - rat Q.𝟙 = rat-sub p Q.𝟙 in
+    let vsize : abs (rat {R = ℝ} v) ≤ whole 1025 =
+      Ord.abs-≤ ℝ_algebra _ _
+        (lin (of_≡ ev & pa & Ord.≤-abs ℝ_algebra rp) (reify atom) unfold follows in tt)
+        (lin (of_≡ ev & pa & Ord.neg-≤-abs ℝ_algebra rp) (reify atom) unfold follows in tt) in
+    let eq : rat {R = ℝ} q ≡ rat (fl binary32 v) = ap rat qe in
+    let dd : rat {R = ℝ} (fl binary32 v) - rat v ≡ d = to_≡ (lin (of_≡ ev & of_≡ eq) (reify atom) unfold follows in tt) in
+    let dB : abs d ≤ rat (1026 Q.// 2 ^ 24) =
+      lin (subst (λ w. abs w ≤ ue * abs (rat {R = ℝ} v) + uf) dd (fl_close binary32 v) & vsize)
+        (reify atom) unfold follows in tt in
+    let LB = log_bound x h lo hi in
+    let uB : abs (d * L) ≤ rat (153900 Q.// 2 ^ 24) =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra d L) & dB ✕ Ord.abs_nonneg ℝ_algebra L & LB) (reify atom) unfold follows in tt in
+    let A = pow x h a in
+    let B = pow x h (rat q) in
+    let eB : pow x h (a + d) ≡ B = ap (pow x h) (ring (reify atom) unfold alike in tt) in
+    let sh : abs (B - A) ≤ A * (whole 2 * abs (d * L)) =
+      subst (λ w. abs (w - A) ≤ A * (whole 2 * abs (d * L))) eB
+        (pow_shift x h a d (lin uB (reify atom) unfold follows in tt)) in
+    let Apos : 𝟘 ≤ A = ≤_of_< _ _ (pow-pos x h a) in
+    lin (sh & Apos ✕ uB) (reify atom) unfold follows in tt
+
 -- ---- The library's powf, for a positive x and any finite exponent: an exponent 0 gives exactly 1
 
 -- a power with the exponent 0 is 1
@@ -331,20 +374,73 @@ lit_one_fits = rounded-fits binary32 (of_bits binary32 1065353216)
 at_op : {o : UnOp} {p0 p1 x r : Float} (c : UnOp) → o ≡ c → DerivModel c p0 p1 x r → DerivModel o p0 p1 x r
 at_op {o} {p0} {p1} {x} {r} c same holds = subst (λ u. DerivModel u p0 p1 x r) (sym same) holds
 
+-- The result is finite when (1 + |p0|) x ^ (p0 - 1) ≤ 2 ^ 120: x ^ q is x ^ (p0 - 1) to within 2 % (`pow_q_near`),
+-- so the library's power P, within a part in 2 ^ 52 of x ^ q, is finite and at most about 2 ^ 120 in size, and so is
+-- p0 P: inside the range of binary32, so the product's rounding is finite.
+pub pow_finite : (x p0 q P r : Float)
+    → T (fits binary32 P)
+    → val q ≡ fl binary32 (Q.◌-◌ (val p0) Q.𝟙) → IsFinite q
+    → E.Near32 (E.powf x q) P
+    → rounded binary32 p0 ≡ p0
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 p0) (rounded binary32 P)
+    → IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10))
+    → rat (bit 150) ≤ real x → real x ≤ rat (Q.nat (2 ^ 128))
+    → (𝟙 + abs (real p0)) * pow (real x) h (real p0 - 𝟙) ≤ rat (Q.nat (2 ^ 120)) → IsFinite r
+pow_finite x p0 q P r Ph qe qF near p_is same_r X P0 h ps lo hi room =
+    let ue = rat {R = ℝ} (unit_error binary32) in
+    let uf = rat {R = ℝ} (underflow_error binary32) in
+    let A = pow (real x) h (real p0 - 𝟙) in
+    let B = pow (real x) h (real q) in
+    let Apos : 𝟘 ≤ A = ≤_of_< _ _ (pow-pos (real x) h (real p0 - 𝟙)) in
+    let Bpos : 𝟘 ≤ B = ≤_of_< _ _ (pow-pos (real x) h (real q)) in
+    let p0n : 𝟘 ≤ abs (real p0) = Ord.abs_nonneg ℝ_algebra (real p0) in
+    let pA : 𝟘 ≤ abs (real p0) * A = lin (p0n ✕ Apos) (reify atom) unfold follows in tt in
+    let pa : abs (real p0) ≤ rat (Q.nat (2 ^ 10)) =
+      subst (λ w. w ≤ rat (Q.nat (2 ^ 10))) (rat-abs ℝ_algebra (val p0)) (rat_mono _ _ ps) in
+    -- x ^ q is within 2 % of x ^ (p0 - 1), and so is |p0| x ^ q of |p0| x ^ (p0 - 1)
+    let (ba1, ba2) = of_abs_le _ _ (pow_q_near (real x) h (val p0) (val q) lo hi ps qe) in
+    let BleA : B ≤ A + rat (307800 Q.// 2 ^ 24) * A = lin (ba1 & ba2) (reify atom) unfold follows in tt in
+    let pB : abs (real p0) * B ≤ abs (real p0) * A + rat (307800 Q.// 2 ^ 24) * (abs (real p0) * A) =
+      lin (p0n ✕ BleA) (reify atom) unfold follows in tt in
+    let aB : abs B ≡ B = Ord.abs_of_nonneg ℝ_algebra B Bpos in
+    -- P is finite, and within a part in 2 ^ 52 (and a little) of x ^ q
+    let big : (𝟙 + rat (bit 52)) * abs B ≤ rat (largest binary32) =
+      lin (of_≡ aB & BleA & room & pA & Apos) (reify atom) unfold follows in tt in
+    let (PF, Pc) = rw_close 52 B P (pow_any x q P near X qF h) big in
+    let (pc1, pc2) = of_abs_le _ _ Pc in
+    let Pabs : abs (real P) ≤ B + ((rat (bit 52) + ue + rat (bit 52) * ue) * B + uf) =
+      Ord.abs-≤ ℝ_algebra _ _ (lin (pc1 & pc2 & of_≡ aB & Bpos) (reify atom) unfold follows in tt)
+        (lin (pc1 & pc2 & of_≡ aB & Bpos) (reify atom) unfold follows in tt) in
+    -- so |p0 P| is inside the range, and the product's rounding is finite
+    let PP : abs (real p0 * real P) ≤ rat (largest binary32) =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (real p0) (real P)) & p0n ✕ Pabs & pB & room & Apos & pA & pa)
+        (reify atom) unfold follows in tt in
+    let e : rat {R = ℝ} (Q.abs (Q.◌*◌ (val p0) (val P))) ≡ abs (real p0 * real P) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-mul (val p0) (val P)) in
+    let small : Q.◌≤◌ (Q.abs (Q.◌*◌ (val p0) (val P))) (largest binary32) =
+      rat_reflects _ _ (subst (λ z. z ≤ rat (largest binary32)) (sym e) PP) in
+    let H = mul_val binary32 p0 P P0 PF (range_of _ small) in
+    let is_mul : F.mul binary32 (rounded binary32 p0) (rounded binary32 P) ≡ F.mul binary32 p0 P =
+      ap₂ (F.mul binary32) p_is (operand_of P Ph PF) in
+    let r_is : r ≡ F.mul binary32 p0 P = result_of r _ (same_r ∙ is_mul) H.0 in
+    subst IsFinite (sym r_is) H.0
+
 pow_deriv_case : (x p0 q P r : Float)
     → T (fits binary32 x) → T (fits binary32 p0) → T (fits binary32 P)
     → canonicalize q ≡ F.sub binary32 (rounded binary32 p0) lit_one
     → E.Near32 (E.powf x q) P
     → canonicalize r ≡ F.mul binary32 (rounded binary32 p0) (rounded binary32 P)
-    → IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) → IsFinite r
-    → Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
-      × Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real (F.sub binary32 p0 one))))
-          (real p0 * pow (real x) h (real (F.sub binary32 p0 one))) r
-      × (val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
-          → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
-      × Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
-          (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
-pow_deriv_case x p0 q P r xh ph Ph same_q near same_r X P0 h ps R =
+    → IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10))
+    → (IsFinite r
+        → Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
+          × Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real (F.sub binary32 p0 one))))
+              (real p0 * pow (real x) h (real (F.sub binary32 p0 one))) r
+          × (val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
+              → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
+          × Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
+              (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
+      × ((𝟙 + abs (real p0)) * pow (real x) h (real p0 - 𝟙) ≤ rat (Q.nat (2 ^ 120)) → IsFinite r)
+pow_deriv_case x p0 q P r xh ph Ph same_q near same_r X P0 h ps =
     -- q = fl (p0 - 1)
     let size : Q.◌≤◌ (Q.abs (Q.◌-◌ (val p0) (val lit_one))) (Q.nat (2 ^ 11)) =
       Ord.abs-≤ ℚ_algebra _ _
@@ -354,8 +450,15 @@ pow_deriv_case x p0 q P r xh ph Ph same_q near same_r X P0 h ps R =
       in_range _ (Q.nat (2 ^ 11)) size (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
     let q_has = sub_step q p0 lit_one ph P0 lit_one_fits tt same_q range in
     let qe : val q ≡ fl binary32 (Q.◌-◌ (val p0) Q.𝟙) = q_has.1 ∙ ap (λ a. fl binary32 (Q.◌-◌ (val p0) a)) lit_one_val in
-    -- the product is finite, so P is, and r is the product of the two
     let p_is : rounded binary32 p0 ≡ p0 = operand_of p0 ph P0 in
+    -- x, a positive value of binary32, is between 2 ^ -150 and 2 ^ 128
+    let positive : Q.◌<◌ Q.𝟘 (val x) = (rat-lt ℝ Q.𝟘 (val x)).1 h in
+    let lo : rat (bit 150) ≤ real x = rat_mono _ _ (val_big x xh X positive) in
+    let hi : real x ≤ rat (Q.nat (2 ^ 128)) =
+      lin (rat_mono _ _ (val_small x xh X) & of_≡ (rat-abs ℝ_algebra (val x)) & Ord.≤-abs ℝ_algebra (real x))
+        (reify atom) unfold follows in tt in
+    ((λ R.
+    -- the product is finite, so P is, and r is the product of the two
     let mul_fin : IsFinite (F.mul binary32 (rounded binary32 p0) (rounded binary32 P)) =
       subst IsFinite (sym (canonical_of_finite r R) ∙ same_r) R in
     let PF : IsFinite P = finite_factor p0 P P0 (subst (λ z. IsFinite (F.mul binary32 z (rounded binary32 P))) p_is mul_fin) in
@@ -365,11 +468,6 @@ pow_deriv_case x p0 q P r xh ph Ph same_q near same_r X P0 h ps R =
     let r_has = mul_gives binary32 p0 P P0 PF (inr (subst IsFinite r_is R)) in
     let re : val r ≡ fl binary32 (Q.◌*◌ (val p0) (val P)) = ap val r_is ∙ r_has.1 in
     -- the library's power, as a value
-    let positive : Q.◌<◌ Q.𝟘 (val x) = (rat-lt ℝ Q.𝟘 (val x)).1 h in
-    let lo : rat (bit 150) ≤ real x = rat_mono _ _ (val_big x xh X positive) in
-    let hi : real x ≤ rat (Q.nat (2 ^ 128)) =
-      lin (rat_mono _ _ (val_small x xh X) & of_≡ (rat-abs ℝ_algebra (val x)) & Ord.≤-abs ℝ_algebra (real x))
-        (reify atom) unfold follows in tt in
     let Pc = value_close binary32 52 _ P (pow_any x q P near X q_has.0 h) PF in
     let coarse : Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r =
       (R, pow_deriv_err (real x) h (val p0) (val q) (val P) (val r) lo hi ps qe Pc re) in
@@ -396,7 +494,9 @@ pow_deriv_case x p0 q P r xh ph Ph same_q near same_r X P0 h ps R =
     let general : Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
         (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r =
       (R, pow_deriv_err_gen (real x) h (val p0) (val q) (val P) (val r) lo hi ps qe Pc re) in
-    (coarse, sharp, exact_case, general)
+    (coarse, sharp, exact_case, general)),
+     -- and with room, the result is finite
+     pow_finite x p0 q P r Ph qe q_has.0 near p_is same_r X P0 h ps lo hi)
 
 -- A caller with a whole exponent, or one of at least 1 / 2, gets the sharp bound against the derivative: the
 -- third part of the clause, with the exponent's exactness from `Calculus.PowExponent`.
@@ -405,14 +505,14 @@ pub pow_deriv_whole : (x p0 p1 r : Float) (n : ℕ) → DerivModel UnOp.Pow p0 p
     → N.◌≤◌ n (2 ^ 23) → (val p0 ≡ Q.nat n) ⊎ (val p0 ≡ Q.neg (Q.nat n))
     → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
 pow_deriv_whole x p0 p1 r n model X P0 h ps R small whole =
-    (model X P0 h ps R).2 (pow_exponent_whole p0 n P0 small whole)
+    ((model X P0 h ps).0 R).2 (pow_exponent_whole p0 n P0 small whole)
 
 pub pow_deriv_half : (x p0 p1 r : Float) → DerivModel UnOp.Pow p0 p1 x r → T (fits binary32 p0)
     → IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) → IsFinite r
     → Q.◌≤◌ (1 Q.// 2) (val p0)
     → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
 pow_deriv_half x p0 p1 r model fit X P0 h ps R half =
-    (model X P0 h ps R).2
+    ((model X P0 h ps).0 R).2
       (pow_exponent_half p0 fit P0 half
         (SR.lin (ps & Ord.≤-abs ℚ_algebra (val p0)) (reify SR.atom) unfold SR.follows in tt))
 
