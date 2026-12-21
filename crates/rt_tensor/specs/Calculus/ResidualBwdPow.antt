@@ -1,0 +1,128 @@
+-- The backward residual of Pow (`ResidualBwdRowsUnary`'s companion): `unary_bwd` multiplies the upstream gradient by
+-- the derivative value `p0 * x.powf(p0 - 1.0)`, which `DerivModel UnOp.Pow` describes. Its last conjunct makes the
+-- value finite where the exact power and the derivative have room, (1 + |p0|) x ^ (p0 - 1) ≤ 2 ^ 120; its first, third
+-- and fourth bound it against the derivative D = p0 x ^ (p0 - 1): within 2 ^ -5 |D| for any exponent, within
+-- 2 ^ -22 |D| where the exponent p0 - 1.0 is exact (every whole p0 up to 2 ^ 23 in size and every p0 from 1 / 2 on,
+-- `PowExponent`), and within (4 + 301 |p0 - 1|) 2 ^ -24 |D| in general, each plus 2 ^ -139. With x ^ (p0 - 1) at most L
+-- on the inputs, |D| ≤ |p0| L, and `unary_bwd_gen` gives the residual u G FB + 2 ^ -150 + G E with E the bound's
+-- error at |p0| L and FB = |p0| L + E.
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌
+from native.List use get_or, length
+from RattleFloats.Ieee use Float, binary32
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_nonneg
+from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Analysis.Power use pow, pow-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_of_<
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from std.List use List
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.types use ops-UnOp as UnOp
+from Rattle.rt_tensor.specs use one
+from Rattle.rt_tensor.specs.Calculus use DerivModel
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use pow_sem, pow_sem-view
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_le, abs_nonneg, mul_le
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use nearly_dv, un_err, unary_bwd_gen
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsUnary use UnaryClause
+
+-- the error of a derivative value within ε |D| + 2 ^ -139 of D, at a bound M on |D|
+abbrev pub pow_err : Q.ℚ → ℝ → ℝ
+pow_err ε M = rat ε * M + rat (bit 139)
+
+-- at an input whose power A = x ^ (p0 - 1) is at most L, with (1 + |p0|) L ≤ 2 ^ 120: the room of the model's last
+-- conjunct, and the derivative p0 A at most |p0| L in size
+pub pow_room : (p A L : ℝ) → 𝟘 ≤ A → A ≤ L → (𝟙 + abs p) * L ≤ rat (Q.nat (2 ^ 120))
+    → ((𝟙 + abs p) * A ≤ rat (Q.nat (2 ^ 120))) × (abs (p * A) ≤ abs p * L)
+pow_room p A L A0 AL room =
+    let p0 = abs_nonneg p in
+    ((lin (room & p0 ✕ AL & AL) (reify atom) unfold follows in tt),
+     mul_le p A (abs p) L (lin tt (reify atom) unfold follows in tt)
+       (abs_le A L AL (lin (A0 & AL) (reify atom) unfold follows in tt)))
+
+-- the general part of the clause, (4 + 301 |p0 - 1|) 2 ^ -24, is not negative
+pub gen_nonneg : (p : Q.ℚ) → ◌≤◌ {R = ℝ} 𝟘 (rat (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ p Q.𝟙)))) (bit 24)))
+gen_nonneg p =
+    rat_nonneg _ (SR.lin (Ord.abs_nonneg ℚ_algebra (Q.◌-◌ p Q.𝟙) & //_nonneg 1 (2 ^ 24)) (reify SR.atom) unfold SR.follows in tt)
+
+-- Pow (derivative p0 x ^ (p0 - 1)), for finite positive inputs, a finite exponent with |p0| ≤ 2 ^ 10, and
+-- x ^ (p0 - 1) at most L on the inputs with (1 + |p0|) L ≤ 2 ^ 120: u G FB + 2 ^ -150 + G E with E = 2 ^ -5 |p0| L
+-- + 2 ^ -139 (the model's first conjunct) and FB = |p0| L + E
+pub pow_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (L G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Pow p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
+    → IsFinite p0 → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10))
+    → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → pow (vals (ls 0) i) h (real p0 - 𝟙) ≤ L)
+    → (𝟙 + abs (real p0)) * L ≤ rat (Q.nat (2 ^ 120))
+    → Within (vals dout) n G → G * (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+        (un_err G (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) (pow_err (bit 5) (abs (real p0) * L)))
+pow_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps hL hr wd hb =
+    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+      (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) (pow_err (bit 5) (abs (real p0) * L)) lx ld lg cl fd
+      (λ i d h k l e.
+        let (room, DM) = pow_room (real p0) _ L (≤_of_< _ _ (pow-pos (vals (ls 0) i) h (real p0 - 𝟙))) (hL i h l) hr in
+        let m = e (fx i l) f0 h ps in
+        nearly_dv (bit 5) (bit 139) _ _ d (abs (real p0) * L) (abs (real p0) * L) ((m.0 (m.1 room)).0) DM DM
+          (lin tt (reify atom) unfold follows in tt))
+      wd hb
+
+-- the same where the exponent p0 - 1.0 the kernel computes is exact (`PowExponent`: every whole p0 up to 2 ^ 23 in
+-- size and every p0 from 1 / 2 on): E = 2 ^ -22 |p0| L + 2 ^ -139 (the model's third conjunct)
+pub pow_bwd_res_exact : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (L G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Pow p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
+    → IsFinite p0 → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) → val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
+    → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → pow (vals (ls 0) i) h (real p0 - 𝟙) ≤ L)
+    → (𝟙 + abs (real p0)) * L ≤ rat (Q.nat (2 ^ 120))
+    → Within (vals dout) n G → G * (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+        (un_err G (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) (pow_err (bit 22) (abs (real p0) * L)))
+pow_bwd_res_exact x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps ex hL hr wd hb =
+    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+      (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) (pow_err (bit 22) (abs (real p0) * L)) lx ld lg cl fd
+      (λ i d h k l e.
+        let (room, DM) = pow_room (real p0) _ L (≤_of_< _ _ (pow-pos (vals (ls 0) i) h (real p0 - 𝟙))) (hL i h l) hr in
+        let m = e (fx i l) f0 h ps in
+        nearly_dv (bit 22) (bit 139) _ _ d (abs (real p0) * L) (abs (real p0) * L) ((m.0 (m.1 room)).2 ex) DM DM
+          (lin tt (reify atom) unfold follows in tt))
+      wd hb
+
+-- the same for any exponent with the exponent's error kept as a part of |p0 - 1|: E = (4 + 301 |p0 - 1|) 2 ^ -24 |p0| L
+-- + 2 ^ -139 (the model's fourth conjunct)
+pub pow_bwd_res_gen : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (L G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Pow p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
+    → IsFinite p0 → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10))
+    → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → pow (vals (ls 0) i) h (real p0 - 𝟙) ≤ L)
+    → (𝟙 + abs (real p0)) * L ≤ rat (Q.nat (2 ^ 120))
+    → Within (vals dout) n G
+    → G * (abs (real p0) * L
+          + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
+        ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+        (un_err G (abs (real p0) * L
+            + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
+          (pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L)))
+pow_bwd_res_gen x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps hL hr wd hb =
+    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+      (abs (real p0) * L
+        + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
+      (pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
+      lx ld lg cl fd
+      (λ i d h k l e.
+        let (room, DM) = pow_room (real p0) _ L (≤_of_< _ _ (pow-pos (vals (ls 0) i) h (real p0 - 𝟙))) (hL i h l) hr in
+        let m = e (fx i l) f0 h ps in
+        nearly_dv (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139) _ _ d
+          (abs (real p0) * L) (abs (real p0) * L) ((m.0 (m.1 room)).3) DM DM (gen_nonneg (val p0)))
+      wd hb

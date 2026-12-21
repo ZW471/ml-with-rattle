@@ -1,0 +1,288 @@
+-- The backward residual of causal attention (`ResidualBwdRowsAttn`'s companion). `attention_bwd` does not know the
+-- mask: its clause (`AttnGradFull`) bounds every gradient against the head formulas (`kdq`, `kdk`, `kdv`) at the saved
+-- weights, folding over all T tokens of every row. The causal forward saves weights that are exactly +0 past the
+-- prefix j ≤ i a row sees (`AttnFwdOut`'s `RowWeight`, `ResidualFlow.attention_weights`), and below it within δ of the
+-- exact softmax over the prefix. So the saved weights are within δ of the exact causal weights extended by 0 past the
+-- prefix (`wexc`), and at those the head formulas are the node's local gradient for causal = true (`att_vjp`), whose
+-- sums run over the prefix: a term with a weight 0 is 0, the folds over all tokens are the folds over the prefix
+-- (`sum-mask`), and so the score gradients outside the prefix vanish and those inside are the prefix's own (`kS_exc`).
+-- The constant is the non-causal one, errQK + errV + att_L, in the token count T, the head width dh, B, G and δ.
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌-◌ as ◌-ℕ◌
+from native.Nat use mod-lt
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, ring, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use att_dk, att_dq, att_dv, att_grad, att_vjp, hg, hk, hq, hv, lim, lim-le, lim-pos, row_ds, row_w, sum-mask
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_le, abs_nonneg, sm_abs
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use saved_bwd
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsAttn use AttnSizes, W1, WNear, Ws, att_L, attn_clause, errQK, errV, kS, kdP, kdk, kdq, kdv, kgrad, kphi, kphi_lip, ws_le1
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, AttnHyp
+from Prim.Native.Nat use ◌+◌ as ◌+ℕ◌, ◌^◌
+from native.Bridge use le_prop
+from native.List use get_or
+from RattleFloats.Value use IsFinite, val
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus.NodesRows use flat-lt
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use lim-lt, softmax-nonneg
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, zf
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, att_size, att_size-nonneg, att_wkappa, attention_weights, epsW_mono
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use epsW
+from RattleFloats.Solve.Real use to_≡, ◌✕◌
+
+-- ---- 1. a weight masked to 0 past the prefix
+
+-- the exact causal weights, extended by 0 past the prefix: row i of head h of batch item b sees the tokens j ≤ i, with
+-- the softmax over them (the positivity proof the formulas hand `row_w`)
+abbrev pub wexc : (s : ℝ) (X : RT) (T D dh : ℕ) → 0 <ℕ T → ℕ → ℕ → ℕ → ℕ → ℝ
+wexc s X T D dh tp b h i j =
+    cond (ltb j (lim true T i)) (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j) 𝟘
+
+pub times_zero : (a : ℝ) → a * 𝟘 ≡ 𝟘
+times_zero a = ring (reify atom) unfold alike in tt
+
+pub zero_times : (a : ℝ) → 𝟘 * a ≡ 𝟘
+zero_times a = ring (reify atom) unfold alike in tt
+
+pub zero_mid : (s a : ℝ) → s * 𝟘 * a ≡ 𝟘
+zero_mid s a = ring (reify atom) unfold alike in tt
+
+-- a factor masked to 0 masks the product
+pub mul_mask : (c : Bool) (a b : ℝ) → a * cond c b 𝟘 ≡ cond c (a * b) 𝟘
+mul_mask true a b = refl
+mul_mask false a b = times_zero a
+
+pub mask_mul : (c : Bool) (a b : ℝ) → cond c a 𝟘 * b ≡ cond c (a * b) 𝟘
+mask_mul true a b = refl
+mask_mul false a b = zero_times b
+
+pub mask_mid : (c : Bool) (s a b : ℝ) → s * cond c a 𝟘 * b ≡ cond c (s * a * b) 𝟘
+mask_mid true s a b = refl
+mask_mid false s a b = zero_mid s b
+
+-- ---- 2. the fold lemma: at the masked weights the kernel's formulas are the causal local gradient
+
+-- a score gradient at the masked weights: the prefix's own score gradient on the prefix, and 0 past it (the fold over
+-- all T tokens in its sum is the fold over the prefix, the masked terms being 0)
+pub kS_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h i j : ℕ) → i <ℕ T
+    → kS s (kdP X dout T D dh b h) (wexc s X T D dh tp b h) T i j
+      ≡ cond (ltb j (lim true T i))
+          (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j) 𝟘
+kS_exc s X dout T D dh tp b h i j li =
+    let L = lim true T i in
+    let w : ℕ → ℝ = λ m. row_w s (hq X T D dh b h i) (hk X T D dh b h) L dh (lim-pos true T i tp) m in
+    let dP : ℕ → ℝ = λ m. kdP X dout T D dh b h i m in
+    let inner : sum (λ m. dP m * cond (ltb m L) (w m) 𝟘) T ≡ sum (λ m. dP m * w m) L =
+      sum-ext _ _ T (λ m. mul_mask (ltb m L) (dP m) (w m)) ∙ sym (sum-mask (λ m. dP m * w m) L T (lim-le true T i li)) in
+    ap (λ z. s * cond (ltb j L) (w j) 𝟘 * (dP j - z)) inner ∙ mask_mid (ltb j L) s (w j) (dP j - sum (λ m. dP m * w m) L)
+
+-- the query gradient: the fold over all tokens is the fold over the prefix
+pub kdq_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h i e : ℕ) → i <ℕ T
+    → kdq s X dout T D dh (wexc s X T D dh tp) b h i e ≡ att_dq s true X dout T D dh tp b h i e
+kdq_exc s X dout T D dh tp b h i e li =
+    let L = lim true T i in
+    let ds : ℕ → ℝ = λ j. row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) L dh (lim-pos true T i tp) j in
+    sum-ext _ _ T (λ j. ap (λ z. z * hk X T D dh b h j e) (kS_exc s X dout T D dh tp b h i j li) ∙ mask_mul (ltb j L) (ds j) (hk X T D dh b h j e))
+      ∙ sym (sum-mask (λ j. ds j * hk X T D dh b h j e) L T (lim-le true T i li))
+
+-- the key gradient: the rows past the token contribute 0, as the masked sum of the local gradient says
+pub kdk_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ)
+    → kdk s X dout T D dh (wexc s X T D dh tp) b h j e ≡ att_dk s true X dout T D dh tp b h j e
+kdk_exc s X dout T D dh tp b h j e =
+    sum-ext-lt _ _ T (λ i li.
+      ap (λ z. z * hq X T D dh b h i e) (kS_exc s X dout T D dh tp b h i j li)
+        ∙ mask_mul (ltb j (lim true T i))
+            (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j)
+            (hq X T D dh b h i e))
+
+-- the value gradient: likewise, with the weights themselves
+pub kdv_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ)
+    → kdv s X dout T D dh (wexc s X T D dh tp) b h j e ≡ att_dv s true X dout T D dh tp b h j e
+kdv_exc s X dout T D dh tp b h j e =
+    sum-ext _ _ T (λ i. mask_mul (ltb j (lim true T i))
+      (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j) (hg dout T D dh b h i e))
+
+-- every gradient coordinate of a token j < T, and so every flat coordinate
+pub kgrad_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b j f : ℕ) → j <ℕ T
+    → kgrad s X dout T D dh (wexc s X T D dh tp) b j f ≡ att_grad s true X dout T D dh tp b j f
+kgrad_exc s X dout T D dh tp b j f lj =
+    ap₂ (λ u w. cond (ltb f D) u w) (kdq_exc s X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh) lj)
+      (ap₂ (λ u w. cond (ltb f (2 *ℕ D)) u w) (kdk_exc s X dout T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+        (kdv_exc s X dout T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+
+pub kphi_exc : (s : ℝ) (X dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (k : ℕ)
+    → kphi s X dout T D dh (wexc s X T D dh tp) k ≡ att_vjp s true X dout T D dh tp k
+kphi_exc s X dout T D dh tp k = kgrad_exc s X dout T D dh tp _ _ _ (mod-lt (k /ℕ (3 *ℕ D)) tp)
+
+-- ---- 3. the saved weights against the masked ones
+
+-- a bound's size is not negative
+pub nonneg_of : (x δ : ℝ) → abs x ≤ δ → 𝟘 ≤ δ
+nonneg_of x δ h = lin (abs_nonneg x & h) (reify atom) unfold follows in tt
+
+-- a value within δ of the weight below the prefix and 0 past it is within δ of the masked weight
+pub mask_near : (c : Bool) (x a δ : ℝ) → (c ≡ true → abs (x - a) ≤ δ) → (c ≡ false → x ≡ 𝟘) → 𝟘 ≤ δ
+    → abs (x - cond c a 𝟘) ≤ δ
+mask_near true x a δ h z d0 = h refl
+mask_near false x a δ h z d0 =
+    subst (λ y. abs (y - 𝟘) ≤ δ) (sym (z refl))
+      (abs_le (𝟘 - 𝟘) δ (lin d0 (reify atom) unfold follows in tt) (lin d0 (reify atom) unfold follows in tt))
+
+-- a masked weight is at most 1 in size
+pub mask_le1 : (c : Bool) (a : ℝ) → (c ≡ true → abs a ≤ 𝟙) → abs (cond c a 𝟘) ≤ 𝟙
+mask_le1 true a h = h refl
+mask_le1 false a h = abs_le 𝟘 𝟙 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- the saved weights are within δ of the masked exact weights: below the prefix by the forward residual, past it both
+-- are 0 (δ is not negative, by the residual at the first token, which every row sees)
+pub ws_near_exc : (s : ℝ) (X : RT) (w : List Float) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (δ : ℝ)
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ lim true T i → (p : 0 <ℕ lim true T i)
+        → abs (Ws w H T b h i j - row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim true T i) dh p j) ≤ δ)
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → lim true T i ≤ℕ j → Ws w H T b h i j ≡ 𝟘)
+    → WNear NB H T δ (Ws w H T) (wexc s X T D dh tp)
+ws_near_exc s X w NB T D H dh tp δ fres fzero b h i j lb lh li lj =
+    let z0 : 0 <ℕ lim true T i = lim-pos true T i tp in
+    mask_near (ltb j (lim true T i)) (Ws w H T b h i j)
+      (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j) δ
+      (λ e. fres b h i j lb lh li ((ltb-eq-true_iff j (lim true T i)).0 e) (lim-pos true T i tp))
+      (λ e. fzero b h i j lb lh li lj ((ltb-eq-false_iff j (lim true T i)).0 e))
+      (nonneg_of _ δ (fres b h i 0 lb lh li z0 z0))
+
+-- the masked exact weights are at most 1 in size
+pub wexc_le1 : (s : ℝ) (X : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) → W1 NB H T (wexc s X T D dh tp)
+wexc_le1 s X NB T D H dh tp b h i j lb lh li lj =
+    mask_le1 (ltb j (lim true T i)) (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim true T i) dh (lim-pos true T i tp) j)
+      (λ e. sm_abs s _ (lim true T i) j (lim-pos true T i tp) ((ltb-eq-true_iff j (lim true T i)).0 e))
+
+-- ---- 4. the residual
+
+-- Causal attention (any node whose fields are attention's with causal = true: the coordinate counts, a proof of 0 < T
+-- from the domain, the local gradient `att_vjp` with the mask): the kernel's clause and its hypotheses (`AttnHyp`), the
+-- saved weights within δ of the exact softmax over each row's prefix (the forward residual, for any proof of the
+-- prefix's positivity) and exactly 0 past it (the forward clause's masked weights), qkv at most B and the upstream
+-- gradient at most G in size give the backward residual errQK + errV + att_L of the non-causal case: with dh = D / H,
+-- P = dh G B and S = |s| (P + T P), (6 T + 3 dh + 15) u T S B + 2^-147 T (1 + P + T P) B + 2^-105 |s| T B + 2^-128
+-- (a query or key gradient's clause), + (2 T + 2) u T G + 3 T 2^-150 (a value gradient's), + T B |s| ((P + T P) δ
+-- + T P δ) + T δ G (the weights' error carried through the formulas).
+pub attn_causal_bwd_spec : (S : NodeSem) (NB T D H : ℕ) (s : Float)
+    (hnin : (p : ℕ) → S.nin p ≡ NB *ℕ (T *ℕ (3 *ℕ D))) (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    (hvj : (ins : ℕ → RT) (d : S.Dom ins) (sm : S.Sm ins) (dout : RT) (p k : ℕ)
+        → S.vjp ins d sm dout p k ≡ att_vjp (real s) true (ins 0) dout T D (D /ℕ H) (tpf ins d) k)
+    (ls : ℕ → List Float) (w dout gs : List Float) (G B δ : ℝ)
+    → H *ℕ (D /ℕ H) ≡ D → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ lim true T i → (p : 0 <ℕ lim true T i)
+        → abs (Ws w H T b h i j - row_w (real s) (hq (ins_of ls 0) T D (D /ℕ H) b h i) (hk (ins_of ls 0) T D (D /ℕ H) b h)
+              (lim true T i) (D /ℕ H) p j) ≤ δ)
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → lim true T i ≤ℕ j → Ws w H T b h i j ≡ 𝟘)
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes S ls dout 0 gs (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B δ)
+attn_causal_bwd_spec S NB T D H s hnin tpf hvj ls w dout gs G B δ hd lg lw cl hyp fres fzero wx wg =
+    let A : AttnSizes (ls 0) w dout NB T D H (D /ℕ H) G B = (hd, wx, wg, ws_le1 w NB T H lw hyp.3) in
+    saved_bwd S ls dout gs 0 (errQK (real s) T (D /ℕ H) G B + errV T G) (att_L (real s) T (D /ℕ H) G B δ)
+      (ℕ → ℕ → ℕ → ℕ → ℝ) (WNear NB H T δ) (W1 NB H T) (Ws w H T)
+      (λ d. wexc (real s) (ins_of ls 0) T D (D /ℕ H) (tpf (ins_of ls) d))
+      (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H))
+      (subst (λ m. Near (vals gs) (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) (Ws w H T)) m (errQK (real s) T (D /ℕ H) G B + errV T G))
+        (sym (hnin 0)) (attn_clause (ls 0) w dout gs s NB T D H (D /ℕ H) G B A lg (cl hyp)))
+      (λ d. ws_near_exc (real s) (ins_of ls 0) w NB T D H (D /ℕ H) (tpf (ins_of ls) d) δ fres fzero)
+      A.3
+      (λ d. wexc_le1 (real s) (ins_of ls 0) NB T D H (D /ℕ H) (tpf (ins_of ls) d))
+      (λ a a' ra ra' nn.
+        subst (λ m. Near (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) a) (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) a') m
+                      (att_L (real s) T (D /ℕ H) G B δ))
+          (sym (hnin 0)) (kphi_lip (real s) (ins_of ls 0) (vals dout) NB T D H (D /ℕ H) a a' G B δ hd wx wg ra ra' nn))
+      (λ d h c l. kphi_exc (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) (tpf (ins_of ls) d) c ∙ sym (hvj (ins_of ls) d h (vals dout) 0 c))
+
+-- ---- 5. from the two kernels' clauses
+
+-- the weights' residual at a weight of size at most 1 is at most the residual at 1
+pub wkappa_le : (T dh : ℕ) (s R P : ℝ) → 𝟘 ≤ P → P ≤ 𝟙 → att_wkappa T dh s R P ≤ att_wkappa T dh s R 𝟙
+wkappa_le T dh s R P P0 P1 =
+    let e0 : 𝟘 ≤ rat (epsW T dh) = (epsW_mono T T dh (let q : T ≤ℕ T = omega in q)).0 in
+    let K0 : 𝟘 ≤ 𝟙 + att_size s dh R = lin (att_size-nonneg s dh R) (reify atom) unfold follows in tt in
+    let X : P * (𝟙 + att_size s dh R) ≤ 𝟙 * (𝟙 + att_size s dh R) = lin (P1 ✕ K0) (reify atom) unfold follows in tt in
+    lin (e0 ✕ X) (reify atom) unfold follows in tt
+
+-- the index of the saved weight (b, h, i, j) lies inside the weights' list
+pub ws_idx_lt : (w : List Float) (NB T H b h i j : ℕ) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → (b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ i *ℕ T +ℕ j <ℕ length w
+ws_idx_lt w NB T H b h i j lw lb lh li lj =
+    let l0 : (b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ (i *ℕ T +ℕ j) <ℕ NB *ℕ H *ℕ (T *ℕ T) =
+      flat-lt {R = NB *ℕ H} {C = T *ℕ T} (b *ℕ H +ℕ h) (i *ℕ T +ℕ j) (flat-lt {R = NB} {C = H} b h lb lh) (flat-lt {R = T} {C = T} i j li lj) in
+    omega
+
+pub rat_zero : rat {R = ℝ} Q.𝟘 ≡ 𝟘
+rat_zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- what the causal forward kernel's clause says of the saved weight (b, h, i, j) (`attention_weights`): exactly 0 past
+-- row i's prefix, and below it within att_wkappa T dh s B 1 of the exact softmax over the prefix, for any proof of
+-- the prefix's positivity
+pub causal_weight : (qkv w os : List Float) (NB T D H : ℕ) (s : Float) (B : ℝ)
+    → AttnKernel NB T D H true qkv s w os → H *ℕ (D /ℕ H) ≡ D → length qkv ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → Within (vals qkv) (NB *ℕ (T *ℕ (3 *ℕ D))) B → B ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite qkv → IsFinite s → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 10))
+    → (b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T
+    → (lim true T i ≤ℕ j → Ws w H T b h i j ≡ 𝟘)
+      × (j <ℕ lim true T i → (p : 0 <ℕ lim true T i)
+          → abs (Ws w H T b h i j - row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h)
+                (lim true T i) (D /ℕ H) p j)
+            ≤ att_wkappa T (D /ℕ H) (real s) B 𝟙)
+causal_weight qkv w os NB T D H s B fwd hd lq lw wq h15 hT hD fq fs hs b h i j lb lh li lj =
+    let tp : 0 <ℕ T = omega in
+    let el = elem_at w _ (ws_idx_lt w NB T H b h i j lw lb lh li lj) in
+    let F = attention_weights qkv w os NB T D H s true tp fwd hd lq B wq h15 hT hD fq fs hs b h i j _ lb lh li lj el in
+    ((λ g. ap rat (F.0 g).1 ∙ rat_zero),
+     (λ lj' p.
+        let pos : 0 <ℕ lim true T i = lim-pos true T i tp in
+        let P = row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim true T i) (D /ℕ H) pos j in
+        let P0 : 𝟘 ≤ P = softmax-nonneg (real s) _ (lim true T i) pos j in
+        let (a1, a2) = abs_ge P in
+        let S1 : abs P ≤ 𝟙 = sm_abs (real s) _ (lim true T i) j pos lj' in
+        let P1 : P ≤ 𝟙 = lin (a1 & S1) (reify atom) unfold follows in tt in
+        let e : P ≡ row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim true T i) (D /ℕ H) p j =
+          ap (λ q. row_w (real s) (hq (vals qkv) T D (D /ℕ H) b h i) (hk (vals qkv) T D (D /ℕ H) b h) (lim true T i) (D /ℕ H) q j) (le_prop _ _) in
+        subst (λ y. abs (Ws w H T b h i j - y) ≤ att_wkappa T (D /ℕ H) (real s) B 𝟙) e
+          (lin ((F.1 lj').3 & wkappa_le T (D /ℕ H) (real s) B P P0 P1) (reify atom) unfold follows in tt)))
+
+-- Causal attention from the two kernels' clauses: the forward kernel's (`AttnKernel`, which saved the weights w and
+-- the output os) gives the saved weights within δ = att_wkappa T dh s B 1 = ε_W (1 + K) + 2 ^ 6 ε_G (1 + K) + 2 ^ -125
+-- of the exact weights below each row's prefix and exactly 0 past it, with K = |s| dh B², ε_W = (24 dh + 7 T + 100) u
+-- and ε_G = (2 dh + 7) u; with the backward kernel's clause and its hypotheses (which also give the forward's: T and
+-- D at most 2 ^ 20, qkv finite, the scale finite and at most 2 ^ 10), qkv within B ≤ 2 ^ 15 and the upstream
+-- gradient within G, the backward residual errQK + errV + att_L at that δ, explicit in T, dh, s, B and G.
+pub attn_causal_bwd_kernels : (S : NodeSem) (NB T D H : ℕ) (s : Float)
+    (hnin : (p : ℕ) → S.nin p ≡ NB *ℕ (T *ℕ (3 *ℕ D))) (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    (hvj : (ins : ℕ → RT) (d : S.Dom ins) (sm : S.Sm ins) (dout : RT) (p k : ℕ)
+        → S.vjp ins d sm dout p k ≡ att_vjp (real s) true (ins 0) dout T D (D /ℕ H) (tpf ins d) k)
+    (ls : ℕ → List Float) (w os dout gs : List Float) (G B : ℝ)
+    → AttnKernel NB T D H true (ls 0) s w os
+    → H *ℕ (D /ℕ H) ≡ D → length (ls 0) ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → B ≤ rat (Q.nat (2 ^ 15))
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes S ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B (att_wkappa T (D /ℕ H) (real s) B 𝟙))
+attn_causal_bwd_kernels S NB T D H s hnin tpf hvj ls w os dout gs G B fwd hd lq lg lw h15 cl hyp wx wg =
+    let fq : AllFinite (ls 0) = λ k v lk e. (hyp.2 k v e).0 in
+    let cw = causal_weight (ls 0) w os NB T D H s B fwd hd lq lw wx h15 hyp.0 hyp.1 fq hyp.5 hyp.6 in
+    attn_causal_bwd_spec S NB T D H s hnin tpf hvj ls w dout gs G B (att_wkappa T (D /ℕ H) (real s) B 𝟙) hd lg lw cl hyp
+      (λ b h i j lb lh li lj p. (cw b h i j lb lh li (lim-lt true T i j li lj)).1 lj p)
+      (λ b h i j lb lh li lj g. (cw b h i j lb lh li lj).0 g)
+      wx wg

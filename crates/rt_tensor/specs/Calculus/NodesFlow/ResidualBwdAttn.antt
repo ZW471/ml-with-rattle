@@ -1,0 +1,70 @@
+-- Attention's backward residual on the constructor itself, without and with the causal mask: `attn_bwd_spec`
+-- (ResidualBwdRowsAttn.antt) and `attn_causal_bwd_spec` (ResidualBwdCausalAttn.antt) take a `NodeSem` and the
+-- equations of its fields, which are `refl` here, below NodesFlow, where `attention_sem` unfolds.
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use false, true
+from std.List use List
+from std.Path use refl, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, hk, hq, lim, row_w
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, AttnHyp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsAttn use Ws, att_L, attn_bwd_spec, errQK, errV
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdCausalAttn use attn_causal_bwd_kernels, attn_causal_bwd_spec
+from Prim.Native.Nat use ◌^◌
+from reals.Field.CompleteField use rat, 𝟙
+use reals.Rational.Rat as Q
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, att_wkappa
+
+-- Attention without the mask (input 0 the fused qkv [NB, T, 3 D], H heads of D / H features, scale s): the backward
+-- kernel's clause, the saved weights within δ of the exact softmax weights, qkv at most B and the upstream gradient at
+-- most G give the gradient within errQK + errV + att_L of the local gradient
+pub attention_bwd_res : (qkv NB T D H : ℕ) (s : Float) (ls : ℕ → List Float) (w dout gs : List Float) (G B δ : ℝ)
+    → H *ℕ (D /ℕ H) ≡ D → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → (p : 0 <ℕ T)
+        → abs (Ws w H T b h i j - row_w (real s) (hq (ins_of ls 0) T D (D /ℕ H) b h i) (hk (ins_of ls 0) T D (D /ℕ H) b h) T (D /ℕ H) p j) ≤ δ)
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes (attention_sem qkv NB T D H (real s) false) ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B δ)
+unfolding attention_sem
+attention_bwd_res qkv NB T D H s =
+    attn_bwd_spec (attention_sem qkv NB T D H (real s) false) NB T D H s (λ p. refl) (λ ins d. d.1.1.0) (λ ins d sm dout p k. refl)
+
+-- Causal attention: the same, with the saved weights within δ of the exact softmax over each row's prefix j ≤ i and
+-- exactly 0 past it (the forward clause's masked weights), and the same constant
+pub attention_causal_bwd_res : (qkv NB T D H : ℕ) (s : Float) (ls : ℕ → List Float) (w dout gs : List Float) (G B δ : ℝ)
+    → H *ℕ (D /ℕ H) ≡ D → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ lim true T i → (p : 0 <ℕ lim true T i)
+        → abs (Ws w H T b h i j - row_w (real s) (hq (ins_of ls 0) T D (D /ℕ H) b h i) (hk (ins_of ls 0) T D (D /ℕ H) b h)
+              (lim true T i) (D /ℕ H) p j) ≤ δ)
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → lim true T i ≤ℕ j → Ws w H T b h i j ≡ 𝟘)
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes (attention_sem qkv NB T D H (real s) true) ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B δ)
+unfolding attention_sem
+attention_causal_bwd_res qkv NB T D H s =
+    attn_causal_bwd_spec (attention_sem qkv NB T D H (real s) true) NB T D H s (λ p. refl) (λ ins d. d.1.1.0) (λ ins d sm dout p k. refl)
+
+-- Causal attention from the two kernels' clauses (`attn_causal_bwd_kernels`): the forward kernel's clause on qkv, the
+-- saved weights w and the output os, the backward kernel's clause and its hypotheses, qkv within B ≤ 2 ^ 15 and the
+-- upstream gradient within G give the residual at δ = att_wkappa T (D / H) s B 1, explicit in T, D / H, s, B and G
+pub attention_causal_bwd_kernels_res : (qkv NB T D H : ℕ) (s : Float) (ls : ℕ → List Float) (w os dout gs : List Float) (G B : ℝ)
+    → AttnKernel NB T D H true (ls 0) s w os
+    → H *ℕ (D /ℕ H) ≡ D → length (ls 0) ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → B ≤ rat (Q.nat (2 ^ 15))
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes (attention_sem qkv NB T D H (real s) true) ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B (att_wkappa T (D /ℕ H) (real s) B 𝟙))
+unfolding attention_sem
+attention_causal_bwd_kernels_res qkv NB T D H s =
+    attn_causal_bwd_kernels (attention_sem qkv NB T D H (real s) true) NB T D H s (λ p. refl) (λ ins d. d.1.1.0)
+      (λ ins d sm dout p k. refl)
