@@ -1085,6 +1085,29 @@ relation between each kernel's f32 result and its real formula. Both are checked
   the graph's clauses (`values_ok`), and every value a finite CPU list of its shape's size. No operation's `FwdOp` or
   `BwdOp` is yet proved from its clause and the residual lemmas, so every kernel's residual remains a hypothesis of
   the theorem.
+- **The products' residuals from their clauses.** `crates/rt_nn/specs/FloatFwdMatMul.antt` and `FloatBwdMatMul.antt`
+  prove `FwdOp` and `BwdOp` (`FloatIface.antt`) for `Op.MatMul` in its four layouts and `Op.MatMulBatched` with a
+  shared 2-d or a batched 3-d `b`, from the clauses of `ops::matmul`, `ops::matmul_batched` and of the products
+  `local_gradients` runs (`OpRel`, `GradRel`), through `ResidualMatMul.antt` and `ResidualBwdLinear.antt`. `MatMul`
+  forward (`fwd_matmul`, `FwdCond_matmul`): for `1 ≤ K ≤ 2^20` terms and `K B² ≤ 2^120`, the constant `mm_kappa K B =
+  (K + 1) 2^-23 K B² + 2^-149 (K + 1 + K B)`; with one term the clause's list lengths fix the node's `M` and `N`.
+  Backward (`bwd_matmul`, `BwdCond_matmul`): for the node's `M` and `N` from 1 to `2^20` and `0 ≤ B, G ≤ 2^40` (the
+  cap the GEMM lemmas put on the operands and `dout`), every gradient is a finite list of its input's size within
+  `kappa_mm N B G + kappa_mm M B G`, with `kappa_mm k B G = (k + 1) 2^-23 k B G + 2^-149 (k + 1 + k (B + G))` (a's
+  gradient sums `N` terms, b's `M`). `MatMulBatched` (`fwd_matmul_batched`, `bwd_matmul_batched`): the same caps on
+  `K`, `M` and `N` per item, and the node's sizes as the op makes them (`BMMShape`: a 3-d `[nb, M, K]` or
+  `[nb, K, M]`, `b` a shared `[K, N]` or `[N, K]` or a batch `[nb, K, N]` or `[nb, N, K]`, the node `[nb, M, N]`).
+  `ops::matmul_batched` asserts these and builds `Shape::d3(batch, m, n)`, but its clause states only the result's
+  dimension count, rows and element count, which for a shared `b` do not fix how the result splits into items and
+  rows, nor the inner size of a batched `b`. A shared `b`'s gradient is the column sum of the per-item gradients: the
+  condition adds `1 ≤ nb ≤ 2^20` (with no item the reshaped sum's width is not fixed) and
+  `M B G + kappa_mm M B G ≤ 2^50` (`sum_cols`' cap), and b's constant is `kappa_mmb nb M B G = nb 2^-24 nb (M B G +
+  κ) + nb 2^-149 + nb κ`, `κ = kappa_mm M B G`; the backward constant is `kappa_mm N B G` plus b's. Not covered: a
+  transposed `a` with a shared `b`, whose gradient `local_gradients` computes as the transpose of a per-item product
+  whose dimensions no clause states (`BatGradA`'s intermediate `t`; `transpose` reads all three), so
+  `BwdCond_matmul_batched` asks for an untransposed `a` when `b` is 2-d. An `ensures` on `ops::matmul_batched`'s
+  result dimensions would discharge that case and `BMMShape`. No kernel clause changed: the GEMM clauses exclude no
+  case.
 
 ## What is not proved yet, and how it is covered instead
 
