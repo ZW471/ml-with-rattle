@@ -22,6 +22,11 @@ ghost { from native.List use get_or as item_or };
 ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use GemmFold, GemmClose, BatchFold, BatchClose, one32, zero32, op_rows, op_cols };
 ghost { from Rattle.rt_tensor.specs.Calculus.Movement use TransposedBatched };
 ghost { from Rattle.rt_tensor.specs.Calculus.Reductions use TermsHyp, ColsSum };
+ghost { from Rattle.rt_tensor.types use ops-ReduceOp as ReduceOpT };
+ghost { from Rattle.rt_tensor.specs.Calculus.Reductions use SumHyp, TermsHyp, SumAllValue, SumAllNear, ReduceModel, row_at, MidSum };
+ghost { from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, Patchified, Unpatchified, Gathered, ScatterAdded };
+ghost { from Rattle.rt_tensor.specs use plus_zero };
+ghost { from native.List use replicate };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -541,8 +546,18 @@ pub fn matmul_batched(a: &Tensor, b: &Tensor, trans_a: bool, trans_b: bool) -> T
 
 // ---------------------------------------------------------------- reductions
 
-/// Reduces the last dimension; the result has every other dimension.
-pub fn reduce_rows(op: ReduceOp, x: &Tensor) -> Tensor {
+/// Reduces the last dimension; the result has every other dimension. The clause: the result has one element per row
+/// of `x` and is on x's device, and when both are on the CPU it has one value per row, each `ReduceModel` of its row
+/// (`cpu::reduce_rows`'s clause, read through `cpu_values`).
+pub fn reduce_rows(op: ReduceOp, x: &Tensor) -> Tensor
+    ensures {
+        (result.shape.numel ≡ x.now.shape.rows) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ x.now.shape.rows) × (length xs ≡ x.now.shape.rows * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+             × ((r : ℕ) (v : Float) → r < x.now.shape.rows → item_at os r ≡ Some v
+                → ReduceModel op (row_at (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs r) v))
+    }
+{
     let rows = x.shape.rows();
     let cols = x.shape.cols();
     let mut out = output(x.shape.leading(), x.device());
@@ -554,11 +569,29 @@ pub fn reduce_rows(op: ReduceOp, x: &Tensor) -> Tensor {
     out
 }
 
-pub fn sum_rows(x: &Tensor) -> Tensor {
+/// The sum of each row; the clause is `reduce_rows`'s with `Sum`.
+pub fn sum_rows(x: &Tensor) -> Tensor
+    ensures {
+        (result.shape.numel ≡ x.now.shape.rows) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ x.now.shape.rows) × (length xs ≡ x.now.shape.rows * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+             × ((r : ℕ) (v : Float) → r < x.now.shape.rows → item_at os r ≡ Some v
+                → ReduceModel ReduceOpT.Sum (row_at (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs r) v))
+    }
+{
     reduce_rows(ReduceOp::Sum, x)
 }
 
-pub fn mean_rows(x: &Tensor) -> Tensor {
+/// The mean of each row; the clause is `reduce_rows`'s with `Mean`.
+pub fn mean_rows(x: &Tensor) -> Tensor
+    ensures {
+        (result.shape.numel ≡ x.now.shape.rows) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ x.now.shape.rows) × (length xs ≡ x.now.shape.rows * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+             × ((r : ℕ) (v : Float) → r < x.now.shape.rows → item_at os r ≡ Some v
+                → ReduceModel ReduceOpT.Mean (row_at (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs r) v))
+    }
+{
     reduce_rows(ReduceOp::Mean, x)
 }
 
@@ -588,8 +621,21 @@ pub fn sum_cols(x: &Tensor) -> Tensor
     out
 }
 
-/// x is [outer, mid, inner]: sums over mid, giving [outer, inner].
-pub fn sum_mid(x: &Tensor) -> Tensor {
+/// x is [outer, mid, inner]: sums over mid, giving [outer, inner]. The clause: `x` is 3-d, the result is
+/// [outer, inner] and on x's device, and when both are on the CPU `cpu::reduce_mid_sum`'s clause (`MidSum`) holds of
+/// their values.
+pub fn sum_mid(x: &Tensor) -> Tensor
+    ensures {
+        (x.now.shape.ndim ≡ 3) × (result.shape.ndim ≡ 2) × (result.shape.rows ≡ item_or x.now.shape.dims 0 0)
+        × (result.shape.numel ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 2 0)
+        × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 2 0)
+             × (length xs ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 1 0 * item_or x.now.shape.dims 2 0)
+             × (TermsHyp (item_or x.now.shape.dims 1 0) xs
+                → MidSum (item_or x.now.shape.dims 0 0) (item_or x.now.shape.dims 1 0) (item_or x.now.shape.dims 2 0) xs os))
+    }
+{
     assert!(x.shape.ndim() == 3, "sum_mid: x must be 3-d");
     let outer = x.shape.dim(0);
     let mid = x.shape.dim(1);
@@ -603,8 +649,10 @@ pub fn sum_mid(x: &Tensor) -> Tensor {
     out
 }
 
-/// The sum of all values, on the host.
-pub fn sum_all(x: &Tensor) -> f32 {
+/// The sum of all values, on the host. The clause: when `x` is on the CPU, `cpu::sum_all`'s clause on its values.
+pub fn sum_all(x: &Tensor) -> f32
+    ensures { (xs : List Float) → cpu_values x.now.storage ≡ Some xs → SumHyp xs → SumAllValue xs result × SumAllNear xs result }
+{
     match &x.storage {
         Storage::Cpu(v) => cpu::sum_all(v),
         Storage::Cuda(v) => cuda::sum_all(v.ptr, x.numel()),
@@ -713,8 +761,25 @@ pub fn transpose(x: &Tensor) -> Tensor
     out
 }
 
-/// Permutes the dimensions of a 4-d tensor: output dimension j is input dimension perm[j].
-pub fn permute4(x: &Tensor, perm: [usize; 4]) -> Tensor {
+/// Permutes the dimensions of a 4-d tensor: output dimension j is input dimension perm[j]. The clause: `x` is 4-d and
+/// `perm` a permutation of 0..4 (what the checks ask: every entry below 4, no two equal), the result is 4-d with the
+/// product of the permuted dimensions as its number of elements and on x's device, and when both are on the CPU its
+/// values are x's, each where `Permuted4` puts it (`cpu::permute4`'s clause, with x's dimensions).
+pub fn permute4(x: &Tensor, perm: [usize; 4]) -> Tensor
+    ensures {
+        (x.now.shape.ndim ≡ 4)
+        × ((j : ℕ) → j < 4 → item_or perm j 0 < 4) × ((i j : ℕ) → i < 4 → j < 4 → item_or perm i 0 ≡ item_or perm j 0 → i ≡ j)
+        × (result.shape.ndim ≡ 4)
+        × (result.shape.numel ≡ item_or x.now.shape.dims (item_or perm 0 0) 0 * item_or x.now.shape.dims (item_or perm 1 0) 0
+             * item_or x.now.shape.dims (item_or perm 2 0) 0 * item_or x.now.shape.dims (item_or perm 3 0) 0)
+        × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length xs ≡ item_or x.now.shape.dims 0 0 * item_or x.now.shape.dims 1 0 * item_or x.now.shape.dims 2 0 * item_or x.now.shape.dims 3 0)
+             × (length os ≡ item_or x.now.shape.dims (item_or perm 0 0) 0 * item_or x.now.shape.dims (item_or perm 1 0) 0
+                  * item_or x.now.shape.dims (item_or perm 2 0) 0 * item_or x.now.shape.dims (item_or perm 3 0) 0)
+             × Permuted4 x.now.shape.dims perm xs os)
+    }
+{
     assert!(x.shape.ndim() == 4, "permute4: x must be 4-d");
     let dims = [x.shape.dim(0), x.shape.dim(1), x.shape.dim(2), x.shape.dim(3)];
     let mut seen = [false; 4];
@@ -732,8 +797,14 @@ pub fn permute4(x: &Tensor, perm: [usize; 4]) -> Tensor {
     out
 }
 
-/// The inverse permutation, for backward passes.
-pub fn inverse_perm(perm: [usize; 4]) -> [usize; 4] {
+/// The inverse permutation, for backward passes. The clause: every j below 4 whose image perm[j] no other entry of
+/// `perm` shares is the result's entry at perm[j]; for a permutation, that is the inverse.
+pub fn inverse_perm(perm: [usize; 4]) -> [usize; 4]
+    ensures {
+        (j : ℕ) → j < 4 → ((k : ℕ) → k < 4 → item_or perm k 0 ≡ item_or perm j 0 → k ≡ j)
+        → item_at result (item_or perm j 0) ≡ Some j
+    }
+{
     let mut inverse = [0usize; 4];
     for j in 0..4 {
         inverse[perm[j]] = j;
@@ -741,8 +812,22 @@ pub fn inverse_perm(perm: [usize; 4]) -> [usize; 4] {
     inverse
 }
 
-/// out[i, :] = table[idx[i], :]; table is [vocab, cols].
-pub fn gather_rows(table: &Tensor, idx: &Indices) -> Tensor {
+/// out[i, :] = table[idx[i], :]; table is [vocab, cols]. The clause: the table is 2-d and every index names one of
+/// its rows; the result has one row of the table's width per index and is on the table's device, and when both are
+/// on the CPU its rows are the table rows that the indices name (`cpu::gather_rows`'s clause, `Gathered`).
+pub fn gather_rows(table: &Tensor, idx: &Indices) -> Tensor
+    ensures {
+        (table.now.shape.ndim ≡ 2) × (result.shape.ndim ≡ 2) × (result.shape.rows ≡ length idx.now.values)
+        × (result.shape.numel ≡ length idx.now.values * item_or table.now.shape.dims (table.now.shape.ndim - 1) 0)
+        × ((i : ℕ) (v : ℤ) → i < length idx.now.values → item_at idx.now.values i ≡ Some v
+           → (pos 0 ≤ℤ v) × (v <ℤ pos table.now.shape.rows))
+        × (on_cpu result.storage ≡ on_cpu table.now.storage)
+        × ((ts os : List Float) → cpu_values table.now.storage ≡ Some ts → cpu_values result.storage ≡ Some os
+           → (length os ≡ length idx.now.values * item_or table.now.shape.dims (table.now.shape.ndim - 1) 0)
+             × (length ts ≡ table.now.shape.rows * item_or table.now.shape.dims (table.now.shape.ndim - 1) 0)
+             × Gathered (item_or table.now.shape.dims (table.now.shape.ndim - 1) 0) idx.now.values ts os)
+    }
+{
     assert!(table.shape.ndim() == 2, "gather_rows: the table must be 2-d");
     assert!(table.device() == idx.device(), "gather_rows: the indices are on another device");
     let vocab = table.shape.rows();
@@ -757,8 +842,23 @@ pub fn gather_rows(table: &Tensor, idx: &Indices) -> Tensor {
     out
 }
 
-/// dtable[idx[i], :] += dout[i, :], in place.
-pub fn scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices) {
+/// dtable[idx[i], :] += dout[i, :], in place. The clause: the table is 2-d, keeps its shape and its device, which
+/// is dout's, every index names one of its rows and `dout` has one row of the table's width per index, and when both
+/// tensors are on the CPU the table keeps its number of values and its new values are `cpu::scatter_add_rows`'s
+/// fold of rounded additions (`ScatterAdded`).
+pub fn scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices)
+    ensures {
+        (dtable.new.shape ≡ dtable.old.shape) × (dtable.old.shape.ndim ≡ 2)
+        × ((i : ℕ) (v : ℤ) → i < length idx.now.values → item_at idx.now.values i ≡ Some v
+           → (pos 0 ≤ℤ v) × (v <ℤ pos dtable.old.shape.rows))
+        × (dout.now.shape.numel ≡ length idx.now.values * item_or dtable.old.shape.dims (dtable.old.shape.ndim - 1) 0)
+        × (on_cpu dtable.new.storage ≡ on_cpu dtable.old.storage) × (on_cpu dout.now.storage ≡ on_cpu dtable.old.storage)
+        × ((ds ts zs : List Float) → cpu_values dout.now.storage ≡ Some ds → cpu_values dtable.old.storage ≡ Some ts
+           → cpu_values dtable.new.storage ≡ Some zs
+           → (length zs ≡ length ts) × (length ds ≡ length idx.now.values * item_or dtable.old.shape.dims (dtable.old.shape.ndim - 1) 0)
+             × ScatterAdded dtable.old.shape.rows (item_or dtable.old.shape.dims (dtable.old.shape.ndim - 1) 0) idx.now.values ds ts zs)
+    }
+{
     same_device(dtable, dout, "scatter_add_rows_");
     assert!(dtable.shape.ndim() == 2, "scatter_add_rows_: the table must be 2-d");
     assert!(dtable.device() == idx.device(), "scatter_add_rows_: the indices are on another device");
@@ -777,7 +877,23 @@ pub fn scatter_add_rows_(dtable: &mut Tensor, dout: &Tensor, idx: &Indices) {
 /// graph networks take over their edges (torch_scatter's `scatter(src, index, dim=0, reduce="sum",
 /// dim_size=rows)`). `src` is [len, cols] with one index per row; a row of `out` that no index names
 /// stays zero. Every index is checked against `rows` on the host before the kernel runs.
-pub fn scatter_add_rows(src: &Tensor, idx: &Indices, rows: usize) -> Tensor {
+///
+/// The clause: `src` is 2-d with one row per index, every index is below `rows`, the result is [rows, cols] and on
+/// src's device, and when both are on the CPU its values are `scatter_add_rows_`'s fold over a table of +0
+/// (`ScatterAdded` with `rows * cols` zeros as the old table).
+pub fn scatter_add_rows(src: &Tensor, idx: &Indices, rows: usize) -> Tensor
+    ensures {
+        (src.now.shape.ndim ≡ 2) × (src.now.shape.rows ≡ length idx.now.values)
+        × (result.shape.ndim ≡ 2) × (result.shape.rows ≡ rows) × (result.shape.numel ≡ rows * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0)
+        × ((i : ℕ) (v : ℤ) → i < length idx.now.values → item_at idx.now.values i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows))
+        × (on_cpu result.storage ≡ on_cpu src.now.storage)
+        × ((ss os : List Float) → cpu_values src.now.storage ≡ Some ss → cpu_values result.storage ≡ Some os
+           → (length os ≡ rows * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0)
+             × (length ss ≡ length idx.now.values * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0)
+             × ScatterAdded rows (item_or src.now.shape.dims (src.now.shape.ndim - 1) 0) idx.now.values ss
+                 (replicate (rows * item_or src.now.shape.dims (src.now.shape.ndim - 1) 0) plus_zero) os)
+    }
+{
     assert!(src.shape.ndim() == 2, "scatter_add_rows: the source must be 2-d");
     assert!(src.shape.rows() == idx.len(), "scatter_add_rows: one index per source row");
     let mut out = Tensor::zeros(Shape::d2(rows, src.shape.cols()), src.device());
@@ -798,8 +914,28 @@ pub fn adam_(p: &mut Tensor, g: &Tensor, m: &mut Tensor, v: &mut Tensor, lr: f32
     }
 }
 
-/// Images [batch, channels, h, w] to patches [batch, (h/p)*(w/p), channels*p*p].
-pub fn patchify(img: &Tensor, p: usize) -> Tensor {
+/// Images [batch, channels, h, w] to patches [batch, (h/p)*(w/p), channels*p*p]. The clause: the images are 4-d with
+/// sides that are multiples of `p`, the result has the patches' shape and is on the images' device, and when both
+/// are on the CPU every pixel is in its patch (`cpu::patchify`'s clause, `Patchified`).
+pub fn patchify(img: &Tensor, p: usize) -> Tensor
+    ensures {
+        (img.now.shape.ndim ≡ 4) × (0 < p)
+        × (item_or img.now.shape.dims 2 0 ≡ item_or img.now.shape.dims 2 0 / p * p)
+        × (item_or img.now.shape.dims 3 0 ≡ item_or img.now.shape.dims 3 0 / p * p)
+        × (result.shape.ndim ≡ 3)
+        × (result.shape.rows ≡ item_or img.now.shape.dims 0 0 * (item_or img.now.shape.dims 2 0 / p * (item_or img.now.shape.dims 3 0 / p)))
+        × (result.shape.numel
+             ≡ item_or img.now.shape.dims 0 0 * (item_or img.now.shape.dims 2 0 / p * (item_or img.now.shape.dims 3 0 / p)) * (item_or img.now.shape.dims 1 0 * p * p))
+        × (on_cpu result.storage ≡ on_cpu img.now.storage)
+        × ((xs os : List Float) → cpu_values img.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length xs ≡ item_or img.now.shape.dims 0 0 * item_or img.now.shape.dims 1 0
+                * item_or img.now.shape.dims 2 0 * item_or img.now.shape.dims 3 0)
+             × (length os
+                  ≡ item_or img.now.shape.dims 0 0 * (item_or img.now.shape.dims 2 0 / p * (item_or img.now.shape.dims 3 0 / p)) * (item_or img.now.shape.dims 1 0 * p * p))
+             × Patchified (item_or img.now.shape.dims 0 0) (item_or img.now.shape.dims 1 0)
+                 (item_or img.now.shape.dims 2 0 / p) (item_or img.now.shape.dims 3 0 / p) p xs os)
+    }
+{
     assert!(img.shape.ndim() == 4, "patchify: images must be [batch, channels, h, w]");
     let batch = img.shape.dim(0);
     let channels = img.shape.dim(1);
@@ -817,8 +953,22 @@ pub fn patchify(img: &Tensor, p: usize) -> Tensor {
     out
 }
 
-/// Patches back to images of the given size.
-pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usize) -> Tensor {
+/// Patches back to images of the given size. The clause: the patches are [batch, (h/p)*(w/p), channels*p*p] with
+/// sides that are multiples of `p`, the result is [batch, channels, h, w] and on the patches' device, and when both
+/// are on the CPU every pixel is back in its image (`cpu::unpatchify`'s clause, `Unpatchified`).
+pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usize) -> Tensor
+    ensures {
+        (patches.now.shape.ndim ≡ 3) × (0 < p) × (h ≡ h / p * p) × (w ≡ w / p * p)
+        × (item_or patches.now.shape.dims 1 0 ≡ h / p * (w / p)) × (item_or patches.now.shape.dims 2 0 ≡ channels * p * p)
+        × (result.shape.ndim ≡ 4) × (result.shape.rows ≡ item_or patches.now.shape.dims 0 0 * channels * h)
+        × (result.shape.numel ≡ item_or patches.now.shape.dims 0 0 * channels * h * w)
+        × (on_cpu result.storage ≡ on_cpu patches.now.storage)
+        × ((xs os : List Float) → cpu_values patches.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length xs ≡ item_or patches.now.shape.dims 0 0 * (h / p * (w / p * (channels * (p * p)))))
+             × (length os ≡ item_or patches.now.shape.dims 0 0 * channels * h * w)
+             × Unpatchified (item_or patches.now.shape.dims 0 0) channels (h / p) (w / p) p xs os)
+    }
+{
     assert!(patches.shape.ndim() == 3, "unpatchify: patches must be 3-d");
     let batch = patches.shape.dim(0);
     let hp = h / p;
@@ -851,8 +1001,19 @@ pub fn softmax_causal(x: &Tensor, scale: f32) -> Tensor {
     out
 }
 
-/// `factor` times the sum of all values, as a tensor of one element on the same device (no host round trip).
-pub fn sum_all_dev(x: &Tensor, factor: f32) -> Tensor {
+/// `factor` times the sum of all values, as a tensor of one element on the same device (no host round trip). The
+/// clause: the result has one element and is on x's device, and when both are on the CPU its value is the IEEE
+/// product of `factor` and a float `s` of which `cpu::sum_all`'s clause holds (`BinElement` of `Mul`: one more
+/// rounding).
+pub fn sum_all_dev(x: &Tensor, factor: f32) -> Tensor
+    ensures {
+        (result.shape.numel ≡ 1) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ 1)
+             × ((s : Float) × (SumHyp xs → SumAllValue xs s × SumAllNear xs s)
+                × ((r : Float) → item_at os 0 ≡ Some r → BinElement BinOpT.Mul s factor r)))
+    }
+{
     let mut out = output(Shape::d1(1), x.device());
     match (&mut out.storage, &x.storage) {
         (Storage::Cpu(o), Storage::Cpu(v)) => o[0] = cpu::sum_all(v) * factor,
@@ -862,8 +1023,17 @@ pub fn sum_all_dev(x: &Tensor, factor: f32) -> Tensor {
     out
 }
 
-/// A tensor of `shape` filled with `factor` times the one value of `scalar`, on the same device.
-pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor {
+/// A tensor of `shape` filled with `factor` times the one value of `scalar`, on the same device. The clause: the
+/// result has `shape` and is on scalar's device, and when both are on the CPU `scalar` has one value and every value
+/// of the result is the IEEE product of it and `factor` (`BinElement` of `Mul`, one rounding; `cpu::fill`'s clause).
+pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor
+    ensures {
+        (result.shape ≡ shape) × (on_cpu result.storage ≡ on_cpu scalar.now.storage)
+        × ((ss os : List Float) → cpu_values scalar.now.storage ≡ Some ss → cpu_values result.storage ≡ Some os
+           → (length os ≡ shape.numel) × (length ss ≡ 1)
+             × ((i : ℕ) (s r : Float) → item_at ss 0 ≡ Some s → item_at os i ≡ Some r → BinElement BinOpT.Mul s factor r))
+    }
+{
     assert!(scalar.numel() == 1, "fill_from_scalar: the scalar must have one element");
     let mut out = output(shape, scalar.device());
     match (&mut out.storage, &scalar.storage) {

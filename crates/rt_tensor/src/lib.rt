@@ -85,6 +85,11 @@ pub enum Storage {
 }
 
 ghost { from Rattle.rt_tensor.specs use cpu_length };
+ghost { from Rattle.rt_tensor.specs use cpu_values, on_cpu, plus_zero };
+ghost { from native.List use get_elem? as item_at };
+ghost { from native.List use replicate };
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.rt_tensor.types use Device as DeviceT };
 
 /// A row-major f32 tensor on one device. On the CPU the storage holds exactly `shape.numel()` values;
 /// the invariant says so, and every constructor and reshape is proved to keep it.
@@ -95,9 +100,13 @@ pub struct Tensor {
 }
 
 impl Tensor {
-    /// A tensor of zeros.
+    /// A tensor of zeros. The clause: the result has `shape`, it is on the CPU when `device` is, and there its values
+    /// are `shape.numel()` copies of +0.
     pub fn zeros(shape: Shape, device: Device) -> Tensor
-        ensures { result.shape ≡ shape }
+        ensures {
+            (result.shape ≡ shape) × (device ≡ DeviceT.Cpu → on_cpu result.storage ≡ true)
+            × ((zs : List Float) → cpu_values result.storage ≡ Some zs → zs ≡ replicate shape.numel plus_zero)
+        }
     {
         let n = shape.numel();
         match device {
@@ -110,18 +119,23 @@ impl Tensor {
         }
     }
 
-    /// A tensor filled with `value`.
+    /// A tensor filled with `value`. The clause: the result has `shape`, it is on the CPU when `device` is, and there
+    /// it has `shape.numel()` values, every one `value`.
     pub fn full(shape: Shape, value: f32, device: Device) -> Tensor
-        ensures { result.shape ≡ shape }
+        ensures {
+            (result.shape ≡ shape) × (device ≡ DeviceT.Cpu → on_cpu result.storage ≡ true)
+            × ((vs : List Float) → cpu_values result.storage ≡ Some vs
+               → (length vs ≡ shape.numel) × ((i : ℕ) (v : Float) → item_at vs i ≡ Some v → v ≡ value))
+        }
     {
         let mut t = Tensor::zeros(shape, device);
         t.fill_(value);
         t
     }
 
-    /// A CPU tensor that owns `data`.
+    /// A CPU tensor that owns `data`. The clause: the result has `shape`, is on the CPU, and its values are `data`.
     pub fn from_vec(shape: Shape, data: Vec<f32>) -> Tensor
-        ensures { result.shape ≡ shape }
+        ensures { (result.shape ≡ shape) × (on_cpu result.storage ≡ true) × (cpu_values result.storage ≡ Some «data») }
     {
         assert!(data.len() == shape.numel(), "the data doesn't match the shape");
         Tensor { shape, storage: Storage::Cpu(data) }
@@ -240,8 +254,14 @@ impl Tensor {
     /// The same values under another shape. On the GPU this is a second handle to the same memory,
     /// not a copy, so the original must outlive it (the autograd graph guarantees that for its
     /// reshapes); on the CPU it is a copy. Use `reshape` unless the copy matters.
+    ///
+    /// The clause: `shape` has as many elements as the tensor's, and the result has `shape`, the tensor's device and,
+    /// on the CPU, its values.
     pub fn alias(&self, shape: Shape) -> Tensor
-        ensures { result.shape ≡ shape }
+        ensures {
+            (result.shape ≡ shape) × (shape.numel ≡ self.now.shape.numel)
+            × (on_cpu result.storage ≡ on_cpu self.now.storage) × (cpu_values result.storage ≡ cpu_values self.now.storage)
+        }
     {
         assert!(shape.numel() == self.numel(), "an alias has to keep the number of elements");
         match &self.storage {
@@ -250,17 +270,26 @@ impl Tensor {
         }
     }
 
-    /// Changes the shape in place, keeping the values.
+    /// Changes the shape in place, keeping the values. The clause: `shape` has as many elements as the old shape, and
+    /// the device and, on the CPU, the values stay.
     pub fn reshape_(&mut self, shape: Shape)
-        ensures { self.new.shape ≡ shape }
+        ensures {
+            (self.new.shape ≡ shape) × (shape.numel ≡ self.old.shape.numel)
+            × (on_cpu self.new.storage ≡ on_cpu self.old.storage) × (cpu_values self.new.storage ≡ cpu_values self.old.storage)
+        }
     {
         assert!(shape.numel() == self.numel(), "a reshape has to keep the number of elements");
         self.shape = shape;
     }
 
-    /// Sets every value.
+    /// Sets every value. The clause: the shape and the device stay, and on the CPU the tensor has as many values as
+    /// its shape says, every one `value` (`cpu::fill`'s clause).
     pub fn fill_(&mut self, value: f32)
-        ensures { self.new.shape ≡ self.old.shape }
+        ensures {
+            (self.new.shape ≡ self.old.shape) × (on_cpu self.new.storage ≡ on_cpu self.old.storage)
+            × ((vs : List Float) → cpu_values self.new.storage ≡ Some vs
+               → (length vs ≡ self.old.shape.numel) × ((i : ℕ) (v : Float) → item_at vs i ≡ Some v → v ≡ value))
+        }
     {
         match &mut self.storage {
             Storage::Cpu(data) => cpu::fill(data, value),

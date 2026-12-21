@@ -1,0 +1,97 @@
+-- Hand answers for the op-layer goals of `sum_all_dev` and `fill_from_scalar`. Each CPU arm takes one product step,
+-- `s * factor`, whose dialect result is the IEEE product up to NaN bits; for finite operands it is the IEEE product
+-- itself (`mul_step`, the `Mul` case of `bin_scalar`'s answer). The rest reads the arm's vectors as the lists of
+-- the clause: the storages the arms found (`cpu_values-cpu`), the slices' elements (`has_elements`), and the one
+-- element `sum_all_dev` sets (`get_elem?-set_zero`).
+from RattleGenerated.Prelude use ThisTarget
+mod OpsReductions ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use ops-sum_all_dev-returns-goal, ops-fill_from_scalar-returns-goal
+from Rattle.rt_tensor.crate.proofs use default_tactic
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from Rattle.rt_tensor.crate.proofs.Steps use mul_no_nan
+from Rattle.rt_tensor.specs use cpu_values, on_cpu
+from Rattle.rt_tensor.specs.Calculus.Reductions use SumHyp, SumAllValue, SumAllNear
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fits, rounded
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?, length, set
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+
+-- `some` is injective, on lists and on floats
+some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
+some_inj a b same = grind_qf
+
+some_inj_float : (a b : Float) → some a ≡ some b → a ≡ b
+some_inj_float a b same = grind_qf
+
+-- the values of a storage that a match arm found on the CPU
+cpu_values-cpu : (s : Storage) (v w : List Float) → s ≡ Cpu v → cpu_values s ≡ some w → v ≡ w
+cpu_values-cpu s v w is h = some_inj v w (sym (ap cpu_values is) ∙ h)
+
+-- the first element of a list that is not empty, once set
+get_elem?-set_zero : (l : List Float) (m : Float) → 0 < length l → get_elem? (set l 0 m) 0 ≡ some m
+get_elem?-set_zero [] m h = absurd (grind_qf only (h))
+get_elem?-set_zero (a ∷ rest) m h = refl
+
+-- a product step of finite operands that fit binary32 is their IEEE product
+pub mul_step : (r a b : Float) → T (fits binary32 a) → T (fits binary32 b)
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 a) (rounded binary32 b)
+    → IsFinite a → IsFinite b → r ≡ F.mul binary32 a b
+mul_step r a b ah bh same A B =
+    result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of a ah A) (operand_of b bh B)) (mul_no_nan _ _ A B)
+
+-- sum_all_dev: the one element is the product of sum_all's result and the factor
+pub ops-sum_all_dev-returns {𝓁} : ops-sum_all_dev-returns-goal {𝓁}
+ops-sum_all_dev-returns known =
+  (grind default_tactic, grind default_tactic,
+   λ xs os hx ho.
+     elim known.after-match.branch [
+     | inl way ↦
+         let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
+         let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value-2.0 ho in
+         let x_now : way.deref.result.now ≡ xs = grind_qf only (way.deref.ensures.value, xs_is) in
+         let o_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+         let at0 : get_elem? os 0 ≡ some way.mul-deref_mut.result =
+           ap (λ l. get_elem? l 0) (sym o_new ∙ way.end-value)
+           ∙ get_elem?-set_zero way.deref_mut.result.old way.mul-deref_mut.result way.check_bound.ensures.value in
+         (grind default_tactic,
+          (way.sum_all.result,
+           subst (λ l. SumHyp l → SumAllValue l way.sum_all.result × SumAllNear l way.sum_all.result) x_now way.sum_all.ensures.value,
+           λ r hr A B.
+             sym (some_inj_float _ _ (sym at0 ∙ hr))
+             ∙ mul_step way.mul-deref_mut.result way.sum_all.result known.args.factor way.sum_all.range.0 known.ranges.factor.0
+                 way.mul-deref_mut.ensures.value A B))
+     | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+     ])
+
+-- fill_from_scalar: every element is what fill wrote, the product of the scalar's one value and the factor
+pub ops-fill_from_scalar-returns {𝓁} : ops-fill_from_scalar-returns-goal {𝓁}
+ops-fill_from_scalar-returns known =
+  (grind default_tactic, grind default_tactic,
+   λ ss os hs ho.
+     elim known.after-match.branch [
+     | inl way ↦
+         let ss_is : way.in-Cpu-2.field-0 ≡ ss = cpu_values-cpu _ _ ss way.in-Cpu-2.is hs in
+         let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value.0 ho in
+         let s_now : way.deref.result.now ≡ ss = grind_qf only (way.deref.ensures.value, ss_is) in
+         let o_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+         (grind default_tactic, grind default_tactic,
+          λ i s r hs0 hr.
+            let s_is : way.element-value.value ≡ s =
+              some_inj_float _ _ (sym way.element-value.is ∙ ap (λ l. get_elem? l 0) s_now ∙ hs0) in
+            let r_is : r ≡ way.mul.result = way.fill.ensures.value.1 i r (ap (λ l. get_elem? l i) o_new ∙ hr) in
+            λ A B.
+              r_is
+              ∙ mul_step way.mul.result way.element-value.value known.args.factor way.ranges-value.value.0 known.ranges.factor.0
+                  way.mul.ensures.value (subst IsFinite (sym s_is) A) B
+              ∙ ap (λ v. F.mul binary32 v known.args.factor) s_is)
+     | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+     ])

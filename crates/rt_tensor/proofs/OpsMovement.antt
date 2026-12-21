@@ -1,0 +1,179 @@
+-- Hand answers for the op-layer goals of `permute4` and `scatter_add_rows`.
+--
+-- `permute4` hands the kernel the array [dim(0), dim(1), dim(2), dim(3)]; its clause speaks of x's dimensions, the
+-- same list, since the shape's array has four items (`dims_four`). Its check walks perm with an iterator, the list
+-- still to come: after k entries (`drop_cons`) the entries passed are below 4, distinct and marked in `seen`, so an
+-- entry that passes the check (below 4, not yet seen) keeps them so (`ops-permute4-loop-p-preserved`, for the
+-- invariant `ops-permute4` of `Invariants.antt`). `scatter_add_rows` adds into a fresh tensor of zeros of shape
+-- [rows, cols]: `scatter_add_rows_`'s clause states the fold with the zeros' own width, which is src's cols when
+-- there is a row (a cancellation, `scatter_width`) and does not matter when there is none.
+from RattleGenerated.Prelude use ThisTarget
+mod OpsMovement ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use ops-permute4-returns-goal, ops-permute4-loop-p-preserved-goal, ops-scatter_add_rows-returns-goal
+from Rattle.rt_tensor.crate.proofs use default_tactic
+from Rattle.rt_tensor.specs use cpu_values, on_cpu, plus_zero
+from Rattle.rt_tensor.specs.Calculus.Movement use Permuted4, ScatterAdded
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+from RattleIeee.Float use Float
+from Prim.Native.Nat use suc, suc-le-suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Nat use eq_of_mul-eq-mul_left, eq-or-lt_of_le, le_of_suc-le-suc, not-suc-le-zero, zero-lt-suc
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, replicate, set
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool, false, true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, subst₂, subst₃, sym, ◌∙◌, ◌≡◌
+
+-- `some` is injective
+some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
+some_inj a b same = grind_qf
+
+some_inj_nat : (a b : ℕ) → some a ≡ some b → a ≡ b
+some_inj_nat a b same = grind_qf
+
+-- the values of a storage that a match arm found on the CPU
+cpu_values-cpu : (s : Storage) (v w : List Float) → s ≡ Cpu v → cpu_values s ≡ some w → v ≡ w
+cpu_values-cpu s v w is h = some_inj v w (sym (ap cpu_values is) ∙ h)
+
+-- a storage with values on the CPU is on the CPU, and one on the CPU has values there
+some_on_cpu : (s : Storage) (l : List Float) → cpu_values s ≡ some l → on_cpu s ≡ true
+some_on_cpu (Cpu v) l h = refl
+some_on_cpu (Cuda b) l h = absurd (grind_qf only (h))
+
+on_cpu_some : (s : Storage) → on_cpu s ≡ true → (l : List Float) × (cpu_values s ≡ some l)
+on_cpu_some (Cpu v) h = (v, refl)
+on_cpu_some (Cuda b) h = absurd (grind_qf only (h))
+
+-- an item read from a list is the list's item there
+get_of_elem : (l : List ℕ) (i v d : ℕ) → get_elem? l i ≡ some v → v ≡ get_or l i d
+get_of_elem [] i v d h = absurd (grind_qf only (h))
+get_of_elem (a ∷ rest) zero v d h = sym (some_inj_nat _ _ h)
+get_of_elem (a ∷ rest) (suc i) v d h = get_of_elem rest i v d h
+
+some_inj_bool : (a b : Bool) → some a ≡ some b → a ≡ b
+some_inj_bool a b same = grind_qf
+
+-- the list after k items, when it starts with x: k is below the length, x is the item k, and the rest follows k + 1
+drop_cons : (l : List ℕ) (k x : ℕ) (rest : List ℕ) → drop k l ≡ x ∷ rest
+    → (k < length l) × (get_or l k 0 ≡ x) × (drop (suc k) l ≡ rest)
+drop_cons [] zero x rest h = absurd (grind_qf only (h))
+drop_cons [] (suc k) x rest h = absurd (grind_qf only (h))
+drop_cons (a ∷ l) zero x rest h = (zero-lt-suc (length l), ap (λ m. get_or m 0 0) h, ap (λ m. drop 1 m) h)
+drop_cons (a ∷ l) (suc k) x rest h =
+    let r = drop_cons l k x rest h in (suc-le-suc r.0, r.1, r.2)
+
+-- four numbers that are the items of a list of four are that list
+dims_four : (l : List ℕ) (a b c d : ℕ) → length l ≡ 4
+    → a ≡ get_or l 0 0 → b ≡ get_or l 1 0 → c ≡ get_or l 2 0 → d ≡ get_or l 3 0 → (a ∷ (b ∷ (c ∷ (d ∷ [])))) ≡ l
+dims_four [] a b c d h ha hb hc hd = absurd (grind_qf only (h))
+dims_four (w ∷ []) a b c d h ha hb hc hd = absurd (grind_qf only (h))
+dims_four (w ∷ (x ∷ [])) a b c d h ha hb hc hd = absurd (grind_qf only (h))
+dims_four (w ∷ (x ∷ (y ∷ []))) a b c d h ha hb hc hd = absurd (grind_qf only (h))
+dims_four (w ∷ (x ∷ (y ∷ (z ∷ [])))) a b c d h ha hb hc hd = λ i. ha i ∷ (hb i ∷ (hc i ∷ (hd i ∷ [])))
+dims_four (w ∷ (x ∷ (y ∷ (z ∷ (u ∷ rest))))) a b c d h ha hb hc hd = absurd (grind only (h))
+
+-- a table of no rows has nothing to state, and the rows of a table of rows > 0 have one width for one size
+scatter_width : (rows a b : ℕ) (idx : List ℤ) (src old new : List Float) → rows * a ≡ rows * b
+    → ScatterAdded rows a idx src old new → ScatterAdded rows b idx src old new
+scatter_width zero a b idx src old new same h = λ hyp r c v hr. absurd (not-suc-le-zero hr)
+scatter_width (suc k) a b idx src old new same h =
+    subst (λ w. ScatterAdded (suc k) w idx src old new) (eq_of_mul-eq-mul_left (suc k) (zero-lt-suc k) a b same) h
+
+-- permute4: the kernel's dimensions are x's
+pub ops-permute4-returns {𝓁} : ops-permute4-returns-goal {𝓁}
+ops-permute4-returns known =
+  let dims_is : (known.dim.result ∷ (known.dim-2.result ∷ (known.dim-3.result ∷ (known.dim-4.result ∷ [])))) ≡ known.args.x.now.shape.dims =
+    dims_four known.args.x.now.shape.dims _ _ _ _ known.ranges.x-shape-dims-length
+      known.dim.ensures.value.1 known.dim-2.ensures.value.1 known.dim-3.ensures.value.1 known.dim-4.ensures.value.1 in
+  let dim_at : (j v p : ℕ) → get_elem? known.args.perm j ≡ some p
+      → get_elem? (known.dim.result ∷ (known.dim-2.result ∷ (known.dim-3.result ∷ (known.dim-4.result ∷ [])))) p ≡ some v
+      → v ≡ get_or known.args.x.now.shape.dims (get_or known.args.perm j 0) 0 =
+    λ j v p hp hv.
+      get_of_elem (known.dim.result ∷ (known.dim-2.result ∷ (known.dim-3.result ∷ (known.dim-4.result ∷ [])))) p v 0 hv
+      ∙ ap (λ l. get_or l p 0) dims_is
+      ∙ ap (λ q. get_or known.args.x.now.shape.dims q 0) (get_of_elem known.args.perm j p 0 hp) in
+  let e1 : known.element-dims.value ≡ get_or known.args.x.now.shape.dims (get_or known.args.perm 0 0) 0 =
+    dim_at 0 known.element-dims.value known.element-perm.value known.element-perm.is known.element-dims.is in
+  let e2 : known.element-dims-2.value ≡ get_or known.args.x.now.shape.dims (get_or known.args.perm 1 0) 0 =
+    dim_at 1 known.element-dims-2.value known.element-perm-2.value known.element-perm-2.is known.element-dims-2.is in
+  let e3 : known.element-dims-3.value ≡ get_or known.args.x.now.shape.dims (get_or known.args.perm 2 0) 0 =
+    dim_at 2 known.element-dims-3.value known.element-perm-3.value known.element-perm-3.is known.element-dims-3.is in
+  let e4 : known.element-dims-4.value ≡ get_or known.args.x.now.shape.dims (get_or known.args.perm 3 0) 0 =
+    dim_at 3 known.element-dims-4.value known.element-perm-4.value known.element-perm-4.is known.element-dims-4.is in
+  (grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+   grind default_tactic,
+   λ xs os hx ho.
+     elim known.after-match.branch [
+     | inl way ↦
+         let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
+         let os_is : way.borrow-o.new ≡ os = cpu_values-cpu _ _ os way.end-value.0 ho in
+         let x_now : way.deref.result.now ≡ xs = grind_qf only (way.deref.ensures.value, xs_is) in
+         let o_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
+         (grind default_tactic, grind default_tactic,
+          subst₃ (λ l a b. Permuted4 l known.args.perm a b) dims_is x_now o_new way.permute4.ensures.value)
+     | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
+     ])
+
+-- scatter_add_rows: scatter_add_rows_'s fold over the zeros, at src's width
+pub ops-scatter_add_rows-returns {𝓁} : ops-scatter_add_rows-returns-goal {𝓁}
+ops-scatter_add_rows-returns known =
+  (grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+   grind default_tactic, grind default_tactic,
+   λ ss os hs ho.
+     let n_cpu : on_cpu known.borrow-scatter_add_rows_.new.storage ≡ true = some_on_cpu _ _ ho in
+     let z_cpu : on_cpu known.zeros-out.result.storage ≡ true = grind default_tactic in
+     let zs = on_cpu_some _ z_cpu in
+     let hz : cpu_values known.zeros-out.result.storage ≡ some zs.0 = zs.1 in
+     let zs_is : zs.0 ≡ replicate (known.args.rows * get_or known.args.src.now.shape.dims (known.args.src.now.shape.ndim - 1) 0) plus_zero =
+       grind default_tactic in
+     let g : ScatterAdded known.zeros-out.result.shape.rows
+               (get_or known.zeros-out.result.shape.dims (known.zeros-out.result.shape.ndim - 1) 0)
+               known.args.idx.now.values ss zs.0 os = grind default_tactic in
+     let width : known.args.rows * get_or known.zeros-out.result.shape.dims (known.zeros-out.result.shape.ndim - 1) 0
+                 ≡ known.args.rows * get_or known.args.src.now.shape.dims (known.args.src.now.shape.ndim - 1) 0 = grind default_tactic in
+     let rows_is : known.zeros-out.result.shape.rows ≡ known.args.rows = grind default_tactic in
+     (grind default_tactic, grind default_tactic,
+      scatter_width _ _ _ _ _ _ _ width
+        (subst₂ (λ n l. ScatterAdded n (get_or known.zeros-out.result.shape.dims (known.zeros-out.result.shape.ndim - 1) 0)
+                          known.args.idx.now.values ss l os) rows_is zs_is g)))
+
+
+-- permute4's check, one entry more: the iterator gave p, below 4 and not yet seen, which is perm's entry k
+pub ops-permute4-loop-p-preserved {𝓁} : ops-permute4-loop-p-preserved-goal {𝓁}
+ops-permute4-loop-p-preserved known =
+  let inv = known.loop-p.invariant in
+  let step : known.loop-p.p-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+    (rw (known.in-Some.is) at known.next.ensures.value).lower in
+  let dc = drop_cons known.args.perm inv.0 known.in-Some.field-0.now known.borrow-next.new (inv.1 ∙ step) in
+  let plen : known.in-Some.field-0.now < length known.loop-p.seen =
+    subst (λ n. known.in-Some.field-0.now < n) (sym known.ranges-loop-p.seen-length) known.assert!if-p-lt4.is in
+  let seen_p : get_or known.loop-p.seen known.in-Some.field-0.now false ≡ false =
+    some_inj_bool _ _ (sym (get_elem?-eq-get_or known.loop-p.seen false plen) ∙ known.element-seen.is)
+    ∙ known.assert!if-not-seen-then-p-lt4.is in
+  let ne : (j : ℕ) → j < inv.0 → get_or known.args.perm j 0 ≢ known.in-Some.field-0.now =
+    λ j hj e. true≢false (sym (inv.5 j hj) ∙ ap (λ q. get_or known.loop-p.seen q false) e ∙ seen_p) in
+  let at_k : (j : ℕ) → j ≡ inv.0 → get_or known.args.perm j 0 ≡ known.in-Some.field-0.now =
+    λ j jk. ap (λ q. get_or known.args.perm q 0) jk ∙ dc.1 in
+  (suc inv.0, dc.2, subst (λ n. suc inv.0 ≤ n) known.ranges.perm-length dc.0,
+   λ j hj. elim (eq-or-lt_of_le (le_of_suc-le-suc hj)) [
+     | inl jk ↦ subst (λ q. q < 4) (sym (at_k j jk)) known.assert!if-p-lt4.is
+     | inr jl ↦ inv.3 j jl
+     ],
+   λ i j hi hj e. elim (eq-or-lt_of_le (le_of_suc-le-suc hi)) [
+     | inl ik ↦ elim (eq-or-lt_of_le (le_of_suc-le-suc hj)) [
+         | inl jk ↦ ik ∙ sym jk
+         | inr jl ↦ absurd (ne j jl (sym e ∙ at_k i ik))
+         ]
+     | inr il ↦ elim (eq-or-lt_of_le (le_of_suc-le-suc hj)) [
+         | inl jk ↦ absurd (ne i il (e ∙ at_k j jk))
+         | inr jl ↦ inv.4 i j il jl e
+         ]
+     ],
+   λ j hj. elim (eq-or-lt_of_le (le_of_suc-le-suc hj)) [
+     | inl jk ↦ ap (λ q. get_or (set known.loop-p.seen known.in-Some.field-0.now true) q false) (at_k j jk)
+                ∙ get_or-set_same known.loop-p.seen known.in-Some.field-0.now true false plen
+     | inr jl ↦ get_or-set-ne known.loop-p.seen known.in-Some.field-0.now (get_or known.args.perm j 0) true false (λ e. ne j jl (sym e))
+                ∙ inv.5 j jl
+     ])
