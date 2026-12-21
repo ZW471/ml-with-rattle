@@ -25,7 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
-ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows, GemmFold, GemmClose, Transposed };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows, GemmFold, GemmClose, Transposed, BatchFold, BatchClose };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -554,7 +554,9 @@ fn scale_in_place(y: &mut [f32], s: f32)
 }
 
 /// `batch` products laid out one after another; a stride of 0 reuses one operand for every batch.
-/// The contract says what the strides and lengths must satisfy; `ops::matmul_batched` establishes it.
+/// The contract says what the strides and lengths must satisfy; `ops::matmul_batched` establishes it. The
+/// clause is `gemm`'s for every batch item (`BatchFold`, `BatchClose`), its operands at offsets q stride_a and
+/// q stride_b and its result at q stride_c.
 #[never_panics]
 pub fn gemm_batched(
     trans_a: bool,
@@ -575,6 +577,10 @@ pub fn gemm_batched(
     (m * n ≤ stride_c) × (batch * stride_c ≤ length c.old)
     × (batch * stride_a ≤ length a.now) × ((0 < batch) → (m * k ≤ length a.now)) × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
     × (batch * stride_b ≤ length b.now) × ((0 < batch) → (k * n ≤ length b.now)) × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+} ensures {
+    (length c.new ≡ length c.old)
+    × BatchFold trans_a trans_b alpha beta a.now stride_a b.now stride_b c.old c.new stride_c m n k batch
+    × BatchClose trans_a trans_b alpha beta a.now stride_a b.now stride_b c.old c.new stride_c m n k batch
 } {
     if m == 0 || n == 0 || batch == 0 {
         return;
@@ -605,6 +611,10 @@ fn gemm_batched_range(
     (m * n ≤ stride_c) × (count * stride_c ≤ length c.old)
     × (count * stride_a ≤ length a.now) × ((0 < count) → (m * k ≤ length a.now)) × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
     × (count * stride_b ≤ length b.now) × ((0 < count) → (k * n ≤ length b.now)) × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+} ensures {
+    (length c.new ≡ length c.old)
+    × BatchFold trans_a trans_b alpha beta a.now stride_a b.now stride_b c.old c.new stride_c m n k count
+    × BatchClose trans_a trans_b alpha beta a.now stride_a b.now stride_b c.old c.new stride_c m n k count
 } {
     if threads > 1 && count >= 2 {
         let half = count / 2;
@@ -614,8 +624,31 @@ fn gemm_batched_range(
         let left = threads / 2;
         let right = threads - left;
         thread::join(
-            move || gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a, stride_a, b, stride_b, beta, c_front, stride_c, half, left),
-            move || gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a_back, stride_a, b_back, stride_b, beta, c_back, stride_c, count - half, right),
+            move ||
+                requires {
+                    (m * n ≤ stride_c) × (half * stride_c ≤ length c_front.old)
+                    × (half * stride_a ≤ length a.now) × ((0 < half) → (m * k ≤ length a.now)) × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
+                    × (half * stride_b ≤ length b.now) × ((0 < half) → (k * n ≤ length b.now)) × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+                }
+                ensures {
+                    (length c_front.new ≡ length c_front.old)
+                    × BatchFold trans_a trans_b alpha beta a.now stride_a b.now stride_b c_front.old c_front.new stride_c m n k half
+                }
+            { gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a, stride_a, b, stride_b, beta, c_front, stride_c, half, left) },
+            move ||
+                requires {
+                    (half ≤ count) × (m * n ≤ stride_c) × ((count - half) * stride_c ≤ length c_back.old)
+                    × ((count - half) * stride_a ≤ length a_back.now) × ((0 < count - half) → (m * k ≤ length a_back.now))
+                    × ((stride_a ≡ 0) ⊎ (m * k ≤ stride_a))
+                    × ((count - half) * stride_b ≤ length b_back.now) × ((0 < count - half) → (k * n ≤ length b_back.now))
+                    × ((stride_b ≡ 0) ⊎ (k * n ≤ stride_b))
+                }
+                ensures {
+                    (length c_back.new ≡ length c_back.old)
+                    × BatchFold trans_a trans_b alpha beta a_back.now stride_a b_back.now stride_b c_back.old c_back.new stride_c m n k
+                        (count - half)
+                }
+            { gemm_batched_range(trans_a, trans_b, m, n, k, alpha, a_back, stride_a, b_back, stride_b, beta, c_back, stride_c, count - half, right) },
         );
         return;
     }

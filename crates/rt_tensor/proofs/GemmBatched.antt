@@ -1,0 +1,176 @@
+-- The goals of `gemm_batched_range`: its serial loop writes batch item i through the window of C at
+-- i stride_c, from the windows of A and B at i stride_a and i stride_b or their transposes
+-- (`GemmBatch.batch_step`), and its fork joins the two halves' clauses (`GemmBatch.batch_join`).
+from RattleGenerated.Prelude use ThisTarget, Some, ◌++◌, true, false, inl, inr
+mod GemmBatched ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-gemm_batched_range-loop-i-preserved-goal, cpu-gemm_batched_range-returns-goal,
+    cpu-gemm_batched_range-returns-then-count-ge2-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchFold, GemmRows, Transposed
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
+from Rattle.rt_tensor.crate.proofs.GemmBatch use batch_join, batch_step, op_a_win, op_b_win
+from Rattle.rt_tensor.crate.proofs.GemmClose use close_batch
+from Rattle.rt_tensor.crate.proofs.GemmLayout use true_false
+from Rattle.rt_tensor.crate.proofs.GemmLists use zf
+from Rattle.rt_tensor.crate.proofs.Splices use length_between
+from RattleLanguage.Target use address_space
+from RattleFloats.Ieee use Float
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, take
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- one batch item: its window of C gets the item's product, from A's and B's windows or their transposes
+pub cpu-gemm_batched_range-loop-i-preserved {𝓁} : cpu-gemm_batched_range-loop-i-preserved-goal {𝓁}
+cpu-gemm_batched_range-loop-i-preserved known =
+    let A = known.args.a.now in
+    let B = known.args.b.now in
+    let C0 = known.args.c.old in
+    let C = known.loop-i.c in
+    let i = known.loop-i.i in
+    let sa = known.args.stride_a in
+    let sb = known.args.stride_b in
+    let sc = known.args.stride_c in
+    let m = known.args.m in
+    let n = known.args.n in
+    let k = known.args.k in
+    let ta = known.args.trans_a in
+    let tb = known.args.trans_b in
+    let alpha = known.args.alpha in
+    let beta = known.args.beta in
+    let ao = known.a_off.result in
+    let bo = known.b_off.result in
+    let co = known.c_off.result in
+    let (done, kept) = known.loop-i.invariant in
+    let (part_old, whole_new) = known.checked_subslice-2.ensures.picks in
+    let W = known.checked_subslice-2.result.new in
+    let An = known.if-trans_a-2.value.now in
+    let Bn = known.if-trans_b-2.value.now in
+    let (lw0, rows0, _) = known.gemm_nn_serial.ensures.value in
+    let cfit : co + m * n ≤ length C = known.checked_subslice-2.ensures.fits.1 in
+    let ec : co ≡ i * sc = known.c_off.is in
+    let lb = length_between C co (co + m * n) omega cfit in
+    let lw : length W ≡ m * n = omega only (ap length known.end-value, lw0, ap length part_old, lb) in
+    let rows : GemmRows alpha beta An Bn (drop co (take (co + m * n) C)) W m n k =
+      subst₂ (λ X Y. GemmRows alpha beta An Bn X Y m n k) part_old (sym known.end-value) rows0 in
+    let afit : ao + m * k ≤ length A =
+      elim known.if-trans_a-2.branch [
+        | inl way ↦
+            elim known.if-trans_a.branch [
+            | inl way2 ↦ way2.checked_subslice.ensures.fits.1
+            | inr way2 ↦ absurd (true_false (sym way.if-trans_a-2.is ∙ way2.if-trans_a.is))
+            ]
+        | inr way ↦ way.checked_subslice-a_nn.ensures.fits.1
+        ] in
+    let ht : ta ≡ true → Transposed (drop ao (take (ao + m * k) A)) An k m × (length An ≡ k * m) =
+      λ e. elim known.if-trans_a-2.branch [
+        | inl way ↦
+            let an_is : An ≡ known.if-trans_a.a_t = ap (λ s. s.now) way.value-is ∙ way.as_slice-a_nn.ensures.value in
+            elim known.if-trans_a.branch [
+            | inl way2 ↦
+                let at_is : An ≡ way2.transpose2d-a_t.result = an_is ∙ way2.a_t-is in
+                let (l, t) = way2.transpose2d-a_t.ensures.value in
+                (subst₂ (λ X L. Transposed X L k m) way2.checked_subslice.ensures.picks (sym at_is) t, ap length at_is ∙ l)
+            | inr way2 ↦ absurd (true_false (sym e ∙ way2.if-trans_a.is))
+            ]
+        | inr way ↦ absurd (true_false (sym e ∙ way.if-trans_a-2.is))
+        ] in
+    let hf : ta ≡ false → An ≡ drop ao (take (ao + m * k) A) =
+      λ e. elim known.if-trans_a-2.branch [
+        | inl way ↦ absurd (true_false (sym way.if-trans_a-2.is ∙ e))
+        | inr way ↦ ap (λ s. s.now) way.value-is ∙ way.checked_subslice-a_nn.ensures.picks
+        ] in
+    let bfit : bo + k * n ≤ length B =
+      elim known.if-trans_b-2.branch [
+        | inl way ↦
+            elim known.if-trans_b.branch [
+            | inl way2 ↦ way2.checked_subslice-then-trans_b.ensures.fits.1
+            | inr way2 ↦ absurd (true_false (sym way.if-trans_b-2.is ∙ way2.if-trans_b.is))
+            ]
+        | inr way ↦ way.checked_subslice-b_nn.ensures.fits.1
+        ] in
+    let gt : tb ≡ true → Transposed (drop bo (take (bo + k * n) B)) Bn n k × (length Bn ≡ n * k) =
+      λ e. elim known.if-trans_b-2.branch [
+        | inl way ↦
+            let bn_is : Bn ≡ known.if-trans_b.b_t = ap (λ s. s.now) way.value-is ∙ way.as_slice-b_nn.ensures.value in
+            elim known.if-trans_b.branch [
+            | inl way2 ↦
+                let bt_is : Bn ≡ way2.transpose2d-b_t.result = bn_is ∙ way2.b_t-is in
+                let (l, t) = way2.transpose2d-b_t.ensures.value in
+                (subst₂ (λ X L. Transposed X L n k) way2.checked_subslice-then-trans_b.ensures.picks (sym bt_is) t, ap length bt_is ∙ l)
+            | inr way2 ↦ absurd (true_false (sym e ∙ way2.if-trans_b.is))
+            ]
+        | inr way ↦ absurd (true_false (sym e ∙ way.if-trans_b-2.is))
+        ] in
+    let gf : tb ≡ false → Bn ≡ drop bo (take (bo + k * n) B) =
+      λ e. elim known.if-trans_b-2.branch [
+        | inl way ↦ absurd (true_false (sym way.if-trans_b-2.is ∙ e))
+        | inr way ↦ ap (λ s. s.now) way.value-is ∙ way.checked_subslice-b_nn.ensures.picks
+        ] in
+    let oa : (i' p : ℕ) → i' < m → p < k → get_or An (i' * k + p) zf ≡ get_or A (i * sa + lay_at ta m k i' p) zf =
+      λ i' p li lp. op_a_win ta A An ao m k afit ht hf i' p li lp ∙ ap (λ o. get_or A (o + lay_at ta m k i' p) zf) known.a_off.is in
+    let ob : (p j : ℕ) → p < k → j < n → get_or Bn (p * n + j) zf ≡ get_or B (i * sb + lay_at tb k n p j) zf =
+      λ p j lp lj. op_b_win tb B Bn bo k n bfit gt gf p j lp lj ∙ ap (λ o. get_or B (o + lay_at tb k n p j) zf) known.b_off.is in
+    let fits' : i * sc + m * n ≤ length C = subst (λ o. o + m * n ≤ length C) ec cfit in
+    let rows' : GemmRows alpha beta An Bn (drop (i * sc) (take (i * sc + m * n) C)) W m n k =
+      subst (λ o. GemmRows alpha beta An Bn (drop o (take (o + m * n) C)) W m n k) ec rows in
+    let (D, K) = batch_step ta tb alpha beta A B C0 C W An Bn sa sb sc m n k i known.requires.0 fits' lw done kept rows' oa ob in
+    let new_is : known.borrow-checked_subslice.new ≡ (take (i * sc) (take (i * sc + m * n) C) ++ W) ++ drop (i * sc + m * n) C =
+      whole_new ∙ ap (λ o. (take o (take (o + m * n) C) ++ W) ++ drop (o + m * n) C) ec in
+    let small : i + 1 < address_space known.target = omega only (known.loop-i-test.is, known.ranges.count) in
+    let md = mod-eq_of_lt small in
+    (subst₂ (λ L t. BatchFold ta tb alpha beta A sa B sb C0 L sc m n k t) (sym new_is) (sym md) D,
+      λ x l. ap (λ L. get_elem? L x) new_is ∙ K x (subst (λ t. t * sc ≤ x) md l))
+
+-- after the loop every batch item is below i
+pub cpu-gemm_batched_range-returns {𝓁} : cpu-gemm_batched_range-returns-goal {𝓁}
+cpu-gemm_batched_range-returns known =
+    let sc = known.args.stride_c in
+    let n = known.args.n in
+    let (done, _) = known.loop-i.invariant in
+    let fold : BatchFold known.args.trans_a known.args.trans_b known.args.alpha known.args.beta known.args.a.now known.args.stride_a
+        known.args.b.now known.args.stride_b known.args.c.old known.args.c.new sc known.args.m n known.args.k known.args.count =
+      λ q i j r lq li lj r_is.
+        done q i j r (omega only (lq, known.loop-i-test.is)) li lj (sym (ap (λ L. get_elem? L (q * sc + (i * n + j))) known.end-c) ∙ r_is) in
+    (ap length known.end-c ∙ known.loop-i.c-keeps_length, fold,
+      close_batch known.args.trans_a known.args.trans_b known.args.alpha known.args.beta known.args.a.now known.args.stride_a
+        known.args.b.now known.args.stride_b known.args.c.old known.args.c.new sc known.args.m n known.args.k known.args.count fold)
+
+-- the fork: the front half's items and the back half's, joined
+pub cpu-gemm_batched_range-returns-then-count-ge2 {𝓁} : cpu-gemm_batched_range-returns-then-count-ge2-goal {𝓁}
+cpu-gemm_batched_range-returns-then-count-ge2 known =
+    let A = known.args.a.now in
+    let B = known.args.b.now in
+    let C0 = known.args.c.old in
+    let sa = known.args.stride_a in
+    let sb = known.args.stride_b in
+    let sc = known.args.stride_c in
+    let m = known.args.m in
+    let n = known.args.n in
+    let k = known.args.k in
+    let count = known.args.count in
+    let ta = known.args.trans_a in
+    let tb = known.args.trans_b in
+    let alpha = known.args.alpha in
+    let beta = known.args.beta in
+    let h = known.half.result in
+    let cf = known.split_at_mut-c_front.result.0 in
+    let cb = known.split_at_mut-c_front.result.1 in
+    let (front, back) = known.join.ensures.value in
+    let (lf, gf) = front.lower in
+    let (lb, gb) = back.lower in
+    let hc : h ≤ count = omega only (known.half.is) in
+    let fits : h * sc ≤ length C0 = known.split_at_mut-c_front.ensures.fits in
+    let new_eq : known.args.c.new ≡ cf.new ++ cb.new = known.end-c ∙ known.split_at_mut-c_front.ensures.writes_back in
+    let l1 = length-append cf.new cb.new in
+    let l2 = ap length known.split_at_mut-c_front.ensures.front ∙ length-take_of_le (h * sc) C0 fits in
+    let l3 = ap length known.split_at_mut-c_front.ensures.rest ∙ length-drop (h * sc) C0 in
+    let joined : BatchFold ta tb alpha beta A sa B sb C0 known.args.c.new sc m n k count =
+      subst (λ L. BatchFold ta tb alpha beta A sa B sb C0 L sc m n k count) (sym new_eq)
+        (batch_join ta tb alpha beta A B C0 cf.new cb.new cf.old cb.old known.checked_subslice-a_back.result.now
+          known.checked_subslice-b_back.result.now sa sb sc m n k count h hc known.requires.0 fits
+          known.split_at_mut-c_front.ensures.front known.split_at_mut-c_front.ensures.rest
+          known.checked_subslice-a_back.ensures.picks known.checked_subslice-b_back.ensures.picks lf gf gb) in
+    (ap length new_eq ∙ omega only (l1, l2, l3, lf, lb, fits), joined,
+      close_batch ta tb alpha beta A sa B sb C0 known.args.c.new sc m n k count joined)

@@ -5,11 +5,11 @@ from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntro
 from RattleIeee.Float use Float
 
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
-from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given
+from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given, cpu-gemm_batched_range-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
-from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement, GemmCell, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept, FmaElement, ScaleElement, GemmCell, gacc, ginit, BatchFold
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
@@ -281,4 +281,12 @@ abbrev pub cpu-gemm_row {𝓁} : cpu-gemm_row-given {𝓁, _}
 cpu-gemm_row = record {
   loop-p = λ now. (j : ℕ) (o r : Float) → get_elem? now.args.crow.old j ≡ Some o → get_elem? now.crow.old j ≡ Some r
       → F.canonicalize r ≡ F.canonicalize (gacc now.alpha (ginit now.beta o) (λ p. entry now.arow.now p) (λ p. entry now.b.now (p * now.n + j)) now.p);
+}
+
+-- gemm_batched_range's serial loop: the batch items before i hold their folds, and C from i stride_c on is as it was.
+abbrev pub cpu-gemm_batched_range {𝓁} : cpu-gemm_batched_range-given {𝓁, _}
+cpu-gemm_batched_range = record {
+  loop-i = λ now. BatchFold now.trans_a now.trans_b now.alpha now.beta now.a.now now.stride_a now.b.now now.stride_b
+          now.args.c.old now.c.old now.stride_c now.m now.n now.k now.i
+      × ((x : ℕ) → now.i * now.stride_c ≤ x → get_elem? now.c.old x ≡ get_elem? now.args.c.old x);
 }

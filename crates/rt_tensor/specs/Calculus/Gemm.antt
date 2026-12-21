@@ -131,3 +131,29 @@ GemmClose ta tb alpha beta a b c0 c m n k =
     → (A0 B0 C0 : ℚ)
     → CellHyp A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k
     → CellClose alpha beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k r
+
+-- ---- batched products
+
+-- element (i, j) of batch item q of a batched product: the item's operands start at q sa in a and at q sb in
+-- b (a stride of 0 reuses one operand for every item), its result at q sc in c; every element is the float
+-- of its fold
+abbrev pub BatchFold :
+    Bool → Bool → Float → Float → List Float → ℕ → List Float → ℕ → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+BatchFold ta tb alpha beta a sa b sb c0 c sc m n k count =
+    (q i j : ℕ) (r : Float) → N.◌<◌ q count → N.◌<◌ i m → N.◌<◌ j n
+    → get_elem? c (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)) ≡ Some r
+    → F.canonicalize r
+      ≡ F.canonicalize (gacc alpha (ginit beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j))))
+          (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k)
+
+-- and, under its hypotheses, every element is close to its exact value
+abbrev pub BatchClose :
+    Bool → Bool → Float → Float → List Float → ℕ → List Float → ℕ → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+BatchClose ta tb alpha beta a sa b sb c0 c sc m n k count =
+    (q i j : ℕ) (r : Float) → N.◌<◌ q count → N.◌<◌ i m → N.◌<◌ j n
+    → get_elem? c (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)) ≡ Some r
+    → (A0 B0 C0 : ℚ)
+    → CellHyp A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)))
+        (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k
+    → CellClose alpha beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)))
+        (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k r

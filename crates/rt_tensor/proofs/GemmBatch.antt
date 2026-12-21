@@ -1,0 +1,153 @@
+-- The batched product: its two halves joined (`gemm_batched_range`'s fork), and one batch item written
+-- through its window (its serial loop).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.Nat use add-mul, mul-le-mul_right
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float
+from std.Bool use Bool
+from RattleGenerated.Prelude use List, ◌++◌, true, false
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchFold, GemmRows, Transposed, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at, lay-lt
+from Rattle.rt_tensor.crate.proofs.GemmLists use none_some, some_same, zf
+from Rattle.rt_tensor.crate.proofs.GemmFold use between_entry, gacc_ext, next_row
+from Rattle.rt_tensor.crate.proofs.GemmJoin use get_elem?-append_left, get_elem?-append_right
+from Rattle.rt_tensor.crate.proofs.Splices use splice_left, splice_mid, splice_right
+from Rattle.rt_tensor.crate.proofs.GemmLayout use op_a, op_b
+
+-- a cell of an [m, n] window is below m n
+pub cell_lt : (i j m n : ℕ) → i < m → j < n → i * n + j < m * n
+cell_lt i j m n li lj =
+    let e = next_row i n in
+    let le : (i + 1) * n ≤ m * n = mul-le-mul_right n (omega only (li)) in
+    omega only (e, le, lj)
+
+-- the halves of a batch joined: items below h from the front, the rest from the back
+pub batch_join : (ta tb : Bool) (alpha beta : Float) (a b c0 cf cb cf0 cb0 ab bb : List Float) (sa sb sc m n k count h : ℕ)
+    → h ≤ count → m * n ≤ sc → h * sc ≤ length c0
+    → cf0 ≡ take (h * sc) c0 → cb0 ≡ drop (h * sc) c0 → ab ≡ drop (h * sa) a → bb ≡ drop (h * sb) b
+    → length cf ≡ length cf0
+    → BatchFold ta tb alpha beta a sa b sb cf0 cf sc m n k h
+    → BatchFold ta tb alpha beta ab sa bb sb cb0 cb sc m n k (count - h)
+    → BatchFold ta tb alpha beta a sa b sb c0 (cf ++ cb) sc m n k count
+batch_join ta tb alpha beta a b c0 cf cb cf0 cb0 ab bb sa sb sc m n k count h hc mn hl ef eb ea ebb lcf front back q i j r lq li lj r_is =
+    let w = i * n + j in
+    let wl : w < sc = omega only (cell_lt i j m n li lj, mn) in
+    let lf : length cf ≡ h * sc = lcf ∙ ap length ef ∙ length-take_of_le (h * sc) c0 hl in
+    elim (dec_lt q h) [
+    | yes fq ↦
+        let eq = next_row q sc in
+        let le : (q + 1) * sc ≤ h * sc = mul-le-mul_right sc (omega only (fq)) in
+        let xl : q * sc + w < h * sc = omega only (eq, le, wl) in
+        let at : get_elem? cf (q * sc + w) ≡ some r = sym (get_elem?-append_left cf cb (q * sc + w) (omega only (xl, lf))) ∙ r_is in
+        let t = front q i j r fq li lj at in
+        let ce : get_or cf0 (q * sc + w) zf ≡ get_or c0 (q * sc + w) zf =
+          ap (λ L. get_or L (q * sc + w) zf) ef ∙ get_or-take (h * sc) c0 (q * sc + w) zf xl in
+        t ∙ ap (λ o. F.canonicalize (gacc alpha (ginit beta o) (λ p. entry a (q * sa + lay_at ta m k i p))
+              (λ p. entry b (q * sb + lay_at tb k n p j)) k)) ce
+    | no bq ↦
+        let q' = q - h in
+        let eq : q ≡ h + q' = omega only (bq) in
+        let ec : q * sc ≡ h * sc + q' * sc = ap (λ t. t * sc) eq ∙ add-mul h q' sc in
+        let ea' : q * sa ≡ h * sa + q' * sa = ap (λ t. t * sa) eq ∙ add-mul h q' sa in
+        let eb' : q * sb ≡ h * sb + q' * sb = ap (λ t. t * sb) eq ∙ add-mul h q' sb in
+        let ex : q' * sc + w ≡ q * sc + w - length cf = omega only (ec, lf) in
+        let at : get_elem? cb (q' * sc + w) ≡ some r =
+          ap (get_elem? cb) ex ∙ sym (get_elem?-append_right cf cb (q * sc + w) (omega only (ec, lf))) ∙ r_is in
+        let t = back q' i j r (omega only (lq, bq)) li lj at in
+        let ce : get_or cb0 (q' * sc + w) zf ≡ get_or c0 (q * sc + w) zf =
+          ap (λ L. get_or L (q' * sc + w) zf) eb ∙ get_or-drop (h * sc) c0 (q' * sc + w) zf
+          ∙ ap (λ x. get_or c0 x zf) (omega only (ec)) in
+        let fa : (p : ℕ) → p < k → get_or ab (q' * sa + lay_at ta m k i p) zf ≡ get_or a (q * sa + lay_at ta m k i p) zf =
+          λ p l. ap (λ L. get_or L (q' * sa + lay_at ta m k i p) zf) ea ∙ get_or-drop (h * sa) a (q' * sa + lay_at ta m k i p) zf
+            ∙ ap (λ x. get_or a x zf) (omega only (ea')) in
+        let fb : (p : ℕ) → p < k → get_or bb (q' * sb + lay_at tb k n p j) zf ≡ get_or b (q * sb + lay_at tb k n p j) zf =
+          λ p l. ap (λ L. get_or L (q' * sb + lay_at tb k n p j) zf) ebb ∙ get_or-drop (h * sb) b (q' * sb + lay_at tb k n p j) zf
+            ∙ ap (λ x. get_or b x zf) (omega only (eb')) in
+        t ∙ ap F.canonicalize
+          (ap (λ o. gacc alpha (ginit beta o) (λ p. entry ab (q' * sa + lay_at ta m k i p)) (λ p. entry bb (q' * sb + lay_at tb k n p j)) k) ce
+            ∙ gacc_ext alpha (ginit beta (entry c0 (q * sc + w)))
+                (λ p. entry ab (q' * sa + lay_at ta m k i p)) (λ p. entry a (q * sa + lay_at ta m k i p))
+                (λ p. entry bb (q' * sb + lay_at tb k n p j)) (λ p. entry b (q * sb + lay_at tb k n p j)) k fa fb)
+    ]
+
+-- equal elements, read where the first list has one
+pub get_or_same : (L L' : List Float) (x y : ℕ) → get_elem? L x ≡ get_elem? L' y → x < length L
+    → get_or L x zf ≡ get_or L' y zf
+get_or_same L L' x y e l =
+    let s : get_elem? L' y ≡ some (get_or L x zf) = sym e ∙ get_elem?-eq-get_or L zf l in
+    elim (dec_lt y (length L')) [
+    | yes inside ↦ sym (some_same _ _ (sym (get_elem?-eq-get_or L' zf inside) ∙ s))
+    | no outside ↦ absurd (none_some _ (sym (get_elem?-eq-none L' (omega only (outside))) ∙ s))
+    ]
+
+-- batch item i written through its window [i sc, i sc + m n) of C: the items before keep what they held,
+-- item i holds the window's folds, and C from (i + 1) sc on is still C0
+pub batch_step : (ta tb : Bool) (alpha beta : Float) (a b C0 C W An Bn : List Float) (sa sb sc m n k i : ℕ)
+    → m * n ≤ sc → i * sc + m * n ≤ length C → length W ≡ m * n
+    → BatchFold ta tb alpha beta a sa b sb C0 C sc m n k i
+    → ((x : ℕ) → i * sc ≤ x → get_elem? C x ≡ get_elem? C0 x)
+    → GemmRows alpha beta An Bn (drop (i * sc) (take (i * sc + m * n) C)) W m n k
+    → ((i' p : ℕ) → i' < m → p < k → get_or An (i' * k + p) zf ≡ get_or a (i * sa + lay_at ta m k i' p) zf)
+    → ((p j : ℕ) → p < k → j < n → get_or Bn (p * n + j) zf ≡ get_or b (i * sb + lay_at tb k n p j) zf)
+    → BatchFold ta tb alpha beta a sa b sb C0 ((take (i * sc) (take (i * sc + m * n) C) ++ W) ++ drop (i * sc + m * n) C) sc m n k (i + 1)
+      × ((x : ℕ) → (i + 1) * sc ≤ x
+          → get_elem? ((take (i * sc) (take (i * sc + m * n) C) ++ W) ++ drop (i * sc + m * n) C) x ≡ get_elem? C0 x)
+batch_step ta tb alpha beta a b C0 C W An Bn sa sb sc m n k i mn fits lw done kept rows oa ob =
+    let S = i * sc in
+    let E = i * sc + m * n in
+    let se : S ≤ E = omega in
+    let lw' : length W ≡ E - S = omega only (lw) in
+    let ei = next_row i sc in
+    (λ q i' j r lq li lj r_is.
+        let w = i' * n + j in
+        let wl : w < m * n = cell_lt i' j m n li lj in
+        elim (dec_lt q i) [
+        | yes before ↦
+            let eq = next_row q sc in
+            let le : (q + 1) * sc ≤ i * sc = mul-le-mul_right sc (omega only (before)) in
+            let left = splice_left C W S E (q * sc + w) se fits lw' (omega only (eq, le, wl, mn)) in
+            done q i' j r before li lj (sym left ∙ r_is)
+        | no at ↦
+            let qi : q ≡ i = omega only (at, lq) in
+            let mid = splice_mid C W S E (S + w) se fits lw' omega (omega only (wl)) in
+            let ew : w ≡ S + w - S = omega in
+            let r_at : get_elem? W w ≡ some r =
+              ap (get_elem? W) ew ∙ sym mid
+              ∙ ap (λ t. get_elem? ((take S (take E C) ++ W) ++ drop E C) (t * sc + w)) (sym qi) ∙ r_is in
+            let t = rows i' j r li lj r_at in
+            let ce : get_or (drop S (take E C)) w zf ≡ get_or C0 (S + w) zf =
+              between_entry C S E w (omega only (wl)) fits
+              ∙ get_or_same C C0 (S + w) (S + w) (kept (S + w) omega) (omega only (wl, fits)) in
+            let G = gacc_ext alpha (ginit beta (get_or C0 (S + w) zf))
+                (λ p. entry An (i' * k + p)) (λ p. entry a (i * sa + lay_at ta m k i' p))
+                (λ p. entry Bn (p * n + j)) (λ p. entry b (i * sb + lay_at tb k n p j)) k
+                (λ p l. oa i' p li l) (λ p l. ob p j l lj) in
+            subst (λ t. F.canonicalize r
+                ≡ F.canonicalize (gacc alpha (ginit beta (entry C0 (t * sc + w))) (λ p. entry a (t * sa + lay_at ta m k i' p))
+                    (λ p. entry b (t * sb + lay_at tb k n p j)) k)) (sym qi)
+              (t ∙ ap F.canonicalize (ap (λ o. gacc alpha (ginit beta o) (λ p. entry An (i' * k + p)) (λ p. entry Bn (p * n + j)) k) ce ∙ G))
+        ],
+      λ x l. splice_right C W S E x se fits lw' (omega only (ei, l, mn)) ∙ kept x (omega only (ei, l)))
+
+-- ---- the operands of one batch item: a window of A, or its transpose
+
+pub op_a_win : (ta : Bool) (A An : List Float) (off m k : ℕ) → off + m * k ≤ length A
+    → (ta ≡ true → Transposed (drop off (take (off + m * k) A)) An k m × (length An ≡ k * m))
+    → (ta ≡ false → An ≡ drop off (take (off + m * k) A))
+    → (i p : ℕ) → i < m → p < k → get_or An (i * k + p) zf ≡ get_or A (off + lay_at ta m k i p) zf
+op_a_win ta A An off m k fits ht hf i p li lp =
+    op_a ta (drop off (take (off + m * k) A)) An m k ht hf i p li lp
+    ∙ between_entry A off (off + m * k) (lay_at ta m k i p) (omega only (lay-lt ta m k i p li lp)) fits
+
+pub op_b_win : (tb : Bool) (B Bn : List Float) (off k n : ℕ) → off + k * n ≤ length B
+    → (tb ≡ true → Transposed (drop off (take (off + k * n) B)) Bn n k × (length Bn ≡ n * k))
+    → (tb ≡ false → Bn ≡ drop off (take (off + k * n) B))
+    → (p j : ℕ) → p < k → j < n → get_or Bn (p * n + j) zf ≡ get_or B (off + lay_at tb k n p j) zf
+op_b_win tb B Bn off k n fits ht hf p j lp lj =
+    op_b tb (drop off (take (off + k * n) B)) Bn k n ht hf p j lp lj
+    ∙ between_entry B off (off + k * n) (lay_at tb k n p j) (omega only (lay-lt tb k n p j lp lj)) fits

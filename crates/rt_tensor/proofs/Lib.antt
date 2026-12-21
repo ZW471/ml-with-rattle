@@ -98,6 +98,10 @@ pub from Rattle.rt_tensor.crate.proofs.GemmThreads use cpu-gemm_nn_rows-returns
 pub mod GemmLayout
 pub mod GemmTranspose
 pub from Rattle.rt_tensor.crate.proofs.GemmTranspose use cpu-transpose2d-loop-c-preserved, cpu-gemm-returns
+pub mod GemmBatch
+pub mod GemmBatched
+pub from Rattle.rt_tensor.crate.proofs.GemmBatched use
+    cpu-gemm_batched_range-loop-i-preserved, cpu-gemm_batched_range-returns, cpu-gemm_batched_range-returns-then-count-ge2
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
 from native.List use take-suc, take-set_of_le, get_or-set_same, take-length, length-set, take-take, length-take_of_le, get_elem?-eq-get_or, get_or-take

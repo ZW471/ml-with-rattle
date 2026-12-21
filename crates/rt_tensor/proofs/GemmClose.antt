@@ -19,7 +19,7 @@ from native.Rat use nat-add
 from std.Path use ap, ap₂, subst, subst₂, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Folds use qs
 from Rattle.rt_tensor.crate.proofs.Sums use dabs, dsum
-from Rattle.rt_tensor.specs.Calculus.Gemm use CellClose, CellHyp, GemmClose, GemmFold, GemmRows, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, BatchFold, CellClose, CellHyp, GemmClose, GemmFold, GemmRows, gacc, ginit
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
 from RattleGenerated.Prelude use List
@@ -109,3 +109,12 @@ close_fold ta tb alpha beta a b c0 c m n k fold i j r il jl r_is A0 B0 C0 H =
 pub close_rows : (alpha beta : Float) (a b c0 c : List Float) (m n k : ℕ)
     → GemmRows alpha beta a b c0 c m n k → GemmClose false false alpha beta a b c0 c m n k
 close_rows alpha beta a b c0 c m n k rows = close_fold false false alpha beta a b c0 c m n k rows
+
+-- the same for every item of a batch
+pub close_batch : (ta tb : Bool) (alpha beta : Float) (a : List Float) (sa : ℕ) (b : List Float) (sb : ℕ) (c0 c : List Float)
+    (sc m n k count : ℕ)
+    → BatchFold ta tb alpha beta a sa b sb c0 c sc m n k count → BatchClose ta tb alpha beta a sa b sb c0 c sc m n k count
+close_batch ta tb alpha beta a sa b sb c0 c sc m n k count fold q i j r lq li lj r_is A0 B0 C0 H =
+    cell_close A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)))
+      (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k r H
+      (fold q i j r lq li lj r_is)
