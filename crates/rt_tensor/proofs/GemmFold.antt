@@ -4,16 +4,16 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌
 from native.Decide use dec_lt
 from native.Nat use add-mul, mul-le-mul_right, one-mul
 from Rattle.rt_tensor.crate.proofs.Splices use splice_left, splice_mid, splice_right
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, binary32, canonicalize, fin, inf, nan
-from std.Bool use Bool, cond, false, true
+from std.Bool use cond, false, true
 from std.List use List, ◌++◌
 from std.Option use some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Gemm use gacc, ginit, gstep, one32, zero32
 from Rattle.rt_tensor.crate.proofs.GemmFloats use mul_add_canon_x, mul_add_canon_z
-from Rattle.rt_tensor.crate.proofs.GemmLists use read_at, same_at, zf
+from Rattle.rt_tensor.crate.proofs.GemmLists use zf
 
 pub canon_idem : (x : Float) → canonicalize (canonicalize x) ≡ canonicalize x
 canon_idem (nan _ _ _) = refl

@@ -7,15 +7,14 @@ from RattleFloats.Ieee use Float, binary32, fin, inf, nan
 from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
 from RattleFloats.Proofs.Sizes use rat-abs
 from RattleFloats.Rounds use bit, real
-from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌
 from RattleFloats.Value use IsFinite, underflow_error, unit_error, val
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from reals.Field.Sum use sum
 use reals.Rational.Rat as Q
 from reals.Rational.Rat use ℚ
-from native.Rat use nat-add
 from std.Path use ap, ap₂, subst, subst₂, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Folds use qs
 from Rattle.rt_tensor.crate.proofs.Sums use dabs, dsum

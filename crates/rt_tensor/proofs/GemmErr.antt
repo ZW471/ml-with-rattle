@@ -2,13 +2,13 @@
 -- beta is 1, the rounded product otherwise), each factor alpha a_p is rounded once, and each term is one
 -- fused multiply-add: the exact f_p b_p + s rounded once. Against beta c + alpha Σ_p a_p b_p the error is
 -- at most 2 (k + 1) u (|beta c| + |alpha| Σ_p |a_p b_p|) + 2 η (k + 1 + Σ_p |b_p|).
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌^◌ as ◌^ℕ◌
 from native.Rat use nat-suc, nat_mono
 use RattleFloats.Ieee as F
-from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Ieee use Float, binary32
 from RattleFloats.Proofs.FloatOps use eq_iff, mul_add_val, mul_val, val-zero
 from RattleFloats.Proofs.Rounding use fl_error
-from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from RattleFloats.Value use IsFinite, fl, largest, underflow_error, unit_error, val
 from RattleFloats.Support.Numbers use T
 use RattleFloats.Solve.Rat as SR
 from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
@@ -20,7 +20,7 @@ from std.Bool use Bool, cond, false, true
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Folds use qs
 from Rattle.rt_tensor.crate.proofs.Sums use cnt, cnt_nat, cnt_nonneg, dabs, dsum, grow, grow_ge_one, grow_le, grow_small, qs_nonneg, abs_qs
-from Rattle.rt_tensor.specs.Calculus.Gemm use CellHyp, gacc, ginit, gstep, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.Gemm use CellHyp, gacc, ginit, one32, zero32
 
 -- the exact terms of the fold: the rounded factor fl (alpha a_q) times b_q
 abbrev pub tq : Float → (ℕ → Float) → (ℕ → Float) → ℕ → ℚ

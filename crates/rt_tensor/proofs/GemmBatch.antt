@@ -3,13 +3,13 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
 from native.Decide use dec_lt
 from native.Nat use add-mul, mul-le-mul_right
-from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-take_of_le, take
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float
 from std.Bool use Bool
 from RattleGenerated.Prelude use List, ◌++◌, true, false
 from std.Option use some
-from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Gemm use BatchFold, GemmRows, Transposed, gacc, ginit
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at, lay-lt
