@@ -1,0 +1,402 @@
+-- The scalar facts behind the perturbation bounds of the binary operations (PerturbBinary.antt), in the
+-- two-sided form u ≤± v (|u| ≤ v) of reals.Field.Size: how a point and a nearby one bound the values of
+-- a + b, a - b, a * b and a / b, of their partial derivatives times an upstream gradient, and of the
+-- changes of both when the inputs move by d and the upstream gradient by e.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, mul_nonneg, reify, <_of_<_of_≤
+from reals.Field.Size use
+    abs-≤, add_nonneg, whole_mono, zero-≤-one, ≤±-abs, ≤±-add, ≤±-mul, ≤±-neg, ≤±_more, ≤±_nonneg, ≤±_of_abs-≤, ≤±-sub_comm
+from reals.Field.Strict use #_prop, <-max, <_of_same_gap
+from reals.Field.Sum use sum, sum-add, sum-const, sum-scale, ≤±-sum
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Order use abs-mul, abs_nonneg, abs_of_nonneg
+from reals.Solver.Poly use alike, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Logic use inl, inr, ∥∥₁_elim
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use at2
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+
+-- ---- 1. moving a bounded point
+
+-- a point within d of one bounded by B is bounded by B + d
+pub pm_shift : (x x' B d : ℝ) → x ≤± B → x - x' ≤± d → x' ≤± B + d
+pm_shift = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k.
+    (lin (h.0 & h.1 & k.0 & k.1) unfold follows in tt, lin (h.0 & h.1 & k.0 & k.1) unfold follows in tt)
+
+-- d + d ≤ m with d ≥ 0 gives d ≤ m
+pub half_le : (d m : ℝ) → 𝟘 ≤ d → d + d ≤ m → d ≤ m
+half_le = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- ---- 2. add and sub
+
+pub add_fb : (u v B : ℝ) → u ≤± B → v ≤± B → u + v ≤± B + B
+add_fb u v B hu hv = ≤±-add u B v B hu hv
+
+pub sub_fb : (u v B : ℝ) → u ≤± B → v ≤± B → u - v ≤± B + B
+sub_fb u v B hu hv = ≤±-add u B (neg v) B hu (≤±-neg v B hv)
+
+pub add_lf : (u v u' v' d : ℝ) → u - u' ≤± d → v - v' ≤± d → (u + v) - (u' + v') ≤± (𝟙 + 𝟙) * d
+add_lf u v u' v' d hu hv = rw (regroup u v u' v', double d) (≤±-add (u - u') d (v - v') d hu hv)
+  where
+    regroup : (u v u' v' : ℝ) → (u + v) - (u' + v') ≡ (u - u') + (v - v')
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    double : (d : ℝ) → (𝟙 + 𝟙) * d ≡ d + d
+    double = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub sub_lf : (u v u' v' d : ℝ) → u - u' ≤± d → v - v' ≤± d → (u - v) - (u' - v') ≤± (𝟙 + 𝟙) * d
+sub_lf u v u' v' d hu hv = rw (regroup u v u' v', double d) (≤±-add (u - u') d (neg (v - v')) d hu (≤±-neg (v - v') d hv))
+  where
+    regroup : (u v u' v' : ℝ) → (u - v) - (u' - v') ≡ (u - u') + neg (v - v')
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    double : (d : ℝ) → (𝟙 + 𝟙) * d ≡ d + d
+    double = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the local gradient w * 1 or w * -1 is bounded by the upstream gradient
+pub one_jb : (w G : ℝ) → w ≤± G → w * 𝟙 ≤± 𝟙 * G
+one_jb w G h = rw (one_r w, one_l G) h
+  where
+    one_r : (w : ℝ) → w * 𝟙 ≡ w
+    one_r = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    one_l : (G : ℝ) → 𝟙 * G ≡ G
+    one_l = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub negone_jb : (w G : ℝ) → w ≤± G → w * neg 𝟙 ≤± 𝟙 * G
+negone_jb w G h = rw (negone w, one_l G) (≤±-neg w G h)
+  where
+    negone : (w : ℝ) → w * neg 𝟙 ≡ neg w
+    negone = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    one_l : (G : ℝ) → 𝟙 * G ≡ G
+    one_l = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- and it moves with the upstream gradient alone
+pub one_lj : (w w' G d e : ℝ) → w - w' ≤± e → w * 𝟙 - w' * 𝟙 ≤± 𝟘 * G * d + 𝟙 * e
+one_lj w w' G d e h = rw (diff w w', bound G d e) h
+  where
+    diff : (w w' : ℝ) → w * 𝟙 - w' * 𝟙 ≡ w - w'
+    diff = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    bound : (G d e : ℝ) → 𝟘 * G * d + 𝟙 * e ≡ e
+    bound = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub negone_lj : (w w' G d e : ℝ) → w - w' ≤± e → w * neg 𝟙 - w' * neg 𝟙 ≤± 𝟘 * G * d + 𝟙 * e
+negone_lj w w' G d e h = rw (diff w w', bound G d e) (≤±-neg (w - w') e h)
+  where
+    diff : (w w' : ℝ) → w * neg 𝟙 - w' * neg 𝟙 ≡ neg (w - w')
+    diff = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    bound : (G d e : ℝ) → 𝟘 * G * d + 𝟙 * e ≡ e
+    bound = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. mul: out = u * v, local gradients w * v and w * u
+
+pub mul_fb : (u v B : ℝ) → u ≤± B → v ≤± B → u * v ≤± B * B
+mul_fb u v B hu hv = ≤±-mul u B v B hu hv
+
+-- u v - u' v' = u (v - v') + (u - u') v', with |v'| ≤ B + d and d ≤ m
+pub mul_lf : (B m d u v u' v' : ℝ) → u ≤± B → v ≤± B → 𝟘 ≤ d → d + d ≤ m → u - u' ≤± d → v - v' ≤± d
+    → u * v - u' * v' ≤± (B + B + m) * d
+mul_lf B m d u v u' v' hu hv hd hdm hdu hdv =
+    rw (regroup u v u' v')
+      (≤±_more _ _ _
+        (≤±-add _ _ _ _ (≤±-mul u B (v - v') d hu hdv) (≤±-mul (u - u') d v' (B + d) hdu (pm_shift v v' B d hv hdv)))
+        (final B m d hd hdm))
+  where
+    regroup : (u v u' v' : ℝ) → u * v - u' * v' ≡ u * (v - v') + (u - u') * v'
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    final : (B m d : ℝ) → 𝟘 ≤ d → d + d ≤ m → B * d + d * (B + d) ≤ (B + B + m) * d
+    final = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k & h ✕ h) unfold follows in tt
+
+-- the local gradient w * x with |x| ≤ B is at most (B + m) G
+pub mul_jb : (B m G x w : ℝ) → 𝟘 ≤ m → x ≤± B → w ≤± G → w * x ≤± (B + m) * G
+mul_jb B m G x w hm hx hw = ≤±_more _ _ _ (≤±-mul w G x B hw hx) (final B m G hm (≤±_nonneg w G hw))
+  where
+    final : (B m G : ℝ) → 𝟘 ≤ m → 𝟘 ≤ G → G * B ≤ (B + m) * G
+    final = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+-- w x - w' x' = w (x - x') + (w - w') x', with |x'| ≤ B + d and d ≤ m
+pub mul_lj : (B m d G e x x' w w' : ℝ) → x ≤± B → 𝟘 ≤ d → d + d ≤ m → x - x' ≤± d → w ≤± G → w - w' ≤± e
+    → w * x - w' * x' ≤± 𝟙 * G * d + (B + m) * e
+mul_lj B m d G e x x' w w' hx hd hdm hdx hw hdw =
+    rw (regroup w x w' x')
+      (≤±_more _ _ _
+        (≤±-add _ _ _ _ (≤±-mul w G (x - x') d hw hdx) (≤±-mul (w - w') e x' (B + d) hdw (pm_shift x x' B d hx hdx)))
+        (final B m d G e (≤±_nonneg (w - w') e hdw) (half_le d m hd hdm)))
+  where
+    regroup : (w x w' x' : ℝ) → w * x - w' * x' ≡ w * (x - x') + (w - w') * x'
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    final : (B m d G e : ℝ) → 𝟘 ≤ e → d ≤ m → G * d + e * (B + d) ≤ 𝟙 * G * d + (B + m) * e
+    final = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+-- ---- 4. the divisor: at least m + 1 / B away from 0, stated as 1 ≤ B (|v| - m), so that B bounds 1 / v
+
+-- a real at least m > 0 in magnitude is apart from 0
+pub apart_of_abs : (v m : ℝ) → 𝟘 < m → m ≤ abs v → v # 𝟘
+apart_of_abs v m pm hle =
+    ∥∥₁_elim (<-max v (neg v) 𝟘 (<_of_<_of_≤ 𝟘 m (abs v) pm hle)) (#_prop v 𝟘) λ s. elim s [
+      | inl p ↦ inr p
+      | inr q ↦ inl (<_of_same_gap 𝟘 (neg v) v 𝟘 q (gap v))
+    ]
+  where
+    gap : (v : ℝ) → v + (neg v - 𝟘) ≤ 𝟘
+    gap = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- |1 / v| ≤ B when 1 ≤ B (|v| - m) with B and m not negative
+pub recip_pm : (v B m : ℝ) (h : v # 𝟘) → 𝟘 ≤ B → 𝟘 ≤ m → 𝟙 ≤ B * (abs v - m) → inv v h ≤± B
+recip_pm v B m h hB hm g =
+    ≤±_of_abs-≤ (inv v h) B (core (abs (inv v h)) (abs v) B m (abs_nonneg (algebra ℝ) (inv v h)) unit hB hm g)
+  where
+    unit : abs v * abs (inv v h) ≡ 𝟙
+    unit = sym (abs-mul (algebra ℝ) v (inv v h)) ∙ ap abs (mul-inv v h) ∙ abs_of_nonneg (algebra ℝ) 𝟙 (zero-≤-one ℝ)
+
+    core : (X Y B m : ℝ) → 𝟘 ≤ X → Y * X ≡ 𝟙 → 𝟘 ≤ B → 𝟘 ≤ m → 𝟙 ≤ B * (Y - m) → X ≤ B
+    core = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ hx e hb hm g.
+        lin (g ✕ hx & multiple (var 2) (of_≡ e) & hb ✕ hm ✕ hx) unfold follows in tt
+
+-- |v| ≤ |v'| + d when v and v' are within d
+pub abs_near : (v v' d : ℝ) → v - v' ≤± d → abs v ≤ abs v' + d
+abs_near v v' d h = abs-≤ v (abs v' + d) (subst (λ z. z ≤± abs v' + d) (back v v') (≤±-add v' (abs v') (v - v') d (≤±-abs v') h))
+  where
+    back : (v v' : ℝ) → v' + (v - v') ≡ v
+    back = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- within d ≤ m of such a v, B |v'| ≥ 1 still
+pub gap_near : (Y Y' B m d : ℝ) → 𝟘 ≤ B → 𝟙 ≤ B * (Y - m) → Y ≤ Y' + d → d ≤ m → 𝟙 ≤ B * (Y' - 𝟘)
+gap_near = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ hb g hy hdm.
+    lin (g & hb ✕ hy & hb ✕ hdm) unfold follows in tt
+
+-- and the gap holds with the bound raised and the margin lowered by d
+pub gap_shift : (Y Y' B m d : ℝ) → 𝟘 ≤ B → 𝟘 ≤ d → m ≤ Y → 𝟙 ≤ B * (Y - m) → Y ≤ Y' + d
+    → 𝟙 ≤ (B + d) * (Y' - (m - d))
+gap_shift = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ hb hd hm g hy.
+    lin (g & hb ✕ hy & hd ✕ hy & hd ✕ hm) unfold follows in tt
+
+pub margin_shift : (Y Y' m d : ℝ) → m ≤ Y → Y ≤ Y' + d → m - d ≤ Y'
+margin_shift = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- ---- 5. div: out = u * i with i = 1 / v, local gradients w * i and -(w * u * i * i)
+
+-- the bound per unit of upstream gradient and the Lipschitz constant of the local gradients of a / b
+abbrev pub div_J : ℝ → ℝ → ℝ
+div_J B m = B + (B + m) * B * B
+
+abbrev pub div_L : ℝ → ℝ → ℝ
+div_L B m = B * B + B * B * B * B + B * B * B * B
+
+pub sub_nonneg : (d m : ℝ) → d ≤ m → 𝟘 ≤ m - d
+sub_nonneg = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- 1 / v - 1 / v' = (v' - v) / v / v'
+pub inv_diff : (v v' i i' : ℝ) → v * i ≡ 𝟙 → v' * i' ≡ 𝟙 → i - i' ≡ (v' - v) * i * i'
+inv_diff = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e e'.
+    to_≡ (lin (multiple (var 2) (of_≡ e') & multiple (var 3) (of_≡ e)) unfold follows in tt)
+
+-- u i - u' i' = (u - u') i' + u (i - i')
+regroup_div : (u u' i i' D : ℝ) → i - i' ≡ D → u * i - u' * i' ≡ (u - u') * i' + u * D
+regroup_div = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h.
+    to_≡ (lin (multiple (var 0) (of_≡ h)) unfold follows in tt)
+
+pub div_fb : (u i B : ℝ) → u ≤± B → i ≤± B → u * i ≤± B * B
+div_fb u i B hu hi = ≤±-mul u B i B hu hi
+
+pub div_lf : (B d u u' v v' i i' : ℝ) → v * i ≡ 𝟙 → v' * i' ≡ 𝟙 → u ≤± B → i ≤± B → i' ≤± B → u - u' ≤± d → v - v' ≤± d
+    → u * i - u' * i' ≤± (B + B * B * B) * d
+div_lf B d u u' v v' i i' e e' hu hi hi' hdu hdv =
+    rw (regroup_div u u' i i' ((v' - v) * i * i') (inv_diff v v' i i' e e'))
+      (≤±_more _ _ _
+        (≤±-add _ _ _ _ (≤±-mul (u - u') d i' B hdu hi')
+          (≤±-mul u B ((v' - v) * i * i') (d * B * B) hu
+            (≤±-mul ((v' - v) * i) (d * B) i' B (≤±-mul (v' - v) d i B (≤±-sub_comm v v' d hdv) hi) hi')))
+        (final B d))
+  where
+    final : (B d : ℝ) → d * B + B * (d * B * B) ≤ (B + B * B * B) * d
+    final = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- the gradient to the dividend, w / v
+pub div_jb_a : (B m G w i : ℝ) → 𝟘 ≤ B → 𝟘 ≤ m → i ≤± B → w ≤± G → w * i ≤± div_J B m * G
+div_jb_a B m G w i hB hm hi hw =
+    ≤±_more _ _ _ (≤±-mul w G i B hw hi)
+      (final B m G (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (add_nonneg B m hB hm) hB) hB) (≤±_nonneg w G hw)))
+  where
+    final : (B m G : ℝ) → 𝟘 ≤ (B + m) * B * B * G → G * B ≤ (B + (B + m) * B * B) * G
+    final = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- one term of the gradient to the divisor, w u / v / v (the kernel negates the sum of them)
+pub div_jb_b : (B m G w u i : ℝ) → 𝟘 ≤ B → 𝟘 ≤ m → u ≤± B → i ≤± B → w ≤± G → w * u * i * i ≤± div_J B m * G
+div_jb_b B m G w u i hB hm hu hi hw =
+    ≤±_more _ _ _ (≤±-mul _ _ i B (≤±-mul _ _ i B (≤±-mul w G u B hw hu) hi) hi)
+      (final B m G (mul_nonneg B G hB (≤±_nonneg w G hw))
+        (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg m B hm hB) hB) (≤±_nonneg w G hw)))
+  where
+    final : (B m G : ℝ) → 𝟘 ≤ B * G → 𝟘 ≤ m * B * B * G → G * B * B * B ≤ (B + (B + m) * B * B) * G
+    final = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+pub div_lj_a : (B m d G e v v' w w' i i' : ℝ) → v * i ≡ 𝟙 → v' * i' ≡ 𝟙 → 𝟘 ≤ B → 𝟘 ≤ m → 𝟘 ≤ d
+    → i ≤± B → i' ≤± B → v - v' ≤± d → w ≤± G → w - w' ≤± e
+    → w * i - w' * i' ≤± div_L B m * G * d + div_J B m * e
+div_lj_a B m d G e v v' w w' i i' ev ev' hB hm hd hi hi' hdv hw hdw =
+    rw (regroup_div w w' i i' ((v' - v) * i * i') (inv_diff v v' i i' ev ev'))
+      (≤±_more _ _ _
+        (≤±-add _ _ _ _ (≤±-mul (w - w') e i' B hdw hi')
+          (≤±-mul w G ((v' - v) * i * i') (d * B * B) hw
+            (≤±-mul ((v' - v) * i) (d * B) i' B (≤±-mul (v' - v) d i B (≤±-sub_comm v v' d hdv) hi) hi')))
+        (final B m d G e
+          (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ hB hB) hB) hB) hG) hd)
+          (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (add_nonneg B m hB hm) hB) hB) (≤±_nonneg (w - w') e hdw))))
+  where
+    hG : 𝟘 ≤ G
+    hG = ≤±_nonneg w G hw
+
+    final : (B m d G e : ℝ) → 𝟘 ≤ B * B * B * B * G * d → 𝟘 ≤ (B + m) * B * B * e
+        → e * B + G * (d * B * B) ≤ (B * B + B * B * B * B + B * B * B * B) * G * d + (B + (B + m) * B * B) * e
+    final = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- w u i i - w' u' i' i' = (w - w') u' i' i' + w (u - u') i' i' + w u (i - i') (i + i')
+regroup_div_b : (w w' u u' i i' D : ℝ) → i - i' ≡ D
+    → w * u * i * i - w' * u' * i' * i' ≡ (w - w') * u' * i' * i' + w * (u - u') * i' * i' + w * u * D * (i + i')
+regroup_div_b = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h.
+    to_≡ (lin (multiple (var 0 ⊗ var 2 ⊗ var 4) (of_≡ h) & multiple (var 0 ⊗ var 2 ⊗ var 5) (of_≡ h)) unfold follows in tt)
+
+pub div_lj_b : (B m d G e u u' v v' w w' i i' : ℝ) → v * i ≡ 𝟙 → v' * i' ≡ 𝟙 → 𝟘 ≤ B → 𝟘 ≤ d → d ≤ m
+    → u ≤± B → i ≤± B → i' ≤± B → u - u' ≤± d → v - v' ≤± d → w ≤± G → w - w' ≤± e
+    → w * u * i * i - w' * u' * i' * i' ≤± div_L B m * G * d + div_J B m * e
+div_lj_b B m d G e u u' v v' w w' i i' ev ev' hB hd hdm hu hi hi' hdu hdv hw hdw =
+    rw (regroup_div_b w w' u u' i i' ((v' - v) * i * i') (inv_diff v v' i i' ev ev'))
+      (≤±_more _ _ _
+        (≤±-add _ _ _ _
+          (≤±-add _ _ _ _
+            (≤±-mul _ _ i' B (≤±-mul _ _ i' B (≤±-mul (w - w') e u' (B + d) hdw (pm_shift u u' B d hu hdu)) hi') hi')
+            (≤±-mul _ _ i' B (≤±-mul _ _ i' B (≤±-mul w G (u - u') d hw hdu) hi') hi'))
+          (≤±-mul _ _ (i + i') (B + B)
+            (≤±-mul (w * u) (G * B) ((v' - v) * i * i') (d * B * B) (≤±-mul w G u B hw hu)
+              (≤±-mul ((v' - v) * i) (d * B) i' B (≤±-mul (v' - v) d i B (≤±-sub_comm v v' d hdv) hi) hi'))
+            (≤±-add i B i' B hi hi')))
+        (final B m d G e (mul_nonneg e B he hB)
+          (mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (sub_nonneg d m hdm) hB) hB) he)))
+  where
+    he : 𝟘 ≤ e
+    he = ≤±_nonneg (w - w') e hdw
+
+    final : (B m d G e : ℝ) → 𝟘 ≤ e * B → 𝟘 ≤ (m - d) * B * B * e
+        → e * (B + d) * B * B + G * d * B * B + G * B * (d * B * B) * (B + B)
+          ≤ (B * B + B * B * B * B + B * B * B * B) * G * d + (B + (B + m) * B * B) * e
+    final = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- ---- 6. from coordinates to tensors: Within and Near, the two input positions, guarded formulas, sums
+
+pub within_pm : (x : RT) (n : ℕ) (b : ℝ) → Within x n b → (c : ℕ) → c <ℕ n → x c ≤± b
+within_pm x n b h c l = ≤±_of_abs-≤ (x c) b (h c l)
+
+pub near_pm : (x y : RT) (n : ℕ) (b : ℝ) → Near x y n b → (c : ℕ) → c <ℕ n → x c - y c ≤± b
+near_pm x y n b h c l = ≤±_of_abs-≤ (x c - y c) b (h c l)
+
+pub pm_within : (x : RT) (n : ℕ) (b : ℝ) → ((c : ℕ) → c <ℕ n → x c ≤± b) → Within x n b
+pm_within x n b h c l = abs-≤ (x c) b (h c l)
+
+pub pm_near : (x y : RT) (n : ℕ) (b : ℝ) → ((c : ℕ) → c <ℕ n → x c - y c ≤± b) → Near x y n b
+pm_near x y n b h c l = abs-≤ (x c - y c) b (h c l)
+
+-- an elementwise node's local gradients at one coordinate, by position
+pub at2_pm : (x y b : ℝ) (p : ℕ) → p <ℕ 2 → x ≤± b → y ≤± b → at2 x y p ≤± b
+at2_pm x y b zero l hx hy = hx
+at2_pm x y b (suc zero) l hx hy = hy
+at2_pm x y b (suc (suc p)) l hx hy = absurd omega
+
+pub at2_pm2 : (x y x' y' b : ℝ) (p : ℕ) → p <ℕ 2 → x - x' ≤± b → y - y' ≤± b → at2 x y p - at2 x' y' p ≤± b
+at2_pm2 x y x' y' b zero l hx hy = hx
+at2_pm2 x y x' y' b (suc zero) l hx hy = hy
+at2_pm2 x y x' y' b (suc (suc p)) l hx hy = absurd omega
+
+-- a broadcast node's local gradients, by position, each with its own coordinate count
+pub at2_within : (x y : RT) (n nb : ℕ) (b : ℝ) (p : ℕ) → p <ℕ 2 → Within x n b → Within y nb b
+    → Within (at2 x y p) (at2 n nb p) b
+at2_within x y n nb b zero l hx hy = hx
+at2_within x y n nb b (suc zero) l hx hy = hy
+at2_within x y n nb b (suc (suc p)) l hx hy = absurd omega
+
+pub at2_near : (x y x' y' : RT) (n nb : ℕ) (b : ℝ) (p : ℕ) → p <ℕ 2 → Near x x' n b → Near y y' nb b
+    → Near (at2 x y p) (at2 x' y' p) (at2 n nb p) b
+at2_near x y x' y' n nb b zero l hx hy = hx
+at2_near x y x' y' n nb b (suc zero) l hx hy = hy
+at2_near x y x' y' n nb b (suc (suc p)) l hx hy = absurd omega
+
+-- a guarded formula below its bound
+pub guarded_pm : (n : ℕ) (F : (k : ℕ) → k <ℕ n → ℝ) (b : ℝ) → ((k : ℕ) (l : k <ℕ n) → F k l ≤± b)
+    → (k : ℕ) → k <ℕ n → guarded n F k ≤± b
+guarded_pm n F b h k l = rw (guarded-lt n F k l) (h k l)
+
+pub guarded_pm2 : (n : ℕ) (F F' : (k : ℕ) → k <ℕ n → ℝ) (b : ℝ) → ((k : ℕ) (l : k <ℕ n) → F k l - F' k l ≤± b)
+    → (k : ℕ) → k <ℕ n → guarded n F k - guarded n F' k ≤± b
+guarded_pm2 n F F' b h k l = rw (guarded-lt n F k l, guarded-lt n F' k l) (h k l)
+
+pub sum-sub : (f f' : ℕ → ℝ) (n : ℕ) → sum (λ r. f r - f' r) n ≡ sum f n - sum f' n
+sum-sub f f' n =
+    sum-add f (λ r. neg (f' r)) n
+      ∙ ap (λ z. sum f n + z)
+          (sum-ext (λ r. neg (f' r)) (λ r. neg 𝟙 * f' r) n (λ r. negone (f' r))
+            ∙ sum-scale (neg 𝟙) f' n ∙ sym (negone (sum f' n)))
+  where
+    negone : (x : ℝ) → neg x ≡ neg 𝟙 * x
+    negone = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- a sum of rn terms each at most c in size is at most rn c
+pub sum_pm : (f : ℕ → ℝ) (rn : ℕ) (c : ℝ) → ((r : ℕ) → r <ℕ rn → f r ≤± c) → sum f rn ≤± whole rn * c
+sum_pm f rn c h = subst (λ z. sum f rn ≤± z) (sum-const c rn) (≤±-sum f (λ r. c) rn h)
+
+pub sum_pm2 : (f f' : ℕ → ℝ) (rn : ℕ) (c : ℝ) → ((r : ℕ) → r <ℕ rn → f r - f' r ≤± c)
+    → sum f rn - sum f' rn ≤± whole rn * c
+sum_pm2 f f' rn c h = subst (λ z. z ≤± whole rn * c) (sum-sub f f' rn) (sum_pm (λ r. f r - f' r) rn c h)
+
+-- whole n is at least 1 for a positive n
+pub whole_ge_one : (n : ℕ) → 0 <ℕ n → 𝟙 ≤ whole {R = ℝ} n
+whole_ge_one n h = lift (whole n) (whole_mono ℝ 1 n h)
+  where
+    lift : (W : ℝ) → whole {R = ℝ} 1 ≤ W → 𝟙 ≤ W
+    lift = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- a bound per unit, carried to W ≥ 1 units
+pub pm_up : (x J G W : ℝ) → 𝟙 ≤ W → x ≤± J * G → x ≤± W * J * G
+pm_up x J G W hW h = ≤±_more _ _ _ h (up J G W hW (≤±_nonneg x (J * G) h))
+  where
+    up : (J G W : ℝ) → 𝟙 ≤ W → 𝟘 ≤ J * G → J * G ≤ W * J * G
+    up = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+pub pm_up2 : (x L G d J e W : ℝ) → 𝟙 ≤ W → x ≤± L * G * d + J * e → x ≤± W * L * G * d + W * J * e
+pm_up2 x L G d J e W hW h = ≤±_more _ _ _ h (up L G d J e W hW (≤±_nonneg x (L * G * d + J * e) h))
+  where
+    up : (L G d J e W : ℝ) → 𝟙 ≤ W → 𝟘 ≤ L * G * d + J * e → L * G * d + J * e ≤ W * L * G * d + W * J * e
+    up = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+-- the reduction of rn local gradients, each at most J G, or moving by at most L G d + J e
+pub sum_pm_J : (f : ℕ → ℝ) (rn : ℕ) (J G : ℝ) → ((r : ℕ) → r <ℕ rn → f r ≤± J * G) → sum f rn ≤± whole rn * J * G
+sum_pm_J f rn J G h = subst (λ z. sum f rn ≤± z) (assoc (whole rn) J G) (sum_pm f rn (J * G) h)
+  where
+    assoc : (W J G : ℝ) → W * (J * G) ≡ W * J * G
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub sum_pm_L : (f f' : ℕ → ℝ) (rn : ℕ) (L G d J e : ℝ) → ((r : ℕ) → r <ℕ rn → f r - f' r ≤± L * G * d + J * e)
+    → sum f rn - sum f' rn ≤± whole rn * L * G * d + whole rn * J * e
+sum_pm_L f f' rn L G d J e h =
+    subst (λ z. sum f rn - sum f' rn ≤± z) (distr (whole rn) L G d J e) (sum_pm2 f f' rn (L * G * d + J * e) h)
+  where
+    distr : (W L G d J e : ℝ) → W * (L * G * d + J * e) ≡ W * L * G * d + W * J * e
+    distr = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the negated gradient moves as much as the gradient
+pub pm_neg2 : (x y b : ℝ) → x - y ≤± b → neg x - neg y ≤± b
+pm_neg2 x y b h = subst (λ z. z ≤± b) (negdiff x y) (≤±-neg (x - y) b h)
+  where
+    negdiff : (x y : ℝ) → neg (x - y) ≡ neg x - neg y
+    negdiff = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)

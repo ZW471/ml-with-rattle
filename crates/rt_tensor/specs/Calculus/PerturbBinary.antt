@@ -1,0 +1,472 @@
+-- The perturbation data (`PerturbSem`, Perturb.antt) of the binary operations of NodesBinary.antt: the four
+-- elementwise ones (add, sub, mul, div) and their row, column and middle broadcasts, as `rt_nn`'s Chain
+-- instantiates them. On inputs at most B in size (and, for a division, a divisor at least m + 1 / B away
+-- from 0), every output, every local gradient per unit of upstream gradient, and the changes of both
+-- when the inputs move by d ≤ m / 2 and the upstream gradient by e are bounded by explicit polynomials in
+-- B and m; a broadcast's gradient to its small operand sums `rn` local gradients (the outputs that share
+-- one of its coordinates), so its JB and LJ carry the factor rn. The scalar facts are in
+-- PerturbBinaryLemmas.antt; here they are carried to tensors, input position by input position.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use mul_assoc, mul_comm
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, ≤_of_<, ≤_refl
+from reals.Field.Size use add_nonneg, ≤±-neg
+from reals.Field.Sum use sum
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use
+    add_curve, add_sem, bcast_col_div_sem, bcast_col_sem, bcast_mid_div_sem, bcast_mid_sem, bcast_row_div_sem,
+    bcast_row_sem, bcast_sem, bdiv_sem, binary_open, binary_sem, col_bi_ix, col_lt, col_reindex, div_reduce, div_sem,
+    mid_bi_ix, mid_lt, mid_reindex, mul_curve, mul_sem, pos_right, rect_lt, row_bi_ix, row_lt, row_reindex, sub_curve,
+    sub_sem
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.PerturbBinaryLemmas use
+    abs_near, add_fb, add_lf, apart_of_abs, at2_near, at2_pm, at2_pm2, at2_within, div_J, div_L, div_fb, div_jb_a,
+    div_jb_b, div_lf, div_lj_a, div_lj_b, gap_near, gap_shift, guarded_pm, guarded_pm2, half_le, margin_shift, mul_fb,
+    mul_jb, mul_lf, mul_lj, near_pm, negone_jb, negone_lj, one_jb, one_lj, pm_near, pm_neg2, pm_shift, pm_up, pm_up2,
+    pm_within, recip_pm, sub_fb, sub_lf, sum_pm_J, sum_pm_L, whole_ge_one, within_pm
+from std.Path use subst, ◌≡◌
+
+-- ---- 1. the range: both inputs at most B in size
+
+pub record RangeAB (B : ℝ) (na nb : ℕ) (ins : ℕ → RT) : Type 1 where
+  pub nonneg : 𝟘 ≤ B
+  pub ra : Within (ins 0) na B
+  pub rb : Within (ins 1) nb B
+
+-- inputs within d of a point in range are in range, with the bound raised by d
+pub range_ab_near : (B d : ℝ) (na nb : ℕ) (ins ins' : ℕ → RT) → RangeAB B na nb ins → 𝟘 ≤ d
+    → Near (ins 0) (ins' 0) na d → Near (ins 1) (ins' 1) nb d → RangeAB (B + d) na nb ins'
+range_ab_near B d na nb ins ins' r hd n0 n1 = record {
+  nonneg = add_nonneg B d r.nonneg hd;
+  ra = pm_within (ins' 0) na (B + d) (λ c l.
+    pm_shift (ins 0 c) (ins' 0 c) B d (within_pm (ins 0) na B r.ra c l) (near_pm (ins 0) (ins' 0) na d n0 c l));
+  rb = pm_within (ins' 1) nb (B + d) (λ c l.
+    pm_shift (ins 1 c) (ins' 1 c) B d (within_pm (ins 1) nb B r.rb c l) (near_pm (ins 1) (ins' 1) nb d n1 c l)); }
+
+-- ---- 2. the scalar data of a smooth op g with partials g1, g2: its constants and their four bounds
+
+pub record OpBounds (g g1 g2 : ℝ → ℝ → ℝ) (cF cL cJ cJL : ℝ → ℝ → ℝ) : Type 1 where
+  pub hF : (B m u v : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → g u v ≤± cF B m
+  pub hL : (B m d u v u' v' : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → 𝟘 ≤ d → d + d ≤ m → u - u' ≤± d → v - v' ≤± d
+      → g u v - g u' v' ≤± cL B m * d
+  pub hJ1 : (B m G u v w : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → w ≤± G → w * g1 u v ≤± cJ B m * G
+  pub hJ2 : (B m G u v w : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → w ≤± G → w * g2 u v ≤± cJ B m * G
+  pub hJL1 : (B m d G e u v u' v' w w' : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → 𝟘 ≤ d → d + d ≤ m
+      → u - u' ≤± d → v - v' ≤± d → w ≤± G → w - w' ≤± e
+      → w * g1 u v - w' * g1 u' v' ≤± cJL B m * G * d + cJ B m * e
+  pub hJL2 : (B m d G e u v u' v' w w' : ℝ) → 𝟘 ≤ B → 𝟘 < m → u ≤± B → v ≤± B → 𝟘 ≤ d → d + d ≤ m
+      → u - u' ≤± d → v - v' ≤± d → w ≤± G → w - w' ≤± e
+      → w * g2 u v - w' * g2 u' v' ≤± cJL B m * G * d + cJ B m * e
+
+-- a + b: |a + b| ≤ 2 B, it moves by at most 2 d, its partials are 1
+pub add_bounds : OpBounds (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) (λ B m. B + B) (λ B m. 𝟙 + 𝟙) (λ B m. 𝟙) (λ B m. 𝟘)
+add_bounds = record {
+  hF = λ B m u v hB pm hu hv. add_fb u v B hu hv;
+  hL = λ B m d u v u' v' hB pm hu hv hd hdm hdu hdv. add_lf u v u' v' d hdu hdv;
+  hJ1 = λ B m G u v w hB pm hu hv hw. one_jb w G hw;
+  hJ2 = λ B m G u v w hB pm hu hv hw. one_jb w G hw;
+  hJL1 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. one_lj w w' G d e hdw;
+  hJL2 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. one_lj w w' G d e hdw; }
+
+-- a - b: the same, with the partial -1 in b
+pub sub_bounds : OpBounds (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) (λ B m. B + B) (λ B m. 𝟙 + 𝟙) (λ B m. 𝟙) (λ B m. 𝟘)
+sub_bounds = record {
+  hF = λ B m u v hB pm hu hv. sub_fb u v B hu hv;
+  hL = λ B m d u v u' v' hB pm hu hv hd hdm hdu hdv. sub_lf u v u' v' d hdu hdv;
+  hJ1 = λ B m G u v w hB pm hu hv hw. one_jb w G hw;
+  hJ2 = λ B m G u v w hB pm hu hv hw. negone_jb w G hw;
+  hJL1 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. one_lj w w' G d e hdw;
+  hJL2 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. negone_lj w w' G d e hdw; }
+
+-- a * b: |a b| ≤ B², it moves by at most (2 B + m) d (the moved operand is at most B + m / 2), its partials
+-- b and a give w b at most (B + m) |w|, moving by at most |w| d + (B + m) e
+pub mul_bounds : OpBounds (λ u v. u * v) (λ u v. v) (λ u v. u) (λ B m. B * B) (λ B m. B + B + m) (λ B m. B + m) (λ B m. 𝟙)
+mul_bounds = record {
+  hF = λ B m u v hB pm hu hv. mul_fb u v B hu hv;
+  hL = λ B m d u v u' v' hB pm hu hv hd hdm hdu hdv. mul_lf B m d u v u' v' hu hv hd hdm hdu hdv;
+  hJ1 = λ B m G u v w hB pm hu hv hw. mul_jb B m G v w (≤_of_< _ _ pm) hv hw;
+  hJ2 = λ B m G u v w hB pm hu hv hw. mul_jb B m G u w (≤_of_< _ _ pm) hu hw;
+  hJL1 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. mul_lj B m d G e v v' w w' hv hd hdm hdv hw hdw;
+  hJL2 = λ B m d G e u v u' v' w w' hB pm hu hv hd hdm hdu hdv hw hdw. mul_lj B m d G e u u' w w' hu hd hdm hdu hw hdw; }
+
+-- ---- 3. the elementwise smooth ops: out c = g (a c) (b c)
+
+pub bin_perturb : (a b n : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    (cF cL cJ cJL : ℝ → ℝ → ℝ) → OpBounds g g1 g2 cF cL cJ cJL
+    → PerturbSem (binary_sem a b n g g1 g2 dg)
+unfolding binary_open
+bin_perturb a b n g g1 g2 dg cF cL cJ cJL ob = record {
+  Range = λ B m ins. RangeAB B n n ins;
+  dom = λ B m ins pm rg. tt;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hdm near. range_ab_near B d n n ins ins' rg hd (near 0 omega) (near 1 omega);
+  FB = cF;
+  LF = cL;
+  JB = cJ;
+  LJ = cJL;
+  fwd_bound = λ B m ins pm rg. pm_within _ n _ (λ c l.
+    ob.hF B m (ins 0 c) (ins 1 c) rg.nonneg pm (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hdm near. pm_near _ _ n _ (λ c l.
+    ob.hL B m d (ins 0 c) (ins 1 c) (ins' 0 c) (ins' 1 c) rg.nonneg pm
+      (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l) hd hdm
+      (near_pm (ins 0) (ins' 0) n d (near 0 omega) c l) (near_pm (ins 1) (ins' 1) n d (near 1 omega) c l));
+  vjp_bound = λ B m G ins pm rg dout hg p lp. pm_within _ n _ (λ c l.
+    at2_pm _ _ _ p lp
+      (ob.hJ1 B m G (ins 0 c) (ins 1 c) (dout c) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l) (within_pm dout n G hg c l))
+      (ob.hJ2 B m G (ins 0 c) (ins 1 c) (dout c) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l) (within_pm dout n G hg c l)));
+  vjp_lip = λ B m d G e ins ins' pm rg d' s' dout dout' hd hdm near hg he p lp. pm_near _ _ n _ (λ c l.
+    at2_pm2 _ _ _ _ _ p lp
+      (ob.hJL1 B m d G e (ins 0 c) (ins 1 c) (ins' 0 c) (ins' 1 c) (dout c) (dout' c) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l) hd hdm
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) c l) (near_pm (ins 1) (ins' 1) n d (near 1 omega) c l)
+        (within_pm dout n G hg c l) (near_pm dout dout' n e he c l))
+      (ob.hJL2 B m d G e (ins 0 c) (ins 1 c) (ins' 0 c) (ins' 1 c) (dout c) (dout' c) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra c l) (within_pm (ins 1) n B rg.rb c l) hd hdm
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) c l) (near_pm (ins 1) (ins' 1) n d (near 1 omega) c l)
+        (within_pm dout n G hg c l) (near_pm dout dout' n e he c l))); }
+
+-- a + b: Range = both inputs at most B (and B ≥ 0); FB = 2 B, LF = 2 (both inputs move by d), JB = 1, LJ = 0
+pub add_perturb : (a b n : ℕ) → PerturbSem (add_sem a b n)
+unfolding binary_open
+add_perturb a b n =
+    bin_perturb a b n (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve _ _ _ _ add_bounds
+
+-- a - b: Range = both inputs at most B; FB = 2 B, LF = 2, JB = 1, LJ = 0
+pub sub_perturb : (a b n : ℕ) → PerturbSem (sub_sem a b n)
+unfolding binary_open
+sub_perturb a b n =
+    bin_perturb a b n (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve _ _ _ _ sub_bounds
+
+-- a * b: Range = both inputs at most B; FB = B², LF = 2 B + m, JB = B + m, LJ = 1
+pub mul_perturb : (a b n : ℕ) → PerturbSem (mul_sem a b n)
+unfolding binary_open
+mul_perturb a b n =
+    bin_perturb a b n (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve _ _ _ _ mul_bounds
+
+-- ---- 4. the broadcasts of a smooth op: out k = g (a k) (b (bi k)); b's gradient at j sums rn terms at ix j r
+
+pub bcast_perturb : (a b n nb rn : ℕ) (bi : ℕ → ℕ) (ix : ℕ → ℕ → ℕ)
+    (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb)
+    (re : (vb H : ℕ → ℝ) → sum (λ k. vb (bi k) * H k) n ≡ sum (λ j. vb j * sum (λ r. H (ix j r)) rn) nb)
+    (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    (ix_lt : (j r : ℕ) → j <ℕ nb → r <ℕ rn → ix j r <ℕ n)
+    (rn_pos : (k : ℕ) → k <ℕ n → 0 <ℕ rn)
+    (cF cL cJ cJL : ℝ → ℝ → ℝ) → OpBounds g g1 g2 cF cL cJ cJL
+    → PerturbSem (bcast_sem a b n nb rn bi ix bi_lt re g g1 g2 dg)
+unfolding binary_open
+bcast_perturb a b n nb rn bi ix bi_lt re g g1 g2 dg ix_lt rn_pos cF cL cJ cJL ob = record {
+  Range = λ B m ins. RangeAB B n nb ins;
+  dom = λ B m ins pm rg. tt;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hdm near. range_ab_near B d n nb ins ins' rg hd (near 0 omega) (near 1 omega);
+  FB = cF;
+  LF = cL;
+  JB = λ B m. whole rn * cJ B m;
+  LJ = λ B m. whole rn * cJL B m;
+  fwd_bound = λ B m ins pm rg. pm_within _ n _ (λ k l.
+    ob.hF B m (ins 0 k) (ins 1 (bi k)) rg.nonneg pm
+      (within_pm (ins 0) n B rg.ra k l) (within_pm (ins 1) nb B rg.rb (bi k) (bi_lt k l)));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hdm near. pm_near _ _ n _ (λ k l.
+    ob.hL B m d (ins 0 k) (ins 1 (bi k)) (ins' 0 k) (ins' 1 (bi k)) rg.nonneg pm
+      (within_pm (ins 0) n B rg.ra k l) (within_pm (ins 1) nb B rg.rb (bi k) (bi_lt k l)) hd hdm
+      (near_pm (ins 0) (ins' 0) n d (near 0 omega) k l) (near_pm (ins 1) (ins' 1) nb d (near 1 omega) (bi k) (bi_lt k l)));
+  vjp_bound = λ B m G ins pm rg dout hg p lp. at2_within _ _ n nb _ p lp
+    (pm_within _ n _ (λ k l. pm_up _ _ _ _ (whole_ge_one rn (rn_pos k l))
+      (ob.hJ1 B m G (ins 0 k) (ins 1 (bi k)) (dout k) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra k l) (within_pm (ins 1) nb B rg.rb (bi k) (bi_lt k l)) (within_pm dout n G hg k l))))
+    (pm_within _ nb _ (λ j l. sum_pm_J _ rn (cJ B m) G (λ r lr.
+      ob.hJ2 B m G (ins 0 (ix j r)) (ins 1 (bi (ix j r))) (dout (ix j r)) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra (ix j r) (ix_lt j r l lr))
+        (within_pm (ins 1) nb B rg.rb (bi (ix j r)) (bi_lt (ix j r) (ix_lt j r l lr)))
+        (within_pm dout n G hg (ix j r) (ix_lt j r l lr)))));
+  vjp_lip = λ B m d G e ins ins' pm rg d' s' dout dout' hd hdm near hg he p lp. at2_near _ _ _ _ n nb _ p lp
+    (pm_near _ _ n _ (λ k l. pm_up2 _ _ _ _ _ _ _ (whole_ge_one rn (rn_pos k l))
+      (ob.hJL1 B m d G e (ins 0 k) (ins 1 (bi k)) (ins' 0 k) (ins' 1 (bi k)) (dout k) (dout' k) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra k l) (within_pm (ins 1) nb B rg.rb (bi k) (bi_lt k l)) hd hdm
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) k l) (near_pm (ins 1) (ins' 1) nb d (near 1 omega) (bi k) (bi_lt k l))
+        (within_pm dout n G hg k l) (near_pm dout dout' n e he k l))))
+    (pm_near _ _ nb _ (λ j l. sum_pm_L _ _ rn (cJL B m) G d (cJ B m) e (λ r lr.
+      ob.hJL2 B m d G e (ins 0 (ix j r)) (ins 1 (bi (ix j r))) (ins' 0 (ix j r)) (ins' 1 (bi (ix j r)))
+        (dout (ix j r)) (dout' (ix j r)) rg.nonneg pm
+        (within_pm (ins 0) n B rg.ra (ix j r) (ix_lt j r l lr))
+        (within_pm (ins 1) nb B rg.rb (bi (ix j r)) (bi_lt (ix j r) (ix_lt j r l lr))) hd hdm
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) (ix j r) (ix_lt j r l lr))
+        (near_pm (ins 1) (ins' 1) nb d (near 1 omega) (bi (ix j r)) (bi_lt (ix j r) (ix_lt j r l lr)))
+        (within_pm dout n G hg (ix j r) (ix_lt j r l lr)) (near_pm dout dout' n e he (ix j r) (ix_lt j r l lr))))); }
+
+-- a flat index below R * C leaves R positive
+pub pos_left : {k : ℕ} (R C : ℕ) → k <ℕ R *ℕ C → 0 <ℕ R
+pos_left {k} R C h = pos_right C R (subst (λ w. k <ℕ w) (mul_comm R C) h)
+
+-- the flat index of (q / I, m, q % I) in O by M by I lies below O * M * I
+pub mid_ix_lt : (O M I q m : ℕ) → q <ℕ O *ℕ I → m <ℕ M → ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I <ℕ O *ℕ (M *ℕ I)
+mid_ix_lt O M I q m lq lm =
+    subst (λ w. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I <ℕ w) (mul_assoc O M I)
+      (rect_lt ((q /ℕ I) *ℕ M +ℕ m) (q %ℕ I) (O *ℕ M) I (rect_lt (q /ℕ I) m O M (col_lt O I q lq) lm) (row_lt O I q lq))
+
+-- a [rows, cols] op b [cols]: b's gradient at j sums the rows outputs of column j
+pub bcast_row_perturb : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    (cF cL cJ cJL : ℝ → ℝ → ℝ) → OpBounds g g1 g2 cF cL cJ cJL
+    → PerturbSem (bcast_row_sem a b rows cols g g1 g2 dg)
+unfolding binary_open
+bcast_row_perturb a b rows cols g g1 g2 dg cF cL cJ cJL ob =
+    bcast_perturb a b (rows *ℕ cols) cols rows (λ k. k %ℕ cols) (λ j r. r *ℕ cols +ℕ j)
+      (row_lt rows cols) (row_reindex rows cols) g g1 g2 dg
+      (λ j r lj lr. rect_lt r j rows cols lr lj) (λ k l. pos_left rows cols l) cF cL cJ cJL ob
+
+-- a [rows, cols] op b [rows]: b's gradient at r sums the cols outputs of row r
+pub bcast_col_perturb : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    (cF cL cJ cJL : ℝ → ℝ → ℝ) → OpBounds g g1 g2 cF cL cJ cJL
+    → PerturbSem (bcast_col_sem a b rows cols g g1 g2 dg)
+unfolding binary_open
+bcast_col_perturb a b rows cols g g1 g2 dg cF cL cJ cJL ob =
+    bcast_perturb a b (rows *ℕ cols) rows cols (λ k. k /ℕ cols) (λ r c. r *ℕ cols +ℕ c)
+      (col_lt rows cols) (col_reindex rows cols) g g1 g2 dg
+      (λ r c lr lc. rect_lt r c rows cols lr lc) (λ k l. pos_right rows cols l) cF cL cJ cJL ob
+
+-- a [O, M, I] op b [O, I]: b's gradient at o * I + i sums the M outputs (o, m, i)
+pub bcast_mid_perturb : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    (cF cL cJ cJL : ℝ → ℝ → ℝ) → OpBounds g g1 g2 cF cL cJ cJL
+    → PerturbSem (bcast_mid_sem a b O M I g g1 g2 dg)
+unfolding binary_open
+bcast_mid_perturb a b O M I g g1 g2 dg cF cL cJ cJL ob =
+    bcast_perturb a b (O *ℕ (M *ℕ I)) (O *ℕ I) M (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)
+      (λ q m. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)
+      (mid_lt O M I) (mid_reindex O M I) g g1 g2 dg
+      (λ q m lq lm. mid_ix_lt O M I q m lq lm) (λ k l. pos_left M I (pos_right O (M *ℕ I) l)) cF cL cJ cJL ob
+
+-- ---- 5. the broadcast instances of add, sub, mul: the elementwise constants, JB and LJ times the outputs
+-- that share a coordinate of b (rows for a row broadcast, cols for a column one, M for a middle one)
+
+-- a [rows, cols] + b [cols]: Range = both at most B; FB = 2 B, LF = 2, JB = rows, LJ = 0
+pub bcast_row_add_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_row_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve)
+bcast_row_add_perturb a b rows cols = bcast_row_perturb a b rows cols _ _ _ add_curve _ _ _ _ add_bounds
+
+-- a [rows, cols] - b [cols]: FB = 2 B, LF = 2, JB = rows, LJ = 0
+pub bcast_row_sub_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_row_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve)
+bcast_row_sub_perturb a b rows cols = bcast_row_perturb a b rows cols _ _ _ sub_curve _ _ _ _ sub_bounds
+
+-- a [rows, cols] * b [cols]: FB = B², LF = 2 B + m, JB = rows (B + m), LJ = rows
+pub bcast_row_mul_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_row_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve)
+bcast_row_mul_perturb a b rows cols = bcast_row_perturb a b rows cols _ _ _ mul_curve _ _ _ _ mul_bounds
+
+-- a [rows, cols] + b [rows]: FB = 2 B, LF = 2, JB = cols, LJ = 0
+pub bcast_col_add_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_col_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve)
+bcast_col_add_perturb a b rows cols = bcast_col_perturb a b rows cols _ _ _ add_curve _ _ _ _ add_bounds
+
+-- a [rows, cols] - b [rows]: FB = 2 B, LF = 2, JB = cols, LJ = 0
+pub bcast_col_sub_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_col_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve)
+bcast_col_sub_perturb a b rows cols = bcast_col_perturb a b rows cols _ _ _ sub_curve _ _ _ _ sub_bounds
+
+-- a [rows, cols] * b [rows]: FB = B², LF = 2 B + m, JB = cols (B + m), LJ = cols
+pub bcast_col_mul_perturb : (a b rows cols : ℕ)
+    → PerturbSem (bcast_col_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve)
+bcast_col_mul_perturb a b rows cols = bcast_col_perturb a b rows cols _ _ _ mul_curve _ _ _ _ mul_bounds
+
+-- a [O, M, I] + b [O, I]: FB = 2 B, LF = 2, JB = M, LJ = 0
+pub bcast_mid_add_perturb : (a b O M I : ℕ)
+    → PerturbSem (bcast_mid_sem a b O M I (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve)
+bcast_mid_add_perturb a b O M I = bcast_mid_perturb a b O M I _ _ _ add_curve _ _ _ _ add_bounds
+
+-- a [O, M, I] - b [O, I]: FB = 2 B, LF = 2, JB = M, LJ = 0
+pub bcast_mid_sub_perturb : (a b O M I : ℕ)
+    → PerturbSem (bcast_mid_sem a b O M I (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve)
+bcast_mid_sub_perturb a b O M I = bcast_mid_perturb a b O M I _ _ _ sub_curve _ _ _ _ sub_bounds
+
+-- a [O, M, I] * b [O, I]: FB = B², LF = 2 B + m, JB = M (B + m), LJ = M
+pub bcast_mid_mul_perturb : (a b O M I : ℕ)
+    → PerturbSem (bcast_mid_sem a b O M I (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve)
+bcast_mid_mul_perturb a b O M I = bcast_mid_perturb a b O M I _ _ _ mul_curve _ _ _ _ mul_bounds
+
+-- ---- 6. division: the divisor at least m + 1 / B away from 0
+
+-- both inputs at most B, and every coordinate of the divisor b at least m in size with B (|b| - m) ≥ 1,
+-- that is |b| ≥ m + 1 / B, so that B bounds 1 / b too (a bound on a / b must be a total function of B
+-- and m, and B / m is not one; here the output is at most B²)
+pub record RangeDiv (B m : ℝ) (na nb : ℕ) (ins : ℕ → RT) : Type 1 where
+  pub nonneg : 𝟘 ≤ B
+  pub ra : Within (ins 0) na B
+  pub rb : Within (ins 1) nb B
+  pub margin : (j : ℕ) → j <ℕ nb → m ≤ abs (ins 1 j)
+  pub gap : (j : ℕ) → j <ℕ nb → 𝟙 ≤ B * (abs (ins 1 j) - m)
+
+-- within d, the bound rises by d and the margin falls by d: |b'| ≥ (m - d) + 1 / (B + d) still
+pub range_div_near : (B m d : ℝ) (na nb : ℕ) (ins ins' : ℕ → RT) → RangeDiv B m na nb ins → 𝟘 ≤ d
+    → Near (ins 0) (ins' 0) na d → Near (ins 1) (ins' 1) nb d → RangeDiv (B + d) (m - d) na nb ins'
+range_div_near B m d na nb ins ins' rg hd n0 n1 = record {
+  nonneg = add_nonneg B d rg.nonneg hd;
+  ra = pm_within (ins' 0) na (B + d) (λ c l.
+    pm_shift (ins 0 c) (ins' 0 c) B d (within_pm (ins 0) na B rg.ra c l) (near_pm (ins 0) (ins' 0) na d n0 c l));
+  rb = pm_within (ins' 1) nb (B + d) (λ c l.
+    pm_shift (ins 1 c) (ins' 1 c) B d (within_pm (ins 1) nb B rg.rb c l) (near_pm (ins 1) (ins' 1) nb d n1 c l));
+  margin = λ j l. margin_shift (abs (ins 1 j)) (abs (ins' 1 j)) m d (rg.margin j l)
+    (abs_near (ins 1 j) (ins' 1 j) d (near_pm (ins 1) (ins' 1) nb d n1 j l));
+  gap = λ j l. gap_shift (abs (ins 1 j)) (abs (ins' 1 j)) B m d rg.nonneg hd (rg.margin j l) (rg.gap j l)
+    (abs_near (ins 1 j) (ins' 1 j) d (near_pm (ins 1) (ins' 1) nb d n1 j l)); }
+
+-- the reciprocal of the divisor at a point in range is at most B
+pub recip_at : (B m : ℝ) (na nb : ℕ) (ins : ℕ → RT) → RangeDiv B m na nb ins → 𝟘 < m
+    → (j : ℕ) → j <ℕ nb → (h : ins 1 j # 𝟘) → inv (ins 1 j) h ≤± B
+recip_at B m na nb ins rg pm j l h = recip_pm (ins 1 j) B m h rg.nonneg (≤_of_< _ _ pm) (rg.gap j l)
+
+-- and so it is at a point within d ≤ m / 2 of it, whatever proof that the divisor is not 0 comes with it
+pub recip_near : (B m d : ℝ) (na nb : ℕ) (ins ins' : ℕ → RT) → RangeDiv B m na nb ins → 𝟘 ≤ d → d + d ≤ m
+    → Near (ins 1) (ins' 1) nb d → (j : ℕ) → j <ℕ nb → (h : ins' 1 j # 𝟘) → inv (ins' 1 j) h ≤± B
+recip_near B m d na nb ins ins' rg hd hdm n1 j l h =
+    recip_pm (ins' 1 j) B 𝟘 h rg.nonneg (≤_refl 𝟘)
+      (gap_near (abs (ins 1 j)) (abs (ins' 1 j)) B m d rg.nonneg (rg.gap j l)
+        (abs_near (ins 1 j) (ins' 1 j) d (near_pm (ins 1) (ins' 1) nb d n1 j l)) (half_le d m hd hdm))
+
+-- a / b: Range = RangeDiv (both inputs at most B, |b| ≥ m and B (|b| - m) ≥ 1); FB = B², LF = B + B³,
+-- JB = B + (B + m) B² (div_J), LJ = B² + 2 B⁴ (div_L)
+pub div_perturb : (a b n : ℕ) → PerturbSem (div_sem a b n)
+unfolding binary_open
+div_perturb a b n = record {
+  Range = λ B m ins. RangeDiv B m n n ins;
+  dom = λ B m ins pm rg j l. record { nz = apart_of_abs (ins 1 j) m pm (rg.margin j l) };
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hdm near. range_div_near B m d n n ins ins' rg hd (near 0 omega) (near 1 omega);
+  FB = λ B m. B * B;
+  LF = λ B m. B + B * B * B;
+  JB = div_J;
+  LJ = div_L;
+  fwd_bound = λ B m ins pm rg. pm_within _ n _ (guarded_pm n _ (B * B) (λ k l.
+    div_fb (ins 0 k) _ B (within_pm (ins 0) n B rg.ra k l) (recip_at B m n n ins rg pm k l _)));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hdm near. pm_near _ _ n _ (guarded_pm2 n _ _ _ (λ k l.
+    div_lf B d (ins 0 k) (ins' 0 k) (ins 1 k) (ins' 1 k) _ _ (mul-inv _ _) (mul-inv _ _)
+      (within_pm (ins 0) n B rg.ra k l) (recip_at B m n n ins rg pm k l _)
+      (recip_near B m d n n ins ins' rg hd hdm (near 1 omega) k l _)
+      (near_pm (ins 0) (ins' 0) n d (near 0 omega) k l) (near_pm (ins 1) (ins' 1) n d (near 1 omega) k l)));
+  vjp_bound = λ B m G ins pm rg dout hg p lp. at2_within _ _ n n _ p lp
+    (pm_within _ n _ (guarded_pm n _ _ (λ k l.
+      div_jb_a B m G (dout k) _ rg.nonneg (≤_of_< _ _ pm) (recip_at B m n n ins rg pm k l _) (within_pm dout n G hg k l))))
+    (pm_within _ n _ (guarded_pm n _ _ (λ c l. ≤±-neg _ _
+      (div_jb_b B m G (dout c) (ins 0 c) _ rg.nonneg (≤_of_< _ _ pm) (within_pm (ins 0) n B rg.ra c l)
+        (recip_at B m n n ins rg pm c l _) (within_pm dout n G hg c l)))));
+  vjp_lip = λ B m d G e ins ins' pm rg d' s' dout dout' hd hdm near hg he p lp. at2_near _ _ _ _ n n _ p lp
+    (pm_near _ _ n _ (guarded_pm2 n _ _ _ (λ k l.
+      div_lj_a B m d G e (ins 1 k) (ins' 1 k) (dout k) (dout' k) _ _ (mul-inv _ _) (mul-inv _ _)
+        rg.nonneg (≤_of_< _ _ pm) hd (recip_at B m n n ins rg pm k l _)
+        (recip_near B m d n n ins ins' rg hd hdm (near 1 omega) k l _)
+        (near_pm (ins 1) (ins' 1) n d (near 1 omega) k l) (within_pm dout n G hg k l) (near_pm dout dout' n e he k l))))
+    (pm_near _ _ n _ (guarded_pm2 n _ _ _ (λ c l. pm_neg2 _ _ _
+      (div_lj_b B m d G e (ins 0 c) (ins' 0 c) (ins 1 c) (ins' 1 c) (dout c) (dout' c) _ _ (mul-inv _ _) (mul-inv _ _)
+        rg.nonneg hd (half_le d m hd hdm) (within_pm (ins 0) n B rg.ra c l) (recip_at B m n n ins rg pm c l _)
+        (recip_near B m d n n ins ins' rg hd hdm (near 1 omega) c l _)
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) c l) (near_pm (ins 1) (ins' 1) n d (near 1 omega) c l)
+        (within_pm dout n G hg c l) (near_pm dout dout' n e he c l))))); }
+
+-- a [n] / b [nb] read at bi k, b's gradient at j minus the sum over r < rn of dout a / b_j / b_j at ix j r
+pub bdiv_perturb : (a b n nb rn : ℕ) (bi : ℕ → ℕ) (ix : ℕ → ℕ → ℕ)
+    (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb)
+    (re : (vb H : ℕ → ℝ) → sum (λ k. vb (bi k) * H k) n ≡ sum (λ j. vb j * sum (λ r. H (ix j r)) rn) nb)
+    (bi_ix : (j r : ℕ) → j <ℕ nb → r <ℕ rn → bi (ix j r) ≡ j)
+    (ix_lt : (j r : ℕ) → j <ℕ nb → r <ℕ rn → ix j r <ℕ n)
+    (rn_pos : (k : ℕ) → k <ℕ n → 0 <ℕ rn)
+    → PerturbSem (bdiv_sem a b n nb bi bi_lt
+        (λ ins d dout. guarded nb (λ j l.
+          neg (sum (λ r. dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rn)))
+        (div_reduce n nb rn bi ix re bi_ix))
+unfolding binary_open
+bdiv_perturb a b n nb rn bi ix bi_lt re bi_ix ix_lt rn_pos = record {
+  Range = λ B m ins. RangeDiv B m n nb ins;
+  dom = λ B m ins pm rg j l. record { nz = apart_of_abs (ins 1 j) m pm (rg.margin j l) };
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hdm near. range_div_near B m d n nb ins ins' rg hd (near 0 omega) (near 1 omega);
+  FB = λ B m. B * B;
+  LF = λ B m. B + B * B * B;
+  JB = λ B m. whole rn * div_J B m;
+  LJ = λ B m. whole rn * div_L B m;
+  fwd_bound = λ B m ins pm rg. pm_within _ n _ (guarded_pm n _ (B * B) (λ k l.
+    div_fb (ins 0 k) _ B (within_pm (ins 0) n B rg.ra k l) (recip_at B m n nb ins rg pm (bi k) (bi_lt k l) _)));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hdm near. pm_near _ _ n _ (guarded_pm2 n _ _ _ (λ k l.
+    div_lf B d (ins 0 k) (ins' 0 k) (ins 1 (bi k)) (ins' 1 (bi k)) _ _ (mul-inv _ _) (mul-inv _ _)
+      (within_pm (ins 0) n B rg.ra k l) (recip_at B m n nb ins rg pm (bi k) (bi_lt k l) _)
+      (recip_near B m d n nb ins ins' rg hd hdm (near 1 omega) (bi k) (bi_lt k l) _)
+      (near_pm (ins 0) (ins' 0) n d (near 0 omega) k l) (near_pm (ins 1) (ins' 1) nb d (near 1 omega) (bi k) (bi_lt k l))));
+  vjp_bound = λ B m G ins pm rg dout hg p lp. at2_within _ _ n nb _ p lp
+    (pm_within _ n _ (guarded_pm n _ _ (λ k l. pm_up _ _ _ _ (whole_ge_one rn (rn_pos k l))
+      (div_jb_a B m G (dout k) _ rg.nonneg (≤_of_< _ _ pm) (recip_at B m n nb ins rg pm (bi k) (bi_lt k l) _)
+        (within_pm dout n G hg k l)))))
+    (pm_within _ nb _ (guarded_pm nb _ _ (λ j l. ≤±-neg _ _ (sum_pm_J _ rn (div_J B m) G (λ r lr.
+      div_jb_b B m G (dout (ix j r)) (ins 0 (ix j r)) _ rg.nonneg (≤_of_< _ _ pm)
+        (within_pm (ins 0) n B rg.ra (ix j r) (ix_lt j r l lr)) (recip_at B m n nb ins rg pm j l _)
+        (within_pm dout n G hg (ix j r) (ix_lt j r l lr)))))));
+  vjp_lip = λ B m d G e ins ins' pm rg d' s' dout dout' hd hdm near hg he p lp. at2_near _ _ _ _ n nb _ p lp
+    (pm_near _ _ n _ (guarded_pm2 n _ _ _ (λ k l. pm_up2 _ _ _ _ _ _ _ (whole_ge_one rn (rn_pos k l))
+      (div_lj_a B m d G e (ins 1 (bi k)) (ins' 1 (bi k)) (dout k) (dout' k) _ _ (mul-inv _ _) (mul-inv _ _)
+        rg.nonneg (≤_of_< _ _ pm) hd (recip_at B m n nb ins rg pm (bi k) (bi_lt k l) _)
+        (recip_near B m d n nb ins ins' rg hd hdm (near 1 omega) (bi k) (bi_lt k l) _)
+        (near_pm (ins 1) (ins' 1) nb d (near 1 omega) (bi k) (bi_lt k l)) (within_pm dout n G hg k l)
+        (near_pm dout dout' n e he k l)))))
+    (pm_near _ _ nb _ (guarded_pm2 nb _ _ _ (λ j l. pm_neg2 _ _ _ (sum_pm_L _ _ rn (div_L B m) G d (div_J B m) e (λ r lr.
+      div_lj_b B m d G e (ins 0 (ix j r)) (ins' 0 (ix j r)) (ins 1 j) (ins' 1 j) (dout (ix j r)) (dout' (ix j r)) _ _
+        (mul-inv _ _) (mul-inv _ _) rg.nonneg hd (half_le d m hd hdm)
+        (within_pm (ins 0) n B rg.ra (ix j r) (ix_lt j r l lr)) (recip_at B m n nb ins rg pm j l _)
+        (recip_near B m d n nb ins ins' rg hd hdm (near 1 omega) j l _)
+        (near_pm (ins 0) (ins' 0) n d (near 0 omega) (ix j r) (ix_lt j r l lr))
+        (near_pm (ins 1) (ins' 1) nb d (near 1 omega) j l)
+        (within_pm dout n G hg (ix j r) (ix_lt j r l lr)) (near_pm dout dout' n e he (ix j r) (ix_lt j r l lr))))))); }
+
+-- a [rows, cols] / b [cols]: Range = RangeDiv; FB = B², LF = B + B³, JB = rows (B + (B + m) B²), LJ = rows (B² + 2 B⁴)
+pub bcast_row_div_perturb : (a b rows cols : ℕ) → PerturbSem (bcast_row_div_sem a b rows cols)
+unfolding binary_open
+bcast_row_div_perturb a b rows cols =
+    bdiv_perturb a b (rows *ℕ cols) cols rows (λ k. k %ℕ cols) (λ j r. r *ℕ cols +ℕ j)
+      (row_lt rows cols) (row_reindex rows cols) (λ j r l lr. row_bi_ix cols j r l)
+      (λ j r lj lr. rect_lt r j rows cols lr lj) (λ k l. pos_left rows cols l)
+
+-- a [rows, cols] / b [rows]: FB = B², LF = B + B³, JB = cols (B + (B + m) B²), LJ = cols (B² + 2 B⁴)
+pub bcast_col_div_perturb : (a b rows cols : ℕ) → PerturbSem (bcast_col_div_sem a b rows cols)
+unfolding binary_open
+bcast_col_div_perturb a b rows cols =
+    bdiv_perturb a b (rows *ℕ cols) rows cols (λ k. k /ℕ cols) (λ r c. r *ℕ cols +ℕ c)
+      (col_lt rows cols) (col_reindex rows cols) (λ r c l lc. col_bi_ix cols r c lc)
+      (λ r c lr lc. rect_lt r c rows cols lr lc) (λ k l. pos_right rows cols l)
+
+-- a [O, M, I] / b [O, I]: FB = B², LF = B + B³, JB = M (B + (B + m) B²), LJ = M (B² + 2 B⁴)
+pub bcast_mid_div_perturb : (a b O M I : ℕ) → PerturbSem (bcast_mid_div_sem a b O M I)
+unfolding binary_open
+bcast_mid_div_perturb a b O M I =
+    bdiv_perturb a b (O *ℕ (M *ℕ I)) (O *ℕ I) M (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)
+      (λ q m. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)
+      (mid_lt O M I) (mid_reindex O M I) (mid_bi_ix O M I)
+      (λ q m lq lm. mid_ix_lt O M I q m lq lm) (λ k l. pos_left M I (pos_right O (M *ℕ I) l))
+
+-- ---- opening the instances to other modules
+
+-- to unfold this is to unfold every instance and constructor above, and NodesBinary's constructors: then an
+-- instance's Range is RangeAB or RangeDiv and its constants are the closed forms of its comment
+unfoldable pub perturb_binary_open : Unit {0}
+unfolding binary_open bin_perturb bcast_perturb bcast_row_perturb bcast_col_perturb bcast_mid_perturb bdiv_perturb
+    add_bounds sub_bounds mul_bounds add_perturb sub_perturb mul_perturb div_perturb bcast_row_add_perturb
+    bcast_row_sub_perturb bcast_row_mul_perturb bcast_col_add_perturb bcast_col_sub_perturb bcast_col_mul_perturb
+    bcast_mid_add_perturb bcast_mid_sub_perturb bcast_mid_mul_perturb bcast_row_div_perturb bcast_col_div_perturb
+    bcast_mid_div_perturb
+perturb_binary_open = tt
