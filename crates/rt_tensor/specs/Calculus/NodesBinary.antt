@@ -1,0 +1,570 @@
+-- The node semantics of the binary elementwise and broadcast operations: out k = a k op b (bi k), with
+-- bi the identity (elementwise) or the broadcast's index map into the small operand b (row, column,
+-- middle). The local gradient to a is the elementwise dout * ∂_a op; to b it is the kernel's reduction
+-- of dout * ∂_b op over the broadcast dimension at a fixed index of b. Add, sub and mul are one smooth
+-- g with its partials g1, g2; div needs the divisor apart from 0 and is built on its own.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use add-lt-add_of_le_of_lt, add-mul, add-zero, add_assoc, div-add-mod', div-eq_of_lt, div-lt_iff_lt-mul, eq-zero-or-pos, le_refl, lt_of_lt_of_le, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, mul-zero, mul_assoc, suc-mul
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-mul, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify
+from reals.Field.Strict use inv_unique, square-pos
+from reals.Field.Sum use sum, sum-add, sum-scale
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, curve_neg, curve_recip, sum-ext
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, inv-cong, pos_of
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt, sum-rect, sum-swap
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. two input positions, and the chain rule for out k = F k along the curves
+
+-- x at position 0, y at position 1
+abbrev pub at2 {κ} : {A : Type κ} → A → A → ℕ → A
+at2 x y zero = x
+at2 x y (suc p) = y
+
+-- each output coordinate k moves with A k times the velocity of a k plus B k times that of b (bi k);
+-- the dout-weighted output then moves with a's velocity dotted with P = dout * A, plus b's dotted with
+-- Q, when Q is the reduction of dout * B onto the coordinates of b
+pub bin_core : (n nb : ℕ) (bi : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (A B P Q dout va vb : ℕ → ℝ) (t0 : ℝ)
+    → ((k : ℕ) → k <ℕ n → DerivAt (λ t (j : Unit {0}). F k t) t0 tt (A k * va k + B k * vb (bi k)))
+    → ((k : ℕ) → k <ℕ n → dout k * A k ≡ P k)
+    → sum (λ k. vb (bi k) * (dout k * B k)) n ≡ sum (λ j. vb j * Q j) nb
+    → DerivAt (λ t (j : Unit {0}). sum (λ k. dout k * F k t) n) t0 tt
+        (𝟘 + sum (λ k. va k * P k) n + sum (λ j. vb j * Q j) nb)
+bin_core n nb bi F A B P Q dout va vb t0 dF hP hQ =
+    DerivAt-same _ t0 tt _ _ value
+      (DerivAt-sum (λ k t. dout k * F k t) (λ k. dout k * (A k * va k + B k * vb (bi k))) t0 n
+        (λ k l. DerivAt-scale_left (dout k) (F k) t0 _ (dF k l)))
+  where
+    regroup : (g a x b y : ℝ) → g * (a * x + b * y) ≡ x * (g * a) + y * (g * b)
+    regroup = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    zero_plus : (x : ℝ) → x ≡ 𝟘 + x
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    value : sum (λ k. dout k * (A k * va k + B k * vb (bi k))) n
+        ≡ 𝟘 + sum (λ k. va k * P k) n + sum (λ j. vb j * Q j) nb
+    value =
+        sum-ext _ _ n (λ k. regroup (dout k) (A k) (va k) (B k) (vb (bi k)))
+          ∙ sum-add (λ k. va k * (dout k * A k)) (λ k. vb (bi k) * (dout k * B k)) n
+          ∙ ap (λ u. u + sum (λ k. vb (bi k) * (dout k * B k)) n)
+              (zero_plus _ ∙ ap (λ u. 𝟘 + u) (sum-ext-lt _ _ n (λ k l. ap (λ z. va k * z) (hP k l))))
+          ∙ ap (λ u. 𝟘 + sum (λ k. va k * P k) n + u) hQ
+
+-- ---- 2. the smooth ops along curves: add, sub, mul with the kernel's partials
+
+pub add_curve : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+    → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+    → DerivAt (λ t (k : Unit {0}). u t + v t) t0 tt (𝟙 * vu + 𝟙 * vv)
+add_curve u v t0 vu vv du dv =
+    DerivAt-same _ t0 tt _ _ (value vu vv) (DerivAt-add (λ t k. u t) (λ t k. v t) t0 tt vu vv du dv)
+  where
+    value : (x y : ℝ) → x + y ≡ 𝟙 * x + 𝟙 * y
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub sub_curve : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+    → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+    → DerivAt (λ t (k : Unit {0}). u t - v t) t0 tt (𝟙 * vu + neg 𝟙 * vv)
+sub_curve u v t0 vu vv du dv =
+    DerivAt-fun (λ t. u t - v t) (λ t. u t + neg (v t)) t0 _ (λ t. minus (u t) (v t))
+      (DerivAt-same _ t0 tt _ _ (value vu (neg 𝟙 * vv))
+        (DerivAt-add (λ t k. u t) (λ t k. neg (v t)) t0 tt vu _ du (curve_neg v t0 vv dv)))
+  where
+    minus : (x y : ℝ) → x - y ≡ x + neg y
+    minus = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    value : (x y : ℝ) → x + y ≡ 𝟙 * x + y
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub mul_curve : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+    → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+    → DerivAt (λ t (k : Unit {0}). u t * v t) t0 tt (v t0 * vu + u t0 * vv)
+mul_curve u v t0 vu vv du dv =
+    DerivAt-same _ t0 tt _ _ (value vu (v t0) (u t0) vv) (DerivAt-mul (λ t k. u t) (λ t k. v t) t0 tt vu vv du dv)
+  where
+    value : (x b a y : ℝ) → x * b + a * y ≡ b * x + a * y
+    value = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. binary elementwise: out c = g (a c) (b c), local gradients dout * g1 and dout * g2
+
+pub binary_sem : (a b n : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    → NodeSem
+unfolding sum
+binary_sem a b n g g1 g2 dg = record {
+  ar = 2;
+  inp = at2 a b;
+  n = n;
+  nin = λ p. n;
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d c. g (ins 0 c) (ins 1 c);
+  vjp = λ ins d s dout p c. at2 (dout c * g1 (ins 0 c) (ins 1 c)) (dout c * g2 (ins 0 c) (ins 1 c)) p;
+  fwd_cong = λ ins ins' d d' e c cn. rw (e 0 c omega cn, e 1 c omega cn) refl;
+  lemma = λ ins v t0 dom sm dv dout.
+    bin_core n n (λ k. k) (λ k t. g (ins 0 k t) (ins 1 k t))
+      (λ k. g1 (ins 0 k t0) (ins 1 k t0)) (λ k. g2 (ins 0 k t0) (ins 1 k t0))
+      (λ k. dout k * g1 (ins 0 k t0) (ins 1 k t0)) (λ k. dout k * g2 (ins 0 k t0) (ins 1 k t0))
+      dout (v 0) (v 1) t0
+      (λ k l. dg (ins 0 k) (ins 1 k) t0 (v 0 k) (v 1 k) (dv 0 k omega l) (dv 1 k omega l))
+      (λ k l. refl) refl; }
+
+pub add_sem : (a b n : ℕ) → NodeSem
+add_sem a b n = binary_sem a b n (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve
+
+pub sub_sem : (a b n : ℕ) → NodeSem
+sub_sem a b n = binary_sem a b n (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve
+
+pub mul_sem : (a b n : ℕ) → NodeSem
+mul_sem a b n = binary_sem a b n (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve
+
+-- ---- 4. the broadcast index maps: bounds, and the reductions as reindexings of one flat sum
+
+-- a flat index below rows * cols leaves cols positive
+pub pos_right : {k : ℕ} (R C : ℕ) → k <ℕ R *ℕ C → 0 <ℕ C
+pos_right {k} R C h = elim (eq-zero-or-pos C) [
+  | inl z ↦
+      let h0 = subst (λ w. k <ℕ w) (mul-zero R) (subst (λ w. k <ℕ R *ℕ w) z h) in
+      absurd omega
+  | inr p ↦ p
+  ]
+
+-- the flat index of (o, i) in an O by I layout lies below O * I
+pub rect_lt : (o i O I : ℕ) → o <ℕ O → i <ℕ I → o *ℕ I +ℕ i <ℕ O *ℕ I
+rect_lt o i O I lo li =
+    lt_of_lt_of_le (subst (λ w. o *ℕ I +ℕ i <ℕ w) (sym (suc-mul o I)) (add-lt-add_of_le_of_lt (le_refl (o *ℕ I)) li))
+      (mul-le-mul_right I lo)
+
+-- (o, m, i) in O by M by I, flattened two ways
+pub idx3 : (o M I m i : ℕ) → o *ℕ (M *ℕ I) +ℕ (m *ℕ I +ℕ i) ≡ (o *ℕ M +ℕ m) *ℕ I +ℕ i
+idx3 o M I m i = rw (add-mul (o *ℕ M) m I, mul_assoc o M I, add_assoc (o *ℕ (M *ℕ I)) (m *ℕ I) i) refl
+
+pub mod_inner : (o M I c : ℕ) → (o *ℕ (M *ℕ I) +ℕ c) %ℕ I ≡ c %ℕ I
+mod_inner o M I c = rw (sym (mul_assoc o M I)) (mul-add-mod_self_right (o *ℕ M) I c)
+
+-- the index of b that each flat index of a reads, below b's count
+pub row_lt : (R C k : ℕ) → k <ℕ R *ℕ C → k %ℕ C <ℕ C
+row_lt R C k h = mod-lt k (pos_right R C h)
+
+pub col_lt : (R C k : ℕ) → k <ℕ R *ℕ C → k /ℕ C <ℕ R
+col_lt R C k h = (div-lt_iff_lt-mul (pos_right R C h)).1 h
+
+pub mid_lt : (O M I k : ℕ) → k <ℕ O *ℕ (M *ℕ I) → (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I <ℕ O *ℕ I
+mid_lt O M I k h =
+    let pMI = pos_right O (M *ℕ I) h in
+    rect_lt _ _ O I ((div-lt_iff_lt-mul pMI).1 h) (mod-lt k (pos_right M I pMI))
+
+-- row broadcast (b [cols]): the terms read at k % cols, summed by column over the rows
+pub row_reindex : (R C : ℕ) (vb H : ℕ → ℝ)
+    → sum (λ k. vb (k %ℕ C) * H k) (R *ℕ C) ≡ sum (λ j. vb j * sum (λ r. H (r *ℕ C +ℕ j)) R) C
+row_reindex R C vb H =
+    sum-rect (λ k. vb (k %ℕ C) * H k) R C
+      ∙ sum-ext _ (λ r. sum (λ j. vb j * H (r *ℕ C +ℕ j)) C) R
+          (λ r. sum-ext-lt _ _ C (λ j l. rw (mul-add-mod_self_right r C j, mod-eq_of_lt l) refl))
+      ∙ sum-swap (λ r j. vb j * H (r *ℕ C +ℕ j)) R C
+      ∙ sum-ext _ _ C (λ j. sum-scale (vb j) (λ r. H (r *ℕ C +ℕ j)) R)
+
+-- column broadcast (b [rows]): the terms read at k / cols, summed by row over the columns
+pub col_reindex : (R C : ℕ) (vb H : ℕ → ℝ)
+    → sum (λ k. vb (k /ℕ C) * H k) (R *ℕ C) ≡ sum (λ r. vb r * sum (λ c. H (r *ℕ C +ℕ c)) C) R
+col_reindex R C vb H =
+    sum-rect (λ k. vb (k /ℕ C) * H k) R C
+      ∙ sum-ext _ _ R (λ r.
+          sum-ext-lt _ (λ c. vb r * H (r *ℕ C +ℕ c)) C
+            (λ c l. rw (mul-add-div_right (pos_of l) r c, div-eq_of_lt l, add-zero r) refl)
+            ∙ sum-scale (vb r) (λ c. H (r *ℕ C +ℕ c)) C)
+
+-- middle broadcast (a [O, M, I], b [O, I]): the terms read at (k / (M*I)) * I + k % I, summed over m
+pub mid_reindex : (O M I : ℕ) (vb H : ℕ → ℝ)
+    → sum (λ k. vb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) * H k) (O *ℕ (M *ℕ I))
+      ≡ sum (λ q. vb q * sum (λ m. H (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)) M) (O *ℕ I)
+mid_reindex O M I vb H = left ∙ sym right
+  where
+    inner : (o : ℕ)
+        → sum (λ c. vb (((o *ℕ (M *ℕ I) +ℕ c) /ℕ (M *ℕ I)) *ℕ I +ℕ (o *ℕ (M *ℕ I) +ℕ c) %ℕ I) * H (o *ℕ (M *ℕ I) +ℕ c)) (M *ℕ I)
+          ≡ sum (λ i. vb (o *ℕ I +ℕ i) * sum (λ m. H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) M) I
+    inner o =
+        sum-ext-lt _ (λ c. vb (o *ℕ I +ℕ c %ℕ I) * H (o *ℕ (M *ℕ I) +ℕ c)) (M *ℕ I)
+          (λ c l. rw (mul-add-div_right (pos_of l) o c, div-eq_of_lt l, add-zero o, mod_inner o M I c) refl)
+          ∙ sum-rect (λ c. vb (o *ℕ I +ℕ c %ℕ I) * H (o *ℕ (M *ℕ I) +ℕ c)) M I
+          ∙ sum-ext _ (λ m. sum (λ i. vb (o *ℕ I +ℕ i) * H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) I) M (λ m.
+              sum-ext-lt _ _ I (λ i l. rw (mul-add-mod_self_right m I i, mod-eq_of_lt l, idx3 o M I m i) refl))
+          ∙ sum-swap (λ m i. vb (o *ℕ I +ℕ i) * H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) M I
+          ∙ sum-ext _ _ I (λ i. sum-scale (vb (o *ℕ I +ℕ i)) (λ m. H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) M)
+
+    left : sum (λ k. vb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) * H k) (O *ℕ (M *ℕ I))
+        ≡ sum (λ o. sum (λ i. vb (o *ℕ I +ℕ i) * sum (λ m. H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) M) I) O
+    left = sum-rect (λ k. vb ((k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) * H k) O (M *ℕ I) ∙ sum-ext _ _ O inner
+
+    right : sum (λ q. vb q * sum (λ m. H (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)) M) (O *ℕ I)
+        ≡ sum (λ o. sum (λ i. vb (o *ℕ I +ℕ i) * sum (λ m. H ((o *ℕ M +ℕ m) *ℕ I +ℕ i)) M) I) O
+    right =
+        sum-rect (λ q. vb q * sum (λ m. H (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)) M) O I
+          ∙ sum-ext _ _ O (λ o. sum-ext-lt _ _ I (λ i l.
+              rw (mul-add-div_right (pos_of l) o i, div-eq_of_lt l, add-zero o, mul-add-mod_self_right o I i, mod-eq_of_lt l) refl))
+
+-- ---- 5. a broadcast of a smooth g: a [n] op b [nb] read at bi k; b's gradient summed over ix j r, r < rn
+
+pub bcast_sem : (a b n nb rn : ℕ) (bi : ℕ → ℕ) (ix : ℕ → ℕ → ℕ)
+    (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb)
+    (re : (vb H : ℕ → ℝ) → sum (λ k. vb (bi k) * H k) n ≡ sum (λ j. vb j * sum (λ r. H (ix j r)) rn) nb)
+    (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    → NodeSem
+unfolding sum
+bcast_sem a b n nb rn bi ix bi_lt re g g1 g2 dg = record {
+  ar = 2;
+  inp = at2 a b;
+  n = n;
+  nin = at2 n nb;
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. g (ins 0 k) (ins 1 (bi k));
+  vjp = λ ins d s dout p. at2 (λ k. dout k * g1 (ins 0 k) (ins 1 (bi k)))
+      (λ j. sum (λ r. dout (ix j r) * g2 (ins 0 (ix j r)) (ins 1 (bi (ix j r)))) rn) p;
+  fwd_cong = λ ins ins' d d' e k kn. rw (e 0 k omega kn, e 1 (bi k) omega (bi_lt k kn)) refl;
+  lemma = λ ins v t0 dom sm dv dout.
+    bin_core n nb bi (λ k t. g (ins 0 k t) (ins 1 (bi k) t))
+      (λ k. g1 (ins 0 k t0) (ins 1 (bi k) t0)) (λ k. g2 (ins 0 k t0) (ins 1 (bi k) t0))
+      (λ k. dout k * g1 (ins 0 k t0) (ins 1 (bi k) t0))
+      (λ j. sum (λ r. dout (ix j r) * g2 (ins 0 (ix j r) t0) (ins 1 (bi (ix j r)) t0)) rn)
+      dout (v 0) (v 1) t0
+      (λ k l. dg (ins 0 k) (ins 1 (bi k)) t0 (v 0 k) (v 1 (bi k)) (dv 0 k omega l) (dv 1 (bi k) omega (bi_lt k l)))
+      (λ k l. refl)
+      (re (v 1) (λ k. dout k * g2 (ins 0 k t0) (ins 1 (bi k) t0))); }
+
+-- a [rows, cols] op b [cols]: out k = g (a k) (b (k % cols)), b's gradient at j summed over the rows
+pub bcast_row_sem : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    → NodeSem
+bcast_row_sem a b rows cols g g1 g2 dg =
+    bcast_sem a b (rows *ℕ cols) cols rows (λ k. k %ℕ cols) (λ j r. r *ℕ cols +ℕ j)
+      (row_lt rows cols) (row_reindex rows cols) g g1 g2 dg
+
+-- a [rows, cols] op b [rows]: out k = g (a k) (b (k / cols)), b's gradient at r summed over the columns
+pub bcast_col_sem : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    → NodeSem
+bcast_col_sem a b rows cols g g1 g2 dg =
+    bcast_sem a b (rows *ℕ cols) rows cols (λ k. k /ℕ cols) (λ r c. r *ℕ cols +ℕ c)
+      (col_lt rows cols) (col_reindex rows cols) g g1 g2 dg
+
+-- a [O, M, I] op b [O, I]: out k = g (a k) (b ((k / (M*I)) * I + k % I)), b's gradient at o * I + i
+-- summed over m
+pub bcast_mid_sem : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ)
+    (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ)
+        → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv
+        → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv))
+    → NodeSem
+bcast_mid_sem a b O M I g g1 g2 dg =
+    bcast_sem a b (O *ℕ (M *ℕ I)) (O *ℕ I) M (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)
+      (λ q m. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)
+      (mid_lt O M I) (mid_reindex O M I) g g1 g2 dg
+
+-- ---- 6. division: a * inv b with b apart from 0, along curves
+
+-- y apart from 0, as a proposition of the universe of the domain conditions (ℝ : Type 1)
+pub record Apart0 (y : ℝ) : Type 1 where
+  pub nz : y # 𝟘
+
+-- the reciprocal of the square is the square of the reciprocal
+pub sq_inv : (y : ℝ) (h : y # 𝟘) → inv (y * y) (inr (square-pos y h)) ≡ inv y h * inv y h
+sq_inv y h = inv_unique (y * y) (inv y h * inv y h) (inr (square-pos y h)) (unit y (inv y h) (mul-inv y h))
+  where
+    unit : (x i : ℝ) → x * i ≡ 𝟙 → (x * x) * (i * i) ≡ 𝟙
+    unit = over (algebra ℝ) 2 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h. to_≡ (lin (multiple (var 0 ⊗ var 1) (of_≡ h) & of_≡ h) unfold follows in tt)
+
+-- x / y along a curve with y apart from 0: the kernel's partials inv y and -(x * inv y * inv y)
+pub div_curve : (x y : ℝ → ℝ) (nz : (t : ℝ) → y t # 𝟘) (t0 vx vy : ℝ)
+    → DerivAt (λ t (k : Unit {0}). x t) t0 tt vx → DerivAt (λ t (k : Unit {0}). y t) t0 tt vy
+    → DerivAt (λ t (k : Unit {0}). x t * inv (y t) (nz t)) t0 tt
+        (inv (y t0) (nz t0) * vx + neg (x t0 * inv (y t0) (nz t0) * inv (y t0) (nz t0)) * vy)
+div_curve x y nz t0 vx vy dx dy =
+    DerivAt-same _ t0 tt _ _ (rw (sq_inv (y t0) (nz t0)) (value vx (inv (y t0) (nz t0)) (x t0) vy))
+      (DerivAt-mul (λ t k. x t) (λ t k. inv (y t) (nz t)) t0 tt vx _ dx (curve_recip y nz t0 vy dy))
+  where
+    value : (vx i x vy : ℝ) → vx * i + x * (neg (i * i) * vy) ≡ i * vx + neg (x * i * i) * vy
+    value = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the reciprocal of y at j, made total: 0 at and beyond nb
+abbrev pub inv_at : (nb : ℕ) (y : RT) → ((j : ℕ) → j <ℕ nb → Apart0 (y j)) → RT
+inv_at nb y d = guarded nb (λ j l. inv (y j) (d j l).nz)
+
+-- the forward formula reads only in-range coordinates, whatever the proofs that b is apart from 0
+pub bdiv_fwd_cong : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (ins ins' : ℕ → RT)
+    (d : (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) (d' : (j : ℕ) → j <ℕ nb → Apart0 (ins' 1 j))
+    → ((k : ℕ) → k <ℕ n → ins 0 k ≡ ins' 0 k) → ((j : ℕ) → j <ℕ nb → ins 1 j ≡ ins' 1 j)
+    → (k : ℕ) → k <ℕ n
+    → guarded n (λ k l. ins 0 k * inv (ins 1 (bi k)) (d (bi k) (bi_lt k l)).nz) k
+      ≡ guarded n (λ k l. ins' 0 k * inv (ins' 1 (bi k)) (d' (bi k) (bi_lt k l)).nz) k
+bdiv_fwd_cong n nb bi bi_lt ins ins' d d' e0 e1 k l =
+    guarded-lt n (λ k l. ins 0 k * inv (ins 1 (bi k)) (d (bi k) (bi_lt k l)).nz) k l
+      ∙ middle
+      ∙ sym (guarded-lt n (λ k l. ins' 0 k * inv (ins' 1 (bi k)) (d' (bi k) (bi_lt k l)).nz) k l)
+  where
+    middle : ins 0 k * inv (ins 1 (bi k)) (d (bi k) (bi_lt k l)).nz ≡ ins' 0 k * inv (ins' 1 (bi k)) (d' (bi k) (bi_lt k l)).nz
+    middle = rw (e0 k l) (ap (λ z. ins' 0 k * z)
+        (inv-cong (ins 1 (bi k)) (ins' 1 (bi k)) (e1 (bi k) (bi_lt k l)) (d (bi k) (bi_lt k l)).nz (d' (bi k) (bi_lt k l)).nz))
+
+-- the chain rule for a / b (bi k), with b's local gradient Q a reduction of dout * -(a * inv b * inv b)
+pub bdiv_lemma : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb)
+    (Q : (ins : ℕ → RT) → ((j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) → RT → RT)
+    (hQ : (ins : ℕ → RT) (d : (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) (dout vb : RT)
+        → sum (λ k. vb (bi k) * (dout k * neg (ins 0 k * inv_at nb (ins 1) d (bi k) * inv_at nb (ins 1) d (bi k)))) n
+          ≡ sum (λ j. vb j * Q ins d dout j) nb)
+    (ins : ℕ → ℕ → ℝ → ℝ) (v : ℕ → RT) (t0 : ℝ) (dom : (t : ℝ) (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j t))
+    → ((k : ℕ) → k <ℕ n → DerivAt (λ t (i : Unit {0}). ins 0 k t) t0 tt (v 0 k))
+    → ((j : ℕ) → j <ℕ nb → DerivAt (λ t (i : Unit {0}). ins 1 j t) t0 tt (v 1 j))
+    → (dout : RT)
+    → DerivAt (λ t (i : Unit {0}).
+          sum (λ r. dout r * guarded n (λ k l. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) r) n) t0 tt
+        (𝟘 + sum (λ c. v 0 c * guarded n (λ k l. dout k * inv (ins 1 (bi k) t0) (dom t0 (bi k) (bi_lt k l)).nz) c) n
+           + sum (λ c. v 1 c * Q (λ p c. ins p c t0) (dom t0) dout c) nb)
+bdiv_lemma n nb bi bi_lt Q hQ ins v t0 dom d0 d1 dout =
+    bin_core n nb bi
+      (λ k t. guarded n (λ k l. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) k)
+      (λ k. inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k))
+      (λ k. neg (ins 0 k t0 * inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k) * inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k)))
+      (λ c. guarded n (λ k l. dout k * inv (ins 1 (bi k) t0) (dom t0 (bi k) (bi_lt k l)).nz) c)
+      (Q (λ p c. ins p c t0) (dom t0) dout)
+      dout (v 0) (v 1) t0 dF hP
+      (hQ (λ p c. ins p c t0) (dom t0) dout (v 1))
+  where
+    dF : (k : ℕ) → k <ℕ n
+        → DerivAt (λ t (i : Unit {0}). guarded n (λ k l. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) k) t0 tt
+            (inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k) * v 0 k
+              + neg (ins 0 k t0 * inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k) * inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k)) * v 1 (bi k))
+    dF k l =
+        DerivAt-fun (λ t. guarded n (λ k l. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) k)
+          (λ t. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) t0 _
+          (λ t. guarded-lt n (λ k l. ins 0 k t * inv (ins 1 (bi k) t) (dom t (bi k) (bi_lt k l)).nz) k l)
+          (DerivAt-same _ t0 tt _ _ (rw (guarded-lt nb (λ j l. inv (ins 1 j t0) (dom t0 j l).nz) (bi k) (bi_lt k l)) refl)
+            (div_curve (ins 0 k) (ins 1 (bi k)) (λ t. (dom t (bi k) (bi_lt k l)).nz) t0 (v 0 k) (v 1 (bi k))
+              (d0 k l) (d1 (bi k) (bi_lt k l))))
+
+    hP : (k : ℕ) → k <ℕ n
+        → dout k * inv_at nb (λ j. ins 1 j t0) (dom t0) (bi k)
+          ≡ guarded n (λ k l. dout k * inv (ins 1 (bi k) t0) (dom t0 (bi k) (bi_lt k l)).nz) k
+    hP k l = rw (guarded-lt nb (λ j l. inv (ins 1 j t0) (dom t0 j l).nz) (bi k) (bi_lt k l),
+        guarded-lt n (λ k l. dout k * inv (ins 1 (bi k) t0) (dom t0 (bi k) (bi_lt k l)).nz) k l) refl
+
+-- a [n] / b [nb] read at bi k, with b apart from 0 below nb; b's local gradient Q is given with its
+-- reduction law hQ
+pub bdiv_sem : (a b n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb)
+    (Q : (ins : ℕ → RT) → ((j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) → RT → RT)
+    (hQ : (ins : ℕ → RT) (d : (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) (dout vb : RT)
+        → sum (λ k. vb (bi k) * (dout k * neg (ins 0 k * inv_at nb (ins 1) d (bi k) * inv_at nb (ins 1) d (bi k)))) n
+          ≡ sum (λ j. vb j * Q ins d dout j) nb)
+    → NodeSem
+unfolding sum
+bdiv_sem a b n nb bi bi_lt Q hQ = record {
+  ar = 2;
+  inp = at2 a b;
+  n = n;
+  nin = at2 n nb;
+  Dom = λ ins. (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j);
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d. guarded n (λ k l. ins 0 k * inv (ins 1 (bi k)) (d (bi k) (bi_lt k l)).nz);
+  vjp = λ ins d s dout p. at2 (guarded n (λ k l. dout k * inv (ins 1 (bi k)) (d (bi k) (bi_lt k l)).nz)) (Q ins d dout) p;
+  fwd_cong = λ ins ins' d d' e k kn.
+    bdiv_fwd_cong n nb bi bi_lt ins ins' d d' (λ k l. e 0 k omega l) (λ j l. e 1 j omega l) k kn;
+  lemma = λ ins v t0 dom sm dv dout.
+    bdiv_lemma n nb bi bi_lt Q hQ ins v t0 dom (λ k l. dv 0 k omega l) (λ j l. dv 1 j omega l) dout; }
+
+-- ---- 7. the division nodes: elementwise and the three broadcasts
+
+-- elementwise: b's local gradient at c is -(dout * a * inv b * inv b)
+pub div_hQ : (n : ℕ) (ins : ℕ → RT) (d : (j : ℕ) → j <ℕ n → Apart0 (ins 1 j)) (dout vb : RT)
+    → sum (λ k. vb k * (dout k * neg (ins 0 k * inv_at n (ins 1) d k * inv_at n (ins 1) d k))) n
+      ≡ sum (λ j. vb j * guarded n (λ c l. neg (dout c * ins 0 c * inv (ins 1 c) (d c l).nz * inv (ins 1 c) (d c l).nz)) j) n
+div_hQ n ins d dout vb =
+    sum-ext-lt _ _ n (λ k l.
+      rw (guarded-lt n (λ j l. inv (ins 1 j) (d j l).nz) k l,
+          guarded-lt n (λ c l. neg (dout c * ins 0 c * inv (ins 1 c) (d c l).nz * inv (ins 1 c) (d c l).nz)) k l)
+        (value (vb k) (dout k) (ins 0 k) (inv (ins 1 k) (d k l).nz)))
+  where
+    value : (v g a i : ℝ) → v * (g * neg (a * i * i)) ≡ v * neg (g * a * i * i)
+    value = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub div_sem : (a b n : ℕ) → NodeSem
+div_sem a b n =
+    bdiv_sem a b n n (λ k. k) (λ k l. l)
+      (λ ins d dout. guarded n (λ c l. neg (dout c * ins 0 c * inv (ins 1 c) (d c l).nz * inv (ins 1 c) (d c l).nz)))
+      (div_hQ n)
+
+-- a broadcast: b's local gradient at j is -(the sum over r < rn of dout * a * inv b_j * inv b_j at ix j r)
+pub div_reduce : (n nb rn : ℕ) (bi : ℕ → ℕ) (ix : ℕ → ℕ → ℕ)
+    (re : (vb H : ℕ → ℝ) → sum (λ k. vb (bi k) * H k) n ≡ sum (λ j. vb j * sum (λ r. H (ix j r)) rn) nb)
+    (bi_ix : (j r : ℕ) → j <ℕ nb → r <ℕ rn → bi (ix j r) ≡ j)
+    (ins : ℕ → RT) (d : (j : ℕ) → j <ℕ nb → Apart0 (ins 1 j)) (dout vb : RT)
+    → sum (λ k. vb (bi k) * (dout k * neg (ins 0 k * inv_at nb (ins 1) d (bi k) * inv_at nb (ins 1) d (bi k)))) n
+      ≡ sum (λ j. vb j * guarded nb (λ j l.
+            neg (sum (λ r. dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rn)) j) nb
+div_reduce n nb rn bi ix re bi_ix ins d dout vb =
+    re vb (λ k. dout k * neg (ins 0 k * inv_at nb (ins 1) d (bi k) * inv_at nb (ins 1) d (bi k)))
+      ∙ sum-ext-lt _ _ nb (λ j l.
+          rw (guarded-lt nb (λ j l. neg (sum (λ r. dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rn)) j l)
+            (ap (λ z. vb j * z) (column j l)))
+  where
+    value : (g a i : ℝ) → g * neg (a * i * i) ≡ neg 𝟙 * (g * a * i * i)
+    value = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    negone : (x : ℝ) → neg 𝟙 * x ≡ neg x
+    negone = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    column : (j : ℕ) (l : j <ℕ nb)
+        → sum (λ r. dout (ix j r) * neg (ins 0 (ix j r) * inv_at nb (ins 1) d (bi (ix j r)) * inv_at nb (ins 1) d (bi (ix j r)))) rn
+          ≡ neg (sum (λ r. dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rn)
+    column j l =
+        sum-ext-lt _ (λ r. neg 𝟙 * (dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz)) rn
+          (λ r lr. rw (bi_ix j r l lr, guarded-lt nb (λ j l. inv (ins 1 j) (d j l).nz) j l)
+            (value (dout (ix j r)) (ins 0 (ix j r)) (inv (ins 1 j) (d j l).nz)))
+          ∙ sum-scale (neg 𝟙) (λ r. dout (ix j r) * ins 0 (ix j r) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rn
+          ∙ negone _
+
+pub row_bi_ix : (C j r : ℕ) → j <ℕ C → (r *ℕ C +ℕ j) %ℕ C ≡ j
+row_bi_ix C j r l = mul-add-mod_self_right r C j ∙ mod-eq_of_lt l
+
+pub col_bi_ix : (C r c : ℕ) → c <ℕ C → (r *ℕ C +ℕ c) /ℕ C ≡ r
+col_bi_ix C r c l = rw (mul-add-div_right (pos_of l) r c, div-eq_of_lt l, add-zero r) refl
+
+pub mid_bi_ix : (O M I q m : ℕ) → q <ℕ O *ℕ I → m <ℕ M
+    → ((((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I) /ℕ (M *ℕ I)) *ℕ I +ℕ (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I) %ℕ I ≡ q
+mid_bi_ix O M I q m lq lm =
+    let pI = pos_right O I lq in
+    let li = mod-lt q pI in
+    let lmi = rect_lt m (q %ℕ I) M I lm li in
+    rw (sym (idx3 (q /ℕ I) M I m (q %ℕ I)))
+      (rw (mul-add-div_right (pos_of lmi) (q /ℕ I) (m *ℕ I +ℕ q %ℕ I), div-eq_of_lt lmi, add-zero (q /ℕ I),
+           mod_inner (q /ℕ I) M I (m *ℕ I +ℕ q %ℕ I), mul-add-mod_self_right m I (q %ℕ I), mod-eq_of_lt li)
+        (div-add-mod' q I))
+
+-- a [rows, cols] / b [cols]
+pub bcast_row_div_sem : (a b rows cols : ℕ) → NodeSem
+bcast_row_div_sem a b rows cols =
+    bdiv_sem a b (rows *ℕ cols) cols (λ k. k %ℕ cols) (row_lt rows cols)
+      (λ ins d dout. guarded cols (λ j l.
+        neg (sum (λ r. dout (r *ℕ cols +ℕ j) * ins 0 (r *ℕ cols +ℕ j) * inv (ins 1 j) (d j l).nz * inv (ins 1 j) (d j l).nz) rows)))
+      (div_reduce (rows *ℕ cols) cols rows (λ k. k %ℕ cols) (λ j r. r *ℕ cols +ℕ j)
+        (row_reindex rows cols) (λ j r l lr. row_bi_ix cols j r l))
+
+-- a [rows, cols] / b [rows]
+pub bcast_col_div_sem : (a b rows cols : ℕ) → NodeSem
+bcast_col_div_sem a b rows cols =
+    bdiv_sem a b (rows *ℕ cols) rows (λ k. k /ℕ cols) (col_lt rows cols)
+      (λ ins d dout. guarded rows (λ r l.
+        neg (sum (λ c. dout (r *ℕ cols +ℕ c) * ins 0 (r *ℕ cols +ℕ c) * inv (ins 1 r) (d r l).nz * inv (ins 1 r) (d r l).nz) cols)))
+      (div_reduce (rows *ℕ cols) rows cols (λ k. k /ℕ cols) (λ r c. r *ℕ cols +ℕ c)
+        (col_reindex rows cols) (λ r c l lc. col_bi_ix cols r c lc))
+
+-- a [O, M, I] / b [O, I]
+pub bcast_mid_div_sem : (a b O M I : ℕ) → NodeSem
+bcast_mid_div_sem a b O M I =
+    bdiv_sem a b (O *ℕ (M *ℕ I)) (O *ℕ I) (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I)
+      (λ ins d dout. guarded (O *ℕ I) (λ q l.
+        neg (sum (λ m. dout (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I) * ins 0 (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)
+          * inv (ins 1 q) (d q l).nz * inv (ins 1 q) (d q l).nz) M)))
+      (div_reduce (O *ℕ (M *ℕ I)) (O *ℕ I) M (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I)
+        (λ q m. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)
+        (mid_reindex O M I) (mid_bi_ix O M I))
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub add_sem-ar : (a b n : ℕ) → (add_sem a b n).ar ≡ 2
+unfolding add_sem binary_sem
+add_sem-ar a b n = refl
+
+pub add_sem-inp : (a b n : ℕ) (q : ℕ) → (add_sem a b n).inp q ≡ at2 a b q
+unfolding add_sem binary_sem
+add_sem-inp a b n q = refl
+
+pub sub_sem-ar : (a b n : ℕ) → (sub_sem a b n).ar ≡ 2
+unfolding sub_sem binary_sem
+sub_sem-ar a b n = refl
+
+pub sub_sem-inp : (a b n : ℕ) (q : ℕ) → (sub_sem a b n).inp q ≡ at2 a b q
+unfolding sub_sem binary_sem
+sub_sem-inp a b n q = refl
+
+pub mul_sem-ar : (a b n : ℕ) → (mul_sem a b n).ar ≡ 2
+unfolding mul_sem binary_sem
+mul_sem-ar a b n = refl
+
+pub mul_sem-inp : (a b n : ℕ) (q : ℕ) → (mul_sem a b n).inp q ≡ at2 a b q
+unfolding mul_sem binary_sem
+mul_sem-inp a b n q = refl
+
+pub div_sem-ar : (a b n : ℕ) → (div_sem a b n).ar ≡ 2
+unfolding div_sem bdiv_sem
+div_sem-ar a b n = refl
+
+pub div_sem-inp : (a b n : ℕ) (q : ℕ) → (div_sem a b n).inp q ≡ at2 a b q
+unfolding div_sem bdiv_sem
+div_sem-inp a b n q = refl
+
+pub bcast_row_sem-ar : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_row_sem a b rows cols g g1 g2 dg).ar ≡ 2
+unfolding bcast_row_sem bcast_sem
+bcast_row_sem-ar a b rows cols g g1 g2 dg = refl
+
+pub bcast_row_sem-inp : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_row_sem a b rows cols g g1 g2 dg).inp q ≡ at2 a b q
+unfolding bcast_row_sem bcast_sem
+bcast_row_sem-inp a b rows cols g g1 g2 dg q = refl
+
+pub bcast_col_sem-ar : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_col_sem a b rows cols g g1 g2 dg).ar ≡ 2
+unfolding bcast_col_sem bcast_sem
+bcast_col_sem-ar a b rows cols g g1 g2 dg = refl
+
+pub bcast_col_sem-inp : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_col_sem a b rows cols g g1 g2 dg).inp q ≡ at2 a b q
+unfolding bcast_col_sem bcast_sem
+bcast_col_sem-inp a b rows cols g g1 g2 dg q = refl
+
+pub bcast_mid_sem-ar : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_mid_sem a b O M I g g1 g2 dg).ar ≡ 2
+unfolding bcast_mid_sem bcast_sem
+bcast_mid_sem-ar a b O M I g g1 g2 dg = refl
+
+pub bcast_mid_sem-inp : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_mid_sem a b O M I g g1 g2 dg).inp q ≡ at2 a b q
+unfolding bcast_mid_sem bcast_sem
+bcast_mid_sem-inp a b O M I g g1 g2 dg q = refl
+
+pub bcast_row_div_sem-ar : (a b rows cols : ℕ) → (bcast_row_div_sem a b rows cols).ar ≡ 2
+unfolding bcast_row_div_sem bdiv_sem
+bcast_row_div_sem-ar a b rows cols = refl
+
+pub bcast_row_div_sem-inp : (a b rows cols : ℕ) (q : ℕ) → (bcast_row_div_sem a b rows cols).inp q ≡ at2 a b q
+unfolding bcast_row_div_sem bdiv_sem
+bcast_row_div_sem-inp a b rows cols q = refl
+
+pub bcast_col_div_sem-ar : (a b rows cols : ℕ) → (bcast_col_div_sem a b rows cols).ar ≡ 2
+unfolding bcast_col_div_sem bdiv_sem
+bcast_col_div_sem-ar a b rows cols = refl
+
+pub bcast_col_div_sem-inp : (a b rows cols : ℕ) (q : ℕ) → (bcast_col_div_sem a b rows cols).inp q ≡ at2 a b q
+unfolding bcast_col_div_sem bdiv_sem
+bcast_col_div_sem-inp a b rows cols q = refl
+
+pub bcast_mid_div_sem-ar : (a b O M I : ℕ) → (bcast_mid_div_sem a b O M I).ar ≡ 2
+unfolding bcast_mid_div_sem bdiv_sem
+bcast_mid_div_sem-ar a b O M I = refl
+
+pub bcast_mid_div_sem-inp : (a b O M I : ℕ) (q : ℕ) → (bcast_mid_div_sem a b O M I).inp q ≡ at2 a b q
+unfolding bcast_mid_div_sem bdiv_sem
+bcast_mid_div_sem-inp a b O M I q = refl

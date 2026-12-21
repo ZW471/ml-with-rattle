@@ -1,0 +1,85 @@
+-- The node semantics of a unary elementwise operation: out c = f (x c) with the backward dout c * f' (x c),
+-- the template for every operation's `NodeSem`. Three kinds: a total smooth f, an f with a domain the
+-- curve must stay in (log, sqrt, 1 / x, ...), and an f with kinks the point must avoid (ReLU, abs, clamp).
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use not-le_of_lt
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Bridge use le_prop
+from reals.Analysis.Partial use DerivAt, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, curve_after, sum-ext
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. a total function of each coordinate, below a bound; outside it, 0
+
+-- F c l, when c is below n (l its proof); 0 otherwise: how a formula that needs c < n becomes a tensor
+pub guard_go : (n : ℕ) → ((c : ℕ) → c <ℕ n → ℝ) → (c : ℕ) (b : Bool) → ltb c n ≡ b → ℝ
+guard_go n F c true e = F c ((ltb-eq-true_iff c n).0 e)
+guard_go n F c false e = 𝟘
+
+abbrev pub guarded : (n : ℕ) → ((c : ℕ) → c <ℕ n → ℝ) → RT
+guarded n F c = guard_go n F c (ltb c n) refl
+
+pub guarded-lt : (n : ℕ) (F : (c : ℕ) → c <ℕ n → ℝ) (c : ℕ) (l : c <ℕ n) → guarded n F c ≡ F c l
+unfolding guard_go
+guarded-lt n F c l = go (ltb c n) refl
+  where
+    go : (b : Bool) (e : ltb c n ≡ b) → guard_go n F c b e ≡ F c l
+    go true e = ap (F c) (le_prop _ _)
+    go false e = absurd (not-le_of_lt l ((ltb-eq-false_iff c n).0 e))
+
+-- ---- 2. the algebra: the derivative of the weighted output against one input position
+
+-- sum over the one position of the velocity dotted with dout * f': the weighted sum of f' * v
+one_position : (n : ℕ) (dout v d : ℕ → ℝ)
+    → sum (λ r. dout r * (d r * v r)) n ≡ 𝟘 + sum (λ c. v c * (dout c * d c)) n
+one_position n dout v d = sum-ext _ _ n (λ r. regroup (dout r) (d r) (v r)) ∙ zero_plus _
+  where
+    regroup : (g d v : ℝ) → g * (d * v) ≡ v * (g * d)
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    zero_plus : (x : ℝ) → x ≡ 𝟘 + x
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. a smooth f on the whole line: exp, neg, square, scale, add_scalar, sigmoid, silu, tanh, sin, cos
+
+-- the node reads input x (n coordinates) and applies f to each; df says f' is f's derivative everywhere
+pub unary_sem : (x n : ℕ) (f f' : ℝ → ℝ) → ((u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) → NodeSem
+unfolding sum
+unary_sem x n f f' df = record {
+  ar = 1;
+  inp = λ p. x;
+  n = n;
+  nin = λ p. n;
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d c. f (ins 0 c);
+  vjp = λ ins d s dout p c. dout c * f' (ins 0 c);
+  fwd_cong = λ ins ins' d d' e c cn. ap f (e 0 c omega cn);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (one_position n dout (v 0) (λ r. f' (ins 0 r t0)))
+      (DerivAt-sum (λ r t. dout r * f (ins 0 r t)) (λ r. dout r * (f' (ins 0 r t0) * v 0 r)) t0 n
+        (λ r l. DerivAt-scale_left (dout r) (λ t. f (ins 0 r t)) t0 _
+          (curve_after f (ins 0 r) t0 (v 0 r) (f' (ins 0 r t0)) (df (ins 0 r t0)) (dv 0 r omega l)))); }
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub unary_sem-ar : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) → (unary_sem x n f f' df).ar ≡ 1
+unfolding unary_sem
+unary_sem-ar x n f f' df = refl
+
+pub unary_sem-inp : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) (q : ℕ) → (unary_sem x n f f' df).inp q ≡ x
+unfolding unary_sem
+unary_sem-inp x n f f' df q = refl

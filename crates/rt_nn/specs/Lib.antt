@@ -1,10 +1,12 @@
 -- Specifications of rt_nn: the order of the autograd arena.
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use Bool, List, Option, Some, [], length, take, true, false, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌
-from native.Nat use add-zero, add-suc, suc-add, not-suc-le-zero, le_of_suc-le-suc
-from native.List use get_elem?, set
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], length, take, true, false, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌||◌
+from native.Nat use add-zero, add-suc, suc-add, zero-add, not-suc-le-zero, le_of_suc-le-suc, lt_of_lt_of_le, le-add_right, min-le_left
+from native.List use get_elem?, length-take, set
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
+
+pub mod Chain
 
 -- Whether every input of an operation is a node below `i`: what node `i` may refer to.
 abbrev pub inputs_below : Op → ℕ → Type 0
@@ -24,9 +26,9 @@ inputs_below (Op.SumCols x) i = x.field-0 < i
 inputs_below (Op.SumMid x) i = x.field-0 < i
 inputs_below (Op.Softmax x scale causal) i = x.field-0 < i
 inputs_below (Op.CrossEntropy logits labels probs) i = logits.field-0 < i
-inputs_below (Op.Attention qkv heads scale weights) i = qkv.field-0 < i
+inputs_below (Op.Attention qkv heads scale weights causal) i = qkv.field-0 < i
 inputs_below (Op.Modulate x cond scale_at shift_at base) i = (x.field-0 < i) × (cond.field-0 < i)
-inputs_below (Op.LayerNorm x mean rstd) i = x.field-0 < i
+inputs_below (Op.LayerNorm x mean rstd eps) i = x.field-0 < i
 inputs_below (Op.Transpose x) i = x.field-0 < i
 inputs_below (Op.Permute4 x perm) i = x.field-0 < i
 inputs_below (Op.Reshape x) i = x.field-0 < i
@@ -112,3 +114,186 @@ pub unfreed_below-take : (k : ℕ) (l : List Node) → unfreed_below k l → unf
 unfreed_below-take zero l _ = tt
 unfreed_below-take (suc k) [] _ = tt
 unfreed_below-take (suc k) (x ∷ rest) (here, more) = (here, unfreed_below-take k rest more)
+
+-- ---- The needs_grad flags: every parameter needs a gradient, and every operation's flag is what its
+-- inputs give, so that a node without needs_grad depends on no parameter (the chain rule needs this to
+-- drop such a node's contribution).
+
+-- The flag of node i (false past the end).
+abbrev pub needs_of : Option Node → Bool
+needs_of (Some n) = n.needs_grad
+needs_of None = false
+
+abbrev pub needs_at : List Node → ℕ → Bool
+needs_at l i = needs_of (get_elem? l i)
+
+-- What the forward methods compute for an operation's flag, from the flags f of its inputs: the or of
+-- the two inputs' flags, or the one input's; a leaf's flag is free (true for a parameter, false for an input).
+abbrev pub needs_from : (ℕ → Bool) → Op → Bool → Type 0
+needs_from f Op.Leaf ng = ⊤
+needs_from f (Op.Binary op a b) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.BcastRow op a b) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.BcastCol op a b) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.BcastMid op a b) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.Unary op x p0 p1) ng = ng ≡ f x.field-0
+needs_from f (Op.Glu x) ng = ng ≡ f x.field-0
+needs_from f (Op.MatMul a b ta tb) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.MatMulBatched a b ta tb) ng = ng ≡ f a.field-0 || f b.field-0
+needs_from f (Op.SumAll x) ng = ng ≡ f x.field-0
+needs_from f (Op.MeanAll x) ng = ng ≡ f x.field-0
+needs_from f (Op.SumRows x) ng = ng ≡ f x.field-0
+needs_from f (Op.SumCols x) ng = ng ≡ f x.field-0
+needs_from f (Op.SumMid x) ng = ng ≡ f x.field-0
+needs_from f (Op.Softmax x scale causal) ng = ng ≡ f x.field-0
+needs_from f (Op.CrossEntropy logits labels probs) ng = ng ≡ f logits.field-0
+needs_from f (Op.Attention qkv heads scale weights causal) ng = ng ≡ f qkv.field-0
+needs_from f (Op.Modulate x cond scale_at shift_at base) ng = ng ≡ f x.field-0 || f cond.field-0
+needs_from f (Op.LayerNorm x mean rstd eps) ng = ng ≡ f x.field-0
+needs_from f (Op.Transpose x) ng = ng ≡ f x.field-0
+needs_from f (Op.Permute4 x perm) ng = ng ≡ f x.field-0
+needs_from f (Op.Reshape x) ng = ng ≡ f x.field-0
+needs_from f (Op.Gather table idx) ng = ng ≡ f table.field-0
+needs_from f (Op.ScatterAdd src idx) ng = ng ≡ f src.field-0
+needs_from f (Op.Patchify x p) ng = ng ≡ f x.field-0
+needs_from f (Op.Unpatchify x p) ng = ng ≡ f x.field-0
+
+-- The flags only look below the node: two flag assignments that agree below i give the same verdict.
+pub needs_from-ext : (f g : ℕ → Bool) (op : Op) (ng : Bool) (i : ℕ) → inputs_below op i → ((k : ℕ) → k < i → f k ≡ g k) → needs_from f op ng → needs_from g op ng
+needs_from-ext f g Op.Leaf ng i _ _ _ = tt
+needs_from-ext f g (Op.Binary op a b) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.BcastRow op a b) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.BcastCol op a b) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.BcastMid op a b) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.Unary op x p0 p1) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Glu x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.MatMul a b ta tb) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.MatMulBatched a b ta tb) ng i lt e h = rw (sym (e a.field-0 lt.0), sym (e b.field-0 lt.1)) h
+needs_from-ext f g (Op.SumAll x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.MeanAll x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.SumRows x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.SumCols x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.SumMid x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Softmax x scale causal) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.CrossEntropy logits labels probs) ng i lt e h = rw (sym (e logits.field-0 lt)) h
+needs_from-ext f g (Op.Attention qkv heads scale weights causal) ng i lt e h = rw (sym (e qkv.field-0 lt)) h
+needs_from-ext f g (Op.Modulate x cond scale_at shift_at base) ng i lt e h = rw (sym (e x.field-0 lt.0), sym (e cond.field-0 lt.1)) h
+needs_from-ext f g (Op.LayerNorm x mean rstd eps) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Transpose x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Permute4 x perm) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Reshape x) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Gather table idx) ng i lt e h = rw (sym (e table.field-0 lt)) h
+needs_from-ext f g (Op.ScatterAdd src idx) ng i lt e h = rw (sym (e src.field-0 lt)) h
+needs_from-ext f g (Op.Patchify x p) ng i lt e h = rw (sym (e x.field-0 lt)) h
+needs_from-ext f g (Op.Unpatchify x p) ng i lt e h = rw (sym (e x.field-0 lt)) h
+
+-- The nodes from index i on have their flags from f.
+abbrev pub flags_from : (ℕ → Bool) → ℕ → List Node → Type 0
+flags_from f i [] = ⊤
+flags_from f i (n ∷ rest) = needs_from f n.op n.needs_grad × flags_from f (suc i) rest
+
+-- The arena's flags: every node's flag is computed from the flags of the nodes themselves.
+abbrev pub flags_ok : List Node → Type 0
+flags_ok l = flags_from (needs_at l) 0 l
+
+-- Flag assignments that agree on the nodes below i + length l give the same verdict on an ordered list.
+pub flags_from-ext : (f g : ℕ → Bool) (i : ℕ) (l : List Node) → ordered_from i l → ((k : ℕ) → k < i + length l → f k ≡ g k) → flags_from f i l → flags_from g i l
+flags_from-ext f g i [] _ _ _ = tt
+flags_from-ext f g i (n ∷ rest) (here, more) e (h, hs) =
+    (needs_from-ext f g n.op n.needs_grad i here (λ k lt. e k (lt_of_lt_of_le lt (le-add_right i (length (n ∷ rest))))) h,
+     flags_from-ext f g (suc i) rest more (λ k lt. e k (subst (λ z. k < z) (suc-add i (length rest) ∙ sym (add-suc i (length rest))) lt)) hs)
+
+-- Appending, replacing a node by one with the same operation and flag, and keeping a prefix keep the flags from f.
+pub flags_from-snoc : (f : ℕ → Bool) (i : ℕ) (l : List Node) (n : Node) → flags_from f i l → needs_from f n.op n.needs_grad → flags_from f i (l ++ [ n ])
+flags_from-snoc f i [] n _ h = (h, tt)
+flags_from-snoc f i (m ∷ rest) n (here, more) h = (here, flags_from-snoc f (suc i) rest n more h)
+
+pub flags_from-set : (f : ℕ → Bool) (i j : ℕ) (l : List Node) (m n : Node) → flags_from f i l → get_elem? l j ≡ Some m → n.op ≡ m.op → n.needs_grad ≡ m.needs_grad → flags_from f i (set l j n)
+flags_from-set f i j [] m n _ eq _ _ = absurd (grind_qf only eq)
+flags_from-set f i zero (x ∷ rest) m n (here, more) eq same_op same_flag =
+    let is_m : x ≡ m = grind_qf only eq in
+    (rw (same_op, same_flag) (subst (λ (y : Node). needs_from f y.op y.needs_grad) is_m here), more)
+flags_from-set f i (suc j) (x ∷ rest) m n (here, more) eq same_op same_flag = (here, flags_from-set f (suc i) j rest m n more eq same_op same_flag)
+
+pub flags_from-take : (f : ℕ → Bool) (i k : ℕ) (l : List Node) → flags_from f i l → flags_from f i (take k l)
+flags_from-take f i zero l _ = tt
+flags_from-take f i (suc k) [] _ = tt
+flags_from-take f i (suc k) (x ∷ rest) (here, more) = (here, flags_from-take f (suc i) k rest more)
+
+-- The flag of a node, read from a list appended to, replaced in, or cut.
+pub needs_at-snoc : (l : List Node) (n : Node) → needs_at (l ++ [ n ]) (length l) ≡ n.needs_grad
+needs_at-snoc [] n = refl
+needs_at-snoc (m ∷ rest) n = needs_at-snoc rest n
+
+pub needs_at-append : (l : List Node) (n : Node) (k : ℕ) → k < length l → needs_at (l ++ [ n ]) k ≡ needs_at l k
+needs_at-append [] n k lt = absurd (not-suc-le-zero lt)
+needs_at-append (m ∷ rest) n zero lt = refl
+needs_at-append (m ∷ rest) n (suc k) lt = needs_at-append rest n k (le_of_suc-le-suc lt)
+
+pub needs_at-set : (l : List Node) (j : ℕ) (m n : Node) → get_elem? l j ≡ Some m → n.needs_grad ≡ m.needs_grad → (k : ℕ) → needs_at (set l j n) k ≡ needs_at l k
+needs_at-set [] j m n eq _ k = absurd (grind_qf only eq)
+needs_at-set (x ∷ rest) zero m n eq same zero =
+    let is_m : x ≡ m = grind_qf only eq in
+    same ∙ ap (λ (y : Node). y.needs_grad) (sym is_m)
+needs_at-set (x ∷ rest) zero m n eq same (suc k) = refl
+needs_at-set (x ∷ rest) (suc j) m n eq same zero = refl
+needs_at-set (x ∷ rest) (suc j) m n eq same (suc k) = needs_at-set rest j m n eq same k
+
+pub needs_at-take : (l : List Node) (j k : ℕ) → k < j → needs_at (take j l) k ≡ needs_at l k
+needs_at-take [] zero k lt = refl
+needs_at-take [] (suc j) k lt = refl
+needs_at-take (x ∷ rest) zero k lt = absurd (not-suc-le-zero lt)
+needs_at-take (x ∷ rest) (suc j) zero lt = refl
+needs_at-take (x ∷ rest) (suc j) (suc k) lt = needs_at-take rest j k (le_of_suc-le-suc lt)
+
+-- The arena's flags survive appending a node whose flag its inputs give, replacing a node by one with
+-- the same operation and flag, and cutting to a prefix.
+pub flags_ok-snoc : (l : List Node) (n : Node) → ordered l → flags_ok l → inputs_below n.op (length l) → needs_from (needs_at l) n.op n.needs_grad → flags_ok (l ++ [ n ])
+flags_ok-snoc l n ord ok below h =
+    flags_from-snoc (needs_at (l ++ [ n ])) 0 l n
+      (flags_from-ext (needs_at l) (needs_at (l ++ [ n ])) 0 l ord (λ k lt. sym (needs_at-append l n k (subst (λ z. k < z) (zero-add (length l)) lt))) ok)
+      (needs_from-ext (needs_at l) (needs_at (l ++ [ n ])) n.op n.needs_grad (length l) below (λ k lt. sym (needs_at-append l n k lt)) h)
+
+pub flags_ok-set : (l : List Node) (j : ℕ) (m n : Node) → ordered l → flags_ok l → get_elem? l j ≡ Some m → n.op ≡ m.op → n.needs_grad ≡ m.needs_grad → flags_ok (set l j n)
+flags_ok-set l j m n ord ok eq same_op same_flag =
+    flags_from-ext (needs_at l) (needs_at (set l j n)) 0 (set l j n) (ordered_from-set 0 j l m n ord eq same_op)
+      (λ k _. sym (needs_at-set l j m n eq same_flag k))
+      (flags_from-set (needs_at l) 0 j l m n ok eq same_op same_flag)
+
+pub flags_ok-take : (l : List Node) (k : ℕ) → ordered l → flags_ok l → flags_ok (take k l)
+flags_ok-take l k ord ok =
+    flags_from-ext (needs_at l) (needs_at (take k l)) 0 (take k l) (ordered_from-take 0 k l ord)
+      (λ j lt. sym (needs_at-take l k j (lt_of_lt_of_le (subst (λ z. j < z) (zero-add (length (take k l))) lt) (take_bound k l))))
+      (flags_from-take (needs_at l) 0 k l ok)
+  where
+    take_bound : (k : ℕ) (l : List Node) → length (take k l) ≤ k
+    take_bound k l = subst (λ z. z ≤ k) (sym (length-take k l)) (min-le_left k (length l))
+
+-- The first k nodes need a gradient: the parameters.
+abbrev pub needs_below : ℕ → List Node → Type 0
+needs_below zero l = ⊤
+needs_below (suc k) [] = ⊤
+needs_below (suc k) (n ∷ rest) = (n.needs_grad ≡ true) × needs_below k rest
+
+pub needs_below-grow : (k : ℕ) (l : List Node) → needs_below k l → needs_at l k ≡ true → needs_below (suc k) l
+needs_below-grow zero [] _ at = tt
+needs_below-grow zero (n ∷ rest) _ at = (at, tt)
+needs_below-grow (suc k) [] _ _ = tt
+needs_below-grow (suc k) (n ∷ rest) (here, more) at = (here, needs_below-grow k rest more at)
+
+pub needs_below-snoc : (k : ℕ) (l : List Node) (n : Node) → k ≤ length l → needs_below k l → needs_below k (l ++ [ n ])
+needs_below-snoc zero l n _ _ = tt
+needs_below-snoc (suc k) [] n le _ = absurd (not-suc-le-zero le)
+needs_below-snoc (suc k) (m ∷ rest) n le (here, more) = (here, needs_below-snoc k rest n (le_of_suc-le-suc le) more)
+
+pub needs_below-set_same : (k j : ℕ) (l : List Node) (m n : Node) → needs_below k l → get_elem? l j ≡ Some m → n.needs_grad ≡ m.needs_grad → needs_below k (set l j n)
+needs_below-set_same zero j l m n _ _ _ = tt
+needs_below-set_same (suc k) j [] m n _ eq _ = absurd (grind_qf only eq)
+needs_below-set_same (suc k) zero (x ∷ rest) m n (here, more) eq same =
+    let is_m : x ≡ m = grind_qf only eq in
+    (same ∙ ap (λ y. y.needs_grad) (sym is_m) ∙ here, more)
+needs_below-set_same (suc k) (suc j) (x ∷ rest) m n (here, more) eq same = (here, needs_below-set_same k j rest m n more eq same)
+
+pub needs_below-take : (k : ℕ) (l : List Node) → needs_below k l → needs_below k (take k l)
+needs_below-take zero l _ = tt
+needs_below-take (suc k) [] _ = tt
+needs_below-take (suc k) (x ∷ rest) (here, more) = (here, needs_below-take k rest more)

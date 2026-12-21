@@ -29,9 +29,9 @@ pub(crate) enum Op {
     SumMid { x: Var },
     Softmax { x: Var, scale: f32, causal: bool },
     CrossEntropy { logits: Var, labels: Indices, probs: Tensor },
-    Attention { qkv: Var, heads: usize, scale: f32, weights: Tensor },
+    Attention { qkv: Var, heads: usize, scale: f32, weights: Tensor, causal: bool },
     Modulate { x: Var, cond: Var, scale_at: usize, shift_at: i64, base: f32 },
-    LayerNorm { x: Var, mean: Tensor, rstd: Tensor },
+    LayerNorm { x: Var, mean: Tensor, rstd: Tensor, eps: f32 },
     Transpose { x: Var },
     Permute4 { x: Var, perm: [usize; 4] },
     Reshape { x: Var },
@@ -50,18 +50,20 @@ pub(crate) struct Node {
     freed: bool,
 }
 
-ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at };
+ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at, flags_ok, needs_from, needs_at, needs_below };
 
 /// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
-/// never frees, and every node's inputs are earlier nodes (so `backward`, walking down, has a node's
-/// whole gradient before it propagates it). The invariant says so, and every method is proved to keep it.
+/// never frees, every node's inputs are earlier nodes (so `backward`, walking down, has a node's
+/// whole gradient before it propagates it), every parameter needs a gradient, and every operation's
+/// `needs_grad` flag is the or of its inputs' (so a node without one depends on no parameter). The
+/// invariant says so, and every method is proved to keep it.
 pub struct Graph {
     nodes: Vec<Node>,
     persistent: usize,
     /// The name of each parameter, in creation order: what checkpoints record and load by.
     names: Vec<String>,
     pub device: Device,
-    ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes },
+    ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes × flags_ok nodes × needs_below persistent nodes },
 }
 
 impl Graph {
@@ -71,10 +73,11 @@ impl Graph {
         Graph { nodes: Vec::new(), persistent: 0, names: Vec::new(), device }
     }
 
-    /// Appends a node; its inputs must be nodes that exist already.
+    /// Appends a node; its inputs must be nodes that exist already, and its `needs_grad` flag must be
+    /// what the operation's inputs give (any flag for a leaf).
     fn push(&mut self, value: Tensor, op: Op, needs_grad: bool) -> Var
-        requires { inputs_below op (length self.old.nodes) }
-        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) }
+        requires { inputs_below op (length self.old.nodes) × needs_from (needs_at self.old.nodes) op needs_grad }
+        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) × (needs_at self.new.nodes (length self.old.nodes) ≡ needs_grad) }
     {
         assert!(value.device() == self.device, "the graph's tensors must all be on {:?}", self.device);
         self.nodes.push(Node { value, grad: None, op, needs_grad, freed: false });
@@ -409,14 +412,14 @@ impl Graph {
         let scale = 1.0 / ((dim / heads) as f32).sqrt();
         let (value, weights) = ops::attention_fwd(&self.nodes[qkv.0].value, heads, scale, causal);
         let needs = self.nodes[qkv.0].needs_grad;
-        self.push(value, Op::Attention { qkv, heads, scale, weights }, needs)
+        self.push(value, Op::Attention { qkv, heads, scale, weights, causal }, needs)
     }
 
     /// Normalizes each row of the last dimension, without an affine part.
     pub fn layernorm(&mut self, x: Var, eps: f32) -> Var {
         let (value, mean, rstd) = ops::layernorm_rows(&self.nodes[x.0].value, eps);
         let needs = self.nodes[x.0].needs_grad;
-        self.push(value, Op::LayerNorm { x, mean, rstd }, needs)
+        self.push(value, Op::LayerNorm { x, mean, rstd, eps }, needs)
     }
 
     pub fn transpose(&mut self, x: Var) -> Var {
@@ -496,7 +499,15 @@ impl Graph {
     /// values of intermediate nodes are freed along the way, once nothing needs them any more, so the
     /// peak memory stays near the forward pass's; parameters, inputs and the loss keep their values.
     /// Read any other value you need before calling this.
-    pub fn backward(&mut self, loss: Var)
+    ///
+    /// The loop carries, beside the arena's invariant, the chain rule's (`ChainAt` in `specs/Chain.antt`):
+    /// over the reals, the gradients this walk leaves on the parameters are the derivative of the loss
+    /// along any differentiable curve of the parameters (`graph_chain_rule`). The level `l` is the
+    /// universe of that invariant, which speaks of real numbers.
+    pub fn backward<level l>(&mut self, loss: Var)
+    where
+        l >= 2,
+        logic l
         ensures { (length self.new.nodes ≡ length self.old.nodes) × (self.new.persistent ≡ self.old.persistent) }
     {
         assert!(self.nodes[loss.0].value.numel() == 1, "backward needs a loss of one element");
@@ -684,7 +695,7 @@ impl Graph {
                 let logits = *logits;
                 out.push((logits, ops::cross_entropy_bwd(&dout, probs, labels)));
             }
-            Op::Attention { qkv, heads, scale, weights } => {
+            Op::Attention { qkv, heads, scale, weights, causal: _ } => {
                 let (qkv, heads, scale) = (*qkv, *heads, *scale);
                 out.push((qkv, ops::attention_bwd(&dout, weights, &self.nodes[qkv.0].value, heads, scale)));
             }
@@ -699,7 +710,7 @@ impl Graph {
                     out.push((cond, ops::modulate_bwd_cond(&dout, &self.nodes[x.0].value, cond_shape, scale_at, shift_at)));
                 }
             }
-            Op::LayerNorm { x, mean, rstd } => {
+            Op::LayerNorm { x, mean, rstd, eps: _ } => {
                 let x = *x;
                 out.push((x, ops::layernorm_rows_bwd(&dout, &self.nodes[x.0].value, mean, rstd)));
             }

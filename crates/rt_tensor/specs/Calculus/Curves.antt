@@ -444,42 +444,30 @@ layernorm_curve c eps x g v n t0 pos dx =
              + neg 𝟙 * (sum v n * c * ln_mean c (λ i. x i t0) n + ln_mean c (λ i. x i t0) n * (sum v n * c)) + 𝟘))
     rsd = curve_rsqrt (λ t. ln_var c (λ i. x i t) n + eps) pos t0 _ vare
 
--- ---- 8. the plan for the arena-level theorem (not proved here)
+-- ---- 8. the arena-level theorem is proved: `Arena.antt`, `Velocity.antt` and crates/rt_nn/specs/Chain.antt
 --
--- The statement. Take a graph g built by the forward ops and a loss node L (one element), and let
--- every parameter coordinate p_(a,i) move along a curve θ_(a,i) t with the velocity w_(a,i) at t0
--- (inputs fixed). Read the forward pass as a function of t: node m's value coordinates y_(m,r) t,
--- defined from the op of node m and the values of its inputs. Then, writing G_(a,i) for the gradient
--- that `Graph::backward` leaves on parameter a, coordinate i (exact real arithmetic, i.e. stated for
--- `local_gradients` of each op through the real formulas of `Calculus/`):
+-- Take a graph built by the forward ops and a loss node L (one element), and let every parameter
+-- coordinate p_(a,i) move along a curve θ_(a,i) t with the velocity w_(a,i) at t0 (inputs fixed). Read
+-- the forward pass as a function of t: node m's value coordinates y_(m,r) t, defined from the op of node
+-- m and the values of its inputs. Then, writing G_(a,i) for the gradient that `Graph::backward` leaves on
+-- parameter a, coordinate i (exact real arithmetic, i.e. stated for `local_gradients` of each op through
+-- the real formulas of `Calculus/`):
 --   DerivAt (λ t k. y_(L,0) t) t0 tt (sum_(a, i) G_(a,i) * w_(a,i)).
+-- That is `graph_chain_rule` in crates/rt_nn/specs/Chain.antt. Why a curve and not partial derivatives:
+-- `reals.Analysis.Partial` has DerivAt in one variable only, and a sum of partials is the total derivative
+-- only under a joint differentiability that the library does not define. Along a curve everything is
+-- one-variable: each op's lemma takes curves of all its inputs at once, so no joint notion is needed.
 --
--- Why a curve and not partial derivatives: `reals.Analysis.Partial` has DerivAt in one variable only,
--- and a sum of partials is the total derivative only under a joint differentiability that the library
--- does not define. Along a curve everything is one-variable: each op's lemma here takes curves of all
--- its inputs at once, so no joint notion is needed.
---
--- The proof, by the arena invariant `ordered` (every node's inputs lie below it; parameters first):
---   (a) forward, by induction on m: every coordinate y_(m,r) is differentiable at t0 with a velocity
---       u_(m,r), given by the op's curve lemma (sections 1-7) from the velocities of its inputs, all
---       below m. Parameters have u = w, inputs u = 0. This is the `ordered_from` induction of
---       crates/rt_nn/specs/Lib.antt, with a ghost list of velocities beside the list of nodes.
---   (b) every op's curve lemma has the shape  u_out · dout = sum over its inputs of u_in · local_in
---       (dot products), where local_in is what `local_gradients` returns for the upstream dout:
---       sections 1-7 give exactly this for the unary ops, GLU, softmax, cross-entropy and LayerNorm
---       (with dout the upstream g); the linear ops (add, matmul, sums, reshapes, gather/scatter) are the same
---       with ring identities and `sum-add`/`sum-scale` (a sum over the matrix's indices).
---   (c) backward, a loop invariant of `backward` read from the top: when the loop is at id,
---         u_L · 1  =  sum over the nodes m below id of u_m · grad_m  +  sum over the parameters of u · grad
---       where grad_m is the gradient accumulated so far (zero if none) and the second sum is over the
---       parameters at or above id (whose gradients are final). Initially (id = L + 1) it is
---       u_L · 1 = u_L · seed. Processing node id replaces u_id · grad_id by the sum over its inputs
---       of u_in · local_in (equal by (b)), and `accumulate` adds local_in into grad_in (dot products are linear:
---       `sum-add`); nodes without `needs_grad` have u = 0. Because inputs lie below id (`ordered`),
---       every term lands on a node not yet processed, so at id = 0 only parameters remain:
---         u_L = sum_(a, i) G_(a,i) * w_(a,i),
---       and (a) at m = L gives the DerivAt above.
---   What is missing: the curve lemmas of the remaining ops (attention, modulate, the linear ops over
---   index sets), a ghost real-valued semantics of each node (the float tensors
---   are related to it only within rounding, see `Nearly`; the theorem is about the real formulas),
---   and the loop invariant (c) on `Graph::backward` in graph.rt.
+-- The proof follows the arena invariant `ordered` (every node's inputs lie below it; parameters first):
+--   (a) forward, by induction on the node index (`Velocity.antt`): every coordinate is differentiable
+--       at t0, with the velocity the op's lemma gives at a one-hot upstream gradient from the velocities
+--       of its inputs; parameters have the velocity w, inputs 0.
+--   (b) every op's lemma has the shape  u_out · dout = sum over its inputs of u_in · local_in: the
+--       `NodeSem` record of `Arena.antt`, instantiated for every op in the `Nodes*.antt` modules (the
+--       sections above give the unary ops, GLU, softmax, cross-entropy and LayerNorm; the linear ops,
+--       attention and the modulation are there as well).
+--   (c) backward, the invariant `Inv` of `Arena.antt` on the model `bwd` of `backward`'s walk, which
+--       `backward`'s loop carries as `ChainAt`: at position id, u_L · 1 is the sum over the nodes below
+--       id of u_m · grad_m plus the finished parameters' dot products; processing node id replaces its
+--       term by its inputs' (equal by (b) and the uniqueness of a derivative), so at the end only the
+--       parameters remain.

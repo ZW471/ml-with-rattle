@@ -1,0 +1,111 @@
+-- The forward pass has velocities: from the parameters' velocities w, every node's coordinates are
+-- differentiable along the curve, with the velocity that the node's operation gives from its inputs'
+-- (the dot-product lemma at a one-hot upstream gradient). This discharges the velocity field that the
+-- invariant of `Arena` takes as a hypothesis, so the chain rule can be stated from w alone.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use le_of_lt, lt_of_lt_of_le, lt_of_le_of_lt, not-le_of_lt
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from reals.Analysis.Partial use DerivAt, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌
+from reals.Field.Sum use sum
+from Rattle.rt_tensor.specs.Calculus.Arena use Arena, Curve, Hyps, NodeSem, RT, State, bwd, chain_rule, dot, ins_at, le_or_lt, local, zero_or_pos
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext, sum-onehot
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
+from Rattle.rt_tensor.specs.Calculus.Sums use DerivAt-const_of, sum-ext-lt
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- the indicator of the coordinate c: the upstream gradient that reads one coordinate of a node
+abbrev pub onehot : ℕ → RT
+onehot c r = cond (eqb r c) 𝟙 𝟘
+
+-- the velocity of coordinate c of node m, with fuel f for the recursion into the inputs: a parameter
+-- moves with w, every other node with what its operation makes of its inputs' velocities
+unfoldable pub velF : (A : Arena) (C : Curve A) (w : ℕ → RT) → ℕ → ℕ → RT
+velF A C w zero m c = 𝟘
+velF A C w (suc f) m c =
+    cond (ltb m A.persistent) (w m c)
+      (sum (λ p. sum (λ c'. velF A C w f ((A.sem m).inp p) c' * local A C m (onehot c) p c') ((A.sem m).nin p)) (A.sem m).ar)
+
+-- the hypotheses the forward pass needs: the arena's order and sizes, and a curve whose parameters
+-- move with w, whose inputs are constant and whose other nodes are consistent with their operations
+pub record Given (A : Arena) (C : Curve A) (w : ℕ → RT) : Type 2 where
+  pub params_below : A.persistent ≤ℕ A.len
+  pub below : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → (A.sem m).inp p <ℕ m
+  pub sizes : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → (A.sem m).nin p ≡ (A.sem ((A.sem m).inp p)).n
+  pub flags : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → A.needs m ≡ false → A.needs ((A.sem m).inp p) ≡ false
+  pub params_need : (a : ℕ) → a <ℕ A.persistent → A.needs a ≡ true
+  pub param_curves : (a c : ℕ) → a <ℕ A.persistent → c <ℕ (A.sem a).n → DerivAt (λ t (k : Unit {0}). C.y a c t) C.t0 tt (w a c)
+  pub const : (m c : ℕ) (t : ℝ) → A.persistent ≤ℕ m → m <ℕ A.len → (A.sem m).ar ≡ zero → c <ℕ (A.sem m).n → C.y m c t ≡ C.y m c C.t0
+  pub consistent : (m c : ℕ) (t : ℝ) → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar → c <ℕ (A.sem m).n
+      → C.y m c t ≡ (A.sem m).fwd (ins_at A C m t) (C.dom m t) c
+
+-- with fuel above the node index, velF is a velocity: by induction on the fuel
+vel_ok : (A : Arena) (C : Curve A) (w : ℕ → RT) → Given A C w → (f m : ℕ) → m <ℕ f → m <ℕ A.len
+    → (c : ℕ) → c <ℕ (A.sem m).n → DerivAt (λ t (k : Unit {0}). C.y m c t) C.t0 tt (velF A C w f m c)
+unfolding velF sum
+vel_ok A C w G zero m lt _ _ _ = absurd (not-le_of_lt lt omega)
+vel_ok A C w G (suc f) m lt inrange c cn =
+    go (λ p c' pa cp.
+          vel_ok A C w G f ((A.sem m).inp p) (lt_of_lt_of_le (G.below m p inrange pa) omega)
+            (lt_of_lt_of_le (G.below m p inrange pa) (le_of_lt inrange)) c' (subst (λ z. c' <ℕ z) (G.sizes m p inrange pa) cp))
+      (ltb m A.persistent) refl
+  where
+    go : ((p c' : ℕ) → p <ℕ (A.sem m).ar → c' <ℕ (A.sem m).nin p
+            → DerivAt (λ t (k : Unit {0}). C.y ((A.sem m).inp p) c' t) C.t0 tt (velF A C w f ((A.sem m).inp p) c'))
+        → (b : Bool) → ltb m A.persistent ≡ b
+        → DerivAt (λ t (k : Unit {0}). C.y m c t) C.t0 tt
+            (cond b (w m c) (sum (λ p. sum (λ c'. velF A C w f ((A.sem m).inp p) c' * local A C m (onehot c) p c') ((A.sem m).nin p)) (A.sem m).ar))
+    go ih true e = G.param_curves m c ((ltb-eq-true_iff m A.persistent).0 e) cn
+    go ih false e =
+        let above = (ltb-eq-false_iff m A.persistent).0 e in
+        elim (zero_or_pos (A.sem m).ar) [
+          | inl leaf ↦
+              subst (λ k. DerivAt (λ t (κ : Unit {0}). C.y m c t) C.t0 tt
+                            (sum (λ p. sum (λ c'. velF A C w f ((A.sem m).inp p) c' * local A C m (onehot c) p c') ((A.sem m).nin p)) k))
+                (sym leaf) (DerivAt-const_of (C.y m c) C.t0 (λ t. G.const m c t above inrange leaf cn))
+          | inr op ↦
+              DerivAt-fun (λ t. C.y m c t) (λ t. sum (λ r. onehot c r * (A.sem m).fwd (ins_at A C m t) (C.dom m t) r) (A.sem m).n) C.t0 _
+                (λ t. G.consistent m c t above inrange op cn ∙ sym (pick t))
+                ((A.sem m).lemma (λ p c' t. C.y ((A.sem m).inp p) c' t) (λ p c'. velF A C w f ((A.sem m).inp p) c') C.t0 (C.dom m) (C.sm m)
+                  ih (onehot c))
+          ]
+      where
+        -- the one-hot weighted output is the coordinate c itself
+        pick : (t : ℝ) → sum (λ r. onehot c r * (A.sem m).fwd (ins_at A C m t) (C.dom m t) r) (A.sem m).n ≡ (A.sem m).fwd (ins_at A C m t) (C.dom m t) c
+        pick t = sum-onehot (λ r. (A.sem m).fwd (ins_at A C m t) (C.dom m t) r) c (A.sem m).n cn
+
+-- the velocity field: fuel enough for every node
+abbrev pub vel_of : (A : Arena) (C : Curve A) (w : ℕ → RT) → ℕ → RT
+vel_of A C w m c = velF A C w A.len m c
+
+pub velocity_of : (A : Arena) (C : Curve A) (w : ℕ → RT) → Given A C w → (m c : ℕ) → m <ℕ A.len → c <ℕ (A.sem m).n
+    → DerivAt (λ t (k : Unit {0}). C.y m c t) C.t0 tt (vel_of A C w m c)
+velocity_of A C w G m c inrange cn = vel_ok A C w G A.len m inrange inrange c cn
+
+-- on a parameter the velocity field is w
+pub vel_of-param : (A : Arena) (C : Curve A) (w : ℕ → RT) → A.persistent ≤ℕ A.len → (a c : ℕ) → a <ℕ A.persistent → vel_of A C w a c ≡ w a c
+unfolding velF
+vel_of-param A C w pl a c lt = go A.len (lt_of_lt_of_le lt pl)
+  where
+    go : (f : ℕ) → a <ℕ f → velF A C w f a c ≡ w a c
+    go zero h = absurd (not-le_of_lt h omega)
+    go (suc f) h = rw ((ltb-eq-true_iff a A.persistent).1 lt) refl
+
+pub hyps_of : (A : Arena) (C : Curve A) (w : ℕ → RT) → Given A C w → Hyps A C (vel_of A C w)
+hyps_of A C w G = record {
+  below = G.below; sizes = G.sizes; flags = G.flags; params_need = G.params_need; const = G.const; consistent = G.consistent;
+  velocity = velocity_of A C w G; }
+
+-- The chain rule from the parameters' velocities: along any curve of the parameters with velocities w
+-- (inputs fixed, every node consistent with its operation), the loss has the derivative sum over the
+-- parameters of w dotted with the gradient that the walk leaves on them.
+pub chain_rule_params : (A : Arena) (C : Curve A) (w : ℕ → RT) → Given A C w → (L : ℕ) → L <ℕ A.len → (A.sem L).n ≡ 1
+    → DerivAt (λ t (k : Unit {0}). C.y L 0 t) C.t0 tt (sum (λ a. sum (λ c. w a c * (bwd A C L (suc L)).g a c) (A.sem a).n) A.persistent)
+chain_rule_params A C w G L inrange one =
+    DerivAt-same _ C.t0 tt _ _
+      (sum-ext-lt _ _ A.persistent (λ a la. sum-ext _ _ _ (λ c. ap (λ u. u * (bwd A C L (suc L)).g a c) (vel_of-param A C w G.params_below a c la))))
+      (chain_rule A C (vel_of A C w) (hyps_of A C w G) L inrange one)

@@ -1,0 +1,535 @@
+-- The chain rule through an arena of nodes, over the reals, for any set of operations whose backward
+-- formulas are in dot-product form. A node's semantics (`NodeSem`) names its inputs by position, its
+-- coordinate counts, its real forward and backward formulas, and the lemma that ties them: along curves
+-- of its inputs, the dout-weighted output has the derivative sum over its inputs of velocity dotted with
+-- the local gradient. The arena model (`bwd`) replays `Graph::backward` in graph.rt: from the seed on the
+-- loss, walk the nodes downwards, skip a node that needs no gradient or has received none, keep a
+-- parameter's, and otherwise hand every input that needs a gradient its local gradient. The invariant
+-- `Inv` says that the velocity of the loss is the velocities of the unprocessed nodes dotted with their
+-- current gradients, plus the parameters' finished dot products; at the end only the parameters remain.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use le_of_lt, le_of_suc-le, le_of_suc-le-suc, le_refl, le_trans, lt_irrefl, lt_of_lt_of_le, lt_of_le_of_lt, not-le_of_lt
+from native.Bool use eqb, leb, ltb, eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from reals.Analysis.Partial use DerivAt, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum, sum-add, sum-scale
+from reals.Solver.Linear use lin, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext, sum-zero
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
+from Rattle.rt_tensor.specs.Calculus.Sums use DerivAt-dot, DerivAt-unique_total, sum-ext-lt, sum-pick-r, sum-step, sum-swap, sum-zero-lt, velocity-zero_of_const
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- a real tensor, by flat index
+abbrev pub RT : Type 1
+RT = ℕ → ℝ
+
+-- ---- 1. the semantics of one node
+
+pub record NodeSem : Type 2 where
+  -- the number of inputs, and the node index of input p
+  pub ar : ℕ
+  pub inp : ℕ → ℕ
+  -- the coordinate count of the output, and of input p
+  pub n : ℕ
+  pub nin : ℕ → ℕ
+  -- the domain conditions on the inputs (the shapes agree with the operation, a divisor is not 0, ...)
+  pub Dom : (ℕ → RT) → Type 1
+  -- what the backward formula needs at the point (a ReLU input is not at its kink, ...)
+  pub Sm : (ℕ → RT) → Type 1
+  -- the forward formula: the output from the inputs by position
+  pub fwd : (ins : ℕ → RT) → Dom ins → RT
+  -- the backward formula: the local gradient to input position p from the output's gradient
+  pub vjp : (ins : ℕ → RT) → Dom ins → Sm ins → RT → ℕ → RT
+  -- the forward formula reads only the inputs' coordinates, and ignores which domain proof it is given
+  pub fwd_cong : (ins ins' : ℕ → RT) (d : Dom ins) (d' : Dom ins')
+      → ((p c : ℕ) → p <ℕ ar → c <ℕ nin p → ins p c ≡ ins' p c)
+      → (c : ℕ) → c <ℕ n → fwd ins d c ≡ fwd ins' d' c
+  -- the chain rule in dot-product form: along curves of the inputs with velocities v, the dout-weighted
+  -- output has, at t0, the derivative sum over the inputs of v dotted with the local gradient
+  pub lemma : (ins : ℕ → ℕ → ℝ → ℝ) (v : ℕ → RT) (t0 : ℝ)
+      (dom : (t : ℝ) → Dom (λ p c. ins p c t)) (sm : Sm (λ p c. ins p c t0))
+      → ((p c : ℕ) → p <ℕ ar → c <ℕ nin p → DerivAt (λ t (k : Unit {0}). ins p c t) t0 tt (v p c))
+      → (dout : RT)
+      → DerivAt (λ t (k : Unit {0}). sum (λ r. dout r * fwd (λ p c. ins p c t) (dom t) r) n) t0 tt
+          (sum (λ p. sum (λ c. v p c * vjp (λ p c. ins p c t0) (dom t0) sm dout p c) (nin p)) ar)
+
+-- ---- 2. an arena, and a curve of its values
+
+-- `len` nodes, the first `persistent` of them parameters, each with its semantics and its needs_grad flag
+pub record Arena : Type 2 where
+  pub len : ℕ
+  pub persistent : ℕ
+  pub sem : ℕ → NodeSem
+  pub needs : ℕ → Bool
+
+-- the values of every node as functions of a curve parameter t, with the domain and smoothness proofs
+pub record Curve (A : Arena) : Type 2 where
+  pub y : ℕ → ℕ → ℝ → ℝ
+  pub t0 : ℝ
+  pub dom : (m : ℕ) (t : ℝ) → (A.sem m).Dom (λ p c. y ((A.sem m).inp p) c t)
+  pub sm : (m : ℕ) → (A.sem m).Sm (λ p c. y ((A.sem m).inp p) c t0)
+
+-- the inputs of node m at time t, by position
+abbrev pub ins_at : (A : Arena) → Curve A → ℕ → ℝ → ℕ → RT
+ins_at A C m t p c = C.y ((A.sem m).inp p) c t
+
+-- ---- 3. the model of `Graph::backward`
+
+pub record State : Type 1 where
+  pub g : ℕ → RT
+  pub touched : ℕ → Bool
+
+abbrev pub band : Bool → Bool → Bool
+band true b = b
+band false b = false
+
+abbrev pub bor : Bool → Bool → Bool
+bor true b = true
+bor false b = b
+
+-- whether some p below n satisfies f
+abbrev pub anyb : ℕ → (ℕ → Bool) → Bool
+anyb zero f = false
+anyb (suc n) f = bor (anyb n f) (f n)
+
+-- the seed: the loss (one coordinate) has the gradient 1, nothing else has one
+abbrev pub init : ℕ → State
+init L = record { g = λ m c. cond (eqb m L) (cond (eqb c 0) 𝟙 𝟘) 𝟘; touched = λ m. eqb m L; }
+
+-- the local gradients node id hands its input positions, from the gradient gid it has received
+abbrev pub local : (A : Arena) (C : Curve A) → ℕ → RT → ℕ → RT
+local A C id gid = (A.sem id).vjp (ins_at A C id C.t0) (C.dom id C.t0) (C.sm id) gid
+
+-- the positions p of node id that push to node m: input p is m and needs a gradient
+abbrev pub pushes_at : (A : Arena) → ℕ → ℕ → ℕ → Bool
+pushes_at A id m p = band (A.needs ((A.sem id).inp p)) (eqb ((A.sem id).inp p) m)
+
+abbrev pub pushes : (A : Arena) → ℕ → ℕ → Bool
+pushes A id m = anyb (A.sem id).ar (pushes_at A id m)
+
+-- the total contribution of node id to node m: the local gradients of the positions that push to m
+abbrev pub contrib : (A : Arena) (C : Curve A) → ℕ → RT → ℕ → RT
+contrib A C id gid m c = sum (λ p. cond (pushes_at A id m p) (local A C id gid p c) 𝟘) (A.sem id).ar
+
+-- processing node id: its gradient is consumed, every input that needs one receives its share
+abbrev pub process : (A : Arena) (C : Curve A) → ℕ → State → State
+process A C id s = record {
+  g = λ m c. cond (eqb m id) 𝟘 (s.g m c + contrib A C id (s.g id) m c);
+  touched = λ m. cond (eqb m id) false (bor (s.touched m) (pushes A id m)); }
+
+-- one iteration of the loop at node id: skip a node without needs_grad or without a gradient, keep a
+-- parameter's gradient, process the rest
+abbrev pub stepB : (A : Arena) (C : Curve A) → ℕ → Bool → Bool → Bool → State → State
+stepB A C id true true false s = process A C id s
+stepB A C id true true true s = s
+stepB A C id true false b s = s
+stepB A C id false a b s = s
+
+abbrev pub step : (A : Arena) (C : Curve A) → ℕ → State → State
+step A C id s = stepB A C id (A.needs id) (s.touched id) (ltb id A.persistent) s
+
+-- the state after k iterations from the loss L: iteration k processes node L - k
+unfoldable pub bwd : (A : Arena) (C : Curve A) → ℕ → ℕ → State
+bwd A C L zero = init L
+bwd A C L (suc k) = step A C (L -ℕ k) (bwd A C L k)
+
+-- ---- 4. the hypotheses: the arena's order and flags, and a consistent curve with a velocity field
+
+-- vel m c: the velocity of coordinate c of node m along the curve
+abbrev pub dot : (A : Arena) → (ℕ → RT) → ℕ → RT → ℝ
+dot A vel m gm = sum (λ c. vel m c * gm c) (A.sem m).n
+
+pub record Hyps (A : Arena) (C : Curve A) (vel : ℕ → RT) : Type 2 where
+  -- every input of a node lies below it (the arena's order)
+  pub below : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → (A.sem m).inp p <ℕ m
+  -- an input's coordinate count is that of the node it names
+  pub sizes : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → (A.sem m).nin p ≡ (A.sem ((A.sem m).inp p)).n
+  -- a node without needs_grad has no input with it (the forward methods compute the flag as the or of the inputs')
+  pub flags : (m p : ℕ) → m <ℕ A.len → p <ℕ (A.sem m).ar → A.needs m ≡ false → A.needs ((A.sem m).inp p) ≡ false
+  -- every parameter needs a gradient
+  pub params_need : (a : ℕ) → a <ℕ A.persistent → A.needs a ≡ true
+  -- an input (a node without inputs that is not a parameter) does not move
+  pub const : (m c : ℕ) (t : ℝ) → A.persistent ≤ℕ m → m <ℕ A.len → (A.sem m).ar ≡ zero → c <ℕ (A.sem m).n → C.y m c t ≡ C.y m c C.t0
+  -- every other node's value is its operation's forward formula on its inputs' values, at every time
+  pub consistent : (m c : ℕ) (t : ℝ) → A.persistent ≤ℕ m → m <ℕ A.len → zero <ℕ (A.sem m).ar → c <ℕ (A.sem m).n
+      → C.y m c t ≡ (A.sem m).fwd (ins_at A C m t) (C.dom m t) c
+  -- vel is a velocity field of the curve
+  pub velocity : (m c : ℕ) → m <ℕ A.len → c <ℕ (A.sem m).n → DerivAt (λ t (k : Unit {0}). C.y m c t) C.t0 tt (vel m c)
+
+-- ---- 5. nodes without needs_grad do not move, so their velocity is 0
+
+pub le_or_lt : (a b : ℕ) → (a ≤ℕ b) ⊎ (b <ℕ a)
+le_or_lt a b = go (leb a b) refl
+  where
+    go : (x : Bool) → leb a b ≡ x → (a ≤ℕ b) ⊎ (b <ℕ a)
+    go true e = inl ((leb-eq-true_iff a b).0 e)
+    go false e = inr ((leb-eq-false_iff a b).0 e)
+
+pub zero_or_pos : (k : ℕ) → (k ≡ zero) ⊎ (zero <ℕ k)
+zero_or_pos zero = inl refl
+zero_or_pos (suc k) = inr omega
+
+pub true_ne_false : true ≡ false → ⊥
+true_ne_false e = subst (λ (x : Bool). cond x Unit ⊥) e tt
+
+-- by strong induction on the node index, bounded by b
+const_below : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (b m : ℕ) → m <ℕ b → m <ℕ A.len → A.needs m ≡ false
+    → (c : ℕ) → c <ℕ (A.sem m).n → (t : ℝ) → C.y m c t ≡ C.y m c C.t0
+const_below A C vel H zero m lt _ _ _ _ _ = absurd (not-le_of_lt lt omega)
+const_below A C vel H (suc b) m lt inrange off c cn t = elim (le_or_lt A.persistent m) [
+  | inl above ↦ elim (zero_or_pos (A.sem m).ar) [
+      | inl leaf ↦ H.const m c t above inrange leaf cn
+      | inr op ↦
+          H.consistent m c t above inrange op cn
+            ∙ (A.sem m).fwd_cong (ins_at A C m t) (ins_at A C m C.t0) (C.dom m t) (C.dom m C.t0)
+                (λ p c' pa cp.
+                  const_below A C vel H b ((A.sem m).inp p) (lt_of_lt_of_le (H.below m p inrange pa) omega)
+                    (lt_of_lt_of_le (H.below m p inrange pa) (le_of_lt inrange)) (H.flags m p inrange pa off) c'
+                    (subst (λ z. c' <ℕ z) (H.sizes m p inrange pa) cp) t)
+                c cn
+            ∙ sym (H.consistent m c C.t0 above inrange op cn)
+      ]
+  | inr param ↦ absurd (true_ne_false (sym (H.params_need m param) ∙ off))
+  ]
+
+pub const_of_unneeded : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (m : ℕ) → m <ℕ A.len → A.needs m ≡ false
+    → (c : ℕ) → c <ℕ (A.sem m).n → (t : ℝ) → C.y m c t ≡ C.y m c C.t0
+const_of_unneeded A C vel H m inrange off c cn t = const_below A C vel H (suc m) m omega inrange off c cn t
+
+pub vel_zero_of_unneeded : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (m : ℕ) → m <ℕ A.len → A.needs m ≡ false
+    → (c : ℕ) → c <ℕ (A.sem m).n → vel m c ≡ 𝟘
+vel_zero_of_unneeded A C vel H m inrange off c cn =
+    velocity-zero_of_const (C.y m c) C.t0 (vel m c) (const_of_unneeded A C vel H m inrange off c cn) (H.velocity m c inrange cn)
+
+-- ---- 6. the invariant of the walk
+
+-- the nodes below cut are unprocessed; the parameters at or above cut are finished
+abbrev pub cut : ℕ → ℕ → ℕ
+cut L k = suc L -ℕ k
+
+-- what holds of a state s when the nodes below c are the unprocessed ones: the loss's velocity is the
+-- unprocessed nodes' velocities dotted with their gradients plus the finished parameters' dot products,
+-- and a node that has received nothing has the zero gradient
+abbrev pub Holds : (A : Arena) (C : Curve A) (vel : ℕ → RT) (L c : ℕ) → State → Type 1
+Holds A C vel L c s =
+    (vel L 0 ≡ sum (λ m. dot A vel m (s.g m)) c + sum (λ a. cond (leb c a) (dot A vel a (s.g a)) 𝟘) A.persistent)
+    × ((m : ℕ) → s.touched m ≡ false → (c : ℕ) → s.g m c ≡ 𝟘)
+
+abbrev pub Inv : (A : Arena) (C : Curve A) (vel : ℕ → RT) (L k : ℕ) → Type 1
+Inv A C vel L k = Holds A C vel L (cut L k) (bwd A C L k)
+
+-- the dot product with a zero gradient, or of a zero velocity
+pub dot-zero : (A : Arena) (vel : ℕ → RT) (m : ℕ) (gm : RT) → ((c : ℕ) → c <ℕ (A.sem m).n → gm c ≡ 𝟘) → dot A vel m gm ≡ 𝟘
+dot-zero A vel m gm h = sum-zero-lt _ _ (λ c l. rw (h c l) (times_zero (vel m c)))
+  where
+    times_zero : (x : ℝ) → x * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub dot-zero_vel : (A : Arena) (vel : ℕ → RT) (m : ℕ) (gm : RT) → ((c : ℕ) → c <ℕ (A.sem m).n → vel m c ≡ 𝟘) → dot A vel m gm ≡ 𝟘
+dot-zero_vel A vel m gm h = sum-zero-lt _ _ (λ c l. rw (h c l) (zero_times (gm c)))
+  where
+    zero_times : (x : ℝ) → 𝟘 * x ≡ 𝟘
+    zero_times = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the dot product is linear in the gradient
+pub dot-add : (A : Arena) (vel : ℕ → RT) (m : ℕ) (g h : RT) → dot A vel m (λ c. g c + h c) ≡ dot A vel m g + dot A vel m h
+dot-add A vel m g h = sum-ext _ _ _ (λ c. distribute (vel m c) (g c) (h c)) ∙ sum-add _ _ _
+  where
+    distribute : (v g h : ℝ) → v * (g + h) ≡ v * g + v * h
+    distribute = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 7. the seed satisfies the invariant
+
+pub init_holds : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L : ℕ) → L <ℕ A.len → (A.sem L).n ≡ 1
+    → Holds A C vel L (suc L) (init L)
+unfolding sum
+init_holds A C vel H L inrange one =
+    (sym (first ∙ ap (λ u. u + 𝟘) (dot_seed ∙ one_zero (vel L 0)) ∙ plus_zero (vel L 0)), λ m untouched c. seed_zero m untouched c)
+  where
+    plus_zero : (x : ℝ) → x + 𝟘 ≡ x
+    plus_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    one_zero : (x : ℝ) → 𝟘 + x * 𝟙 ≡ x
+    one_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    -- a node other than L has the zero gradient
+    seed_zero : (m : ℕ) → eqb m L ≡ false → (c : ℕ) → (init L).g m c ≡ 𝟘
+    seed_zero m e c = rw e refl
+
+    -- the seed as an indicator on the node index
+    pick : (m : ℕ) → dot A vel m ((init L).g m) ≡ cond (eqb L m) (dot A vel m (λ c. cond (eqb c 0) 𝟙 𝟘)) 𝟘
+    pick m = go (eqb m L) refl
+      where
+        go : (b : Bool) → eqb m L ≡ b → dot A vel m ((init L).g m) ≡ cond (eqb L m) (dot A vel m (λ c. cond (eqb c 0) 𝟙 𝟘)) 𝟘
+        go true e = rw ((eqb-eq-true_iff L m).1 (sym ((eqb-eq-true_iff m L).0 e))) (ap (dot A vel m) (fun_ext (λ c. rw e refl)))
+        go false e = rw ((eqb-eq-false_iff L m).1 (λ q. (eqb-eq-false_iff m L).0 e (sym q))) (dot-zero A vel m _ (λ c l. rw e refl))
+
+    -- no parameter at or above suc L is L
+    rest : (a : ℕ) → a <ℕ A.persistent → cond (leb (suc L) a) (dot A vel a ((init L).g a)) 𝟘 ≡ 𝟘
+    rest a la = go (leb (suc L) a) refl
+      where
+        go : (b : Bool) → leb (suc L) a ≡ b → cond b (dot A vel a ((init L).g a)) 𝟘 ≡ 𝟘
+        go true e =
+            let above = (leb-eq-true_iff (suc L) a).0 e in
+            dot-zero A vel a _ (λ c l. rw ((eqb-eq-false_iff a L).1 (λ q. lt_irrefl L (subst (λ z. suc L ≤ℕ z) q above))) refl)
+        go false e = refl
+
+    -- the first sum picks the term at L: the dot product with the seed
+    first : sum (λ m. dot A vel m ((init L).g m)) (suc L) + sum (λ a. cond (leb (suc L) a) (dot A vel a ((init L).g a)) 𝟘) A.persistent
+        ≡ dot A vel L (λ c. cond (eqb c 0) 𝟙 𝟘) + 𝟘
+    first =
+        ap (λ u. u + sum (λ a. cond (leb (suc L) a) (dot A vel a ((init L).g a)) 𝟘) A.persistent)
+          (sum-ext _ _ (suc L) pick ∙ sum-pick-r (λ m. dot A vel m (λ c. cond (eqb c 0) 𝟙 𝟘)) L (suc L)
+            ∙ rw ((ltb-eq-true_iff L (suc L)).1 omega) refl)
+          ∙ ap (λ u. dot A vel L (λ c. cond (eqb c 0) 𝟙 𝟘) + u) (sum-zero-lt _ _ rest)
+
+    -- the dot product of the loss (one coordinate) with the seed is its velocity
+    dot_seed : dot A vel L (λ c. cond (eqb c 0) 𝟙 𝟘) ≡ 𝟘 + vel L 0 * 𝟙
+    dot_seed = rw one refl
+
+pub inv_init : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L : ℕ) → L <ℕ A.len → (A.sem L).n ≡ 1
+    → Inv A C vel L zero
+unfolding bwd
+inv_init A C vel H L inrange one = subst (λ u. Holds A C vel L u (init L)) (sym cutz) (init_holds A C vel H L inrange one)
+  where
+    cutz : cut L zero ≡ suc L
+    cutz = omega
+
+-- ---- 8. one iteration keeps the invariant
+
+pub bor-false : (a b : Bool) → bor a b ≡ false → (a ≡ false) × (b ≡ false)
+bor-false true b e = absurd (true_ne_false e)
+bor-false false b e = (refl, e)
+
+pub anyb-false : (n : ℕ) (f : ℕ → Bool) → anyb n f ≡ false → (p : ℕ) → p <ℕ n → f p ≡ false
+anyb-false zero f e p lt = absurd (not-le_of_lt lt omega)
+anyb-false (suc n) f e p lt =
+    let (rest, here) = bor-false (anyb n f) (f n) e in
+    elim (eq_or_lt p n lt) [
+      | inl eq ↦ subst (λ z. f z ≡ false) (sym eq) here
+      | inr below ↦ anyb-false n f rest p below
+      ]
+  where
+    eq_or_lt : (p n : ℕ) → p <ℕ suc n → (p ≡ n) ⊎ (p <ℕ n)
+    eq_or_lt p n lt = go (eqb p n) refl
+      where
+        go : (b : Bool) → eqb p n ≡ b → (p ≡ n) ⊎ (p <ℕ n)
+        go true e = inl ((eqb-eq-true_iff p n).0 e)
+        go false e = inr (lt_of_ne ((eqb-eq-false_iff p n).0 e))
+          where
+            lt_of_ne : (p ≢ n) → p <ℕ n
+            lt_of_ne ne = omega
+
+-- a factor out of a conditional
+pub cond-out : (b : Bool) (v x : ℕ → ℝ) (n : ℕ) → sum (λ c. v c * cond b (x c) 𝟘) n ≡ cond b (sum (λ c. v c * x c) n) 𝟘
+cond-out true v x n = refl
+cond-out false v x n = sum-zero-lt _ n (λ c l. times_zero (v c))
+  where
+    times_zero : (x : ℝ) → x * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the iteration at node, from a state in which the nodes up to node are unprocessed
+pub step_keeps : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L node : ℕ) → node <ℕ A.len → (s : State)
+    → Holds A C vel L (suc node) s → Holds A C vel L node (step A C node s)
+unfolding sum
+step_keeps A C vel H L node node_in s (eq, untouched) = cases (A.needs node) (s.touched node) (ltb node A.persistent) refl refl refl
+  where
+    -- the term of node in the first sum moves to the parameters' sum when node is a parameter, else it is 0
+    rearrange : (X d Y c : ℝ) → d ≡ c → X + d + Y ≡ X + (Y + c)
+    rearrange = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+    zero_of : (A.needs node ≡ false) ⊎ (s.touched node ≡ false) → dot A vel node (s.g node) ≡ 𝟘
+    zero_of (inl off) = dot-zero_vel A vel node (s.g node) (λ c l. vel_zero_of_unneeded A C vel H node node_in off c l)
+    zero_of (inr none) = dot-zero A vel node (s.g node) (λ c l. untouched node none c)
+
+    drop_go : (b : Bool) → ltb node A.persistent ≡ b → (A.needs node ≡ false) ⊎ (s.touched node ≡ false)
+        → dot A vel node (s.g node) ≡ cond b (dot A vel node (s.g node)) 𝟘
+    drop_go true e _ = refl
+    drop_go false e why = zero_of why
+
+    drop : (A.needs node ≡ false) ⊎ ((s.touched node ≡ false) ⊎ (node <ℕ A.persistent))
+        → dot A vel node (s.g node) ≡ cond (ltb node A.persistent) (dot A vel node (s.g node)) 𝟘
+    drop (inr (inr param)) = rw ((ltb-eq-true_iff node A.persistent).1 param) refl
+    drop (inl off) = drop_go (ltb node A.persistent) refl (inl off)
+    drop (inr (inl none)) = drop_go (ltb node A.persistent) refl (inr none)
+
+    skipped : (A.needs node ≡ false) ⊎ ((s.touched node ≡ false) ⊎ (node <ℕ A.persistent)) → Holds A C vel L node s
+    skipped why =
+        (eq ∙ rearrange _ _ _ _ (drop why) ∙ ap (λ u. sum (λ m. dot A vel m (s.g m)) node + u) (sym (sum-step (λ a. dot A vel a (s.g a)) node A.persistent)),
+         untouched)
+
+    -- the node is processed: its gradient becomes its inputs' local gradients
+    processed : A.needs node ≡ true → s.touched node ≡ true → A.persistent ≤ℕ node → Holds A C vel L node (process A C node s)
+    processed on touched param = (equation, zeros)
+      where
+        -- (f1) below node, the new gradient is the old one plus the contribution
+        first : sum (λ m. dot A vel m ((process A C node s).g m)) node
+            ≡ sum (λ m. dot A vel m (s.g m)) node + sum (λ m. dot A vel m (contrib A C node (s.g node) m)) node
+        first =
+            sum-ext-lt _ _ node (λ m lm.
+              ap (dot A vel m) (fun_ext (λ c. rw ((eqb-eq-false_iff m node).1 (λ q. lt_irrefl node (subst (λ z. z <ℕ node) q lm))) refl))
+                ∙ dot-add A vel m (s.g m) (contrib A C node (s.g node) m))
+              ∙ sum-add _ _ node
+
+        -- (f2) no parameter is at or above node
+        no_params : (u : ℕ) → node ≤ℕ u → (gs : ℕ → RT) → sum (λ a. cond (leb u a) (dot A vel a (gs a)) 𝟘) A.persistent ≡ 𝟘
+        no_params u le gs = sum-zero-lt _ _ (λ a la. rw ((leb-eq-false_iff u a).1 (lt_of_lt_of_le la (le_trans param le))) refl)
+
+        -- (f3) the sum over the inputs that push to m, taken over all m below node, is the sum over the positions
+        contributions : sum (λ m. dot A vel m (contrib A C node (s.g node) m)) node
+            ≡ sum (λ p. cond (A.needs ((A.sem node).inp p)) (dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) 𝟘) (A.sem node).ar
+        contributions =
+            sum-ext _ _ node (λ m. sum-ext _ _ _ (λ c. sym (sum-scale (vel m c) _ (A.sem node).ar)) ∙ sum-swap _ _ (A.sem node).ar)
+              ∙ sum-swap _ node (A.sem node).ar
+              ∙ sum-ext-lt _ _ (A.sem node).ar position
+          where
+            position : (p : ℕ) → p <ℕ (A.sem node).ar
+                → sum (λ m. sum (λ c. vel m c * cond (pushes_at A node m p) (local A C node (s.g node) p c) 𝟘) (A.sem m).n) node
+                  ≡ cond (A.needs ((A.sem node).inp p)) (dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) 𝟘
+            position p pa = go (A.needs ((A.sem node).inp p)) refl
+              where
+                go : (b : Bool) → A.needs ((A.sem node).inp p) ≡ b
+                    → sum (λ m. sum (λ c. vel m c * cond (band b (eqb ((A.sem node).inp p) m)) (local A C node (s.g node) p c) 𝟘) (A.sem m).n) node
+                      ≡ cond b (dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) 𝟘
+                go true e =
+                    sum-ext _ _ node (λ m. cond-out (eqb ((A.sem node).inp p) m) (vel m) (local A C node (s.g node) p) (A.sem m).n)
+                      ∙ sum-pick-r (λ m. dot A vel m (local A C node (s.g node) p)) ((A.sem node).inp p) node
+                      ∙ rw ((ltb-eq-true_iff ((A.sem node).inp p) node).1 (H.below node p node_in pa)) refl
+                go false e = sum-zero-lt _ node (λ m lm. sum-zero-lt _ _ (λ c lc. times_zero (vel m c)))
+                  where
+                    times_zero : (x : ℝ) → x * 𝟘 ≡ 𝟘
+                    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+        -- an input without needs_grad has velocity 0, so its dot product is 0 whether or not it is pushed to
+        all_positions : sum (λ p. cond (A.needs ((A.sem node).inp p)) (dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) 𝟘) (A.sem node).ar
+            ≡ sum (λ p. dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) (A.sem node).ar
+        all_positions = sum-ext-lt _ _ (A.sem node).ar (λ p pa. go p pa (A.needs ((A.sem node).inp p)) refl)
+          where
+            go : (p : ℕ) → p <ℕ (A.sem node).ar → (b : Bool) → A.needs ((A.sem node).inp p) ≡ b
+                → cond b (dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) 𝟘 ≡ dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)
+            go p pa true e = refl
+            go p pa false e =
+                sym (dot-zero_vel A vel ((A.sem node).inp p) (local A C node (s.g node) p)
+                  (λ c l. vel_zero_of_unneeded A C vel H ((A.sem node).inp p) (lt_of_lt_of_le (H.below node p node_in pa) (le_of_lt node_in)) e c l))
+
+        -- the input's coordinate count, by position
+        by_position : sum (λ p. dot A vel ((A.sem node).inp p) (local A C node (s.g node) p)) (A.sem node).ar
+            ≡ sum (λ p. sum (λ c. vel ((A.sem node).inp p) c * local A C node (s.g node) p c) ((A.sem node).nin p)) (A.sem node).ar
+        by_position = sum-ext-lt _ _ (A.sem node).ar (λ p pa. rw (H.sizes node p node_in pa) refl)
+
+        -- the chain rule of the operation, against the velocity of the node itself
+        heart : zero <ℕ (A.sem node).ar
+            → sum (λ c. s.g node c * vel node c) (A.sem node).n
+              ≡ sum (λ p. sum (λ c. vel ((A.sem node).inp p) c * local A C node (s.g node) p c) ((A.sem node).nin p)) (A.sem node).ar
+        heart pos =
+            DerivAt-unique_total (λ t. sum (λ c. s.g node c * C.y node c t) (A.sem node).n) C.t0 _ _
+              (DerivAt-dot (s.g node) (λ c t. C.y node c t) (vel node) C.t0 (A.sem node).n (λ c l. H.velocity node c node_in l))
+              (DerivAt-fun _ _ C.t0 _
+                (λ t. sum-ext-lt _ _ _ (λ c l. ap (λ u. s.g node c * u) (H.consistent node c t param node_in pos l)))
+                ((A.sem node).lemma (λ p c t. C.y ((A.sem node).inp p) c t) (λ p c. vel ((A.sem node).inp p) c) C.t0 (C.dom node) (C.sm node)
+                  (λ p c pa cp. H.velocity ((A.sem node).inp p) c (lt_of_lt_of_le (H.below node p node_in pa) (le_of_lt node_in))
+                    (subst (λ z. c <ℕ z) (H.sizes node p node_in pa) cp))
+                  (s.g node)))
+
+        commute : dot A vel node (s.g node) ≡ sum (λ c. s.g node c * vel node c) (A.sem node).n
+        commute = sum-ext _ _ _ (λ c. swap (vel node c) (s.g node c))
+          where
+            swap : (a b : ℝ) → a * b ≡ b * a
+            swap = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+        -- a node without inputs that is processed is an input that does not move: both sides are 0
+        replaced : dot A vel node (s.g node) ≡ sum (λ m. dot A vel m (contrib A C node (s.g node) m)) node
+        replaced = elim (zero_or_pos (A.sem node).ar) [
+          | inl leaf ↦
+              dot-zero_vel A vel node (s.g node)
+                  (λ c l. velocity-zero_of_const (C.y node c) C.t0 (vel node c) (λ t. H.const node c t param node_in leaf l) (H.velocity node c node_in l))
+                ∙ sym (sum-zero-lt _ node (λ m lm. dot-zero A vel m _ (λ c lc. rw leaf refl)))
+          | inr pos ↦ commute ∙ heart pos ∙ sym by_position ∙ sym all_positions ∙ sym contributions
+          ]
+
+        regroup : (X d Y Z : ℝ) → d ≡ Z → Y ≡ 𝟘 → X + d + Y ≡ X + Z + 𝟘
+        regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. to_≡ (lin (of_≡ h & of_≡ k) unfold follows in tt)
+
+        equation : vel L 0 ≡ sum (λ m. dot A vel m ((process A C node s).g m)) node
+            + sum (λ a. cond (leb node a) (dot A vel a ((process A C node s).g a)) 𝟘) A.persistent
+        equation =
+            eq ∙ regroup _ _ _ _ replaced (no_params (suc node) omega (λ a. s.g a))
+              ∙ ap (λ u. u + 𝟘) (sym first)
+              ∙ ap (λ u. sum (λ m. dot A vel m ((process A C node s).g m)) node + u) (sym (no_params node (le_refl node) (λ a. (process A C node s).g a)))
+
+        plus_zero : (x : ℝ) → x + 𝟘 ≡ x
+        plus_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+        zeros : (m : ℕ) → (process A C node s).touched m ≡ false → (c : ℕ) → (process A C node s).g m c ≡ 𝟘
+        zeros m e c = go (eqb m node) refl e
+          where
+            go : (b : Bool) → eqb m node ≡ b → cond b false (bor (s.touched m) (pushes A node m)) ≡ false
+                → cond b 𝟘 (s.g m c + contrib A C node (s.g node) m c) ≡ 𝟘
+            go true _ _ = refl
+            go false _ e' =
+                let (was, pushed) = bor-false (s.touched m) (pushes A node m) e' in
+                rw (untouched m was c, sum-zero-lt _ (A.sem node).ar (λ p pa. rw (anyb-false (A.sem node).ar (pushes_at A node m) pushed p pa) refl)) (plus_zero 𝟘)
+
+    cases : (nb tb pb : Bool) → A.needs node ≡ nb → s.touched node ≡ tb → ltb node A.persistent ≡ pb → Holds A C vel L node (stepB A C node nb tb pb s)
+    cases true true false en et ep = processed en et ((ltb-eq-false_iff node A.persistent).0 ep)
+    cases true true true en et ep = skipped (inr (inr ((ltb-eq-true_iff node A.persistent).0 ep)))
+    cases true false pb en et ep = skipped (inr (inl et))
+    cases false tb pb en et ep = skipped (inl en)
+
+pub inv_step : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L : ℕ) → L <ℕ A.len → (k : ℕ) → k ≤ℕ L
+    → Inv A C vel L k → Inv A C vel L (suc k)
+unfolding bwd
+inv_step A C vel H L inrange k kl inv =
+    subst (λ u. Holds A C vel L u (step A C (L -ℕ k) (bwd A C L k))) (sym cutk')
+      (step_keeps A C vel H L (L -ℕ k) node_in (bwd A C L k) (subst (λ u. Holds A C vel L u (bwd A C L k)) cutk inv))
+  where
+    node_in : L -ℕ k <ℕ A.len
+    node_in = lt_of_le_of_lt (sub_le L k) inrange
+      where
+        sub_le : (a b : ℕ) → a -ℕ b ≤ℕ a
+        sub_le a b = omega
+
+    cutk : cut L k ≡ suc (L -ℕ k)
+    cutk = omega
+
+    cutk' : cut L (suc k) ≡ L -ℕ k
+    cutk' = omega
+
+-- ---- 9. every state of the walk satisfies the invariant, and the chain rule
+
+pub inv_all : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L : ℕ) → L <ℕ A.len → (A.sem L).n ≡ 1
+    → (k : ℕ) → k ≤ℕ suc L → Inv A C vel L k
+inv_all A C vel H L inrange one zero _ = inv_init A C vel H L inrange one
+inv_all A C vel H L inrange one (suc k) le = inv_step A C vel H L inrange k (le_of_suc-le-suc le) (inv_all A C vel H L inrange one k (le_of_suc-le le))
+
+-- The theorem. Along the curve, the loss (one coordinate) has, at t0, the derivative sum over the
+-- parameters of their velocities dotted with the gradients that the walk leaves on them.
+pub chain_rule : (A : Arena) (C : Curve A) (vel : ℕ → RT) → Hyps A C vel → (L : ℕ) → L <ℕ A.len → (A.sem L).n ≡ 1
+    → DerivAt (λ t (k : Unit {0}). C.y L 0 t) C.t0 tt (sum (λ a. dot A vel a ((bwd A C L (suc L)).g a)) A.persistent)
+unfolding sum
+chain_rule A C vel H L inrange one =
+    DerivAt-same _ C.t0 tt _ _ final (H.velocity L 0 inrange (subst (λ z. 0 <ℕ z) (sym one) omega))
+  where
+    -- at the end nothing is unprocessed: the first sum is empty and every parameter counts
+    final : vel L 0 ≡ sum (λ a. dot A vel a ((bwd A C L (suc L)).g a)) A.persistent
+    final =
+        (inv_all A C vel H L inrange one (suc L) (le_refl (suc L))).0
+          ∙ subst (λ u. sum (λ m. dot A vel m ((bwd A C L (suc L)).g m)) u + sum (λ a. cond (leb u a) (dot A vel a ((bwd A C L (suc L)).g a)) 𝟘) A.persistent
+                        ≡ sum (λ a. dot A vel a ((bwd A C L (suc L)).g a)) A.persistent)
+              (sym (cut_end L))
+              (ap (λ u. sum (λ m. dot A vel m ((bwd A C L (suc L)).g m)) zero + u)
+                 (sum-ext _ _ A.persistent (λ a. rw ((leb-eq-true_iff zero a).1 omega) refl))
+               ∙ zero_plus _)
+      where
+        cut_end : (L : ℕ) → cut L (suc L) ≡ zero
+        cut_end L = omega
+
+        zero_plus : (x : ℝ) → 𝟘 + x ≡ x
+        zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)

@@ -1,0 +1,1058 @@
+-- The node semantics of the diffusion-transformer example's operations: Modulate (adaLN's x * (base +
+-- scale) + shift, both read from a conditioning row), Attention over the fused qkv projection, and the
+-- index maps (permute, patchify, unpatchify).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use add-mul, add-zero, div-add-mod, div-eq_of_lt, div-lt_iff_lt-mul, eq-zero-or-pos, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, mul-pos, mul-zero, mul_assoc, mul_comm, mul_right_comm, suc-mul, zero-mul
+from native.Bridge use le_prop
+from native.Bool use eqb, leb, ltb, eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Exp use exp
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum, sum-add, sum-scale, sum-split
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, curve_after, softmax-dot, sum-ext, sum-zero
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, inv-cong, softmax, sum-mul-assoc, sum_exp, sum_exp-pos
+from Rattle.rt_tensor.specs.Calculus.Softmax use exp_scaled_deriv
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Sums use DerivAt-dot, sum-ext-lt, sum-pick, sum-rect, sum-swap, sum-zero-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. index arithmetic: a flat index r * C + c read back, and its bound
+
+pub dm-div : (r C c : ℕ) → c <ℕ C → (r *ℕ C +ℕ c) /ℕ C ≡ r
+dm-div r C c l =
+    let p : 0 <ℕ C = omega in
+    rw (mul-add-div_right p r c, div-eq_of_lt l, add-zero r) refl
+
+pub dm-mod : (r C c : ℕ) → c <ℕ C → (r *ℕ C +ℕ c) %ℕ C ≡ c
+dm-mod r C c l = rw (mul-add-mod_self_right r C c, mod-eq_of_lt l) refl
+
+pub dm-lt : (r R C c : ℕ) → r <ℕ R → c <ℕ C → r *ℕ C +ℕ c <ℕ R *ℕ C
+dm-lt r R C c lr lc =
+    let e = suc-mul r C in
+    let sr : suc r ≤ℕ R = lr in
+    let m = mul-le-mul_right C sr in
+    omega
+
+-- ---- 2. a window [a, a + D) of the coordinates below C
+
+abbrev pub in_window : ℕ → ℕ → ℕ → Bool
+in_window a D j = leb a j && ltb j (a +ℕ D)
+
+pub sum-window : (H : ℕ → ℝ) (a D C : ℕ) → a +ℕ D ≤ℕ C
+    → sum (λ j. cond (in_window a D j) (H j) 𝟘) C ≡ sum (λ d. H (a +ℕ d)) D
+sum-window H a D C h =
+    ap (sum (λ j. cond (in_window a D j) (H j) 𝟘)) (sym full)
+      ∙ sum-split (λ j. cond (in_window a D j) (H j) 𝟘) a (D +ℕ (C -ℕ (a +ℕ D)))
+      ∙ ap (λ u. sum (λ j. cond (in_window a D j) (H j) 𝟘) a + u)
+          (sum-split (λ k. cond (in_window a D (a +ℕ k)) (H (a +ℕ k)) 𝟘) D (C -ℕ (a +ℕ D)))
+      ∙ rw (low, mid, high) (tidy (sum (λ d. H (a +ℕ d)) D))
+  where
+    full : a +ℕ (D +ℕ (C -ℕ (a +ℕ D))) ≡ C
+    full = omega
+
+    low : sum (λ j. cond (in_window a D j) (H j) 𝟘) a ≡ 𝟘
+    low = sum-zero-lt _ a (λ j l. rw ((leb-eq-false_iff a j).1 l) refl)
+
+    mid : sum (λ k. cond (in_window a D (a +ℕ k)) (H (a +ℕ k)) 𝟘) D ≡ sum (λ d. H (a +ℕ d)) D
+    mid = sum-ext-lt _ _ D (λ k l.
+        rw ((leb-eq-true_iff a (a +ℕ k)).1 omega, (ltb-eq-true_iff (a +ℕ k) (a +ℕ D)).1 omega) refl)
+
+    high : sum (λ k. cond (in_window a D (a +ℕ (D +ℕ k))) (H (a +ℕ (D +ℕ k))) 𝟘) (C -ℕ (a +ℕ D)) ≡ 𝟘
+    high = sum-zero-lt _ _ (λ k l.
+        rw ((leb-eq-true_iff a (a +ℕ (D +ℕ k))).1 omega, (ltb-eq-false_iff (a +ℕ (D +ℕ k)) (a +ℕ D)).1 omega) refl)
+
+    tidy : (m : ℝ) → 𝟘 + (m + 𝟘) ≡ m
+    tidy = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. a [B, T, D] tensor: the flat index of (b, t, d), and b and d read back from a flat index
+
+abbrev pub at3 : (T D b t d : ℕ) → ℕ
+at3 T D b t d = (b *ℕ T +ℕ t) *ℕ D +ℕ d
+
+abbrev pub blk : (T D k : ℕ) → ℕ
+blk T D k = k /ℕ (T *ℕ D)
+
+abbrev pub lane : (T D k : ℕ) → ℕ
+lane T D k = (k %ℕ (T *ℕ D)) %ℕ D
+
+pub at3-eq : (b T D t d : ℕ) → b *ℕ (T *ℕ D) +ℕ (t *ℕ D +ℕ d) ≡ at3 T D b t d
+at3-eq b T D t d =
+    let e1 = add-mul (b *ℕ T) t D in
+    let e2 = mul_assoc b T D in
+    omega
+
+-- a flat index below B * (T * D) has its batch below B and its feature below D
+pub blk-lane-lt : (B T D k : ℕ) → k <ℕ B *ℕ (T *ℕ D) → (blk T D k <ℕ B) × (lane T D k <ℕ D)
+blk-lane-lt B T D k l = elim (eq-zero-or-pos (T *ℕ D)) [
+  | inl z ↦ absurd (let e : B *ℕ (T *ℕ D) ≡ zero = ap (λ m. B *ℕ m) z ∙ mul-zero B in omega)
+  | inr ptd ↦ elim (eq-zero-or-pos D) [
+      | inl z ↦ absurd (let e : T *ℕ D ≡ zero = ap (λ m. T *ℕ m) z ∙ mul-zero T in omega)
+      | inr pd ↦ ((div-lt_iff_lt-mul ptd).1 l, mod-lt (k %ℕ (T *ℕ D)) pd)
+      ]
+  ]
+
+-- a sum over the flat indices of [B, T, D] is a sum over b, t and d
+pub sum-3 : (G : ℕ → ℕ → ℕ → ℝ) (B T D : ℕ)
+    → sum (λ k. G k (blk T D k) (lane T D k)) (B *ℕ (T *ℕ D))
+      ≡ sum (λ b. sum (λ t. sum (λ d. G (at3 T D b t d) b d) D) T) B
+sum-3 G B T D =
+    sum-rect (λ k. G k (blk T D k) (lane T D k)) B (T *ℕ D)
+      ∙ sum-ext _ _ B (λ b.
+          sum-ext-lt (λ m. G (b *ℕ (T *ℕ D) +ℕ m) (blk T D (b *ℕ (T *ℕ D) +ℕ m)) (lane T D (b *ℕ (T *ℕ D) +ℕ m)))
+            (λ m. G (b *ℕ (T *ℕ D) +ℕ m) b (m %ℕ D)) (T *ℕ D)
+            (λ m l. rw (dm-div b (T *ℕ D) m l, dm-mod b (T *ℕ D) m l) refl)
+          ∙ sum-rect (λ m. G (b *ℕ (T *ℕ D) +ℕ m) b (m %ℕ D)) T D
+          ∙ sum-ext _ _ T (λ t. sum-ext-lt
+              (λ d. G (b *ℕ (T *ℕ D) +ℕ (t *ℕ D +ℕ d)) b ((t *ℕ D +ℕ d) %ℕ D))
+              (λ d. G (at3 T D b t d) b d) D
+              (λ d l. rw (dm-mod t D d l, at3-eq b T D t d) refl)))
+
+-- ---- 4. Modulate's gradient to the conditioning row: the window's sums over the tokens
+
+pub mul-cond : (y : ℝ) (w : Bool) (X : ℝ) → y * cond w X 𝟘 ≡ cond w (y * X) 𝟘
+mul-cond y true X = refl
+mul-cond y false X = times_zero y
+  where
+    times_zero : (y : ℝ) → y * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- at the conditioning coordinate c = b * C + j: when j is in the window [a, a + D), the sum over the
+-- tokens t of P at (b, t, j - a); 0 elsewhere
+abbrev pub win_sum : (P : RT) (T D C a c : ℕ) → ℝ
+win_sum P T D C a c = cond (in_window a D (c %ℕ C)) (sum (λ t. P (at3 T D (c /ℕ C) t (c %ℕ C -ℕ a))) T) 𝟘
+
+-- the coordinate of the conditioning row that the output at k reads through a window at a
+abbrev pub win_at : (T D C a k : ℕ) → ℕ
+win_at T D C a k = blk T D k *ℕ C +ℕ (a +ℕ lane T D k)
+
+pub win_at-lt : (B T D C a k : ℕ) → a +ℕ D ≤ℕ C → k <ℕ B *ℕ (T *ℕ D) → win_at T D C a k <ℕ B *ℕ C
+win_at-lt B T D C a k h l =
+    let bl = blk-lane-lt B T D k l in
+    let ld : lane T D k <ℕ D = bl.1 in
+    dm-lt (blk T D k) B C (a +ℕ lane T D k) bl.0 omega
+
+-- moving the weights P k of the outputs onto the coordinates they read: sum_k P k vc (win_at k) is
+-- sum_c vc c win_sum P c
+pub window_pullback : (P vc : RT) (B T D C a : ℕ) → a +ℕ D ≤ℕ C
+    → sum (λ k. P k * vc (win_at T D C a k)) (B *ℕ (T *ℕ D)) ≡ sum (λ c. vc c * win_sum P T D C a c) (B *ℕ C)
+window_pullback P vc B T D C a h = left ∙ sym right
+  where
+    left : sum (λ k. P k * vc (win_at T D C a k)) (B *ℕ (T *ℕ D))
+        ≡ sum (λ b. sum (λ d. vc (b *ℕ C +ℕ (a +ℕ d)) * sum (λ t. P (at3 T D b t d)) T) D) B
+    left = sum-3 (λ k b d. P k * vc (b *ℕ C +ℕ (a +ℕ d))) B T D
+        ∙ sum-ext _ _ B (λ b.
+            sum-swap (λ t d. P (at3 T D b t d) * vc (b *ℕ C +ℕ (a +ℕ d))) T D
+              ∙ sum-ext _ _ D (λ d.
+                  sum-ext _ _ T (λ t. comm (P (at3 T D b t d)) (vc (b *ℕ C +ℕ (a +ℕ d))))
+                    ∙ sum-scale (vc (b *ℕ C +ℕ (a +ℕ d))) (λ t. P (at3 T D b t d)) T))
+      where
+        comm : (p w : ℝ) → p * w ≡ w * p
+        comm = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    right : sum (λ c. vc c * win_sum P T D C a c) (B *ℕ C)
+        ≡ sum (λ b. sum (λ d. vc (b *ℕ C +ℕ (a +ℕ d)) * sum (λ t. P (at3 T D b t d)) T) D) B
+    right = sum-rect (λ c. vc c * win_sum P T D C a c) B C
+        ∙ sum-ext _ _ B (λ b.
+            sum-ext-lt (λ j. vc (b *ℕ C +ℕ j) * win_sum P T D C a (b *ℕ C +ℕ j))
+              (λ j. cond (in_window a D j) (vc (b *ℕ C +ℕ j) * sum (λ t. P (at3 T D b t (j -ℕ a))) T) 𝟘) C
+              (λ j l. rw (dm-div b C j l, dm-mod b C j l)
+                  (mul-cond (vc (b *ℕ C +ℕ j)) (in_window a D j) (sum (λ t. P (at3 T D b t (j -ℕ a))) T)))
+              ∙ sum-window (λ j. vc (b *ℕ C +ℕ j) * sum (λ t. P (at3 T D b t (j -ℕ a))) T) a D C h
+              ∙ sum-ext _ _ D (λ d. rw (the_sub a d) refl))
+      where
+        the_sub : (a d : ℕ) → a +ℕ d -ℕ a ≡ d
+        the_sub a d = omega
+
+-- ---- 5. Modulate: out (b, t, d) = x (b, t, d) * (base + cond (b, a + d)) + cond (b, s + d) for a shift at s
+
+-- the shift's term of the output at k, its gradient to the conditioning row, and its domain condition
+abbrev pub mod_shift : (cv : RT) (T D C : ℕ) → Option ℕ → ℕ → ℝ
+mod_shift cv T D C none k = 𝟘
+mod_shift cv T D C (some s) k = cv (win_at T D C s k)
+
+abbrev pub shift_vjp : (dout : RT) (T D C : ℕ) → Option ℕ → ℕ → ℝ
+shift_vjp dout T D C none c = 𝟘
+shift_vjp dout T D C (some s) c = win_sum dout T D C s c
+
+abbrev pub shift_ok : (D C : ℕ) → Option ℕ → Type 1
+shift_ok D C none = Unit {1}
+shift_ok D C (some s) = (s +ℕ D ≤ℕ C) × Unit {1}
+
+-- the output at the flat index k of [B, T, D], the scale's window at a
+abbrev pub mod_fwd : (xv cv : RT) (T D C a : ℕ) (sh : Option ℕ) (base : ℝ) → ℕ → ℝ
+mod_fwd xv cv T D C a sh base k = xv k * (base + cv (win_at T D C a k)) + mod_shift cv T D C sh k
+
+-- the gradient to the conditioning row: the scale's window of sum_t dout * x, the shift's of sum_t dout
+abbrev pub mod_cvjp : (dout xv : RT) (T D C a : ℕ) (sh : Option ℕ) → ℕ → ℝ
+mod_cvjp dout xv T D C a sh c = win_sum (λ k. dout k * xv k) T D C a c + shift_vjp dout T D C sh c
+
+pub shift-cong : (sh : Option ℕ) (cv cv' : RT) (B T D C : ℕ) → shift_ok D C sh
+    → ((c : ℕ) → c <ℕ B *ℕ C → cv c ≡ cv' c)
+    → (k : ℕ) → k <ℕ B *ℕ (T *ℕ D) → mod_shift cv T D C sh k ≡ mod_shift cv' T D C sh k
+shift-cong none cv cv' B T D C hs e k l = refl
+shift-cong (some s) cv cv' B T D C hs e k l = e (win_at T D C s k) (win_at-lt B T D C s k hs.0 l)
+
+pub shift-curve : (sh : Option ℕ) (cc : ℕ → ℝ → ℝ) (vc : RT) (B T D C : ℕ) (t0 : ℝ) → shift_ok D C sh
+    → ((c : ℕ) → c <ℕ B *ℕ C → DerivAt (λ t (u : Unit {0}). cc c t) t0 tt (vc c))
+    → (k : ℕ) → k <ℕ B *ℕ (T *ℕ D)
+    → DerivAt (λ t (u : Unit {0}). mod_shift (λ c. cc c t) T D C sh k) t0 tt (mod_shift vc T D C sh k)
+shift-curve none cc vc B T D C t0 hs dc k l = DerivAt-of_DerivEverywhere _ _ (λ a b. constant 𝟘) t0 tt
+shift-curve (some s) cc vc B T D C t0 hs dc k l = dc (win_at T D C s k) (win_at-lt B T D C s k hs.0 l)
+
+pub shift-pullback : (sh : Option ℕ) (dout vc : RT) (B T D C : ℕ) → shift_ok D C sh
+    → sum (λ k. dout k * mod_shift vc T D C sh k) (B *ℕ (T *ℕ D)) ≡ sum (λ c. vc c * shift_vjp dout T D C sh c) (B *ℕ C)
+shift-pullback none dout vc B T D C hs =
+    sum-ext _ _ _ (λ k. times_zero (dout k)) ∙ sum-zero _ ∙ sym (sum-ext _ _ _ (λ c. times_zero (vc c)) ∙ sum-zero _)
+  where
+    times_zero : (y : ℝ) → y * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+shift-pullback (some s) dout vc B T D C hs = window_pullback dout vc B T D C s hs.0
+
+-- along curves x (the [B, T, D] input) and cc (the [B, C] conditioning), the dout-weighted output moves
+-- with the velocities vx dotted with dout * (base + scale) plus vc dotted with the conditioning gradient
+pub modulate_curve : (x cc : ℕ → ℝ → ℝ) (vx vc dout : RT) (B T D C a : ℕ) (sh : Option ℕ) (base t0 : ℝ)
+    → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → ((c : ℕ) → c <ℕ B *ℕ (T *ℕ D) → DerivAt (λ t (u : Unit {0}). x c t) t0 tt (vx c))
+    → ((c : ℕ) → c <ℕ B *ℕ C → DerivAt (λ t (u : Unit {0}). cc c t) t0 tt (vc c))
+    → DerivAt (λ t (u : Unit {0}). sum (λ r. dout r * mod_fwd (λ c. x c t) (λ c. cc c t) T D C a sh base r) (B *ℕ (T *ℕ D))) t0 tt
+        (sum (λ c. vx c * (dout c * (base + cc (win_at T D C a c) t0))) (B *ℕ (T *ℕ D))
+          + sum (λ c. vc c * mod_cvjp dout (λ c. x c t0) T D C a sh c) (B *ℕ C))
+modulate_curve x cc vx vc dout B T D C a sh base t0 h hs dx dc =
+    DerivAt-same _ t0 tt _ _ value
+      (DerivAt-sum (λ r t. dout r * mod_fwd (λ c. x c t) (λ c. cc c t) T D C a sh base r)
+        (λ r. dout r * (vx r * (base + cc (win_at T D C a r) t0) + x r t0 * (𝟘 + vc (win_at T D C a r)) + mod_shift vc T D C sh r))
+        t0 (B *ℕ (T *ℕ D))
+        (λ r l. DerivAt-scale_left (dout r) _ t0 _
+          (DerivAt-add (λ t u. x r t * (base + cc (win_at T D C a r) t)) (λ t u. mod_shift (λ c. cc c t) T D C sh r) t0 tt _ _
+            (DerivAt-mul (λ t u. x r t) (λ t u. base + cc (win_at T D C a r) t) t0 tt _ _ (dx r l)
+              (DerivAt-add (λ t u. base) (λ t u. cc (win_at T D C a r) t) t0 tt _ _
+                (DerivAt-of_DerivEverywhere _ _ (λ a b. constant base) t0 tt)
+                (dc (win_at T D C a r) (win_at-lt B T D C a r h l))))
+            (shift-curve sh cc vc B T D C t0 hs dc r l))))
+  where
+    point : (g w S x0 c m : ℝ) → g * (w * S + x0 * (𝟘 + c) + m) ≡ w * (g * S) + g * x0 * c + g * m
+    point = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    regroup : (A Q1 Q2 : ℝ) → A + Q1 + Q2 ≡ A + (Q1 + Q2)
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    value : sum (λ r. dout r * (vx r * (base + cc (win_at T D C a r) t0) + x r t0 * (𝟘 + vc (win_at T D C a r)) + mod_shift vc T D C sh r)) (B *ℕ (T *ℕ D))
+        ≡ sum (λ c. vx c * (dout c * (base + cc (win_at T D C a c) t0))) (B *ℕ (T *ℕ D))
+          + sum (λ c. vc c * mod_cvjp dout (λ c. x c t0) T D C a sh c) (B *ℕ C)
+    value =
+        sum-ext _ _ _ (λ r. point (dout r) (vx r) (base + cc (win_at T D C a r) t0) (x r t0) (vc (win_at T D C a r)) (mod_shift vc T D C sh r))
+          ∙ sum-add (λ r. vx r * (dout r * (base + cc (win_at T D C a r) t0)) + dout r * x r t0 * vc (win_at T D C a r))
+              (λ r. dout r * mod_shift vc T D C sh r) _
+          ∙ ap (λ u. u + sum (λ r. dout r * mod_shift vc T D C sh r) (B *ℕ (T *ℕ D)))
+              (sum-add (λ r. vx r * (dout r * (base + cc (win_at T D C a r) t0))) (λ r. dout r * x r t0 * vc (win_at T D C a r)) _)
+          ∙ rw (window_pullback (λ k. dout k * x k t0) vc B T D C a h, shift-pullback sh dout vc B T D C hs)
+              (regroup _ _ _
+                ∙ ap (λ u. sum (λ c. vx c * (dout c * (base + cc (win_at T D C a c) t0))) (B *ℕ (T *ℕ D)) + u)
+                    (sym (sum-ext _ _ _ (λ c. distrib (vc c) _ _) ∙ sum-add _ _ _)))
+      where
+        distrib : (y p q : ℝ) → y * (p + q) ≡ y * p + y * q
+        distrib = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the value at input position p of a two-input node: a at 0, b at 1
+abbrev pub pickN : ℕ → ℕ → ℕ → ℕ
+pickN zero a b = a
+pickN (suc p) a b = b
+
+abbrev pub pickR : ℕ → ℝ → ℝ → ℝ
+pickR zero a b = a
+pickR (suc p) a b = b
+
+-- Modulate in the kernel's form: x [B, T, D] (input 0), cond [B, C] (input 1), the scale read at
+-- scale_at + d of the batch's conditioning row and the shift, if any, at s + d; both windows inside the row
+pub modulate_sem : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) → NodeSem
+unfolding sum
+modulate_sem xi ci B T D C a sh base = record {
+  ar = 2;
+  inp = λ p. pickN p xi ci;
+  n = B *ℕ (T *ℕ D);
+  nin = λ p. pickN p (B *ℕ (T *ℕ D)) (B *ℕ C);
+  Dom = λ ins. (a +ℕ D ≤ℕ C) × shift_ok D C sh;
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. mod_fwd (ins 0) (ins 1) T D C a sh base k;
+  vjp = λ ins d s dout p c. pickR p (dout c * (base + ins 1 (win_at T D C a c))) (mod_cvjp dout (ins 0) T D C a sh c);
+  fwd_cong = λ ins ins' d d' e k l.
+    rw (e 0 k omega l, e 1 (win_at T D C a k) omega (win_at-lt B T D C a k d.0 l),
+        shift-cong sh (ins 1) (ins' 1) B T D C d.1 (λ c lc. e 1 c omega lc) k l) refl;
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (zero_plus _ _)
+      (modulate_curve (λ c t. ins 0 c t) (λ c t. ins 1 c t) (v 0) (v 1) dout B T D C a sh base t0 (dom t0).0 (dom t0).1
+        (λ c l. dv 0 c omega l) (λ c l. dv 1 c omega l)); }
+  where
+    zero_plus : (p q : ℝ) → p + q ≡ 𝟘 + p + q
+    zero_plus = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 6. Attention, one query row: the softmax of the scores against weights that move too
+
+-- the softmax row against weights G j t that move with velocities u j: the softmax lemma's term plus
+-- the weights' own velocities dotted with the probabilities
+pub softmax_curve_moving : (s : ℝ) (x G : ℕ → ℝ → ℝ) (v u : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (t0 : ℝ)
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). x j t) t0 tt (v j))
+    → ((j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). G j t) t0 tt (u j))
+    → DerivAt (λ t (k : Unit {0}). sum (λ j. G j t * softmax s (λ i. x i t) n pos j) n) t0 tt
+        (sum (λ i. s * softmax s (λ j. x j t0) n pos i * (G i t0 - sum (λ j. G j t0 * softmax s (λ j. x j t0) n pos j) n) * v i) n
+          + sum (λ j. u j * softmax s (λ j. x j t0) n pos j) n)
+softmax_curve_moving s x G v u n pos t0 dx dG =
+    DerivAt-same _ t0 tt _ _
+      (value (sum (λ j. u j * exp (s * x j t0)) n) (sum (λ j. G j t0 * (s * exp (s * x j t0) * v j)) n)
+          (sum (λ j. G j t0 * exp (s * x j t0)) n) (sum (λ j. s * exp (s * x j t0) * v j) n)
+          (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+        ∙ ap (λ w. w + sum (λ j. u j * exp (s * x j t0)) n * inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+            (softmax-dot s (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+              (λ j. exp (s * x j t0)) (λ j. G j t0) v n)
+        ∙ ap (λ w. sum (λ i. s * softmax s (λ j. x j t0) n pos i * (G i t0 - sum (λ j. G j t0 * softmax s (λ j. x j t0) n pos j) n) * v i) n + w)
+            (sym (sum-mul-assoc u (λ j. exp (s * x j t0)) (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos))) n)))
+      (DerivAt-fun
+        (λ t. sum (λ j. G j t * softmax s (λ i. x i t) n pos j) n)
+        (λ t. sum (λ j. G j t * exp (s * x j t)) n * inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos)))
+        t0 _
+        (λ t. sum-mul-assoc (λ j. G j t) (λ j. exp (s * x j t)) (inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos))) n)
+        (DerivAt-mul
+          (λ t k. sum (λ j. G j t * exp (s * x j t)) n)
+          (λ t k. inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos)))
+          t0 tt _ _ (DerivAt-same _ t0 tt _ _ (sum-add _ _ n) numer) denom))
+  where
+    each : (j : ℕ) → j <ℕ n → DerivAt (λ t (k : Unit {0}). exp (s * x j t)) t0 tt (s * exp (s * x j t0) * v j)
+    each j l = curve_after (λ y. exp (s * y)) (x j) t0 (v j) _ (exp_scaled_deriv s (x j t0)) (dx j l)
+
+    numer : DerivAt (λ t (k : Unit {0}). sum (λ j. G j t * exp (s * x j t)) n) t0 tt
+        (sum (λ j. u j * exp (s * x j t0) + G j t0 * (s * exp (s * x j t0) * v j)) n)
+    numer = DerivAt-sum (λ j t. G j t * exp (s * x j t)) (λ j. u j * exp (s * x j t0) + G j t0 * (s * exp (s * x j t0) * v j)) t0 n
+        (λ j l. DerivAt-mul (λ t k. G j t) (λ t k. exp (s * x j t)) t0 tt _ _ (dG j l) (each j l))
+
+    denom : DerivAt (λ t (k : Unit {0}). inv (sum_exp s (λ j. x j t) n) (inr (sum_exp-pos s (λ j. x j t) n pos))) t0 tt
+        (neg (inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos))
+               * inv (sum_exp s (λ j. x j t0) n) (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+          * sum (λ j. s * exp (s * x j t0) * v j) n)
+    denom = DerivAt-after inv (λ t k. sum_exp s (λ j. x j t) n) (λ t k. inr (sum_exp-pos s (λ j. x j t) n pos)) t0 tt _ _
+        (inv_deriv _ (inr (sum_exp-pos s (λ j. x j t0) n pos)))
+        (DerivAt-sum (λ j t. exp (s * x j t)) (λ j. s * exp (s * x j t0) * v j) t0 n each)
+
+    value : (A B N Z I : ℝ) → (A + B) * I + N * (neg (I * I) * Z) ≡ (B * I + N * (neg (I * I) * Z)) + A * I
+    value = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- one query row: q its query (e < dh), kk j and vv j the keys and values of the tokens j < L, g the
+-- output's gradient; the weights, dw_j = g · v_j, and the score gradient ds_j = s w_j (dw_j - sum_m dw_m w_m)
+abbrev pub row_w : (s : ℝ) (q : ℕ → ℝ) (kk : ℕ → ℕ → ℝ) (L dh : ℕ) → 0 <ℕ L → ℕ → ℝ
+row_w s q kk L dh pos j = softmax s (λ j. sum (λ e. q e * kk j e) dh) L pos j
+
+abbrev pub row_dw : (g : ℕ → ℝ) (vv : ℕ → ℕ → ℝ) (dh j : ℕ) → ℝ
+row_dw g vv dh j = sum (λ e. g e * vv j e) dh
+
+abbrev pub row_ds : (s : ℝ) (q g : ℕ → ℝ) (kk vv : ℕ → ℕ → ℝ) (L dh : ℕ) → 0 <ℕ L → ℕ → ℝ
+row_ds s q g kk vv L dh pos j =
+    s * row_w s q kk L dh pos j * (row_dw g vv dh j - sum (λ m. row_dw g vv dh m * row_w s q kk L dh pos m) L)
+
+-- along curves of the query, the keys and the values, the row's g-weighted output moves with the query's
+-- velocity dotted with dq = sum_j ds_j k_j, each key's with ds_j q, each value's with w_j g
+pub att_row_curve : (s : ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (g : ℕ → ℝ) (q : ℕ → ℝ → ℝ) (kk vv : ℕ → ℕ → ℝ → ℝ)
+    (qv : ℕ → ℝ) (kv vw : ℕ → ℕ → ℝ) (t0 : ℝ)
+    → ((e : ℕ) → e <ℕ dh → DerivAt (λ t (k : Unit {0}). q e t) t0 tt (qv e))
+    → ((j e : ℕ) → j <ℕ L → e <ℕ dh → DerivAt (λ t (k : Unit {0}). kk j e t) t0 tt (kv j e))
+    → ((j e : ℕ) → j <ℕ L → e <ℕ dh → DerivAt (λ t (k : Unit {0}). vv j e t) t0 tt (vw j e))
+    → DerivAt (λ t (k : Unit {0}). sum (λ e. g e * sum (λ j. row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j * vv j e t) L) dh) t0 tt
+        (sum (λ e. qv e * sum (λ j. row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos j * kk j e t0) L) dh
+          + sum (λ j. sum (λ e. kv j e * (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos j * q e t0)) dh) L
+          + sum (λ j. sum (λ e. vw j e * (row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j * g e)) dh) L)
+att_row_curve s L dh pos g q kk vv qv kv vw t0 dq dk dv =
+    DerivAt-fun
+      (λ t. sum (λ e. g e * sum (λ j. row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j * vv j e t) L) dh)
+      (λ t. sum (λ j. sum (λ e. g e * vv j e t) dh * row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j) L)
+      t0 _ reorg
+      (DerivAt-same _ t0 tt _ _ value
+        (softmax_curve_moving s (λ j t. sum (λ e. q e t * kk j e t) dh) (λ j t. sum (λ e. g e * vv j e t) dh)
+          (λ j. sum (λ e. qv e * kk j e t0 + q e t0 * kv j e) dh) (λ j. sum (λ e. g e * vw j e) dh) L pos t0
+          (λ j l. DerivAt-sum (λ e t. q e t * kk j e t) (λ e. qv e * kk j e t0 + q e t0 * kv j e) t0 dh
+            (λ e le. DerivAt-mul (λ t k. q e t) (λ t k. kk j e t) t0 tt _ _ (dq e le) (dk j e l le)))
+          (λ j l. DerivAt-dot g (λ e t. vv j e t) (vw j) t0 dh (λ e le. dv j e l le))))
+  where
+    comm3 : (g w v : ℝ) → g * (w * v) ≡ g * (v * w)
+    comm3 = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    reorg : (t : ℝ) → sum (λ e. g e * sum (λ j. row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j * vv j e t) L) dh
+        ≡ sum (λ j. sum (λ e. g e * vv j e t) dh * row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j) L
+    reorg t =
+        sum-ext _ _ dh (λ e. sym (sum-scale (g e) (λ j. row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j * vv j e t) L))
+          ∙ sum-swap (λ e j. g e * (row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j * vv j e t)) dh L
+          ∙ sum-ext _ _ L (λ j.
+              sum-ext _ _ dh (λ e. comm3 (g e) (row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j) (vv j e t))
+                ∙ sum-mul-assoc g (λ e. vv j e t) (row_w s (λ e. q e t) (λ j e. kk j e t) L dh pos j) dh)
+
+    split : (D a b c d : ℝ) → D * (a * b + c * d) ≡ a * (D * b) + d * (D * c)
+    split = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    turn : (g v w : ℝ) → g * (v * w) ≡ v * (w * g)
+    turn = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    -- the query's and the keys' terms, one row token i at a time
+    qk : (i : ℕ) → row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i
+          * sum (λ e. qv e * kk i e t0 + q e t0 * kv i e) dh
+        ≡ sum (λ e. qv e * (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i * kk i e t0)) dh
+          + sum (λ e. kv i e * (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i * q e t0)) dh
+    qk i = sym (sum-scale _ (λ e. qv e * kk i e t0 + q e t0 * kv i e) dh)
+        ∙ sum-ext _ _ dh (λ e. split (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i) (qv e) (kk i e t0) (q e t0) (kv i e))
+        ∙ sum-add _ _ dh
+
+    -- the values' terms
+    vt : (j : ℕ) → sum (λ e. g e * vw j e) dh * row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j
+        ≡ sum (λ e. vw j e * (row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j * g e)) dh
+    vt j = sym (sum-mul-assoc g (vw j) (row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j) dh)
+        ∙ sum-ext _ _ dh (λ e. turn (g e) (vw j e) (row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j))
+
+    value : sum (λ i. row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i
+              * sum (λ e. qv e * kk i e t0 + q e t0 * kv i e) dh) L
+          + sum (λ j. sum (λ e. g e * vw j e) dh * row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j) L
+        ≡ sum (λ e. qv e * sum (λ j. row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos j * kk j e t0) L) dh
+          + sum (λ j. sum (λ e. kv j e * (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos j * q e t0)) dh) L
+          + sum (λ j. sum (λ e. vw j e * (row_w s (λ e. q e t0) (λ j e. kk j e t0) L dh pos j * g e)) dh) L
+    value = rw (sum-ext _ _ L qk, sum-add _ _ L, sum-ext _ _ L vt,
+                sum-swap (λ i e. qv e * (row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i * kk i e t0)) L dh,
+                sum-ext _ _ dh (λ e. sum-scale (qv e) (λ i. row_ds s (λ e. q e t0) g (λ j e. kk j e t0) (λ j e. vv j e t0) L dh pos i * kk i e t0) L))
+          refl
+
+-- ---- 7. Attention's layouts: the sums over a [B, T, F] tensor, a row's heads, and a row's thirds
+
+-- the flat index of (b, i, f) in [B, T, F]
+abbrev pub at2 : (T F b i f : ℕ) → ℕ
+at2 T F b i f = (b *ℕ T +ℕ i) *ℕ F +ℕ f
+
+-- a sum over the flat indices of [B, T, F], with b, i and f read back by division and remainder
+pub sum-btf : (G : ℕ → ℕ → ℕ → ℕ → ℝ) (B T F : ℕ)
+    → sum (λ k. G k ((k /ℕ F) /ℕ T) ((k /ℕ F) %ℕ T) (k %ℕ F)) (B *ℕ (T *ℕ F))
+      ≡ sum (λ b. sum (λ i. sum (λ f. G (at2 T F b i f) b i f) F) T) B
+sum-btf G B T F =
+    ap (sum (λ k. G k ((k /ℕ F) /ℕ T) ((k /ℕ F) %ℕ T) (k %ℕ F))) (sym (mul_assoc B T F))
+      ∙ sum-rect (λ k. G k ((k /ℕ F) /ℕ T) ((k /ℕ F) %ℕ T) (k %ℕ F)) (B *ℕ T) F
+      ∙ sum-ext _ _ (B *ℕ T) (λ m. sum-ext-lt
+          (λ f. G (m *ℕ F +ℕ f) (((m *ℕ F +ℕ f) /ℕ F) /ℕ T) (((m *ℕ F +ℕ f) /ℕ F) %ℕ T) ((m *ℕ F +ℕ f) %ℕ F))
+          (λ f. G (m *ℕ F +ℕ f) (m /ℕ T) (m %ℕ T) f) F
+          (λ f l. rw (dm-div m F f l, dm-mod m F f l) refl))
+      ∙ sum-rect (λ m. sum (λ f. G (m *ℕ F +ℕ f) (m /ℕ T) (m %ℕ T) f) F) B T
+      ∙ sum-ext _ _ B (λ b. sum-ext-lt
+          (λ i. sum (λ f. G ((b *ℕ T +ℕ i) *ℕ F +ℕ f) ((b *ℕ T +ℕ i) /ℕ T) ((b *ℕ T +ℕ i) %ℕ T) f) F)
+          (λ i. sum (λ f. G (at2 T F b i f) b i f) F) T
+          (λ i l. rw (dm-div b T i l, dm-mod b T i l) refl))
+
+-- a row of D = H * dh features is H heads of dh
+pub sum-heads : (G : ℕ → ℕ → ℕ → ℝ) (D H dh : ℕ) → H *ℕ dh ≡ D
+    → sum (λ f. G f (f /ℕ dh) (f %ℕ dh)) D ≡ sum (λ h. sum (λ e. G (h *ℕ dh +ℕ e) h e) dh) H
+sum-heads G D H dh hd =
+    ap (sum (λ f. G f (f /ℕ dh) (f %ℕ dh))) (sym hd)
+      ∙ sum-rect (λ f. G f (f /ℕ dh) (f %ℕ dh)) H dh
+      ∙ sum-ext _ _ H (λ h. sum-ext-lt _ (λ e. G (h *ℕ dh +ℕ e) h e) dh (λ e l. rw (dm-div h dh e l, dm-mod h dh e l) refl))
+
+-- a row of 3 * D features is three runs of D: the queries, the keys and the values
+pub sum-thirds : (F : ℕ → ℝ) (D : ℕ)
+    → sum F (3 *ℕ D) ≡ sum F D + sum (λ f. F (D +ℕ f)) D + sum (λ f. F (2 *ℕ D +ℕ f)) D
+sum-thirds F D =
+    ap (sum F) three
+      ∙ sum-split F D (D +ℕ D)
+      ∙ ap (λ u. sum F D + u) (sum-split (λ f. F (D +ℕ f)) D D)
+      ∙ rw (sum-ext _ (λ f. F (2 *ℕ D +ℕ f)) D (λ f. ap F (two f))) (assoc _ _ _)
+  where
+    three : 3 *ℕ D ≡ D +ℕ (D +ℕ D)
+    three = omega
+
+    two : (f : ℕ) → D +ℕ (D +ℕ f) ≡ 2 *ℕ D +ℕ f
+    two f = omega
+
+    assoc : (a b c : ℝ) → a + (b + c) ≡ a + b + c
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the first L of T terms, as T terms masked beyond L
+pub sum-mask : (F : ℕ → ℝ) (L T : ℕ) → L ≤ℕ T → sum F L ≡ sum (λ j. cond (ltb j L) (F j) 𝟘) T
+sum-mask F L T h =
+    sym (ap (sum (λ j. cond (ltb j L) (F j) 𝟘)) full
+      ∙ sum-split (λ j. cond (ltb j L) (F j) 𝟘) L (T -ℕ L)
+      ∙ rw (low, high) (tidy (sum F L)))
+  where
+    full : T ≡ L +ℕ (T -ℕ L)
+    full = omega
+
+    low : sum (λ j. cond (ltb j L) (F j) 𝟘) L ≡ sum F L
+    low = sum-ext-lt _ _ L (λ j l. rw ((ltb-eq-true_iff j L).1 l) refl)
+
+    high : sum (λ k. cond (ltb (L +ℕ k) L) (F (L +ℕ k)) 𝟘) (T -ℕ L) ≡ 𝟘
+    high = sum-zero-lt _ _ (λ k l. rw ((ltb-eq-false_iff (L +ℕ k) L).1 omega) refl)
+
+    tidy : (m : ℝ) → m + 𝟘 ≡ m
+    tidy = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- a mask through a weighted sum
+pub cond-sum : (w : Bool) (a b : ℕ → ℝ) (n : ℕ) → cond w (sum (λ e. a e * b e) n) 𝟘 ≡ sum (λ e. a e * cond w (b e) 𝟘) n
+cond-sum true a b n = refl
+cond-sum false a b n = sym (sum-ext _ _ n (λ e. times_zero (a e)) ∙ sum-zero n)
+  where
+    times_zero : (y : ℝ) → y * 𝟘 ≡ 𝟘
+    times_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 8. Attention's formulas: qkv [B, T, 3 D] read per batch b and head h (dh features each)
+
+-- the tokens query i sees: all T, or the first i + 1 when causal
+abbrev pub lim : Bool → ℕ → ℕ → ℕ
+lim causal T i = cond causal (suc i) T
+
+pub lim-pos : (causal : Bool) (T i : ℕ) → 0 <ℕ T → 0 <ℕ lim causal T i
+lim-pos true T i p = omega
+lim-pos false T i p = p
+
+pub lim-le : (causal : Bool) (T i : ℕ) → i <ℕ T → lim causal T i ≤ℕ T
+lim-le true T i l = l
+lim-le false T i l = omega
+
+-- the query of token i, the key and the value of token j, feature e of head h; and the output's gradient
+abbrev pub hq : (X : RT) (T D dh b h i e : ℕ) → ℝ
+hq X T D dh b h i e = X (at2 T (3 *ℕ D) b i (h *ℕ dh +ℕ e))
+
+abbrev pub hk : (X : RT) (T D dh b h j e : ℕ) → ℝ
+hk X T D dh b h j e = X (at2 T (3 *ℕ D) b j (D +ℕ (h *ℕ dh +ℕ e)))
+
+abbrev pub hv : (X : RT) (T D dh b h j e : ℕ) → ℝ
+hv X T D dh b h j e = X (at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)))
+
+abbrev pub hg : (dout : RT) (T D dh b h i e : ℕ) → ℝ
+hg dout T D dh b h i e = dout (at2 T D b i (h *ℕ dh +ℕ e))
+
+-- the output of query i, head h, feature e: sum over the tokens it sees of the softmax weight times the value
+abbrev pub att_out : (s : ℝ) (causal : Bool) (X : RT) (T D dh : ℕ) → 0 <ℕ T → (b h i e : ℕ) → ℝ
+att_out s c X T D dh tp b h i e =
+    sum (λ j. row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j * hv X T D dh b h j e) (lim c T i)
+
+-- the output at the flat index k of [B, T, D]
+abbrev pub att_fwd : (s : ℝ) (causal : Bool) (X : RT) (T D dh : ℕ) → 0 <ℕ T → ℕ → ℝ
+att_fwd s c X T D dh tp k = att_out s c X T D dh tp ((k /ℕ D) /ℕ T) ((k %ℕ D) /ℕ dh) ((k /ℕ D) %ℕ T) ((k %ℕ D) %ℕ dh)
+
+-- attention_row_bwd: dq_i = sum_j ds_ij k_j, dk_j = sum_i ds_ij q_i, dv_j = sum_i w_ij dout_i (over the
+-- queries i that see j)
+abbrev pub att_dq : (s : ℝ) (causal : Bool) (X dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h i e : ℕ) → ℝ
+att_dq s c X dout T D dh tp b h i e =
+    sum (λ j. row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j
+               * hk X T D dh b h j e) (lim c T i)
+
+abbrev pub att_dk : (s : ℝ) (causal : Bool) (X dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h j e : ℕ) → ℝ
+att_dk s c X dout T D dh tp b h j e =
+    sum (λ i. cond (ltb j (lim c T i))
+      (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j
+         * hq X T D dh b h i e) 𝟘) T
+
+abbrev pub att_dv : (s : ℝ) (causal : Bool) (X dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h j e : ℕ) → ℝ
+att_dv s c X dout T D dh tp b h j e =
+    sum (λ i. cond (ltb j (lim c T i))
+      (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j * hg dout T D dh b h i e) 𝟘) T
+
+-- the gradient at feature f of token j's qkv row: a query's, a key's or a value's
+abbrev pub att_grad : (s : ℝ) (causal : Bool) (X dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b j f : ℕ) → ℝ
+att_grad s c X dout T D dh tp b j f =
+    cond (ltb f D) (att_dq s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh))
+      (cond (ltb f (2 *ℕ D)) (att_dk s c X dout T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+        (att_dv s c X dout T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+
+-- the gradient at the flat index k of [B, T, 3 D]
+abbrev pub att_vjp : (s : ℝ) (causal : Bool) (X dout : RT) (T D dh : ℕ) → 0 <ℕ T → ℕ → ℝ
+att_vjp s c X dout T D dh tp k =
+    att_grad s c X dout T D dh tp ((k /ℕ (3 *ℕ D)) /ℕ T) ((k /ℕ (3 *ℕ D)) %ℕ T) (k %ℕ (3 *ℕ D))
+
+-- ---- 9. Attention's backward: the rows' terms gathered by token
+
+-- the terms of the queries' rows that land on token j's key or value, summed over the queries that see j
+pub sum-mask-swap : (L : ℕ → ℕ) (T dh : ℕ) → ((i : ℕ) → i <ℕ T → L i ≤ℕ T) → (a : ℕ → ℕ → ℝ) (Ψ : ℕ → ℕ → ℕ → ℝ)
+    → sum (λ i. sum (λ j. sum (λ e. a j e * Ψ i j e) dh) (L i)) T
+      ≡ sum (λ j. sum (λ e. a j e * sum (λ i. cond (ltb j (L i)) (Ψ i j e) 𝟘) T) dh) T
+sum-mask-swap L T dh hL a Ψ =
+    sum-ext-lt _ (λ i. sum (λ j. cond (ltb j (L i)) (sum (λ e. a j e * Ψ i j e) dh) 𝟘) T) T
+        (λ i l. sum-mask (λ j. sum (λ e. a j e * Ψ i j e) dh) (L i) T (hL i l))
+      ∙ sum-swap (λ i j. cond (ltb j (L i)) (sum (λ e. a j e * Ψ i j e) dh) 𝟘) T T
+      ∙ sum-ext _ _ T (λ j.
+          sum-ext _ _ T (λ i. cond-sum (ltb j (L i)) (a j) (λ e. Ψ i j e) dh)
+            ∙ sum-swap (λ i e. a j e * cond (ltb j (L i)) (Ψ i j e) 𝟘) T dh
+            ∙ sum-ext _ _ dh (λ e. sum-scale (a j e) (λ i. cond (ltb j (L i)) (Ψ i j e) 𝟘) T))
+
+-- query row i's three terms (its query's, the keys' and the values' velocities dotted with their gradients)
+abbrev pub att_rq : (s : ℝ) (causal : Bool) (X vX dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h i : ℕ) → ℝ
+att_rq s c X vX dout T D dh tp b h i = sum (λ e. hq vX T D dh b h i e * att_dq s c X dout T D dh tp b h i e) dh
+
+abbrev pub att_rk : (s : ℝ) (causal : Bool) (X vX dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h i : ℕ) → ℝ
+att_rk s c X vX dout T D dh tp b h i =
+    sum (λ j. sum (λ e. hk vX T D dh b h j e
+      * (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j
+           * hq X T D dh b h i e)) dh) (lim c T i)
+
+abbrev pub att_rv : (s : ℝ) (causal : Bool) (X vX dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h i : ℕ) → ℝ
+att_rv s c X vX dout T D dh tp b h i =
+    sum (λ j. sum (λ e. hv vX T D dh b h j e
+      * (row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j * hg dout T D dh b h i e)) dh) (lim c T i)
+
+-- token j's key and value terms
+abbrev pub att_ck : (s : ℝ) (causal : Bool) (X vX dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h j : ℕ) → ℝ
+att_ck s c X vX dout T D dh tp b h j = sum (λ e. hk vX T D dh b h j e * att_dk s c X dout T D dh tp b h j e) dh
+
+abbrev pub att_cv : (s : ℝ) (causal : Bool) (X vX dout : RT) (T D dh : ℕ) → 0 <ℕ T → (b h j : ℕ) → ℝ
+att_cv s c X vX dout T D dh tp b h j = sum (λ e. hv vX T D dh b h j e * att_dv s c X dout T D dh tp b h j e) dh
+
+-- per batch and head: the rows' terms are the tokens' terms
+pub att_core : (s : ℝ) (c : Bool) (X vX dout : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h : ℕ)
+    → sum (λ i. att_rq s c X vX dout T D dh tp b h i + att_rk s c X vX dout T D dh tp b h i + att_rv s c X vX dout T D dh tp b h i) T
+      ≡ sum (λ j. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j + att_cv s c X vX dout T D dh tp b h j) T
+att_core s c X vX dout T D dh tp b h =
+    sum-add (λ i. att_rq s c X vX dout T D dh tp b h i + att_rk s c X vX dout T D dh tp b h i) (att_rv s c X vX dout T D dh tp b h) T
+      ∙ ap (λ u. u + sum (att_rv s c X vX dout T D dh tp b h) T) (sum-add (att_rq s c X vX dout T D dh tp b h) (att_rk s c X vX dout T D dh tp b h) T)
+      ∙ rw (keys, values) refl
+      ∙ sym (sum-add (λ j. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j) (att_cv s c X vX dout T D dh tp b h) T
+          ∙ ap (λ u. u + sum (att_cv s c X vX dout T D dh tp b h) T) (sum-add (att_rq s c X vX dout T D dh tp b h) (att_ck s c X vX dout T D dh tp b h) T))
+  where
+    keys : sum (att_rk s c X vX dout T D dh tp b h) T ≡ sum (att_ck s c X vX dout T D dh tp b h) T
+    keys = sum-mask-swap (lim c T) T dh (lim-le c T) (hk vX T D dh b h)
+        (λ i j e. row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j
+           * hq X T D dh b h i e)
+
+    values : sum (att_rv s c X vX dout T D dh tp b h) T ≡ sum (att_cv s c X vX dout T D dh tp b h) T
+    values = sum-mask-swap (lim c T) T dh (lim-le c T) (hv vX T D dh b h)
+        (λ i j e. row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j * hg dout T D dh b h i e)
+
+-- the backward's dot product with the velocities of qkv, as the tokens' terms by batch, head and token
+pub att_target : (s : ℝ) (c : Bool) (X vX dout : RT) (B T D H dh : ℕ) (tp : 0 <ℕ T) → H *ℕ dh ≡ D
+    → sum (λ k. vX k * att_vjp s c X dout T D dh tp k) (B *ℕ (T *ℕ (3 *ℕ D)))
+      ≡ sum (λ b. sum (λ h. sum (λ j. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j
+                                        + att_cv s c X vX dout T D dh tp b h j) T) H) B
+att_target s c X vX dout B T D H dh tp hd =
+    sum-btf (λ k b j f. vX k * att_grad s c X dout T D dh tp b j f) B T (3 *ℕ D)
+      ∙ sum-ext _ _ B (λ b.
+          sum-ext _ _ T (λ j. row b j)
+            ∙ sum-swap (λ j h. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j
+                                 + att_cv s c X vX dout T D dh tp b h j) T H)
+  where
+    qpart : (b j : ℕ) → sum (λ f. vX (at2 T (3 *ℕ D) b j f) * att_grad s c X dout T D dh tp b j f) D
+        ≡ sum (λ h. att_rq s c X vX dout T D dh tp b h j) H
+    qpart b j =
+        sum-ext-lt _ (λ f. vX (at2 T (3 *ℕ D) b j f) * att_dq s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh)) D
+            (λ f l. rw ((ltb-eq-true_iff f D).1 l) refl)
+          ∙ sum-heads (λ f h e. vX (at2 T (3 *ℕ D) b j f) * att_dq s c X dout T D dh tp b h j e) D H dh hd
+
+    kpart : (b j : ℕ) → sum (λ f. vX (at2 T (3 *ℕ D) b j (D +ℕ f)) * att_grad s c X dout T D dh tp b j (D +ℕ f)) D
+        ≡ sum (λ h. att_ck s c X vX dout T D dh tp b h j) H
+    kpart b j =
+        sum-ext-lt _ (λ f. vX (at2 T (3 *ℕ D) b j (D +ℕ f)) * att_dk s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh)) D
+            (λ f l. rw ((ltb-eq-false_iff (D +ℕ f) D).1 omega, (ltb-eq-true_iff (D +ℕ f) (2 *ℕ D)).1 omega, back f) refl)
+          ∙ sum-heads (λ f h e. vX (at2 T (3 *ℕ D) b j (D +ℕ f)) * att_dk s c X dout T D dh tp b h j e) D H dh hd
+      where
+        back : (f : ℕ) → D +ℕ f -ℕ D ≡ f
+        back f = omega
+
+    vpart : (b j : ℕ) → sum (λ f. vX (at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ f)) * att_grad s c X dout T D dh tp b j (2 *ℕ D +ℕ f)) D
+        ≡ sum (λ h. att_cv s c X vX dout T D dh tp b h j) H
+    vpart b j =
+        sum-ext-lt _ (λ f. vX (at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ f)) * att_dv s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh)) D
+            (λ f l. rw ((ltb-eq-false_iff (2 *ℕ D +ℕ f) D).1 omega, (ltb-eq-false_iff (2 *ℕ D +ℕ f) (2 *ℕ D)).1 omega, back f) refl)
+          ∙ sum-heads (λ f h e. vX (at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ f)) * att_dv s c X dout T D dh tp b h j e) D H dh hd
+      where
+        back : (f : ℕ) → 2 *ℕ D +ℕ f -ℕ 2 *ℕ D ≡ f
+        back f = omega
+
+    row : (b j : ℕ) → sum (λ f. vX (at2 T (3 *ℕ D) b j f) * att_grad s c X dout T D dh tp b j f) (3 *ℕ D)
+        ≡ sum (λ h. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j + att_cv s c X vX dout T D dh tp b h j) H
+    row b j =
+        sum-thirds (λ f. vX (at2 T (3 *ℕ D) b j f) * att_grad s c X dout T D dh tp b j f) D
+          ∙ rw (qpart b j, kpart b j, vpart b j)
+              (sym (sum-add (λ h. att_rq s c X vX dout T D dh tp b h j + att_ck s c X vX dout T D dh tp b h j)
+                      (λ h. att_cv s c X vX dout T D dh tp b h j) H
+                    ∙ ap (λ u. u + sum (λ h. att_cv s c X vX dout T D dh tp b h j) H)
+                        (sum-add (λ h. att_rq s c X vX dout T D dh tp b h j) (λ h. att_ck s c X vX dout T D dh tp b h j) H)))
+
+-- the dout-weighted output, by batch, head, query and feature
+pub att_flat : (s : ℝ) (c : Bool) (X dout : RT) (B T D H dh : ℕ) (tp : 0 <ℕ T) → H *ℕ dh ≡ D
+    → sum (λ r. dout r * att_fwd s c X T D dh tp r) (B *ℕ (T *ℕ D))
+      ≡ sum (λ b. sum (λ h. sum (λ i. sum (λ e. hg dout T D dh b h i e * att_out s c X T D dh tp b h i e) dh) T) H) B
+att_flat s c X dout B T D H dh tp hd =
+    sum-btf (λ k b i f. dout k * att_out s c X T D dh tp b (f /ℕ dh) i (f %ℕ dh)) B T D
+      ∙ sum-ext _ _ B (λ b.
+          sum-ext _ _ T (λ i. sum-heads (λ f h e. dout (at2 T D b i f) * att_out s c X T D dh tp b h i e) D H dh hd)
+            ∙ sum-swap (λ i h. sum (λ e. hg dout T D dh b h i e * att_out s c X T D dh tp b h i e) dh) T H)
+
+pub at2-lt : (B T F b i f : ℕ) → b <ℕ B → i <ℕ T → f <ℕ F → at2 T F b i f <ℕ B *ℕ (T *ℕ F)
+at2-lt B T F b i f lb li lf =
+    let m = dm-lt (b *ℕ T +ℕ i) (B *ℕ T) F f (dm-lt b B T i lb li) lf in
+    let e = mul_assoc B T F in
+    omega
+
+pub head-lt : (D H dh h e : ℕ) → H *ℕ dh ≡ D → h <ℕ H → e <ℕ dh → h *ℕ dh +ℕ e <ℕ D
+head-lt D H dh h e hd lh le = let m = dm-lt h H dh e lh le in omega
+
+-- along a curve X of qkv, the dout-weighted output of attention moves with the velocities dotted with the
+-- backward's gradient
+pub attention_curve : (s : ℝ) (c : Bool) (X : ℕ → ℝ → ℝ) (vX dout : RT) (B T D H dh : ℕ) (tp : 0 <ℕ T) (t0 : ℝ)
+    → H *ℕ dh ≡ D
+    → ((k : ℕ) → k <ℕ B *ℕ (T *ℕ (3 *ℕ D)) → DerivAt (λ t (u : Unit {0}). X k t) t0 tt (vX k))
+    → DerivAt (λ t (u : Unit {0}). sum (λ r. dout r * att_fwd s c (λ k. X k t) T D dh tp r) (B *ℕ (T *ℕ D))) t0 tt
+        (sum (λ k. vX k * att_vjp s c (λ k. X k t0) dout T D dh tp k) (B *ℕ (T *ℕ (3 *ℕ D))))
+attention_curve s c X vX dout B T D H dh tp t0 hd dX =
+    DerivAt-fun
+      (λ t. sum (λ r. dout r * att_fwd s c (λ k. X k t) T D dh tp r) (B *ℕ (T *ℕ D)))
+      (λ t. sum (λ b. sum (λ h. sum (λ i. sum (λ e. hg dout T D dh b h i e * att_out s c (λ k. X k t) T D dh tp b h i e) dh) T) H) B)
+      t0 _ (λ t. att_flat s c (λ k. X k t) dout B T D H dh tp hd)
+      (DerivAt-same _ t0 tt _ _
+        (sum-ext _ _ B (λ b. sum-ext _ _ H (λ h. att_core s c (λ k. X k t0) vX dout T D dh tp b h))
+          ∙ sym (att_target s c (λ k. X k t0) vX dout B T D H dh tp hd))
+        (DerivAt-sum
+          (λ b t. sum (λ h. sum (λ i. sum (λ e. hg dout T D dh b h i e * att_out s c (λ k. X k t) T D dh tp b h i e) dh) T) H)
+          (λ b. sum (λ h. sum (λ i. att_rq s c (λ k. X k t0) vX dout T D dh tp b h i + att_rk s c (λ k. X k t0) vX dout T D dh tp b h i
+                                    + att_rv s c (λ k. X k t0) vX dout T D dh tp b h i) T) H)
+          t0 B
+          (λ b lb. DerivAt-sum
+            (λ h t. sum (λ i. sum (λ e. hg dout T D dh b h i e * att_out s c (λ k. X k t) T D dh tp b h i e) dh) T)
+            (λ h. sum (λ i. att_rq s c (λ k. X k t0) vX dout T D dh tp b h i + att_rk s c (λ k. X k t0) vX dout T D dh tp b h i
+                              + att_rv s c (λ k. X k t0) vX dout T D dh tp b h i) T)
+            t0 H
+            (λ h lh. DerivAt-sum
+              (λ i t. sum (λ e. hg dout T D dh b h i e * att_out s c (λ k. X k t) T D dh tp b h i e) dh)
+              (λ i. att_rq s c (λ k. X k t0) vX dout T D dh tp b h i + att_rk s c (λ k. X k t0) vX dout T D dh tp b h i
+                      + att_rv s c (λ k. X k t0) vX dout T D dh tp b h i)
+              t0 T
+              (λ i li. att_row_curve s (lim c T i) dh (lim-pos c T i tp) (hg dout T D dh b h i)
+                (λ e t. hq (λ k. X k t) T D dh b h i e) (λ j e t. hk (λ k. X k t) T D dh b h j e) (λ j e t. hv (λ k. X k t) T D dh b h j e)
+                (hq vX T D dh b h i) (hk vX T D dh b h) (hv vX T D dh b h) t0
+                (λ e le. dX _ (at2-lt B T (3 *ℕ D) b i _ lb li (let q = head-lt D H dh h e hd lh le in omega)))
+                (λ j e lj le. dX _ (at2-lt B T (3 *ℕ D) b j _ lb (let m = lim-le c T i li in omega)
+                   (let q = head-lt D H dh h e hd lh le in omega)))
+                (λ j e lj le. dX _ (at2-lt B T (3 *ℕ D) b j _ lb (let m = lim-le c T i li in omega)
+                   (let q = head-lt D H dh h e hd lh le in omega))))))))
+
+-- ---- 10. Attention reads only the coordinates of qkv
+
+pub softmax-cong : (s : ℝ) (x x' : ℕ → ℝ) (n : ℕ) (pos pos' : 0 <ℕ n) → ((j : ℕ) → j <ℕ n → x j ≡ x' j)
+    → (j : ℕ) → j <ℕ n → softmax s x n pos j ≡ softmax s x' n pos' j
+softmax-cong s x x' n pos pos' e j l =
+    ap (λ u. exp (s * u) * inv (sum_exp s x n) (inr (sum_exp-pos s x n pos))) (e j l)
+      ∙ ap (λ w. exp (s * x' j) * w)
+          (inv-cong (sum_exp s x n) (sum_exp s x' n) (sum-ext-lt _ _ n (λ k lk. ap (λ u. exp (s * u)) (e k lk)))
+            (inr (sum_exp-pos s x n pos)) (inr (sum_exp-pos s x' n pos')))
+
+pub att_out-cong : (s : ℝ) (c : Bool) (X X' : RT) (B T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h i e : ℕ)
+    → ((k : ℕ) → k <ℕ B *ℕ (T *ℕ (3 *ℕ D)) → X k ≡ X' k) → H *ℕ dh ≡ D
+    → b <ℕ B → i <ℕ T → h <ℕ H → e <ℕ dh
+    → att_out s c X T D dh tp b h i e ≡ att_out s c X' T D dh tp' b h i e
+att_out-cong s c X X' B T D H dh tp tp' b h i e ag hd lb li lh le =
+    sum-ext-lt _ _ (lim c T i) (λ j lj.
+      let jT : j <ℕ T = (let m = lim-le c T i li in omega) in
+      rw (softmax-cong s (λ j. sum (λ e. hq X T D dh b h i e * hk X T D dh b h j e) dh)
+            (λ j. sum (λ e. hq X' T D dh b h i e * hk X' T D dh b h j e) dh) (lim c T i) (lim-pos c T i tp) (lim-pos c T i tp')
+            (λ j' lj'. sum-ext-lt _ _ dh (λ e' le'.
+               let f : h *ℕ dh +ℕ e' <ℕ D = head-lt D H dh h e' hd lh le' in
+               let jT' : j' <ℕ T = (let m = lim-le c T i li in omega) in
+               rw (ag _ (at2-lt B T (3 *ℕ D) b i _ lb li omega), ag _ (at2-lt B T (3 *ℕ D) b j' _ lb jT' omega)) refl))
+            j lj,
+          ag _ (at2-lt B T (3 *ℕ D) b j _ lb jT (let f = head-lt D H dh h e hd lh le in omega)))
+        refl)
+
+pub att_fwd-cong : (s : ℝ) (c : Bool) (X X' : RT) (B T D H dh : ℕ) (tp tp' : 0 <ℕ T)
+    → ((k : ℕ) → k <ℕ B *ℕ (T *ℕ (3 *ℕ D)) → X k ≡ X' k) → H *ℕ dh ≡ D
+    → (k : ℕ) → k <ℕ B *ℕ (T *ℕ D) → att_fwd s c X T D dh tp k ≡ att_fwd s c X' T D dh tp' k
+att_fwd-cong s c X X' B T D H dh tp tp' ag hd k l = elim (eq-zero-or-pos D) [
+  | inl z ↦ absurd (let e : B *ℕ T *ℕ D ≡ zero = ap (λ m. B *ℕ T *ℕ m) z ∙ mul-zero (B *ℕ T) in
+                    let a = mul_assoc B T D in omega)
+  | inr pd ↦ elim (eq-zero-or-pos dh) [
+      | inl z ↦ absurd (let e : H *ℕ dh ≡ zero = ap (λ m. H *ℕ m) z ∙ mul-zero H in omega)
+      | inr pdh ↦
+          let bt : k /ℕ D <ℕ B *ℕ T = (div-lt_iff_lt-mul pd).1 (let a = mul_assoc B T D in omega) in
+          let fD : k %ℕ D <ℕ D = mod-lt k pd in
+          att_out-cong s c X X' B T D H dh tp tp' _ _ _ _ ag hd
+            ((div-lt_iff_lt-mul tp).1 bt) (mod-lt (k /ℕ D) tp)
+            ((div-lt_iff_lt-mul pdh).1 (the_lt (k %ℕ D) fD)) (mod-lt (k %ℕ D) pdh)
+      ]
+  ]
+  where
+    the_lt : (f : ℕ) → f <ℕ D → f <ℕ H *ℕ dh
+    the_lt f q = omega
+
+-- ---- 11. Attention's node: qkv [B, T, 3 D] (input 0) to [B, T, D], H heads of D / H features, scale s
+
+pub attention_sem : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) → NodeSem
+unfolding sum
+attention_sem qkv B T D H s c = record {
+  ar = 1;
+  inp = λ p. qkv;
+  n = B *ℕ (T *ℕ D);
+  nin = λ p. B *ℕ (T *ℕ (3 *ℕ D));
+  Dom = λ ins. (0 <ℕ H) × ((H *ℕ (D /ℕ H) ≡ D) × ((0 <ℕ T) × Unit {1}));
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. att_fwd s c (ins 0) T D (D /ℕ H) d.1.1.0 k;
+  vjp = λ ins d sm dout p k. att_vjp s c (ins 0) dout T D (D /ℕ H) d.1.1.0 k;
+  fwd_cong = λ ins ins' d d' e k l.
+    att_fwd-cong s c (ins 0) (ins' 0) B T D H (D /ℕ H) d.1.1.0 d'.1.1.0 (λ k' l'. e 0 k' omega l') d.1.0 k l;
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (zero_plus _)
+      (DerivAt-fun
+        (λ t. sum (λ r. dout r * att_fwd s c (λ k. ins 0 k t) T D (D /ℕ H) (dom t).1.1.0 r) (B *ℕ (T *ℕ D)))
+        (λ t. sum (λ r. dout r * att_fwd s c (λ k. ins 0 k t) T D (D /ℕ H) (dom t0).1.1.0 r) (B *ℕ (T *ℕ D)))
+        t0 _
+        (λ t. ap (λ p. sum (λ r. dout r * att_fwd s c (λ k. ins 0 k t) T D (D /ℕ H) p r) (B *ℕ (T *ℕ D))) (le_prop _ _))
+        (attention_curve s c (λ k t. ins 0 k t) (v 0) dout B T D H (D /ℕ H) (dom t0).1.1.0 t0 (dom t0).1.0
+          (λ k l. dv 0 k omega l))); }
+  where
+    zero_plus : (p : ℝ) → p ≡ 𝟘 + p
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 12. Index maps: out k = x (π k) for a bijection π of the coordinates below n, with inverse σ
+
+pub eqb-perm : (n : ℕ) (π σ : ℕ → ℕ) → ((c : ℕ) → c <ℕ n → π (σ c) ≡ c) → ((k : ℕ) → k <ℕ n → σ (π k) ≡ k)
+    → (c k : ℕ) → c <ℕ n → k <ℕ n → eqb c (π k) ≡ eqb k (σ c)
+eqb-perm n π σ πσ σπ c k lc lk = go (eqb c (π k)) refl
+  where
+    go : (b : Bool) → eqb c (π k) ≡ b → eqb c (π k) ≡ eqb k (σ c)
+    go true e = e ∙ sym ((eqb-eq-true_iff k (σ c)).1 (sym (σπ k lk) ∙ ap σ (sym ((eqb-eq-true_iff c (π k)).0 e))))
+    go false e = e ∙ sym ((eqb-eq-false_iff k (σ c)).1 (λ q. (eqb-eq-false_iff c (π k)).0 e (sym (πσ c lc) ∙ ap π (sym q))))
+
+-- reindexing a sum by the bijection: sum_k g k f (π k) is sum_c f c g (σ c)
+pub sum-perm : (n : ℕ) (π σ : ℕ → ℕ) → ((k : ℕ) → k <ℕ n → π k <ℕ n) → ((c : ℕ) → c <ℕ n → σ c <ℕ n)
+    → ((c : ℕ) → c <ℕ n → π (σ c) ≡ c) → ((k : ℕ) → k <ℕ n → σ (π k) ≡ k)
+    → (f g : ℕ → ℝ) → sum (λ k. g k * f (π k)) n ≡ sum (λ c. f c * g (σ c)) n
+sum-perm n π σ hπ hσ πσ σπ f g =
+    sum-ext-lt (λ k. g k * f (π k)) (λ k. sum (λ c. cond (eqb c (π k)) (f c * g k) 𝟘) n) n
+        (λ k l. comm (g k) (f (π k))
+          ∙ sym (sum-pick (λ c. f c * g k) (π k) n ∙ rw ((ltb-eq-true_iff (π k) n).1 (hπ k l)) refl))
+      ∙ sum-swap (λ k c. cond (eqb c (π k)) (f c * g k) 𝟘) n n
+      ∙ sum-ext-lt _ _ n (λ c lc.
+          sum-ext-lt _ (λ k. cond (eqb k (σ c)) (f c * g k) 𝟘) n (λ k lk. rw (eqb-perm n π σ πσ σπ c k lc lk) refl)
+            ∙ sum-pick (λ k. f c * g k) (σ c) n
+            ∙ rw ((ltb-eq-true_iff (σ c) n).1 (hσ c lc)) refl)
+  where
+    comm : (a b : ℝ) → a * b ≡ b * a
+    comm = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the node: input x (n coordinates), out k = x (π k), the gradient at c = dout (σ c)
+pub index_map_sem : (x n : ℕ) (π σ : ℕ → ℕ) (hπ : (k : ℕ) → k <ℕ n → π k <ℕ n) (hσ : (c : ℕ) → c <ℕ n → σ c <ℕ n)
+    (πσ : (c : ℕ) → c <ℕ n → π (σ c) ≡ c) (σπ : (k : ℕ) → k <ℕ n → σ (π k) ≡ k) → NodeSem
+unfolding sum
+index_map_sem x n π σ hπ hσ πσ σπ = record {
+  ar = 1;
+  inp = λ p. x;
+  n = n;
+  nin = λ p. n;
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. ins 0 (π k);
+  vjp = λ ins d s dout p c. dout (σ c);
+  fwd_cong = λ ins ins' d d' e k l. e 0 (π k) omega (hπ k l);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (sum-perm n π σ hπ hσ πσ σπ (v 0) dout ∙ zero_plus _)
+      (DerivAt-dot dout (λ k t. ins 0 (π k) t) (λ k. v 0 (π k)) t0 n (λ k l. dv 0 (π k) omega (hπ k l))); }
+  where
+    zero_plus : (p : ℝ) → p ≡ 𝟘 + p
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 13. Exchanging two middle dimensions: [A, Y, X, Z] to [A, X, Y, Z]
+
+-- a flat index of [A, Y, X, Z] to the index of the same element in [A, X, Y, Z]
+abbrev pub swp : (X Y Z : ℕ) → ℕ → ℕ
+swp X Y Z k =
+    ((((k /ℕ Z) /ℕ X) /ℕ Y *ℕ X +ℕ (k /ℕ Z) %ℕ X) *ℕ Y +ℕ ((k /ℕ Z) /ℕ X) %ℕ Y) *ℕ Z +ℕ k %ℕ Z
+
+pub dm-split : (k Z : ℕ) → (k /ℕ Z) *ℕ Z +ℕ k %ℕ Z ≡ k
+dm-split k Z = let e = div-add-mod k Z in let f = mul_comm Z (k /ℕ Z) in omega
+
+pub swp-enc : (X Y Z a x y z : ℕ) → x <ℕ X → y <ℕ Y → z <ℕ Z
+    → swp X Y Z (((a *ℕ Y +ℕ y) *ℕ X +ℕ x) *ℕ Z +ℕ z) ≡ ((a *ℕ X +ℕ x) *ℕ Y +ℕ y) *ℕ Z +ℕ z
+swp-enc X Y Z a x y z lx ly lz =
+    rw (dm-div ((a *ℕ Y +ℕ y) *ℕ X +ℕ x) Z z lz, dm-mod ((a *ℕ Y +ℕ y) *ℕ X +ℕ x) Z z lz,
+        dm-div (a *ℕ Y +ℕ y) X x lx, dm-mod (a *ℕ Y +ℕ y) X x lx, dm-div a Y y ly, dm-mod a Y y ly) refl
+
+-- the exchange back undoes it
+pub swp-swp : (X Y Z c : ℕ) → 0 <ℕ X → 0 <ℕ Y → 0 <ℕ Z → swp X Y Z (swp Y X Z c) ≡ c
+swp-swp X Y Z c pX pY pZ =
+    swp-enc X Y Z (((c /ℕ Z) /ℕ Y) /ℕ X) (((c /ℕ Z) /ℕ Y) %ℕ X) ((c /ℕ Z) %ℕ Y) (c %ℕ Z)
+        (mod-lt ((c /ℕ Z) /ℕ Y) pX) (mod-lt (c /ℕ Z) pY) (mod-lt c pZ)
+      ∙ rw (dm-split ((c /ℕ Z) /ℕ Y) X, dm-split (c /ℕ Z) Y, dm-split c Z) refl
+
+pub pos-r : (k m n : ℕ) → k <ℕ m *ℕ n → 0 <ℕ n
+pos-r k m n l = elim (eq-zero-or-pos n) [
+  | inl z ↦ absurd (let e : m *ℕ n ≡ zero = ap (λ u. m *ℕ u) z ∙ mul-zero m in omega)
+  | inr p ↦ p
+  ]
+
+pub pos-l : (k m n : ℕ) → k <ℕ m *ℕ n → 0 <ℕ m
+pos-l k m n l = elim (eq-zero-or-pos m) [
+  | inl z ↦ absurd (let e : m *ℕ n ≡ zero = ap (λ u. u *ℕ n) z ∙ zero-mul n in omega)
+  | inr p ↦ p
+  ]
+
+-- an index below A * Y * X * Z lands below A * X * Y * Z
+pub swp-lt : (A X Y Z k : ℕ) → k <ℕ A *ℕ Y *ℕ X *ℕ Z → swp X Y Z k <ℕ A *ℕ X *ℕ Y *ℕ Z
+swp-lt A X Y Z k l =
+    let pZ = pos-r k (A *ℕ Y *ℕ X) Z l in
+    let l1 : k /ℕ Z <ℕ A *ℕ Y *ℕ X = (div-lt_iff_lt-mul pZ).1 l in
+    let pX = pos-r (k /ℕ Z) (A *ℕ Y) X l1 in
+    let l2 : (k /ℕ Z) /ℕ X <ℕ A *ℕ Y = (div-lt_iff_lt-mul pX).1 l1 in
+    let pY = pos-r ((k /ℕ Z) /ℕ X) A Y l2 in
+    let l3 : ((k /ℕ Z) /ℕ X) /ℕ Y <ℕ A = (div-lt_iff_lt-mul pY).1 l2 in
+    dm-lt _ (A *ℕ X *ℕ Y) Z (k %ℕ Z)
+      (dm-lt _ (A *ℕ X) Y (((k /ℕ Z) /ℕ X) %ℕ Y)
+        (dm-lt _ A X ((k /ℕ Z) %ℕ X) l3 (mod-lt (k /ℕ Z) pX)) (mod-lt ((k /ℕ Z) /ℕ X) pY))
+      (mod-lt k pZ)
+
+-- the same element count in both orders
+pub swap-size : (A X Y Z : ℕ) → A *ℕ Y *ℕ X *ℕ Z ≡ A *ℕ X *ℕ Y *ℕ Z
+swap-size A X Y Z = ap (λ u. u *ℕ Z) (mul_right_comm A Y X)
+
+-- the exchange is a bijection of the indices below A * X * Y * Z, the exchange back its inverse
+pub swp-back-lt : (A X Y Z c : ℕ) → c <ℕ A *ℕ X *ℕ Y *ℕ Z → swp Y X Z c <ℕ A *ℕ X *ℕ Y *ℕ Z
+swp-back-lt A X Y Z c l = let e = swap-size A Y X Z in let m = swp-lt A Y X Z c l in omega
+
+pub swp-there-lt : (A X Y Z k : ℕ) → k <ℕ A *ℕ X *ℕ Y *ℕ Z → swp X Y Z k <ℕ A *ℕ X *ℕ Y *ℕ Z
+swp-there-lt A X Y Z k l = let e = swap-size A X Y Z in swp-lt A X Y Z k omega
+
+pub swp-pos : (A X Y Z c : ℕ) → c <ℕ A *ℕ X *ℕ Y *ℕ Z → (0 <ℕ X) × ((0 <ℕ Y) × (0 <ℕ Z))
+swp-pos A X Y Z c l =
+    let pZ = pos-r c (A *ℕ X *ℕ Y) Z l in
+    let pAXY = pos-l c (A *ℕ X *ℕ Y) Z l in
+    (pos-r zero A X (pos-l zero (A *ℕ X) Y pAXY), (pos-r zero (A *ℕ X) Y pAXY, pZ))
+
+-- ---- 14. The index-map nodes: permute4 with perm [0, 2, 1, 3], patchify and unpatchify
+
+-- permute4 with perm [0, 2, 1, 3]: x [A, M, N, Z] to out [A, N, M, Z]
+pub permute_mid_sem : (x A M N Z : ℕ) → NodeSem
+permute_mid_sem x A M N Z =
+    index_map_sem x (A *ℕ N *ℕ M *ℕ Z) (swp M N Z) (swp N M Z)
+      (λ k l. let e = swap-size A N M Z in let m = swp-lt A M N Z k l in omega)
+      (λ c l. swp-there-lt A N M Z c l)
+      (λ c l. let ps = swp-pos A N M Z c l in swp-swp M N Z c ps.1.0 ps.0 ps.1.1)
+      (λ k l. let ps = swp-pos A N M Z k l in swp-swp N M Z k ps.0 ps.1.0 ps.1.1)
+
+-- patches: out [B, hp * wp, C * p * p] of img [B, C, hp * p, wp * p]; the patch index k read as an image
+-- index in two exchanges, the patch's column past the channel and row in the patch, then the patch's row
+-- past the channel
+abbrev pub patch_π : (C hp wp p : ℕ) → ℕ → ℕ
+patch_π C hp wp p k = swp C hp (p *ℕ (wp *ℕ p)) (swp (C *ℕ p) wp p k)
+
+abbrev pub patch_σ : (C hp wp p : ℕ) → ℕ → ℕ
+patch_σ C hp wp p c = swp wp (C *ℕ p) p (swp hp C (p *ℕ (wp *ℕ p)) c)
+
+-- the element counts that the two exchanges see
+pub patch-size1 : (B C hp wp p : ℕ) → B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) ≡ B *ℕ hp *ℕ wp *ℕ (C *ℕ p) *ℕ p
+patch-size1 B C hp wp p = sym (
+    mul_assoc (B *ℕ hp *ℕ wp) (C *ℕ p) p
+      ∙ ap (λ u. B *ℕ hp *ℕ wp *ℕ u) (mul_assoc C p p)
+      ∙ mul_assoc (B *ℕ hp) wp (C *ℕ (p *ℕ p))
+      ∙ mul_assoc B hp (wp *ℕ (C *ℕ (p *ℕ p))))
+
+pub patch-size2 : (B C hp wp p : ℕ) → B *ℕ hp *ℕ (C *ℕ p) *ℕ wp *ℕ p ≡ B *ℕ hp *ℕ C *ℕ (p *ℕ (wp *ℕ p))
+patch-size2 B C hp wp p =
+    mul_assoc (B *ℕ hp *ℕ (C *ℕ p)) wp p
+      ∙ ap (λ u. u *ℕ (wp *ℕ p)) (sym (mul_assoc (B *ℕ hp) C p))
+      ∙ mul_assoc (B *ℕ hp *ℕ C) p (wp *ℕ p)
+
+pub patch-pos : (B C hp wp p k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → (0 <ℕ C *ℕ p) × ((0 <ℕ wp) × ((0 <ℕ p) × ((0 <ℕ C) × ((0 <ℕ hp) × (0 <ℕ p *ℕ (wp *ℕ p))))))
+patch-pos B C hp wp p k l =
+    let a = pos-r k B _ l in
+    let h = pos-l zero hp _ a in
+    let b = pos-r zero hp _ a in
+    let w = pos-l zero wp _ b in
+    let c2 = pos-r zero wp _ b in
+    let c = pos-l zero C _ c2 in
+    let pp = pos-r zero C _ c2 in
+    let q = pos-l zero p p pp in
+    (mul-pos c q, (w, (q, (c, (h, mul-pos q (mul-pos w q))))))
+
+pub patch-π-lt : (B C hp wp p k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → patch_π C hp wp p k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+patch-π-lt B C hp wp p k l =
+    let e1 = patch-size1 B C hp wp p in
+    let e2 = patch-size2 B C hp wp p in
+    let e3 = swap-size (B *ℕ hp) (C *ℕ p) wp p in
+    let e4 = swap-size B C hp (p *ℕ (wp *ℕ p)) in
+    let m1 = swp-lt (B *ℕ hp) (C *ℕ p) wp p k omega in
+    let m2 = swp-lt B C hp (p *ℕ (wp *ℕ p)) (swp (C *ℕ p) wp p k) omega in
+    omega
+
+pub patch-σ-lt : (B C hp wp p c : ℕ) → c <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → patch_σ C hp wp p c <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+patch-σ-lt B C hp wp p c l =
+    let e1 = patch-size1 B C hp wp p in
+    let e2 = patch-size2 B C hp wp p in
+    let e3 = swap-size (B *ℕ hp) (C *ℕ p) wp p in
+    let e4 = swap-size B C hp (p *ℕ (wp *ℕ p)) in
+    let m1 = swp-lt B hp C (p *ℕ (wp *ℕ p)) c omega in
+    let m2 = swp-lt (B *ℕ hp) wp (C *ℕ p) p (swp hp C (p *ℕ (wp *ℕ p)) c) omega in
+    omega
+
+pub patch-πσ : (B C hp wp p c : ℕ) → c <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → patch_π C hp wp p (patch_σ C hp wp p c) ≡ c
+patch-πσ B C hp wp p c l =
+    let ps = patch-pos B C hp wp p c l in
+    ap (swp C hp (p *ℕ (wp *ℕ p))) (swp-swp (C *ℕ p) wp p (swp hp C (p *ℕ (wp *ℕ p)) c) ps.0 ps.1.0 ps.1.1.0)
+      ∙ swp-swp C hp (p *ℕ (wp *ℕ p)) c ps.1.1.1.0 ps.1.1.1.1.0 ps.1.1.1.1.1
+
+pub patch-σπ : (B C hp wp p k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → patch_σ C hp wp p (patch_π C hp wp p k) ≡ k
+patch-σπ B C hp wp p k l =
+    let ps = patch-pos B C hp wp p k l in
+    ap (swp wp (C *ℕ p) p) (swp-swp hp C (p *ℕ (wp *ℕ p)) (swp (C *ℕ p) wp p k) ps.1.1.1.1.0 ps.1.1.1.0 ps.1.1.1.1.1)
+      ∙ swp-swp wp (C *ℕ p) p k ps.1.0 ps.0 ps.1.1.0
+
+-- patchify: img [B, C, hp * p, wp * p] (input x) to [B, hp * wp, C * p * p], both counted as B * (hp * (wp * (C * (p * p))))
+pub patchify_sem : (x B C hp wp p : ℕ) → NodeSem
+patchify_sem x B C hp wp p =
+    index_map_sem x (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) (patch_π C hp wp p) (patch_σ C hp wp p)
+      (patch-π-lt B C hp wp p) (patch-σ-lt B C hp wp p) (patch-πσ B C hp wp p) (patch-σπ B C hp wp p)
+
+-- unpatchify: patches [B, hp * wp, C * p * p] (input x) back to [B, C, hp * p, wp * p]
+pub unpatchify_sem : (x B C hp wp p : ℕ) → NodeSem
+unpatchify_sem x B C hp wp p =
+    index_map_sem x (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) (patch_σ C hp wp p) (patch_π C hp wp p)
+      (patch-σ-lt B C hp wp p) (patch-π-lt B C hp wp p) (patch-σπ B C hp wp p) (patch-πσ B C hp wp p)
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub modulate_sem-ar : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) → (modulate_sem x cond B T D C scale_at shift base).ar ≡ 2
+unfolding modulate_sem
+modulate_sem-ar x cond B T D C scale_at shift base = refl
+
+pub modulate_sem-inp : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) (q : ℕ) → (modulate_sem x cond B T D C scale_at shift base).inp q ≡ pickN q x cond
+unfolding modulate_sem
+modulate_sem-inp x cond B T D C scale_at shift base q = refl
+
+pub attention_sem-ar : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) → (attention_sem qkv B T D H s causal).ar ≡ 1
+unfolding attention_sem
+attention_sem-ar qkv B T D H s causal = refl
+
+pub attention_sem-inp : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) (q : ℕ) → (attention_sem qkv B T D H s causal).inp q ≡ qkv
+unfolding attention_sem
+attention_sem-inp qkv B T D H s causal q = refl
+
+pub permute_mid_sem-ar : (x A M N Z : ℕ) → (permute_mid_sem x A M N Z).ar ≡ 1
+unfolding permute_mid_sem index_map_sem
+permute_mid_sem-ar x A M N Z = refl
+
+pub permute_mid_sem-inp : (x A M N Z : ℕ) (q : ℕ) → (permute_mid_sem x A M N Z).inp q ≡ x
+unfolding permute_mid_sem index_map_sem
+permute_mid_sem-inp x A M N Z q = refl
+
+pub patchify_sem-ar : (x B C hp wp p : ℕ) → (patchify_sem x B C hp wp p).ar ≡ 1
+unfolding patchify_sem index_map_sem
+patchify_sem-ar x B C hp wp p = refl
+
+pub patchify_sem-inp : (x B C hp wp p : ℕ) (q : ℕ) → (patchify_sem x B C hp wp p).inp q ≡ x
+unfolding patchify_sem index_map_sem
+patchify_sem-inp x B C hp wp p q = refl
+
+pub unpatchify_sem-ar : (x B C hp wp p : ℕ) → (unpatchify_sem x B C hp wp p).ar ≡ 1
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-ar x B C hp wp p = refl
+
+pub unpatchify_sem-inp : (x B C hp wp p : ℕ) (q : ℕ) → (unpatchify_sem x B C hp wp p).inp q ≡ x
+unfolding unpatchify_sem index_map_sem
+unpatchify_sem-inp x B C hp wp p q = refl

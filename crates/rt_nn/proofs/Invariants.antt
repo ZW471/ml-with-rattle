@@ -2,37 +2,43 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_nn.crate.given use graph-impl-Graph-reset-given, graph-impl-Graph-zero_grad-given, graph-impl-Graph-backward-given
-from Rattle.rt_nn.specs use ordered, unfreed_below
-from Prim.Native.Nat use ◌≤◌
+from Rattle.rt_nn.specs use ordered, unfreed_below, flags_ok, needs_below
+from Rattle.rt_nn.specs.Chain use ChainAt
+from Rattle.rt_nn.types use graph-Node as Node
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from RattleGenerated.Prelude use List
 from native.List use length
 from std.Path use ◌≡◌
 
--- A loop that changes nodes one at a time keeps the arena's length, its parameter count and its order.
+-- The arena's invariant as a loop carries it: the node count and the parameter count as on entry, and
+-- the parameters a prefix, the nodes ordered, no parameter freed, the flags as the forward methods
+-- computed them, every parameter needing a gradient.
+abbrev pub arena_inv : List Node → ℕ → List Node → ℕ → Type 0
+arena_inv nodes persistent nodes0 persistent0 =
+    (length nodes ≡ length nodes0) × (persistent ≡ persistent0)
+    × (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes
+    × flags_ok nodes × needs_below persistent nodes
+
+-- A loop that changes nodes one at a time keeps the arena's invariant.
 abbrev pub graph-impl-Graph-reset {𝓁} : graph-impl-Graph-reset-given {𝓁, _}
 graph-impl-Graph-reset = record {
-  loop-i = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
-      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
-      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
-      × unfreed_below now.self.old.persistent now.self.old.nodes;
+  loop-i = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent;
 }
 
 abbrev pub graph-impl-Graph-zero_grad {𝓁} : graph-impl-Graph-zero_grad-given {𝓁, _}
 graph-impl-Graph-zero_grad = record {
-  loop-i = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
-      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
-      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
-      × unfreed_below now.self.old.persistent now.self.old.nodes;
+  loop-i = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent;
 }
 
--- backward walks the nodes downwards and frees them as it goes; the arena's shape and order stay.
+-- backward walks the nodes downwards and frees them as it goes; the arena's invariant stays, and the
+-- chain rule's invariant (`ChainAt`, specs/Chain.antt) holds at every position of the walk: the loop
+-- variable is at most loss + 1, and the real model of the gradients, after processing the nodes from
+-- the loss down to the current position, has the loss's velocity as the unprocessed nodes' velocities
+-- dotted with their gradients plus the finished parameters'. The inner loop only accumulates floats,
+-- so it carries the arena's part alone (lifted to the outer invariant's universe).
 abbrev pub graph-impl-Graph-backward {𝓁} : graph-impl-Graph-backward-given {𝓁, _}
 graph-impl-Graph-backward = record {
-  loop-id = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
-      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
-      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
-      × unfreed_below now.self.old.persistent now.self.old.nodes;
-  loop-var = λ now. (length now.self.old.nodes ≡ length now.self-initial.old.nodes)
-      × (now.self.old.persistent ≡ now.self-initial.old.persistent)
-      × (now.self.old.persistent ≤ length now.self.old.nodes) × ordered now.self.old.nodes
-      × unfreed_below now.self.old.persistent now.self.old.nodes;
+  loop-id = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent
+      × ((now.id ≤ now.loss.field-0 + 1) × ChainAt now.self-initial.old.nodes now.self-initial.old.persistent now.loss.field-0 now.id);
+  loop-var = λ now. arena_inv now.self.old.nodes now.self.old.persistent now.self-initial.old.nodes now.self-initial.old.persistent × Unit {2};
 }

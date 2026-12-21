@@ -264,3 +264,29 @@ What we learned stating and proving that the backward kernels are derivatives (`
   that mounts `std`, `native`, `reals` (and `RattleFloats`, `RattleIeee`, `RattleIntegers`, `RattleSep`
   for float lemmas) in about two seconds a round, against a minute and more for the Bazel dev loop:
   prove the mathematics there, then move the file under `specs/` or `proofs/` and fix its imports.
+- **The chain rule through the graph, December 2026.** What proving `graph_chain_rule` taught. A loop
+  invariant may live in any universe: the `-given` record's `loop-x : ... → Type κ` takes κ from the
+  invariant, but all loops of one function share it, and the function must then be declared at that
+  logic level, `pub fn backward<level l>(&mut self, loss: Var) where l >= 2, logic l` (the clauses
+  follow the `where`); `Unit {2}` lifts a `Type 0` invariant for the other loop. The arena's invariant
+  was kept as one `abbrev` (`arena_inv`) so that a hand answer to a loop goal can be a pair whose first
+  component is `grind default_tactic` (the ruleset as a tactic term, with the goal's `known` in scope)
+  and whose second is the hand part; `known.loop-id.invariant.1.1` projects a nested product. A `Vec<T>`
+  of records is not stated by the forward methods beyond what `push` requires, so the flags needed
+  their own invariant (`flags_ok`, `needs_below`) with `set`/`take`/append lemmas like `ordered`'s; the
+  tactic closed every forward method's new `requires` on its own, and the Prelude's `||` computed in
+  `or_false` by cases on its first argument. `ℝ : Type 1`, and there is no cumulativity: a `Dom` field of
+  `Type 1` cannot hold `𝟘 < x` (`Type 0`) directly, so the `Nodes*` modules wrap such conditions in a
+  record (`Up`, `Lift1`, `Apart0`, or `× Unit {1}`). A plain `pub` definition unfolds only in its own
+  module (with an `unfolding NAME` line); marking the constructors `unfoldable` would have dragged their
+  private helpers and `unfold … in` terms along, so each `Nodes*` module exports `NAME-ar` and `NAME-inp`
+  lemmas instead, proved by `refl` where the constructor unfolds, and `Chain.antt`'s case lemmas `subst`
+  along them. In a `where` block a helper must stand above its first use and may not call the enclosing
+  recursive declaration (pass the recursive result in). `omega` reads truncated subtraction. A sum over
+  the positions `sum f 1` reduces to `𝟘 + f 0` only under `unfolding sum` (and `◌+◌` in some files), so
+  every `NodeSem` constructor carries that line. `reals.Analysis.DerivUnique` has `DerivAt-unique` under
+  a `LimitPoint` hypothesis, trivial on a total domain (`x + rat δ`), which is what turns two derivatives
+  of one weighted output into the identity the step of the invariant needs. The standalone checker
+  cannot see the crate's `Op`, so the mathematics was done there over an abstract `NodeSem` and the
+  dispatch on `Op` only in the Bazel dev loop; six scratch copies let six agents prove the operation
+  families in parallel.

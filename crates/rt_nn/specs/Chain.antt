@@ -1,0 +1,611 @@
+-- The chain rule through a `Graph`: the arena of `crates/rt_tensor/specs/Calculus/Arena.antt` built from
+-- the graph's own node list, with each operation's real semantics (`sem_of`) from the `Nodes*` modules,
+-- the hypotheses of the theorem derived from the arena's invariants (`ordered`, `flags_ok`,
+-- `needs_below`), the predicate `ChainAt` that `backward`'s loop carries, and the theorem `graph_chain_rule`:
+-- along any differentiable curve of the parameters, the loss has the derivative that the gradients the
+-- walk leaves on the parameters give, over the reals (the float tensors are related to this model only
+-- within rounding, as the kernels' clauses say).
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ, ℤ, ◌&&◌, ◌*◌ as ◌*ℕ◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌||◌
+from native.Nat use add-suc, add-zero, le_of_suc-le-suc, lt_of_lt_of_le, not-suc-le-zero, suc-add, suc-ne-zero, zero-add
+from native.List use get_elem?, get_or
+from RattleIntegers.Integer use negsuc, pos
+from reals.Analysis.Partial use DerivAt, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌
+from reals.Field.Sum use sum
+from Rattle.rt_nn.specs use flags_from, flags_ok, inputs_below, needs_at, needs_below, needs_from, needs_of, ordered, ordered_from
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
+from Rattle.rt_tensor.types use Indices, ops-BinOp as BinOp, ops-UnOp as UnOp, shape-Shape as Shape
+from RattleFloats.Rounds use real
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, add_scalar_sem, clamp_sem, cos_sem, exp_sem, log_sem, neg_sem, pow_sem, recip_sem, relu_sem, rsqrt_sem, scale_sem, sigmoid_sem, silu_sem, sin_sem, sqrt_sem, square_sem, tanh_sem
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use add_curve, add_sem, bcast_col_div_sem, bcast_col_sem, bcast_mid_div_sem, bcast_mid_sem, bcast_row_div_sem, bcast_row_sem, div_sem, mul_curve, mul_sem, sub_curve, sub_sem
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem, matmul_sem
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use gather_sem, mean_all_sem, reshape_sem, scatter_add_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem, transpose_sem, gather_sem-ar, gather_sem-inp, mean_all_sem-ar, mean_all_sem-inp, reshape_sem-ar, reshape_sem-inp, scatter_add_sem-ar, scatter_add_sem-inp, sum_all_sem-ar, sum_all_sem-inp, sum_cols_sem-ar, sum_cols_sem-inp, sum_mid_sem-ar, sum_mid_sem-inp, sum_rows_sem-ar, sum_rows_sem-inp, transpose_sem-ar, transpose_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cross_entropy_sem, glu_sem, layernorm_sem, softmax_sem, cross_entropy_sem-ar, cross_entropy_sem-inp, glu_sem-ar, glu_sem-inp, layernorm_sem-ar, layernorm_sem-inp, softmax_sem-ar, softmax_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, modulate_sem, patchify_sem, permute_mid_sem, pickN, unpatchify_sem, attention_sem-ar, attention_sem-inp, modulate_sem-ar, modulate_sem-inp, patchify_sem-ar, patchify_sem-inp, permute_mid_sem-ar, permute_mid_sem-inp, unpatchify_sem-ar, unpatchify_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use neg_sem-ar, neg_sem-inp, exp_sem-ar, exp_sem-inp, log_sem-ar, log_sem-inp, sqrt_sem-ar, sqrt_sem-inp, rsqrt_sem-ar, rsqrt_sem-inp, square_sem-ar, square_sem-inp, relu_sem-ar, relu_sem-inp, silu_sem-ar, silu_sem-inp, tanh_sem-ar, tanh_sem-inp, sin_sem-ar, sin_sem-inp, cos_sem-ar, cos_sem-inp, scale_sem-ar, scale_sem-inp, add_scalar_sem-ar, add_scalar_sem-inp, pow_sem-ar, pow_sem-inp, clamp_sem-ar, clamp_sem-inp, abs_sem-ar, abs_sem-inp, sigmoid_sem-ar, sigmoid_sem-inp, recip_sem-ar, recip_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use at2, add_sem-ar, add_sem-inp, sub_sem-ar, sub_sem-inp, mul_sem-ar, mul_sem-inp, div_sem-ar, div_sem-inp, bcast_row_sem-ar, bcast_row_sem-inp, bcast_col_sem-ar, bcast_col_sem-inp, bcast_mid_sem-ar, bcast_mid_sem-inp, bcast_row_div_sem-ar, bcast_row_div_sem-inp, bcast_col_div_sem-ar, bcast_col_div_sem-inp, bcast_mid_div_sem-ar, bcast_mid_div_sem-inp
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem-ar, matmul_batched_sem-inp, matmul_sem-ar, matmul_sem-inp, pos2
+from Rattle.rt_tensor.specs.Calculus.Arena use true_ne_false
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.Arena use Arena, Curve, Inv, NodeSem, RT, bwd, ins_at, inv_init, inv_step
+from Rattle.rt_tensor.specs.Calculus.Sums use DerivAt-const_of
+from Rattle.rt_tensor.specs.Calculus.Velocity use Given, chain_rule_params, hyps_of, vel_of
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Logic use ◌⊎◌, ◌≢◌
+
+-- ---- 1. the sizes of a node, read from its tensor's shape
+
+pub record Dims : Type 0 where
+  pub nd : ℕ
+  pub numel : ℕ
+  pub rows : ℕ
+  pub cols : ℕ
+  pub d0 : ℕ
+  pub d1 : ℕ
+  pub d2 : ℕ
+  pub d3 : ℕ
+
+abbrev pub dims_of : Shape → Dims
+dims_of sh = record {
+  nd = sh.ndim; numel = sh.numel; rows = sh.rows; cols = get_or sh.dims (sh.ndim - 1) 0;
+  d0 = get_or sh.dims 0 0; d1 = get_or sh.dims 1 0; d2 = get_or sh.dims 2 0; d3 = get_or sh.dims 3 0; }
+
+abbrev pub no_dims : Dims
+no_dims = record { nd = 0; numel = 0; rows = 0; cols = 0; d0 = 0; d1 = 0; d2 = 0; d3 = 0; }
+
+abbrev pub dims_of? : Option Node → Dims
+dims_of? (Some n) = dims_of n.value.shape
+dims_of? None = no_dims
+
+abbrev pub dims_at : List Node → ℕ → Dims
+dims_at nodes m = dims_of? (get_elem? nodes m)
+
+abbrev pub numel_at : List Node → ℕ → ℕ
+numel_at nodes m = (dims_at nodes m).numel
+
+abbrev pub op_of? : Option Node → Op
+op_of? (Some n) = n.op
+op_of? None = Op.Leaf
+
+abbrev pub op_at : List Node → ℕ → Op
+op_at nodes m = op_of? (get_elem? nodes m)
+
+-- an integer index as a natural number (a negative one, which `ops.rs` rejects, reads as 0)
+abbrev pub to_nat : ℤ → ℕ
+to_nat (pos n) = n
+to_nat (negsuc n) = 0
+
+-- ---- 2. the semantics of a node without inputs: a parameter or an input of the step
+
+unfoldable pub leaf_sem : ℕ → NodeSem
+unfolding sum reals.Field.CompleteField.rat
+leaf_sem n = record {
+  ar = 0; inp = λ p. 0; n = n; nin = λ p. 0; Dom = λ ins. Unit {1}; Sm = λ ins. Unit {1};
+  fwd = λ ins d c. 𝟘; vjp = λ ins d s dout p c. 𝟘;
+  fwd_cong = λ ins ins' d d' e c cn. refl;
+  lemma = λ ins v t0 dom sm dv dout. leaf_lemma dout n t0; }
+  where
+    leaf_lemma : (dout : RT) (n : ℕ) (t0 : ℝ) → DerivAt (λ t (k : Unit {0}). sum (λ r. dout r * 𝟘) n) t0 tt (sum (λ p. sum (λ c. 𝟘) 0) 0)
+    leaf_lemma dout n t0 = DerivAt-const_of (λ t. sum (λ r. dout r * 𝟘) n) t0 (λ t. refl)
+
+-- ---- 3. which operations the model covers, and the semantics of each
+
+-- whether a permutation of four dimensions is [0, 2, 1, 3], the one whose index map is proved
+abbrev pub is_mid : List ℕ → Bool
+is_mid perm = eqb (get_or perm 0 0) 0 && eqb (get_or perm 1 0) 2 && eqb (get_or perm 2 0) 1 && eqb (get_or perm 3 0) 3
+
+-- The operations whose real semantics is proved (the `Nodes*` modules of rt_tensor's Calculus). A
+-- node of any other operation (a causal softmax row, a `permute4` other than [0, 2, 1, 3]) is outside
+-- the theorem; `graph_chain_rule` asks that none occur.
+abbrev pub covered : Op → Bool
+covered Op.Leaf = true
+covered (Op.Binary op a b) = true
+covered (Op.BcastRow op a b) = true
+covered (Op.BcastCol op a b) = true
+covered (Op.BcastMid op a b) = true
+covered (Op.Unary op x p0 p1) = true
+covered (Op.Glu x) = true
+covered (Op.MatMul a b ta tb) = true
+covered (Op.MatMulBatched a b ta tb) = true
+covered (Op.SumAll x) = true
+covered (Op.MeanAll x) = true
+covered (Op.SumRows x) = true
+covered (Op.SumCols x) = true
+covered (Op.SumMid x) = true
+covered (Op.Softmax x scale causal) = not causal
+covered (Op.CrossEntropy logits labels probs) = true
+covered (Op.Attention qkv heads scale weights causal) = true
+covered (Op.Modulate x cond scale_at shift_at base) = true
+covered (Op.LayerNorm x mean rstd eps) = true
+covered (Op.Transpose x) = true
+covered (Op.Permute4 x perm) = is_mid perm
+covered (Op.Reshape x) = true
+covered (Op.Gather table idx) = true
+covered (Op.ScatterAdd src idx) = true
+covered (Op.Patchify x p) = true
+covered (Op.Unpatchify x p) = true
+
+-- an elementwise binary operation on the nodes a and b of n coordinates
+abbrev pub binary_of : BinOp → ℕ → ℕ → ℕ → NodeSem
+binary_of BinOp.Add a b n = add_sem a b n
+binary_of BinOp.Sub a b n = sub_sem a b n
+binary_of BinOp.Mul a b n = mul_sem a b n
+binary_of BinOp.Div a b n = div_sem a b n
+
+-- the same with b broadcast along the rows ([rows, cols] against [cols]), the columns ([rows]), or the
+-- middle dimension ([O, M, I] against [O, I])
+abbrev pub bcast_row_of : BinOp → ℕ → ℕ → ℕ → ℕ → NodeSem
+bcast_row_of BinOp.Add a b rows cols = bcast_row_sem a b rows cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve
+bcast_row_of BinOp.Sub a b rows cols = bcast_row_sem a b rows cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve
+bcast_row_of BinOp.Mul a b rows cols = bcast_row_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve
+bcast_row_of BinOp.Div a b rows cols = bcast_row_div_sem a b rows cols
+
+abbrev pub bcast_col_of : BinOp → ℕ → ℕ → ℕ → ℕ → NodeSem
+bcast_col_of BinOp.Add a b rows cols = bcast_col_sem a b rows cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve
+bcast_col_of BinOp.Sub a b rows cols = bcast_col_sem a b rows cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve
+bcast_col_of BinOp.Mul a b rows cols = bcast_col_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve
+bcast_col_of BinOp.Div a b rows cols = bcast_col_div_sem a b rows cols
+
+abbrev pub bcast_mid_of : BinOp → ℕ → ℕ → ℕ → ℕ → ℕ → NodeSem
+bcast_mid_of BinOp.Add a b O M I = bcast_mid_sem a b O M I (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve
+bcast_mid_of BinOp.Sub a b O M I = bcast_mid_sem a b O M I (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve
+bcast_mid_of BinOp.Mul a b O M I = bcast_mid_sem a b O M I (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve
+bcast_mid_of BinOp.Div a b O M I = bcast_mid_div_sem a b O M I
+
+-- a unary operation on the node x of n coordinates, with the real values of its two parameters
+abbrev pub unary_of : UnOp → ℕ → ℕ → ℝ → ℝ → NodeSem
+unary_of UnOp.Neg x n p0 p1 = neg_sem x n
+unary_of UnOp.Exp x n p0 p1 = exp_sem x n
+unary_of UnOp.Log x n p0 p1 = log_sem x n
+unary_of UnOp.Sqrt x n p0 p1 = sqrt_sem x n
+unary_of UnOp.Rsqrt x n p0 p1 = rsqrt_sem x n
+unary_of UnOp.Square x n p0 p1 = square_sem x n
+unary_of UnOp.Relu x n p0 p1 = relu_sem x n
+unary_of UnOp.Silu x n p0 p1 = silu_sem x n
+unary_of UnOp.Tanh x n p0 p1 = tanh_sem x n
+unary_of UnOp.Sin x n p0 p1 = sin_sem x n
+unary_of UnOp.Cos x n p0 p1 = cos_sem x n
+unary_of UnOp.Scale x n p0 p1 = scale_sem x n p0
+unary_of UnOp.AddScalar x n p0 p1 = add_scalar_sem x n p0
+unary_of UnOp.Pow x n p0 p1 = pow_sem x n p0
+unary_of UnOp.Clamp x n p0 p1 = clamp_sem x n p0 p1
+unary_of UnOp.Abs x n p0 p1 = abs_sem x n
+unary_of UnOp.Sigmoid x n p0 p1 = sigmoid_sem x n
+unary_of UnOp.Recip x n p0 p1 = recip_sem x n
+
+-- the softmax rows, unless causal (not covered: a node without inputs stands in)
+abbrev pub softmax_of : Bool → ℕ → ℕ → ℕ → ℝ → NodeSem
+softmax_of false x rows cols s = softmax_sem x rows cols s
+softmax_of true x rows cols s = leaf_sem (rows *ℕ cols)
+
+-- a transpose of a 2-d ([R, C]) or a 3-d ([B, R, C]) tensor, from its input's sizes
+abbrev pub transpose_of : Bool → ℕ → Dims → NodeSem
+transpose_of true x d = transpose_sem x 1 d.d0 d.d1
+transpose_of false x d = transpose_sem x d.d0 d.d1 d.d2
+
+-- a permutation of the middle dimensions ([A, M, N, Z] to [A, N, M, Z]) from the input's sizes; any
+-- other permutation is not covered (a node without inputs stands in)
+abbrev pub permute_of : Bool → ℕ → Dims → ℕ → NodeSem
+permute_of true x din nout = permute_mid_sem x din.d0 din.d1 din.d2 din.d3
+permute_of false x din nout = leaf_sem nout
+
+-- the integer indices of an `Indices` (labels, rows), as natural numbers
+abbrev pub index_of : Indices → ℕ → ℕ
+index_of idx i = to_nat (get_or idx.values i (pos 0))
+
+-- the shift window of a modulation: a negative offset means none
+abbrev pub shift_of : ℤ → Option ℕ
+shift_of (pos s) = Some s
+shift_of (negsuc s) = None
+
+-- the semantics of the node with operation op, its own sizes d and the sizes of every node by index
+abbrev pub sem_of : Op → Dims → (ℕ → Dims) → NodeSem
+sem_of Op.Leaf d at = leaf_sem d.numel
+sem_of (Op.Binary op a b) d at = binary_of op a.field-0 b.field-0 d.numel
+sem_of (Op.BcastRow op a b) d at = bcast_row_of op a.field-0 b.field-0 d.rows d.cols
+sem_of (Op.BcastCol op a b) d at = bcast_col_of op a.field-0 b.field-0 d.rows d.cols
+sem_of (Op.BcastMid op a b) d at = bcast_mid_of op a.field-0 b.field-0 d.d0 d.d1 d.d2
+sem_of (Op.Unary op x p0 p1) d at = unary_of op x.field-0 d.numel (real p0) (real p1)
+sem_of (Op.Glu x) d at = glu_sem x.field-0 d.rows d.cols
+sem_of (Op.MatMul a b ta tb) d at = matmul_sem a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1
+sem_of (Op.MatMulBatched a b ta tb) d at =
+    matmul_batched_sem a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2)
+sem_of (Op.SumAll x) d at = sum_all_sem x.field-0 (at x.field-0).numel
+sem_of (Op.MeanAll x) d at = mean_all_sem x.field-0 (at x.field-0).numel
+sem_of (Op.SumRows x) d at = sum_rows_sem x.field-0 (at x.field-0).rows (at x.field-0).cols
+sem_of (Op.SumCols x) d at = sum_cols_sem x.field-0 (at x.field-0).rows (at x.field-0).cols
+sem_of (Op.SumMid x) d at = sum_mid_sem x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2
+sem_of (Op.Softmax x scale causal) d at = softmax_of causal x.field-0 d.rows d.cols (real scale)
+sem_of (Op.CrossEntropy logits labels probs) d at =
+    cross_entropy_sem logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels)
+sem_of (Op.Attention qkv heads scale weights causal) d at = attention_sem qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal
+sem_of (Op.Modulate x cond scale_at shift_at base) d at =
+    modulate_sem x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base)
+sem_of (Op.LayerNorm x mean rstd eps) d at = layernorm_sem x.field-0 d.rows d.cols (real eps)
+sem_of (Op.Transpose x) d at = transpose_of (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0)
+sem_of (Op.Permute4 x perm) d at = permute_of (is_mid perm) x.field-0 (at x.field-0) d.numel
+sem_of (Op.Reshape x) d at = reshape_sem x.field-0 d.numel
+sem_of (Op.Gather table idx) d at = gather_sem table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx)
+sem_of (Op.ScatterAdd src idx) d at = scatter_add_sem src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx)
+sem_of (Op.Patchify x p) d at = patchify_sem x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / p) ((at x.field-0).d3 / p) p
+sem_of (Op.Unpatchify x p) d at = unpatchify_sem x.field-0 d.d0 d.d1 (d.d2 / p) (d.d3 / p) p
+
+abbrev pub sem_at : List Node → ℕ → NodeSem
+sem_at nodes m = sem_of (op_at nodes m) (dims_at nodes m) (dims_at nodes)
+
+-- ---- 4. the graph as an arena
+
+abbrev pub arena_of : List Node → ℕ → Arena
+arena_of nodes persistent = record { len = length nodes; persistent = persistent; sem = sem_at nodes; needs = needs_at nodes; }
+
+-- ---- 5. the walk's invariant, as `backward`'s loop carries it: at loop position id (the nodes id and
+-- above processed, those below not yet), for every curve and velocity of the parameters, the
+-- invariant of the model after suc L - id iterations
+
+abbrev pub ChainAt : List Node → ℕ → ℕ → ℕ → Type 2
+ChainAt nodes persistent L id =
+    (C : Curve (arena_of nodes persistent)) (w : ℕ → RT) → Given (arena_of nodes persistent) C w
+    → L < length nodes → ((arena_of nodes persistent).sem L).n ≡ 1
+    → Inv (arena_of nodes persistent) C (vel_of (arena_of nodes persistent) C w) L (suc L - id)
+
+-- before the first iteration: id is L + 1 and nothing has been processed
+pub chain_init : (nodes : List Node) (persistent L : ℕ) → ChainAt nodes persistent L (L + 1)
+chain_init nodes persistent L C w G inrange one =
+    subst (λ k. Inv (arena_of nodes persistent) C (vel_of (arena_of nodes persistent) C w) L k) (sym (none_left L))
+      (inv_init (arena_of nodes persistent) C (vel_of (arena_of nodes persistent) C w) (hyps_of (arena_of nodes persistent) C w G) L inrange one)
+  where
+    none_left : (L : ℕ) → suc L - (L + 1) ≡ zero
+    none_left L = omega
+
+-- one iteration: from position id (at least 1, at most L + 1) to id - 1
+pub chain_step : (nodes : List Node) (persistent L id : ℕ) → 1 ≤ id → id ≤ L + 1 → ChainAt nodes persistent L id → ChainAt nodes persistent L (id - 1)
+chain_step nodes persistent L id p1 le at C w G inrange one =
+    subst (λ k. Inv (arena_of nodes persistent) C (vel_of (arena_of nodes persistent) C w) L k) (one_more L id p1 le)
+      (inv_step (arena_of nodes persistent) C (vel_of (arena_of nodes persistent) C w) (hyps_of (arena_of nodes persistent) C w G) L inrange
+        (suc L - id) (left L id p1) (at C w G inrange one))
+  where
+    one_more : (L id : ℕ) → 1 ≤ id → id ≤ L + 1 → suc (suc L - id) ≡ suc L - (id - 1)
+    one_more L id p l = omega
+
+    left : (L id : ℕ) → 1 ≤ id → suc L - id ≤ L
+    left L id p = omega
+
+-- the two steps as the loop's goals state them: the position as an equation
+pub chain_init_at : (nodes : List Node) (persistent L i : ℕ) → i ≡ L + 1 → ChainAt nodes persistent L i
+chain_init_at nodes persistent L i e = subst (λ j. ChainAt nodes persistent L j) (sym e) (chain_init nodes persistent L)
+
+pub chain_step_at : (nodes : List Node) (persistent L i j : ℕ) → 1 ≤ i → i ≤ L + 1 → j ≡ i - 1 → ChainAt nodes persistent L i → ChainAt nodes persistent L j
+chain_step_at nodes persistent L i j p1 le e at = subst (λ k. ChainAt nodes persistent L k) (sym e) (chain_step nodes persistent L i p1 le at)
+
+-- ---- 6. the hypotheses of the chain rule, from the arena's invariants
+
+-- a position selector picks one of two inputs: both below m, or both without needs_grad
+pub at2_lt : (a b m : ℕ) → a < m → b < m → (p : ℕ) → at2 a b p < m
+at2_lt a b m la lb zero = la
+at2_lt a b m la lb (suc p) = lb
+
+pub pos2_lt : (a b m : ℕ) → a < m → b < m → (p : ℕ) → pos2 p a b < m
+pos2_lt a b m la lb zero = la
+pos2_lt a b m la lb (suc p) = lb
+
+pub pickN_lt : (a b m : ℕ) → a < m → b < m → (p : ℕ) → pickN p a b < m
+pickN_lt a b m la lb zero = la
+pickN_lt a b m la lb (suc p) = lb
+
+pub at2_false : (f : ℕ → Bool) (a b : ℕ) → f a ≡ false → f b ≡ false → (p : ℕ) → f (at2 a b p) ≡ false
+at2_false f a b fa fb zero = fa
+at2_false f a b fa fb (suc p) = fb
+
+pub pos2_false : (f : ℕ → Bool) (a b : ℕ) → f a ≡ false → f b ≡ false → (p : ℕ) → f (pos2 p a b) ≡ false
+pos2_false f a b fa fb zero = fa
+pos2_false f a b fa fb (suc p) = fb
+
+pub pickN_false : (f : ℕ → Bool) (a b : ℕ) → f a ≡ false → f b ≡ false → (p : ℕ) → f (pickN p a b) ≡ false
+pickN_false f a b fa fb zero = fa
+pickN_false f a b fa fb (suc p) = fb
+
+-- the or of two flags is false only when both are
+pub or_false : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+or_false true b e = absurd (true_ne_false e)
+or_false false b e = (refl, e)
+
+-- the transpose and the permutation, whichever branch: one input, the node x
+pub transpose_inp : (b : Bool) (x : ℕ) (d : Dims) (p : ℕ) → (transpose_of b x d).inp p ≡ x
+transpose_inp true x d p = transpose_sem-inp x 1 d.d0 d.d1 p
+transpose_inp false x d p = transpose_sem-inp x d.d0 d.d1 d.d2 p
+
+pub transpose_ar : (b : Bool) (x : ℕ) (d : Dims) → (transpose_of b x d).ar ≡ 1
+transpose_ar true x d = transpose_sem-ar x 1 d.d0 d.d1
+transpose_ar false x d = transpose_sem-ar x d.d0 d.d1 d.d2
+
+pub permute_inp : (b : Bool) (x : ℕ) (d : Dims) (nout p : ℕ) → p < (permute_of b x d nout).ar → (permute_of b x d nout).inp p ≡ x
+unfolding leaf_sem
+permute_inp true x d nout p _ = permute_mid_sem-inp x d.d0 d.d1 d.d2 d.d3 p
+permute_inp false x d nout p lt = absurd (not-suc-le-zero lt)
+
+pub permute_ar : (b : Bool) (x : ℕ) (d : Dims) (nout : ℕ) → b ≡ true → (permute_of b x d nout).ar ≡ zero → ⊥
+permute_ar true x d nout _ e = suc-ne-zero 0 (sym (permute_mid_sem-ar x d.d0 d.d1 d.d2 d.d3) ∙ e)
+permute_ar false x d nout cov _ = true_ne_false (sym cov)
+
+-- every input position of a node's semantics names an input of its operation, so it lies below the node
+pub inp_below : (op : Op) (d : Dims) (at : ℕ → Dims) (m : ℕ) → inputs_below op m → (p : ℕ) → p < (sem_of op d at).ar → (sem_of op d at).inp p < m
+unfolding leaf_sem
+inp_below (Op.Leaf) d at m _ p lt = absurd (not-suc-le-zero lt)
+inp_below (Op.Binary BinOp.Add a b) d at m lt p _ = subst (λ z. z < m) (sym (add_sem-inp a.field-0 b.field-0 d.numel p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.Binary BinOp.Sub a b) d at m lt p _ = subst (λ z. z < m) (sym (sub_sem-inp a.field-0 b.field-0 d.numel p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.Binary BinOp.Mul a b) d at m lt p _ = subst (λ z. z < m) (sym (mul_sem-inp a.field-0 b.field-0 d.numel p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.Binary BinOp.Div a b) d at m lt p _ = subst (λ z. z < m) (sym (div_sem-inp a.field-0 b.field-0 d.numel p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastRow BinOp.Add a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastRow BinOp.Sub a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastRow BinOp.Mul a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastRow BinOp.Div a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_row_div_sem-inp a.field-0 b.field-0 d.rows d.cols p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastCol BinOp.Add a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastCol BinOp.Sub a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastCol BinOp.Mul a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastCol BinOp.Div a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_col_div_sem-inp a.field-0 b.field-0 d.rows d.cols p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastMid BinOp.Add a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastMid BinOp.Sub a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastMid BinOp.Mul a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.BcastMid BinOp.Div a b) d at m lt p _ = subst (λ z. z < m) (sym (bcast_mid_div_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 p)) (at2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.Unary UnOp.Neg x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (neg_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Exp x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (exp_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Log x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (log_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Sqrt x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (sqrt_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Rsqrt x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (rsqrt_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Square x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (square_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Relu x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (relu_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Silu x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (silu_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Tanh x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (tanh_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Sin x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (sin_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Cos x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (cos_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Scale x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (scale_sem-inp x.field-0 d.numel (real p0) p)) lt
+inp_below (Op.Unary UnOp.AddScalar x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (add_scalar_sem-inp x.field-0 d.numel (real p0) p)) lt
+inp_below (Op.Unary UnOp.Pow x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (pow_sem-inp x.field-0 d.numel (real p0) p)) lt
+inp_below (Op.Unary UnOp.Clamp x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (clamp_sem-inp x.field-0 d.numel (real p0) (real p1) p)) lt
+inp_below (Op.Unary UnOp.Abs x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (abs_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Sigmoid x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (sigmoid_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Unary UnOp.Recip x p0 p1) d at m lt p _ = subst (λ z. z < m) (sym (recip_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Glu x) d at m lt p _ = subst (λ z. z < m) (sym (glu_sem-inp x.field-0 d.rows d.cols p)) lt
+inp_below (Op.MatMul a b ta tb) d at m lt p _ = subst (λ z. z < m) (sym (matmul_sem-inp a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1 p)) (pos2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.MatMulBatched a b ta tb) d at m lt p _ = subst (λ z. z < m) (sym (matmul_batched_sem-inp a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2) p)) (pos2_lt a.field-0 b.field-0 m lt.0 lt.1 p)
+inp_below (Op.SumAll x) d at m lt p _ = subst (λ z. z < m) (sym (sum_all_sem-inp x.field-0 (at x.field-0).numel p)) lt
+inp_below (Op.MeanAll x) d at m lt p _ = subst (λ z. z < m) (sym (mean_all_sem-inp x.field-0 (at x.field-0).numel p)) lt
+inp_below (Op.SumRows x) d at m lt p _ = subst (λ z. z < m) (sym (sum_rows_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols p)) lt
+inp_below (Op.SumCols x) d at m lt p _ = subst (λ z. z < m) (sym (sum_cols_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols p)) lt
+inp_below (Op.SumMid x) d at m lt p _ = subst (λ z. z < m) (sym (sum_mid_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2 p)) lt
+inp_below (Op.Softmax x scale false) d at m lt p _ = subst (λ z. z < m) (sym (softmax_sem-inp x.field-0 d.rows d.cols (real scale) p)) lt
+inp_below (Op.Softmax x scale true) d at m _ p lt = absurd (not-suc-le-zero lt)
+inp_below (Op.CrossEntropy logits labels probs) d at m lt p _ = subst (λ z. z < m) (sym (cross_entropy_sem-inp logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels) p)) lt
+inp_below (Op.Attention qkv heads scale weights causal) d at m lt p _ = subst (λ z. z < m) (sym (attention_sem-inp qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal p)) lt
+inp_below (Op.Modulate x cond scale_at shift_at base) d at m lt p _ = subst (λ z. z < m) (sym (modulate_sem-inp x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base) p)) (pickN_lt x.field-0 cond.field-0 m lt.0 lt.1 p)
+inp_below (Op.LayerNorm x mean rstd eps) d at m lt p _ = subst (λ z. z < m) (sym (layernorm_sem-inp x.field-0 d.rows d.cols (real eps) p)) lt
+inp_below (Op.Transpose x) d at m lt p _ = subst (λ z. z < m) (sym (transpose_inp (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0) p)) lt
+inp_below (Op.Permute4 x perm) d at m lt p plt = subst (λ z. z < m) (sym (permute_inp (is_mid perm) x.field-0 (at x.field-0) d.numel p plt)) lt
+inp_below (Op.Reshape x) d at m lt p _ = subst (λ z. z < m) (sym (reshape_sem-inp x.field-0 d.numel p)) lt
+inp_below (Op.Gather table idx) d at m lt p _ = subst (λ z. z < m) (sym (gather_sem-inp table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx) p)) lt
+inp_below (Op.ScatterAdd src idx) d at m lt p _ = subst (λ z. z < m) (sym (scatter_add_sem-inp src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx) p)) lt
+inp_below (Op.Patchify x pp) d at m lt p _ = subst (λ z. z < m) (sym (patchify_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / pp) ((at x.field-0).d3 / pp) pp p)) lt
+inp_below (Op.Unpatchify x pp) d at m lt p _ = subst (λ z. z < m) (sym (unpatchify_sem-inp x.field-0 d.d0 d.d1 (d.d2 / pp) (d.d3 / pp) pp p)) lt
+
+-- a node without needs_grad has no input position with it
+pub flags_of : (op : Op) (d : Dims) (at : ℕ → Dims) (f : ℕ → Bool) (ng : Bool) → needs_from f op ng → ng ≡ false
+    → (p : ℕ) → p < (sem_of op d at).ar → f ((sem_of op d at).inp p) ≡ false
+unfolding leaf_sem
+flags_of (Op.Leaf) d at f ng _ _ p lt = absurd (not-suc-le-zero lt)
+flags_of (Op.Binary BinOp.Add a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (add_sem-inp a.field-0 b.field-0 d.numel p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.Binary BinOp.Sub a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sub_sem-inp a.field-0 b.field-0 d.numel p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.Binary BinOp.Mul a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (mul_sem-inp a.field-0 b.field-0 d.numel p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.Binary BinOp.Div a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (div_sem-inp a.field-0 b.field-0 d.numel p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastRow BinOp.Add a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastRow BinOp.Sub a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastRow BinOp.Mul a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_row_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastRow BinOp.Div a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_row_div_sem-inp a.field-0 b.field-0 d.rows d.cols p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastCol BinOp.Add a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastCol BinOp.Sub a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastCol BinOp.Mul a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_col_sem-inp a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastCol BinOp.Div a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_col_div_sem-inp a.field-0 b.field-0 d.rows d.cols p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastMid BinOp.Add a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastMid BinOp.Sub a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastMid BinOp.Mul a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_mid_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.BcastMid BinOp.Div a b) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (bcast_mid_div_sem-inp a.field-0 b.field-0 d.d0 d.d1 d.d2 p)) (at2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.Unary UnOp.Neg x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (neg_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Exp x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (exp_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Log x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (log_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Sqrt x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sqrt_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Rsqrt x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (rsqrt_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Square x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (square_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Relu x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (relu_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Silu x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (silu_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Tanh x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (tanh_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Sin x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sin_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Cos x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (cos_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Scale x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (scale_sem-inp x.field-0 d.numel (real p0) p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.AddScalar x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (add_scalar_sem-inp x.field-0 d.numel (real p0) p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Pow x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (pow_sem-inp x.field-0 d.numel (real p0) p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Clamp x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (clamp_sem-inp x.field-0 d.numel (real p0) (real p1) p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Abs x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (abs_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Sigmoid x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sigmoid_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Unary UnOp.Recip x p0 p1) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (recip_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Glu x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (glu_sem-inp x.field-0 d.rows d.cols p)) (sym h ∙ e)
+flags_of (Op.MatMul a b ta tb) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (matmul_sem-inp a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1 p)) (pos2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.MatMulBatched a b ta tb) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (matmul_batched_sem-inp a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2) p)) (pos2_false f a.field-0 b.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.SumAll x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sum_all_sem-inp x.field-0 (at x.field-0).numel p)) (sym h ∙ e)
+flags_of (Op.MeanAll x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (mean_all_sem-inp x.field-0 (at x.field-0).numel p)) (sym h ∙ e)
+flags_of (Op.SumRows x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sum_rows_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols p)) (sym h ∙ e)
+flags_of (Op.SumCols x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sum_cols_sem-inp x.field-0 (at x.field-0).rows (at x.field-0).cols p)) (sym h ∙ e)
+flags_of (Op.SumMid x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (sum_mid_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2 p)) (sym h ∙ e)
+flags_of (Op.Softmax x scale false) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (softmax_sem-inp x.field-0 d.rows d.cols (real scale) p)) (sym h ∙ e)
+flags_of (Op.Softmax x scale true) d at f ng _ _ p lt = absurd (not-suc-le-zero lt)
+flags_of (Op.CrossEntropy logits labels probs) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (cross_entropy_sem-inp logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels) p)) (sym h ∙ e)
+flags_of (Op.Attention qkv heads scale weights causal) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (attention_sem-inp qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal p)) (sym h ∙ e)
+flags_of (Op.Modulate x cond scale_at shift_at base) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (modulate_sem-inp x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base) p)) (pickN_false f x.field-0 cond.field-0 (or_false _ _ (sym h ∙ e)).0 (or_false _ _ (sym h ∙ e)).1 p)
+flags_of (Op.LayerNorm x mean rstd eps) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (layernorm_sem-inp x.field-0 d.rows d.cols (real eps) p)) (sym h ∙ e)
+flags_of (Op.Transpose x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (transpose_inp (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0) p)) (sym h ∙ e)
+flags_of (Op.Permute4 x perm) d at f ng h e p plt = subst (λ z. f z ≡ false) (sym (permute_inp (is_mid perm) x.field-0 (at x.field-0) d.numel p plt)) (sym h ∙ e)
+flags_of (Op.Reshape x) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (reshape_sem-inp x.field-0 d.numel p)) (sym h ∙ e)
+flags_of (Op.Gather table idx) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (gather_sem-inp table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx) p)) (sym h ∙ e)
+flags_of (Op.ScatterAdd src idx) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (scatter_add_sem-inp src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx) p)) (sym h ∙ e)
+flags_of (Op.Patchify x pp) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (patchify_sem-inp x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / pp) ((at x.field-0).d3 / pp) pp p)) (sym h ∙ e)
+flags_of (Op.Unpatchify x pp) d at f ng h e p _ = subst (λ z. f z ≡ false) (sym (unpatchify_sem-inp x.field-0 d.d0 d.d1 (d.d2 / pp) (d.d3 / pp) pp p)) (sym h ∙ e)
+
+-- a covered node without input positions is a leaf
+pub leaf_of_ar0 : (op : Op) (d : Dims) (at : ℕ → Dims) → covered op ≡ true → (sem_of op d at).ar ≡ zero → op ≡ Op.Leaf
+unfolding leaf_sem
+leaf_of_ar0 Op.Leaf d at _ _ = refl
+leaf_of_ar0 (Op.Binary BinOp.Add a b) d at _ e = absurd (suc-ne-zero 1 (sym (add_sem-ar a.field-0 b.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Binary BinOp.Sub a b) d at _ e = absurd (suc-ne-zero 1 (sym (sub_sem-ar a.field-0 b.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Binary BinOp.Mul a b) d at _ e = absurd (suc-ne-zero 1 (sym (mul_sem-ar a.field-0 b.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Binary BinOp.Div a b) d at _ e = absurd (suc-ne-zero 1 (sym (div_sem-ar a.field-0 b.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.BcastRow BinOp.Add a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ∙ e))
+leaf_of_ar0 (Op.BcastRow BinOp.Sub a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ∙ e))
+leaf_of_ar0 (Op.BcastRow BinOp.Mul a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_row_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ∙ e))
+leaf_of_ar0 (Op.BcastRow BinOp.Div a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_row_div_sem-ar a.field-0 b.field-0 d.rows d.cols) ∙ e))
+leaf_of_ar0 (Op.BcastCol BinOp.Add a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ∙ e))
+leaf_of_ar0 (Op.BcastCol BinOp.Sub a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ∙ e))
+leaf_of_ar0 (Op.BcastCol BinOp.Mul a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_col_sem-ar a.field-0 b.field-0 d.rows d.cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ∙ e))
+leaf_of_ar0 (Op.BcastCol BinOp.Div a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_col_div_sem-ar a.field-0 b.field-0 d.rows d.cols) ∙ e))
+leaf_of_ar0 (Op.BcastMid BinOp.Add a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u +ℝ v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ∙ e))
+leaf_of_ar0 (Op.BcastMid BinOp.Sub a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u -ℝ v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ∙ e))
+leaf_of_ar0 (Op.BcastMid BinOp.Mul a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_mid_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2 (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ∙ e))
+leaf_of_ar0 (Op.BcastMid BinOp.Div a b) d at _ e = absurd (suc-ne-zero 1 (sym (bcast_mid_div_sem-ar a.field-0 b.field-0 d.d0 d.d1 d.d2) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Neg x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (neg_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Exp x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (exp_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Log x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (log_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Sqrt x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (sqrt_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Rsqrt x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (rsqrt_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Square x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (square_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Relu x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (relu_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Silu x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (silu_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Tanh x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (tanh_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Sin x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (sin_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Cos x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (cos_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Scale x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (scale_sem-ar x.field-0 d.numel (real p0)) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.AddScalar x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (add_scalar_sem-ar x.field-0 d.numel (real p0)) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Pow x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (pow_sem-ar x.field-0 d.numel (real p0)) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Clamp x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (clamp_sem-ar x.field-0 d.numel (real p0) (real p1)) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Abs x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (abs_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Sigmoid x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (sigmoid_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Unary UnOp.Recip x p0 p1) d at _ e = absurd (suc-ne-zero 0 (sym (recip_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Glu x) d at _ e = absurd (suc-ne-zero 0 (sym (glu_sem-ar x.field-0 d.rows d.cols) ∙ e))
+leaf_of_ar0 (Op.MatMul a b ta tb) d at _ e = absurd (suc-ne-zero 1 (sym (matmul_sem-ar a.field-0 b.field-0 ta tb d.d0 (cond ta (at a.field-0).d0 (at a.field-0).d1) d.d1) ∙ e))
+leaf_of_ar0 (Op.MatMulBatched a b ta tb) d at _ e = absurd (suc-ne-zero 1 (sym (matmul_batched_sem-ar a.field-0 b.field-0 ta tb d.d0 d.d1 (cond ta (at a.field-0).d1 (at a.field-0).d2) d.d2 (eqb (at b.field-0).nd 2)) ∙ e))
+leaf_of_ar0 (Op.SumAll x) d at _ e = absurd (suc-ne-zero 0 (sym (sum_all_sem-ar x.field-0 (at x.field-0).numel) ∙ e))
+leaf_of_ar0 (Op.MeanAll x) d at _ e = absurd (suc-ne-zero 0 (sym (mean_all_sem-ar x.field-0 (at x.field-0).numel) ∙ e))
+leaf_of_ar0 (Op.SumRows x) d at _ e = absurd (suc-ne-zero 0 (sym (sum_rows_sem-ar x.field-0 (at x.field-0).rows (at x.field-0).cols) ∙ e))
+leaf_of_ar0 (Op.SumCols x) d at _ e = absurd (suc-ne-zero 0 (sym (sum_cols_sem-ar x.field-0 (at x.field-0).rows (at x.field-0).cols) ∙ e))
+leaf_of_ar0 (Op.SumMid x) d at _ e = absurd (suc-ne-zero 0 (sym (sum_mid_sem-ar x.field-0 (at x.field-0).d0 (at x.field-0).d1 (at x.field-0).d2) ∙ e))
+leaf_of_ar0 (Op.Softmax x scale false) d at _ e = absurd (suc-ne-zero 0 (sym (softmax_sem-ar x.field-0 d.rows d.cols (real scale)) ∙ e))
+leaf_of_ar0 (Op.Softmax x scale true) d at cov _ = absurd (true_ne_false (sym cov))
+leaf_of_ar0 (Op.CrossEntropy logits labels probs) d at _ e = absurd (suc-ne-zero 0 (sym (cross_entropy_sem-ar logits.field-0 (at logits.field-0).rows (at logits.field-0).cols (index_of labels)) ∙ e))
+leaf_of_ar0 (Op.Attention qkv heads scale weights causal) d at _ e = absurd (suc-ne-zero 0 (sym (attention_sem-ar qkv.field-0 d.d0 d.d1 d.d2 heads (real scale) causal) ∙ e))
+leaf_of_ar0 (Op.Modulate x cond scale_at shift_at base) d at _ e = absurd (suc-ne-zero 1 (sym (modulate_sem-ar x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base)) ∙ e))
+leaf_of_ar0 (Op.LayerNorm x mean rstd eps) d at _ e = absurd (suc-ne-zero 0 (sym (layernorm_sem-ar x.field-0 d.rows d.cols (real eps)) ∙ e))
+leaf_of_ar0 (Op.Transpose x) d at _ e = absurd (suc-ne-zero 0 (sym (transpose_ar (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0)) ∙ e))
+leaf_of_ar0 (Op.Permute4 x perm) d at cov e = absurd (permute_ar (is_mid perm) x.field-0 (at x.field-0) d.numel cov e)
+leaf_of_ar0 (Op.Reshape x) d at _ e = absurd (suc-ne-zero 0 (sym (reshape_sem-ar x.field-0 d.numel) ∙ e))
+leaf_of_ar0 (Op.Gather table idx) d at _ e = absurd (suc-ne-zero 0 (sym (gather_sem-ar table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx)) ∙ e))
+leaf_of_ar0 (Op.ScatterAdd src idx) d at _ e = absurd (suc-ne-zero 0 (sym (scatter_add_sem-ar src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx)) ∙ e))
+leaf_of_ar0 (Op.Patchify x pp) d at _ e = absurd (suc-ne-zero 0 (sym (patchify_sem-ar x.field-0 (at x.field-0).d0 (at x.field-0).d1 ((at x.field-0).d2 / pp) ((at x.field-0).d3 / pp) pp) ∙ e))
+leaf_of_ar0 (Op.Unpatchify x pp) d at _ e = absurd (suc-ne-zero 0 (sym (unpatchify_sem-ar x.field-0 d.d0 d.d1 (d.d2 / pp) (d.d3 / pp) pp) ∙ e))
+
+-- the node at an index below the length
+pub get_elem?-some : (l : List Node) (m : ℕ) → m < length l → (n : Node) × (get_elem? l m ≡ Some n)
+get_elem?-some [] m lt = absurd (not-suc-le-zero lt)
+get_elem?-some (x ∷ rest) zero _ = (x, refl)
+get_elem?-some (x ∷ rest) (suc m) lt = get_elem?-some rest m (le_of_suc-le-suc lt)
+
+-- what the arena's invariants say of one node
+pub ordered_at : (i : ℕ) (l : List Node) (j : ℕ) (n : Node) → ordered_from i l → get_elem? l j ≡ Some n → inputs_below n.op (i + j)
+ordered_at i [] j n _ eq = absurd (grind_qf only eq)
+ordered_at i (x ∷ rest) zero n (here, _) eq =
+    let is_n : x ≡ n = grind_qf only eq in
+    subst (λ (y : Node). inputs_below y.op (i + 0)) is_n (subst (λ z. inputs_below x.op z) (sym (add-zero i)) here)
+ordered_at i (x ∷ rest) (suc j) n (_, more) eq =
+    subst (λ z. inputs_below n.op z) (suc-add i j ∙ sym (add-suc i j)) (ordered_at (suc i) rest j n more eq)
+
+pub flags_at : (f : ℕ → Bool) (i : ℕ) (l : List Node) (j : ℕ) (n : Node) → flags_from f i l → get_elem? l j ≡ Some n → needs_from f n.op n.needs_grad
+flags_at f i [] j n _ eq = absurd (grind_qf only eq)
+flags_at f i (x ∷ rest) zero n (here, _) eq =
+    let is_n : x ≡ n = grind_qf only eq in
+    subst (λ (y : Node). needs_from f y.op y.needs_grad) is_n here
+flags_at f i (x ∷ rest) (suc j) n (_, more) eq = flags_at f (suc i) rest j n more eq
+
+pub needs_below_at : (k : ℕ) (l : List Node) (a : ℕ) → needs_below k l → a < k → a < length l → needs_at l a ≡ true
+needs_below_at zero l a _ lt _ = absurd (not-suc-le-zero lt)
+needs_below_at (suc k) [] a _ _ la = absurd (not-suc-le-zero la)
+needs_below_at (suc k) (x ∷ rest) zero (here, _) _ _ = here
+needs_below_at (suc k) (x ∷ rest) (suc a) (_, more) lt la = needs_below_at k rest a more (le_of_suc-le-suc lt) (le_of_suc-le-suc la)
+
+-- the sizes agree with the operations: an input position's coordinate count is the input node's (what
+-- `ops.rs` checks when the graph is built)
+abbrev pub shapes_agree : List Node → Type 0
+shapes_agree nodes = (m p : ℕ) → m < length nodes → p < (sem_at nodes m).ar → (sem_at nodes m).nin p ≡ (sem_at nodes ((sem_at nodes m).inp p)).n
+
+-- the three derived hypotheses, each by the node that the index names
+pub below_of : (nodes : List Node) → ordered nodes → (m p : ℕ) → m < length nodes → p < (sem_at nodes m).ar → (sem_at nodes m).inp p < m
+unfolding leaf_sem
+below_of nodes ord m p lm plt = go (get_elem? nodes m) refl plt
+  where
+    go : (o : Option Node) → get_elem? nodes m ≡ o → p < (sem_of (op_of? o) (dims_of? o) (dims_at nodes)).ar → (sem_of (op_of? o) (dims_of? o) (dims_at nodes)).inp p < m
+    go None e lt = absurd (not-suc-le-zero lt)
+    go (Some n) e lt = inp_below n.op (dims_of n.value.shape) (dims_at nodes) m (subst (λ z. inputs_below n.op z) (zero-add m) (ordered_at 0 nodes m n ord e)) p lt
+
+pub flags_of_ok : (nodes : List Node) → flags_ok nodes → (m p : ℕ) → m < length nodes → p < (sem_at nodes m).ar → needs_at nodes m ≡ false
+    → needs_at nodes ((sem_at nodes m).inp p) ≡ false
+unfolding leaf_sem
+flags_of_ok nodes ok m p lm plt off = go (get_elem? nodes m) refl plt off
+  where
+    go : (o : Option Node) → get_elem? nodes m ≡ o → p < (sem_of (op_of? o) (dims_of? o) (dims_at nodes)).ar → needs_of o ≡ false
+        → needs_at nodes ((sem_of (op_of? o) (dims_of? o) (dims_at nodes)).inp p) ≡ false
+    go None e lt _ = absurd (not-suc-le-zero lt)
+    go (Some n) e lt off' = flags_of n.op (dims_of n.value.shape) (dims_at nodes) (needs_at nodes) n.needs_grad (flags_at (needs_at nodes) 0 nodes m n ok e) off' p lt
+
+pub leaf_of_at : (nodes : List Node) (m : ℕ) → m < length nodes → covered (op_at nodes m) ≡ true → (sem_at nodes m).ar ≡ zero → op_at nodes m ≡ Op.Leaf
+leaf_of_at nodes m lm cov e = leaf_of_ar0 (op_at nodes m) (dims_at nodes m) (dims_at nodes) cov e
+
+-- ---- 7. The theorem. For the graph with the node list `nodes` (as the arena's invariants leave it) and
+-- `persistent` parameters, all leaves, every node's operation covered and the sizes agreeing with the
+-- operations: along any curve of the values on which the parameters move with the velocities w, the
+-- inputs do not move, and every other node is its operation's real formula on its inputs at every time
+-- (with the domain conditions of C.dom and the kinks avoided as C.sm says), the loss L (one coordinate)
+-- has, at t0, the derivative sum over the parameters of w dotted with the gradient that the walk of
+-- `backward` (the model `bwd`, carried by its loop invariant `ChainAt`) leaves on them.
+pub graph_chain_rule : (nodes : List Node) (persistent L : ℕ) (C : Curve (arena_of nodes persistent)) (w : ℕ → RT)
+    → persistent ≤ length nodes → ordered nodes → flags_ok nodes → needs_below persistent nodes
+    → ((a : ℕ) → a < persistent → op_at nodes a ≡ Op.Leaf)
+    → ((m : ℕ) → m < length nodes → covered (op_at nodes m) ≡ true)
+    → shapes_agree nodes
+    → ((a c : ℕ) → a < persistent → c < numel_at nodes a → DerivAt (λ t (k : Unit {0}). C.y a c t) C.t0 tt (w a c))
+    → ((m c : ℕ) (t : ℝ) → persistent ≤ m → m < length nodes → op_at nodes m ≡ Op.Leaf → c < numel_at nodes m → C.y m c t ≡ C.y m c C.t0)
+    → ((m c : ℕ) (t : ℝ) → persistent ≤ m → m < length nodes → zero < (sem_at nodes m).ar → c < (sem_at nodes m).n
+        → C.y m c t ≡ (sem_at nodes m).fwd (ins_at (arena_of nodes persistent) C m t) (C.dom m t) c)
+    → L < length nodes → (sem_at nodes L).n ≡ 1
+    → DerivAt (λ t (k : Unit {0}). C.y L 0 t) C.t0 tt
+        (sum (λ a. sum (λ c. w a c * (bwd (arena_of nodes persistent) C L (suc L)).g a c) (numel_at nodes a)) persistent)
+unfolding leaf_sem
+graph_chain_rule nodes persistent L C w pl ord ok nb leaves cov sizes params inputs cons lin one =
+    DerivAt-same _ C.t0 tt _ _
+      (sum-ext-lt _ _ persistent (λ a la. ap (λ k. sum (λ c. w a c * (bwd (arena_of nodes persistent) C L (suc L)).g a c) k) (leaf_n a la)))
+      (chain_rule_params (arena_of nodes persistent) C w given L lin one)
+  where
+    -- a parameter is a leaf, so its coordinate count is its tensor's
+    leaf_n : (a : ℕ) → a < persistent → (sem_at nodes a).n ≡ numel_at nodes a
+    leaf_n a la = rw (leaves a la) refl
+
+    leaf_n' : (m : ℕ) → op_at nodes m ≡ Op.Leaf → (sem_at nodes m).n ≡ numel_at nodes m
+    leaf_n' m e = rw e refl
+
+    given : Given (arena_of nodes persistent) C w
+    given = record {
+      params_below = pl;
+      below = below_of nodes ord;
+      sizes = sizes;
+      flags = flags_of_ok nodes ok;
+      params_need = λ a la. needs_below_at persistent nodes a nb la (lt_of_lt_of_le la pl);
+      param_curves = λ a c la cn. params a c la (subst (λ k. c < k) (leaf_n a la) cn);
+      const = λ m c t pm lm ar0 cn.
+        inputs m c t pm lm (leaf_of_at nodes m lm (cov m lm) ar0) (subst (λ k. c < k) (leaf_n' m (leaf_of_at nodes m lm (cov m lm) ar0)) cn);
+      consistent = cons; }

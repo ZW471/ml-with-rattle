@@ -1,0 +1,40 @@
+-- The goals of `Graph::backward`'s loop that carry the chain rule's invariant (`ChainAt`): the arena's
+-- part by the default tactic, the position bound by arithmetic, and the chain part by the model's
+-- initial state and step (`specs/Chain.antt`), which do not depend on which branch the body took.
+from RattleGenerated.Prelude use ThisTarget
+mod Chain ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_nn.crate.needs use
+    graph-impl-Graph-backward-loop-id-init-goal, graph-impl-Graph-backward-loop-id-preserved-goal,
+    graph-impl-Graph-backward-loop-id-preserved-2-goal, graph-impl-Graph-backward-loop-id-preserved-3-goal,
+    graph-impl-Graph-backward-loop-id-preserved-4-goal
+from Rattle.rt_nn.crate.proofs use default_tactic
+from Rattle.rt_nn.specs.Chain use chain_init_at, chain_step_at
+
+pub graph-impl-Graph-backward-loop-id-init {𝓁} : graph-impl-Graph-backward-loop-id-init-goal {𝓁}
+graph-impl-Graph-backward-loop-id-init known =
+    (grind default_tactic, (omega only (known.id.is), chain_init_at _ _ _ _ known.id.is))
+
+pub graph-impl-Graph-backward-loop-id-preserved {𝓁} : graph-impl-Graph-backward-loop-id-preserved-goal {𝓁}
+graph-impl-Graph-backward-loop-id-preserved known =
+    (grind default_tactic,
+     (omega only (known.id-2.is, known.loop-id.invariant.1.0),
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+
+pub graph-impl-Graph-backward-loop-id-preserved-2 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-2-goal {𝓁}
+graph-impl-Graph-backward-loop-id-preserved-2 known =
+    (grind default_tactic,
+     (omega only (known.id-2.is, known.loop-id.invariant.1.0),
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+
+pub graph-impl-Graph-backward-loop-id-preserved-3 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-3-goal {𝓁}
+graph-impl-Graph-backward-loop-id-preserved-3 known =
+    (grind default_tactic,
+     (omega only (known.id-2.is, known.loop-id.invariant.1.0),
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))
+
+pub graph-impl-Graph-backward-loop-id-preserved-4 {𝓁} : graph-impl-Graph-backward-loop-id-preserved-4-goal {𝓁}
+graph-impl-Graph-backward-loop-id-preserved-4 known =
+    (grind default_tactic,
+     (omega only (known.id-2.is, known.loop-id.invariant.1.0),
+      chain_step_at _ _ _ _ _ known.sub-id.passed known.loop-id.invariant.1.0 known.id-2.is known.loop-id.invariant.1.1))

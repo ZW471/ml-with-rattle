@@ -1,0 +1,373 @@
+-- The node semantics of the matrix products: out (i * N + j) = sum_k opA i k * opB k j, where opA reads a
+-- stored [M, K] (or [K, M] when ta) and opB reads b stored [K, N] (or [N, K] when tb), with the backward
+-- dA i k = sum_j dout (i * N + j) * opB k j and dB k j = sum_i opA i k * dout (i * N + j), each stored where
+-- the forward reads; and the batched product, per batch at offsets, with a shared b's gradient summed over
+-- the batches.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use add-zero, div-eq_of_lt, div-lt_iff_lt-mul, eq-zero-or-pos, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, mul-zero, mul_comm, suc-mul
+from reals.Analysis.Partial use DerivAt, DerivAt-mul, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum, sum-add, sum-scale
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, sum-ext
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, pos_of
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt, sum-rect, sum-swap
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. layouts: an [R, C] matrix stored row-major, or transposed ([C, R]) when t
+
+-- where entry (r, c) is stored
+abbrev pub lay_at : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+lay_at t R C r c = cond t (c *ℕ R +ℕ r) (r *ℕ C +ℕ c)
+
+-- the row and the column of the entry stored at x
+abbrev pub lay_r : Bool → ℕ → ℕ → ℕ → ℕ
+lay_r t R C x = cond t (x %ℕ R) (x /ℕ C)
+
+abbrev pub lay_c : Bool → ℕ → ℕ → ℕ → ℕ
+lay_c t R C x = cond t (x /ℕ R) (x %ℕ C)
+
+pub div-rect : (r c C : ℕ) → c <ℕ C → (r *ℕ C +ℕ c) /ℕ C ≡ r
+div-rect r c C l = rw (mul-add-div_right (pos_of l) r c, div-eq_of_lt l, add-zero r) refl
+
+pub mod-rect : (r c C : ℕ) → c <ℕ C → (r *ℕ C +ℕ c) %ℕ C ≡ c
+mod-rect r c C l = rw (mul-add-mod_self_right r C c, mod-eq_of_lt l) refl
+
+pub rect-lt : (r c R C : ℕ) → r <ℕ R → c <ℕ C → r *ℕ C +ℕ c <ℕ R *ℕ C
+rect-lt r c R C lr lc =
+    let h1 = mul-le-mul_right C lr in
+    let h2 = suc-mul r C in
+    omega
+
+pub lay-lt : (t : Bool) (R C r c : ℕ) → r <ℕ R → c <ℕ C → lay_at t R C r c <ℕ R *ℕ C
+lay-lt true R C r c lr lc = subst (λ z. c *ℕ R +ℕ r <ℕ z) (mul_comm C R) (rect-lt c r C R lc lr)
+lay-lt false R C r c lr lc = rect-lt r c R C lr lc
+
+-- a flat index below R * C is a row below R and a column below C
+pub pos_right : (x R C : ℕ) → x <ℕ R *ℕ C → 0 <ℕ C
+pos_right x R C l = elim (eq-zero-or-pos C) [
+  | inl z ↦ absurd (let e = mul-zero R in omega_of (subst (λ w. x <ℕ R *ℕ w) z l) e)
+  | inr p ↦ p
+  ]
+  where
+    omega_of : x <ℕ R *ℕ zero → R *ℕ zero ≡ zero → ⊥
+    omega_of a e = omega
+
+-- a sum over the stored entries of an [R, C] matrix is a sum over its rows and columns
+pub flat2 : (t : Bool) (R C : ℕ) (w : ℕ → ℝ) (F : ℕ → ℕ → ℝ)
+    → sum (λ x. w x * F (lay_r t R C x) (lay_c t R C x)) (R *ℕ C)
+        ≡ sum (λ r. sum (λ c. w (lay_at t R C r c) * F r c) C) R
+flat2 true R C w F =
+    rw (mul_comm R C)
+      (sum-rect (λ x. w x * F (x %ℕ R) (x /ℕ R)) C R
+        ∙ sum-ext _ _ C (λ c. sum-ext-lt _ _ R (λ r l. rw (div-rect c r R l, mod-rect c r R l) refl))
+        ∙ sum-swap (λ c r. w (c *ℕ R +ℕ r) * F r c) C R)
+flat2 false R C w F =
+    sum-rect (λ x. w x * F (x /ℕ C) (x %ℕ C)) R C
+      ∙ sum-ext _ _ R (λ r. sum-ext-lt _ _ C (λ c l. rw (div-rect r c C l, mod-rect r c C l) refl))
+
+-- ---- 2. the formulas, on matrices A [M, K] (ta: stored [K, M]) and B [K, N] (tb: stored [N, K])
+
+-- entry (i, j) of the product
+abbrev pub mm_cellv : (ta tb : Bool) (M K N : ℕ) (A B : RT) → ℕ → ℕ → ℝ
+mm_cellv ta tb M K N A B i j = sum (λ k. A (lay_at ta M K i k) * B (lay_at tb K N k j)) K
+
+-- the product at the flat output index x = i * N + j
+abbrev pub mm_fwd : (ta tb : Bool) (M K N : ℕ) (A B : RT) → RT
+mm_fwd ta tb M K N A B x = mm_cellv ta tb M K N A B (x /ℕ N) (x %ℕ N)
+
+-- dA i k and dB k j
+abbrev pub mm_da : (tb : Bool) (K N : ℕ) (B dout : RT) → ℕ → ℕ → ℝ
+mm_da tb K N B dout i k = sum (λ j. dout (i *ℕ N +ℕ j) * B (lay_at tb K N k j)) N
+
+abbrev pub mm_db : (ta : Bool) (M K N : ℕ) (A dout : RT) → ℕ → ℕ → ℝ
+mm_db ta M K N A dout k j = sum (λ i. A (lay_at ta M K i k) * dout (i *ℕ N +ℕ j)) M
+
+-- the gradients at the flat indices of a and b, decoded with their layouts
+abbrev pub mm_vjp_a : (ta tb : Bool) (M K N : ℕ) (B dout : RT) → RT
+mm_vjp_a ta tb M K N B dout x = mm_da tb K N B dout (lay_r ta M K x) (lay_c ta M K x)
+
+abbrev pub mm_vjp_b : (ta tb : Bool) (M K N : ℕ) (A dout : RT) → RT
+mm_vjp_b ta tb M K N A dout x = mm_db ta M K N A dout (lay_r tb K N x) (lay_c tb K N x)
+
+-- ---- 3. along curves of A and B: one entry, then the weighted output
+
+pub mm_cell : (A B : ℕ → ℝ → ℝ) (vA vB : RT) (t0 : ℝ) (ta tb : Bool) (M K N i j : ℕ) → i <ℕ M → j <ℕ N
+    → ((c : ℕ) → c <ℕ M *ℕ K → DerivAt (λ t (u : Unit {0}). A c t) t0 tt (vA c))
+    → ((c : ℕ) → c <ℕ K *ℕ N → DerivAt (λ t (u : Unit {0}). B c t) t0 tt (vB c))
+    → DerivAt (λ t (u : Unit {0}). sum (λ k. A (lay_at ta M K i k) t * B (lay_at tb K N k j) t) K) t0 tt
+        (sum (λ k. vA (lay_at ta M K i k) * B (lay_at tb K N k j) t0 + A (lay_at ta M K i k) t0 * vB (lay_at tb K N k j)) K)
+mm_cell A B vA vB t0 ta tb M K N i j li lj dA dB =
+    DerivAt-sum (λ k t. A (lay_at ta M K i k) t * B (lay_at tb K N k j) t)
+      (λ k. vA (lay_at ta M K i k) * B (lay_at tb K N k j) t0 + A (lay_at ta M K i k) t0 * vB (lay_at tb K N k j)) t0 K
+      (λ k lk. DerivAt-mul (λ t (u : Unit {0}). A (lay_at ta M K i k) t) (λ t (u : Unit {0}). B (lay_at tb K N k j) t) t0 tt
+          (vA (lay_at ta M K i k)) (vB (lay_at tb K N k j))
+          (dA (lay_at ta M K i k) (lay-lt ta M K i k li lk)) (dB (lay_at tb K N k j) (lay-lt tb K N k j lk lj)))
+
+-- ---- 4. the adjoint identities: the velocity terms regrouped by the entries of a and of b
+
+-- g * sum (P + Q) over a grid, as two triple sums
+pub split3 : (g : ℕ → ℕ → ℝ) (P Q : ℕ → ℕ → ℕ → ℝ) (M N K : ℕ)
+    → sum (λ i. sum (λ j. g i j * sum (λ k. P i j k + Q i j k) K) N) M
+        ≡ sum (λ i. sum (λ j. sum (λ k. g i j * P i j k) K) N) M + sum (λ i. sum (λ j. sum (λ k. g i j * Q i j k) K) N) M
+split3 g P Q M N K =
+    sum-ext _ _ M (λ i.
+        sum-ext _ _ N (λ j.
+            sym (sum-scale (g i j) (λ k. P i j k + Q i j k) K)
+              ∙ sum-ext _ _ K (λ k. distribute (g i j) (P i j k) (Q i j k))
+              ∙ sum-add (λ k. g i j * P i j k) (λ k. g i j * Q i j k) K)
+          ∙ sum-add (λ j. sum (λ k. g i j * P i j k) K) (λ j. sum (λ k. g i j * Q i j k) K) N)
+      ∙ sum-add (λ i. sum (λ j. sum (λ k. g i j * P i j k) K) N) (λ i. sum (λ j. sum (λ k. g i j * Q i j k) K) N) M
+  where
+    distribute : (g p q : ℝ) → g * (p + q) ≡ g * p + g * q
+    distribute = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the a side: sum_i sum_k V i k * sum_j g i j * W k j
+pub adj_a : (V g W : ℕ → ℕ → ℝ) (M K N : ℕ)
+    → sum (λ i. sum (λ k. V i k * sum (λ j. g i j * W k j) N) K) M
+        ≡ sum (λ i. sum (λ j. sum (λ k. g i j * (V i k * W k j)) K) N) M
+adj_a V g W M K N =
+    sum-ext _ _ M (λ i.
+        sum-ext _ _ K (λ k. sym (sum-scale (V i k) (λ j. g i j * W k j) N))
+          ∙ sum-swap (λ k j. V i k * (g i j * W k j)) K N
+          ∙ sum-ext _ _ N (λ j. sum-ext _ _ K (λ k. regroup (V i k) (g i j) (W k j))))
+  where
+    regroup : (v g w : ℝ) → v * (g * w) ≡ g * (v * w)
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the b side: sum_k sum_j V k j * sum_i W i k * g i j
+pub adj_b : (V W g : ℕ → ℕ → ℝ) (M K N : ℕ)
+    → sum (λ k. sum (λ j. V k j * sum (λ i. W i k * g i j) M) N) K
+        ≡ sum (λ i. sum (λ j. sum (λ k. g i j * (W i k * V k j)) K) N) M
+adj_b V W g M K N =
+    sum-ext _ _ K (λ k.
+        sum-ext _ _ N (λ j. sym (sum-scale (V k j) (λ i. W i k * g i j) M))
+          ∙ sum-swap (λ j i. V k j * (W i k * g i j)) N M)
+      ∙ sum-swap (λ k i. sum (λ j. V k j * (W i k * g i j)) N) K M
+      ∙ sum-ext _ _ M (λ i.
+          sum-swap (λ k j. V k j * (W i k * g i j)) K N
+            ∙ sum-ext _ _ N (λ j. sum-ext _ _ K (λ k. regroup (V k j) (W i k) (g i j))))
+  where
+    regroup : (v w g : ℝ) → v * (w * g) ≡ g * (w * v)
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the derivative of the weighted output, regrouped: velocities of a dotted with dA, of b with dB
+pub mm_adjoint : (ta tb : Bool) (M K N : ℕ) (A0 B0 vA vB dout : RT)
+    → sum (λ i. sum (λ j. dout (i *ℕ N +ℕ j)
+          * sum (λ k. vA (lay_at ta M K i k) * B0 (lay_at tb K N k j) + A0 (lay_at ta M K i k) * vB (lay_at tb K N k j)) K) N) M
+        ≡ sum (λ x. vA x * mm_vjp_a ta tb M K N B0 dout x) (M *ℕ K)
+          + sum (λ x. vB x * mm_vjp_b ta tb M K N A0 dout x) (K *ℕ N)
+mm_adjoint ta tb M K N A0 B0 vA vB dout =
+    split3 (λ i j. dout (i *ℕ N +ℕ j))
+        (λ i j k. vA (lay_at ta M K i k) * B0 (lay_at tb K N k j)) (λ i j k. A0 (lay_at ta M K i k) * vB (lay_at tb K N k j)) M N K
+      ∙ sym (ap (λ u. u + sum (λ x. vB x * mm_vjp_b ta tb M K N A0 dout x) (K *ℕ N))
+                (flat2 ta M K vA (mm_da tb K N B0 dout)
+                   ∙ adj_a (λ i k. vA (lay_at ta M K i k)) (λ i j. dout (i *ℕ N +ℕ j)) (λ k j. B0 (lay_at tb K N k j)) M K N)
+             ∙ ap (λ u. sum (λ i. sum (λ j. sum (λ k. dout (i *ℕ N +ℕ j) * (vA (lay_at ta M K i k) * B0 (lay_at tb K N k j))) K) N) M + u)
+                (flat2 tb K N vB (mm_db ta M K N A0 dout)
+                   ∙ adj_b (λ k j. vB (lay_at tb K N k j)) (λ i k. A0 (lay_at ta M K i k)) (λ i j. dout (i *ℕ N +ℕ j)) M K N))
+
+-- the weighted output of the product along curves of A and B: its derivative is the velocities of A
+-- dotted with dA plus those of B dotted with dB
+pub mm_main : (A B : ℕ → ℝ → ℝ) (vA vB : RT) (t0 : ℝ) (ta tb : Bool) (M K N : ℕ) (dout : RT)
+    → ((c : ℕ) → c <ℕ M *ℕ K → DerivAt (λ t (u : Unit {0}). A c t) t0 tt (vA c))
+    → ((c : ℕ) → c <ℕ K *ℕ N → DerivAt (λ t (u : Unit {0}). B c t) t0 tt (vB c))
+    → DerivAt (λ t (u : Unit {0}). sum (λ r. dout r * mm_fwd ta tb M K N (λ c. A c t) (λ c. B c t) r) (M *ℕ N)) t0 tt
+        (sum (λ x. vA x * mm_vjp_a ta tb M K N (λ c. B c t0) dout x) (M *ℕ K)
+          + sum (λ x. vB x * mm_vjp_b ta tb M K N (λ c. A c t0) dout x) (K *ℕ N))
+mm_main A B vA vB t0 ta tb M K N dout dA dB =
+    DerivAt-fun
+      (λ t. sum (λ r. dout r * mm_fwd ta tb M K N (λ c. A c t) (λ c. B c t) r) (M *ℕ N))
+      (λ t. sum (λ i. sum (λ j. dout (i *ℕ N +ℕ j) * mm_cellv ta tb M K N (λ c. A c t) (λ c. B c t) i j) N) M)
+      t0 _
+      (λ t. sum-rect (λ r. dout r * mm_fwd ta tb M K N (λ c. A c t) (λ c. B c t) r) M N
+          ∙ sum-ext _ _ M (λ i. sum-ext-lt _ _ N (λ j l. rw (div-rect i j N l, mod-rect i j N l) refl)))
+      (DerivAt-same _ t0 tt _ _ (mm_adjoint ta tb M K N (λ c. A c t0) (λ c. B c t0) vA vB dout)
+        (DerivAt-sum (λ i t. sum (λ j. dout (i *ℕ N +ℕ j) * mm_cellv ta tb M K N (λ c. A c t) (λ c. B c t) i j) N)
+          (λ i. sum (λ j. dout (i *ℕ N +ℕ j)
+              * sum (λ k. vA (lay_at ta M K i k) * B (lay_at tb K N k j) t0 + A (lay_at ta M K i k) t0 * vB (lay_at tb K N k j)) K) N)
+          t0 M
+          (λ i li. DerivAt-sum (λ j t. dout (i *ℕ N +ℕ j) * mm_cellv ta tb M K N (λ c. A c t) (λ c. B c t) i j)
+              (λ j. dout (i *ℕ N +ℕ j)
+                * sum (λ k. vA (lay_at ta M K i k) * B (lay_at tb K N k j) t0 + A (lay_at ta M K i k) t0 * vB (lay_at tb K N k j)) K)
+              t0 N
+              (λ j lj. DerivAt-scale_left (dout (i *ℕ N +ℕ j)) (λ t. mm_cellv ta tb M K N (λ c. A c t) (λ c. B c t) i j) t0 _
+                  (mm_cell A B vA vB t0 ta tb M K N i j li lj dA dB)))))
+
+-- ---- 5. the node: a [M, K] (or [K, M]) times b [K, N] (or [N, K])
+
+-- the value at input position 0 or 1
+abbrev pub pos2 : ℕ → ℕ → ℕ → ℕ
+pos2 zero x y = x
+pos2 (suc p) x y = y
+
+abbrev pub pos2r : ℕ → ℝ → ℝ → ℝ
+pos2r zero x y = x
+pos2r (suc p) x y = y
+
+-- the row and the column of an output index below M * N are in range
+pub out-row-lt : (x M N : ℕ) → x <ℕ M *ℕ N → x /ℕ N <ℕ M
+out-row-lt x M N l = (div-lt_iff_lt-mul (pos_right x M N l)).1 l
+
+pub out-col-lt : (x M N : ℕ) → x <ℕ M *ℕ N → x %ℕ N <ℕ N
+out-col-lt x M N l = mod-lt x (pos_right x M N l)
+
+pub zero_plus : (x : ℝ) → x ≡ 𝟘 + x
+zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub matmul_sem : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) → NodeSem
+unfolding sum
+matmul_sem a b ta tb M K N = record {
+  ar = 2;
+  inp = λ p. pos2 p a b;
+  n = M *ℕ N;
+  nin = λ p. pos2 p (M *ℕ K) (K *ℕ N);
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d x. mm_fwd ta tb M K N (ins 0) (ins 1) x;
+  vjp = λ ins d s dout p x. pos2r p (mm_vjp_a ta tb M K N (ins 1) dout x) (mm_vjp_b ta tb M K N (ins 0) dout x);
+  fwd_cong = λ ins ins' d d' e x xn.
+    sum-ext-lt _ _ K (λ k lk.
+      rw (e 0 (lay_at ta M K (x /ℕ N) k) omega (lay-lt ta M K (x /ℕ N) k (out-row-lt x M N xn) lk),
+          e 1 (lay_at tb K N k (x %ℕ N)) omega (lay-lt tb K N k (x %ℕ N) lk (out-col-lt x M N xn)))
+        refl);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _
+      (ap (λ u. u + sum (λ x. v 1 x * mm_vjp_b ta tb M K N (λ c. ins 0 c t0) dout x) (K *ℕ N))
+        (zero_plus (sum (λ x. v 0 x * mm_vjp_a ta tb M K N (λ c. ins 1 c t0) dout x) (M *ℕ K))))
+      (mm_main (ins 0) (ins 1) (v 0) (v 1) t0 ta tb M K N dout (λ c l. dv 0 c omega l) (λ c l. dv 1 c omega l)); }
+
+-- ---- 6. the batched product: per batch bb, a at bb * (M * K), b at bb * (K * N) or shared, out at bb * (M * N)
+
+-- where entry c of batch bb of an operand of S entries per batch is stored: shared, the same for all batches
+abbrev pub boff : Bool → ℕ → ℕ → ℕ → ℕ
+boff true S bb c = c
+boff false S bb c = bb *ℕ S +ℕ c
+
+-- the entry count of such an operand over B batches
+abbrev pub bcount : Bool → ℕ → ℕ → ℕ
+bcount true B S = S
+bcount false B S = B *ℕ S
+
+-- the gradient at entry x of such an operand from the per-batch gradients F bb: shared, their sum
+abbrev pub bgrad : Bool → ℕ → ℕ → (ℕ → RT) → RT
+bgrad true B S F x = sum (λ bb. F bb x) B
+bgrad false B S F x = F (x /ℕ S) (x %ℕ S)
+
+pub boff-lt : (sh : Bool) (B S bb c : ℕ) → bb <ℕ B → c <ℕ S → boff sh S bb c <ℕ bcount sh B S
+boff-lt true B S bb c lb lc = lc
+boff-lt false B S bb c lb lc = rect-lt bb c B S lb lc
+
+-- the per-batch dot products of the velocities with the gradients add up to the whole operand's
+pub batch_flat : (sh : Bool) (B S : ℕ) (w : RT) (F : ℕ → RT)
+    → sum (λ bb. sum (λ x. w (boff sh S bb x) * F bb x) S) B ≡ sum (λ x. w x * bgrad sh B S F x) (bcount sh B S)
+batch_flat true B S w F =
+    sum-swap (λ bb x. w x * F bb x) B S ∙ sum-ext _ _ S (λ x. sum-scale (w x) (λ bb. F bb x) B)
+batch_flat false B S w F =
+    sym (sum-rect (λ x. w x * F (x /ℕ S) (x %ℕ S)) B S
+      ∙ sum-ext _ _ B (λ bb. sum-ext-lt _ _ S (λ x l. rw (div-rect bb x S l, mod-rect bb x S l) refl)))
+
+-- the batched forward formula at the flat output index x = bb * (M * N) + r
+abbrev pub bmm_fwd : (ta tb sh : Bool) (M K N : ℕ) (A B : RT) → RT
+bmm_fwd ta tb sh M K N A B x =
+    mm_fwd ta tb M K N (λ c. A (boff false (M *ℕ K) (x /ℕ (M *ℕ N)) c)) (λ c. B (boff sh (K *ℕ N) (x /ℕ (M *ℕ N)) c))
+      (x %ℕ (M *ℕ N))
+
+-- the per-batch gradients
+abbrev pub bmm_da : (ta tb sh : Bool) (M K N : ℕ) (B dout : RT) → ℕ → RT
+bmm_da ta tb sh M K N B dout bb = mm_vjp_a ta tb M K N (λ c. B (boff sh (K *ℕ N) bb c)) (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r))
+
+abbrev pub bmm_db : (ta tb : Bool) (M K N : ℕ) (A dout : RT) → ℕ → RT
+bmm_db ta tb M K N A dout bb = mm_vjp_b ta tb M K N (λ c. A (boff false (M *ℕ K) bb c)) (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r))
+
+pub bmm_main : (A B : ℕ → ℝ → ℝ) (vA vB : RT) (t0 : ℝ) (ta tb sh : Bool) (Bn M K N : ℕ) (dout : RT)
+    → ((c : ℕ) → c <ℕ Bn *ℕ (M *ℕ K) → DerivAt (λ t (u : Unit {0}). A c t) t0 tt (vA c))
+    → ((c : ℕ) → c <ℕ bcount sh Bn (K *ℕ N) → DerivAt (λ t (u : Unit {0}). B c t) t0 tt (vB c))
+    → DerivAt (λ t (u : Unit {0}). sum (λ x. dout x * bmm_fwd ta tb sh M K N (λ c. A c t) (λ c. B c t) x) (Bn *ℕ (M *ℕ N))) t0 tt
+        (sum (λ x. vA x * bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (λ c. B c t0) dout) x) (Bn *ℕ (M *ℕ K))
+          + sum (λ x. vB x * bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N (λ c. A c t0) dout) x) (bcount sh Bn (K *ℕ N)))
+bmm_main A B vA vB t0 ta tb sh Bn M K N dout dA dB =
+    DerivAt-fun
+      (λ t. sum (λ x. dout x * bmm_fwd ta tb sh M K N (λ c. A c t) (λ c. B c t) x) (Bn *ℕ (M *ℕ N)))
+      (λ t. sum (λ bb. sum (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r)
+          * mm_fwd ta tb M K N (λ c. A (boff false (M *ℕ K) bb c) t) (λ c. B (boff sh (K *ℕ N) bb c) t) r) (M *ℕ N)) Bn)
+      t0 _
+      (λ t. sum-rect (λ x. dout x * bmm_fwd ta tb sh M K N (λ c. A c t) (λ c. B c t) x) Bn (M *ℕ N)
+          ∙ sum-ext _ _ Bn (λ bb. sum-ext-lt _ _ (M *ℕ N) (λ r l.
+              rw (div-rect bb r (M *ℕ N) l, mod-rect bb r (M *ℕ N) l) refl)))
+      (DerivAt-same _ t0 tt _ _
+        (sum-add (λ bb. sum (λ x. vA (boff false (M *ℕ K) bb x) * bmm_da ta tb sh M K N (λ c. B c t0) dout bb x) (M *ℕ K))
+                 (λ bb. sum (λ x. vB (boff sh (K *ℕ N) bb x) * bmm_db ta tb M K N (λ c. A c t0) dout bb x) (K *ℕ N)) Bn
+          ∙ ap (λ u. u + sum (λ bb. sum (λ x. vB (boff sh (K *ℕ N) bb x) * bmm_db ta tb M K N (λ c. A c t0) dout bb x) (K *ℕ N)) Bn)
+              (batch_flat false Bn (M *ℕ K) vA (bmm_da ta tb sh M K N (λ c. B c t0) dout))
+          ∙ ap (λ u. sum (λ x. vA x * bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (λ c. B c t0) dout) x) (Bn *ℕ (M *ℕ K)) + u)
+              (batch_flat sh Bn (K *ℕ N) vB (bmm_db ta tb M K N (λ c. A c t0) dout)))
+        (DerivAt-sum
+          (λ bb t. sum (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r)
+              * mm_fwd ta tb M K N (λ c. A (boff false (M *ℕ K) bb c) t) (λ c. B (boff sh (K *ℕ N) bb c) t) r) (M *ℕ N))
+          (λ bb. sum (λ x. vA (boff false (M *ℕ K) bb x) * bmm_da ta tb sh M K N (λ c. B c t0) dout bb x) (M *ℕ K)
+              + sum (λ x. vB (boff sh (K *ℕ N) bb x) * bmm_db ta tb M K N (λ c. A c t0) dout bb x) (K *ℕ N))
+          t0 Bn
+          (λ bb lb. mm_main (λ c t. A (boff false (M *ℕ K) bb c) t) (λ c t. B (boff sh (K *ℕ N) bb c) t)
+              (λ c. vA (boff false (M *ℕ K) bb c)) (λ c. vB (boff sh (K *ℕ N) bb c)) t0 ta tb M K N
+              (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r))
+              (λ c l. dA (boff false (M *ℕ K) bb c) (boff-lt false Bn (M *ℕ K) bb c lb l))
+              (λ c l. dB (boff sh (K *ℕ N) bb c) (boff-lt sh Bn (K *ℕ N) bb c lb l)))))
+
+-- a [B, M, K] (or [B, K, M]) times b [B, K, N] (or [B, N, K]), or a shared b [K, N] (or [N, K])
+pub matmul_batched_sem : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) → NodeSem
+unfolding sum
+matmul_batched_sem a b ta tb B M K N shared = record {
+  ar = 2;
+  inp = λ p. pos2 p a b;
+  n = B *ℕ (M *ℕ N);
+  nin = λ p. pos2 p (B *ℕ (M *ℕ K)) (bcount shared B (K *ℕ N));
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d x. bmm_fwd ta tb shared M K N (ins 0) (ins 1) x;
+  vjp = λ ins d s dout p x.
+    pos2r p (bgrad false B (M *ℕ K) (bmm_da ta tb shared M K N (ins 1) dout) x)
+      (bgrad shared B (K *ℕ N) (bmm_db ta tb M K N (ins 0) dout) x);
+  fwd_cong = λ ins ins' d d' e x xn.
+    let bb = x /ℕ (M *ℕ N) in
+    let r = x %ℕ (M *ℕ N) in
+    let lb = out-row-lt x B (M *ℕ N) xn in
+    let lr = out-col-lt x B (M *ℕ N) xn in
+    sum-ext-lt _ _ K (λ k lk.
+      rw (e 0 (boff false (M *ℕ K) bb (lay_at ta M K (r /ℕ N) k)) omega
+            (boff-lt false B (M *ℕ K) bb (lay_at ta M K (r /ℕ N) k) lb (lay-lt ta M K (r /ℕ N) k (out-row-lt r M N lr) lk)),
+          e 1 (boff shared (K *ℕ N) bb (lay_at tb K N k (r %ℕ N))) omega
+            (boff-lt shared B (K *ℕ N) bb (lay_at tb K N k (r %ℕ N)) lb (lay-lt tb K N k (r %ℕ N) lk (out-col-lt r M N lr))))
+        refl);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _
+      (ap (λ u. u + sum (λ x. v 1 x * bgrad shared B (K *ℕ N) (bmm_db ta tb M K N (λ c. ins 0 c t0) dout) x) (bcount shared B (K *ℕ N)))
+        (zero_plus (sum (λ x. v 0 x * bgrad false B (M *ℕ K) (bmm_da ta tb shared M K N (λ c. ins 1 c t0) dout) x) (B *ℕ (M *ℕ K)))))
+      (bmm_main (ins 0) (ins 1) (v 0) (v 1) t0 ta tb shared B M K N dout (λ c l. dv 0 c omega l) (λ c l. dv 1 c omega l)); }
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub matmul_sem-ar : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) → (matmul_sem a b ta tb M K N).ar ≡ 2
+unfolding matmul_sem
+matmul_sem-ar a b ta tb M K N = refl
+
+pub matmul_sem-inp : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (q : ℕ) → (matmul_sem a b ta tb M K N).inp q ≡ pos2 q a b
+unfolding matmul_sem
+matmul_sem-inp a b ta tb M K N q = refl
+
+pub matmul_batched_sem-ar : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) → (matmul_batched_sem a b ta tb B M K N shared).ar ≡ 2
+unfolding matmul_batched_sem
+matmul_batched_sem-ar a b ta tb B M K N shared = refl
+
+pub matmul_batched_sem-inp : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (q : ℕ) → (matmul_batched_sem a b ta tb B M K N shared).inp q ≡ pos2 q a b
+unfolding matmul_batched_sem
+matmul_batched_sem-inp a b ta tb B M K N shared q = refl

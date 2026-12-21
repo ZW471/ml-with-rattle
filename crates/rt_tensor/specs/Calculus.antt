@@ -39,6 +39,16 @@ pub mod Curves
 pub mod Folds
 pub mod LayerNormBwd
 pub mod SoftmaxGrad
+pub mod Sums
+pub mod Arena
+pub mod Velocity
+pub mod NodesUnary
+pub mod NodesUnaryDom
+pub mod NodesBinary
+pub mod NodesMatMul
+pub mod NodesLinear
+pub mod NodesRows
+pub mod NodesFlow
 
 -- -1.0
 abbrev pub minus_one : Float

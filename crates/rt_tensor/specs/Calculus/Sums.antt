@@ -1,0 +1,149 @@
+-- Sums and derivatives for the chain rule through a graph: exchanging two sums, flattening a rectangle of
+-- indices (a row-major tensor as rows of columns), one-hot and threshold sums, and the uniqueness of a
+-- derivative on a total domain, which turns two derivatives of one weighted output into an identity.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use add-zero, div-eq_of_lt, eq-zero-or-pos, le_of_suc-le, mod-eq_of_lt, mul-add-div_right, mul-add-mod_self_right, mul-zero, not-le_of_lt, suc-mul, zero-mul
+from native.Bool use eqb, leb, ltb, eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from reals.Analysis.Deriv use constant
+from reals.Analysis.DerivUnique use DerivAt-unique, LimitPoint
+from reals.Analysis.Partial use DerivAt, DerivAt-of_DerivEverywhere
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, rat-pos, reify, <_of_gap, ≤_of_<, ≤_refl
+from reals.Field.Sum use sum, sum-add, sum-split
+from reals.Solver.Linear use lin, over
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, sum-ext, sum-onehot, sum-zero
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sums: a bounded extensionality, exchange, and the rectangle
+
+pub sum-ext-lt : (f g : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≡ g k) → sum f n ≡ sum g n
+unfolding sum
+sum-ext-lt f g zero h = refl
+sum-ext-lt f g (suc n) h = rw (sum-ext-lt f g n (λ k l. h k omega), h n omega) refl
+
+pub sum-zero-lt : (f : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≡ 𝟘) → sum f n ≡ 𝟘
+sum-zero-lt f n h = sum-ext-lt f (λ k. 𝟘) n h ∙ sum-zero n
+
+-- the order of two sums does not matter
+pub sum-swap : (F : ℕ → ℕ → ℝ) (n m : ℕ) → sum (λ i. sum (λ j. F i j) m) n ≡ sum (λ j. sum (λ i. F i j) n) m
+unfolding sum
+sum-swap F zero m = sym (sum-zero m)
+sum-swap F (suc n) m =
+    ap (λ u. u + sum (λ j. F n j) m) (sum-swap F n m) ∙ sym (sum-add (λ j. sum (λ i. F i j) n) (λ j. F n j) m)
+
+-- R * C flat indices are R rows of C: the flat index of (r, c) is r * C + c
+pub sum-rect : (F : ℕ → ℝ) (R C : ℕ) → sum F (R *ℕ C) ≡ sum (λ r. sum (λ c. F (r *ℕ C +ℕ c)) C) R
+unfolding sum
+sum-rect F zero C = rw (zero-mul C) refl
+sum-rect F (suc r) C =
+    rw (suc-mul r C) (sum-split F (r *ℕ C) C ∙ ap (λ u. u + sum (λ c. F (r *ℕ C +ℕ c)) C) (sum-rect F r C))
+
+-- the same with the row and column read back from the flat index by division and remainder
+pub sum-rect-dm : (G : ℕ → ℕ → ℝ) (R C : ℕ)
+    → sum (λ k. G (k /ℕ C) (k %ℕ C)) (R *ℕ C) ≡ sum (λ r. sum (λ c. G r c) C) R
+unfolding sum
+sum-rect-dm G R C = elim (eq-zero-or-pos C) [
+  | inl z ↦ rw z (rw (mul-zero R) (sym (sum-zero R)))
+  | inr p ↦
+      sum-rect (λ k. G (k /ℕ C) (k %ℕ C)) R C
+        ∙ sum-ext _ _ R (λ r. sum-ext-lt _ _ C (λ c l.
+            rw (mul-add-div_right p r c, div-eq_of_lt l, add-zero r, mul-add-mod_self_right r C c, mod-eq_of_lt l) refl))
+  ]
+
+-- ---- 2. one-hot and threshold sums over the nodes of a graph
+
+pub eqb-sym : (i l : ℕ) → eqb i l ≡ eqb l i
+eqb-sym i l = go (eqb i l) refl
+  where
+    go : (b : Bool) → eqb i l ≡ b → eqb i l ≡ eqb l i
+    go true e = e ∙ sym ((eqb-eq-true_iff l i).1 (sym ((eqb-eq-true_iff i l).0 e)))
+    go false e = e ∙ sym ((eqb-eq-false_iff l i).1 (λ q. (eqb-eq-false_iff i l).0 e (sym q)))
+
+pub cond-as-mul : (b : Bool) (x : ℝ) → cond b x 𝟘 ≡ cond b 𝟙 𝟘 * x
+cond-as-mul true x = one_mul x
+  where
+    one_mul : (x : ℝ) → x ≡ 𝟙 * x
+    one_mul = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+cond-as-mul false x = zero_mul x
+  where
+    zero_mul : (x : ℝ) → 𝟘 ≡ 𝟘 * x
+    zero_mul = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the sum of the terms whose index is l: the term at l if l is below n, else nothing
+pub sum-pick : (v : ℕ → ℝ) (l n : ℕ) → sum (λ i. cond (eqb i l) (v i) 𝟘) n ≡ cond (ltb l n) (v l) 𝟘
+sum-pick v l n = go (ltb l n) refl
+  where
+    go : (b : Bool) → ltb l n ≡ b → sum (λ i. cond (eqb i l) (v i) 𝟘) n ≡ cond b (v l) 𝟘
+    go true e = sum-ext _ _ n (λ i. cond-as-mul (eqb i l) (v i)) ∙ sum-onehot v l n ((ltb-eq-true_iff l n).0 e)
+    go false e =
+        let nl = (ltb-eq-false_iff l n).0 e in
+        sum-zero-lt _ n (λ i li.
+          rw ((eqb-eq-false_iff i l).1 (λ q. not-le_of_lt (subst (λ z. z <ℕ n) q li) nl)) refl)
+
+pub sum-pick-r : (v : ℕ → ℝ) (l n : ℕ) → sum (λ i. cond (eqb l i) (v i) 𝟘) n ≡ cond (ltb l n) (v l) 𝟘
+sum-pick-r v l n = sum-ext _ _ n (λ i. rw (eqb-sym l i) refl) ∙ sum-pick v l n
+
+-- the terms at or above i are those at or above suc i, plus the one at i when it is below P
+pub sum-step : (F : ℕ → ℝ) (i P : ℕ)
+    → sum (λ a. cond (leb i a) (F a) 𝟘) P ≡ sum (λ a. cond (leb (suc i) a) (F a) 𝟘) P + cond (ltb i P) (F i) 𝟘
+sum-step F i P =
+    sum-ext _ _ P split ∙ sum-add _ _ P
+      ∙ ap (λ u. sum (λ a. cond (leb (suc i) a) (F a) 𝟘) P + u) (sum-pick F i P)
+  where
+    plus_zero : (x : ℝ) → x ≡ x + 𝟘
+    plus_zero = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    zero_plus : (x : ℝ) → x ≡ 𝟘 + x
+    zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    go : (a : ℕ) (b c d : Bool) → leb i a ≡ b → leb (suc i) a ≡ c → eqb a i ≡ d
+        → cond b (F a) 𝟘 ≡ cond c (F a) 𝟘 + cond d (F a) 𝟘
+    go a true true true e f g = absurd (not-le_of_lt (subst (λ z. suc i ≤ℕ z) ((eqb-eq-true_iff a i).0 g) ((leb-eq-true_iff (suc i) a).0 f)) omega)
+    go a true true false e f g = plus_zero (F a)
+    go a true false true e f g = zero_plus (F a)
+    go a true false false e f g =
+        let ia = (leb-eq-true_iff i a).0 e in
+        let ai = (leb-eq-false_iff (suc i) a).0 f in
+        absurd ((eqb-eq-false_iff a i).0 g omega)
+    go a false true d e f g = absurd (not-le_of_lt ((leb-eq-false_iff i a).0 e) (le_of_suc-le ((leb-eq-true_iff (suc i) a).0 f)))
+    go a false false true e f g = absurd (not-le_of_lt ((leb-eq-false_iff i a).0 e) (subst (λ z. i ≤ℕ z) (sym ((eqb-eq-true_iff a i).0 g)) omega))
+    go a false false false e f g = plus_zero 𝟘
+
+    split : (a : ℕ) → cond (leb i a) (F a) 𝟘 ≡ cond (leb (suc i) a) (F a) 𝟘 + cond (eqb a i) (F a) 𝟘
+    split a = go a (leb i a) (leb (suc i) a) (eqb a i) refl refl refl
+
+-- ---- 3. derivatives: a total domain has only one, a constant curve has 0, a weighted sum has the weighted velocities
+
+pub LimitPoint-total : (x : ℝ) → LimitPoint (λ y. Unit {0}) x
+LimitPoint-total x δ p = ∣ (x + rat δ, tt, inr (above x (rat δ) (rat-pos ℝ δ p)), within x (rat δ) (≤_of_< 𝟘 (rat δ) (rat-pos ℝ δ p))) ∣₁
+  where
+    above : (x d : ℝ) → 𝟘 < d → x < x + d
+    above x d h = <_of_gap x (x + d) d h (≤_refl (x + d))
+
+    within : (x d : ℝ) → 𝟘 ≤ d → x + d - x ≤± d
+    within = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h unfold follows in tt, lin h unfold follows in tt)
+
+pub DerivAt-unique_total : (f : ℝ → ℝ) (x d e : ℝ)
+    → DerivAt (λ t (k : Unit {0}). f t) x tt d → DerivAt (λ t (k : Unit {0}). f t) x tt e → d ≡ e
+DerivAt-unique_total f x d e m n = DerivAt-unique (λ t (k : Unit {0}). f t) x tt d e (LimitPoint-total x) m n
+
+-- a curve that never moves has the velocity 0
+pub DerivAt-const_of : (f : ℝ → ℝ) (x : ℝ) → ((t : ℝ) → f t ≡ f x) → DerivAt (λ t (k : Unit {0}). f t) x tt 𝟘
+DerivAt-const_of f x h = DerivAt-fun f (λ t. f x) x 𝟘 h (DerivAt-of_DerivEverywhere _ _ (λ a b. constant (f x)) x tt)
+
+pub velocity-zero_of_const : (f : ℝ → ℝ) (x v : ℝ) → ((t : ℝ) → f t ≡ f x) → DerivAt (λ t (k : Unit {0}). f t) x tt v → v ≡ 𝟘
+velocity-zero_of_const f x v h d = DerivAt-unique_total f x v 𝟘 d (DerivAt-const_of f x h)
+
+-- the weighted sum of n coordinates has the weighted sum of their velocities
+pub DerivAt-dot : (g : ℕ → ℝ) (y : ℕ → ℝ → ℝ) (v : ℕ → ℝ) (t0 : ℝ) (n : ℕ)
+    → ((c : ℕ) → c <ℕ n → DerivAt (λ t (k : Unit {0}). y c t) t0 tt (v c))
+    → DerivAt (λ t (k : Unit {0}). sum (λ c. g c * y c t) n) t0 tt (sum (λ c. g c * v c) n)
+DerivAt-dot g y v t0 n h = DerivAt-sum (λ c t. g c * y c t) (λ c. g c * v c) t0 n (λ c l. DerivAt-scale_left (g c) (y c) t0 (v c) (h c l))

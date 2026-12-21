@@ -45,9 +45,10 @@ to return valid values of its types, and not to exit.
 | The tests are proved too | **Proved** | `rattle_test` harnesses build with `proved = True` and `axioms = ["rt_tensor"]` |
 | Shape rules are compile-time obligations | **Proved** | `Shape` carries an invariant (the element count is the product of the dimensions, and rows times cols); every CPU kernel in `cpu.rt` has a `requires` clause on its slice lengths and shape rules, and every call in `ops.rs` is proved to meet it. `Tensor` carries an invariant too: on the CPU the storage holds exactly `numel` values |
 | The CPU reference kernels never index out of bounds or overflow | **Proved**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
-| The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
+| The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, no parameter is ever freed, every parameter needs a gradient, and every operation's `needs_grad` flag is the or of its inputs'. `push` requires that an operation's inputs exist and that its flag is what they give, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
 | No NaN out of finite inputs for cross-entropy and Adam | **Proved** for one element of Adam and one row of the loss, under stated ranges for Adam | `cpu::adam_step`, one element of Adam: with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], a second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss`, one row of the cross-entropy: with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Both are hand-written proofs in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
 | The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; the build checks these theorems |
+| `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
 | The GLU, cross-entropy, softmax and LayerNorm backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd` and `layernorm_rows_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; proved through loop invariants over the rows and columns and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`) |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
@@ -59,8 +60,11 @@ rule is a compile-time obligation on every call the compiler sees, the autograd 
 proved invariant, two numeric facts hold of the reference kernels (an Adam step on inputs in stated
 ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN), the backward
 formulas of the unary ops, GLU, softmax, cross-entropy and LayerNorm are proved to be the derivatives of
-their forward formulas over the reals, and the unary, GLU, cross-entropy, softmax and LayerNorm backward
-kernels are proved to compute those formulas to within a stated rounding error, element by element.*
+their forward formulas over the reals, the unary, GLU, cross-entropy, softmax and LayerNorm backward
+kernels are proved to compute those formulas to within a stated rounding error, element by element, and
+over the reals `backward` is proved to leave on the parameters the gradient of the loss along any
+differentiable curve of the parameters, for every operation but a causal softmax row and a general
+`permute4`.*
 
 ## What is proved, in detail
 
@@ -112,14 +116,18 @@ kernels are proved to compute those formulas to within a stated rounding error, 
 ### The autograd arena
 
 - `crates/rt_nn/src/graph.rt` (dialect, with contracts). `Graph` has the invariant `persistent ≤ nodes.len()
-  × ordered nodes × unfreed_below persistent nodes`: the parameters are a prefix, every node's inputs
-  (`specs/Lib.antt`'s `inputs_below`, one case per `Op` variant) are nodes below its own index, and
-  none of the first `persistent` nodes has been freed. `push` requires that the operation's inputs
-  exist, which each forward method proves from having indexed them; `param` is proved to extend the
-  prefix by one; `reset` is proved to leave exactly `persistent` nodes; `backward`, `reset` and
-  `zero_grad` carry the invariant through their loops (`proofs/Invariants.antt`); every method that
-  changes a node's gradient or value is proved to keep the operation and the freed flag it does not
-  touch (`specs/Lib.antt`'s lemmas on `set`, `take` and append).
+  × ordered nodes × unfreed_below persistent nodes × flags_ok nodes × needs_below persistent nodes`: the
+  parameters are a prefix, every node's inputs (`specs/Lib.antt`'s `inputs_below`, one case per `Op`
+  variant) are nodes below its own index, none of the first `persistent` nodes has been freed, every
+  operation's `needs_grad` flag is the or of its inputs' flags (`needs_from`, one case per variant; a
+  leaf's flag is free), and every parameter needs a gradient. `push` requires that the operation's
+  inputs exist and that its flag is what they give, which each forward method proves from having
+  indexed them and computed the flag; `param` is proved to extend the prefix by one; `reset` is proved
+  to leave exactly `persistent` nodes; `backward`, `reset` and `zero_grad` carry the invariant through
+  their loops (`proofs/Invariants.antt`); every method that changes a node's gradient or value is proved
+  to keep the operation, the flag and the freed flag it does not touch (`specs/Lib.antt`'s lemmas on
+  `set`, `take` and append). The flags matter for the chain rule: a node without `needs_grad` depends
+  on no parameter, so dropping its contribution, as `backward` does, loses nothing.
 - What this gives: a gradient is complete before `backward` propagates it (the order), the optimizer's
   parameters keep their values through `backward` (the prefix is never freed), and `reset` drops exactly
   the step's nodes. A reshape's alias refers to an earlier node (the order); that its owner is still
@@ -283,8 +291,49 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `curve_sigmoid`, ..., `curve_glu`, `softmax_curve`, `ce_curve`, `layernorm_curve`); the ops with a
   domain need the curve to stay in it, and the kinks are excluded as before. Since the output is again a
   curve with a known velocity, the next op applies to it: `unary_softmax_curve` composes a unary op on
-  every coordinate with a softmax row. This is the form the chain rule through the whole graph needs;
-  the arena-level theorem itself is planned at the end of that file and not proved.
+  every coordinate with a softmax row. This is the form the chain rule through the whole graph uses.
+- **The whole graph.** `crates/rt_tensor/specs/Calculus/Arena.antt` proves the chain rule through an
+  arena of nodes for any set of operations given in dot-product form: a node's semantics (`NodeSem`)
+  names its inputs by position, its coordinate counts, its real forward and backward formulas, and the
+  lemma that along curves of its inputs the upstream-weighted output has the derivative "sum over the
+  inputs of velocity dotted with the local gradient". The model `bwd` replays `Graph::backward`: the
+  seed 1 on the loss, the nodes walked from the loss down, a node without `needs_grad` or without a
+  received gradient skipped, a parameter's gradient kept, every other node's gradient consumed and
+  handed to the inputs that need one as the operation's local gradients. The invariant `Inv` says that
+  the loss's velocity is the unprocessed nodes' velocities dotted with their gradients plus the finished
+  parameters' dot products; `inv_init` and `inv_step` (the uniqueness of a derivative turns two
+  derivatives of one weighted output into the identity the step needs) prove it along the walk, and
+  `chain_rule` reads it off at the end. `Velocity.antt` builds the velocity field of the forward pass
+  from the parameters' velocities (`velF`, the operations' lemmas at one-hot upstream gradients), so
+  `chain_rule_params` states the theorem from those alone. `Sums.antt` holds the sum lemmas (exchange,
+  the rectangle of a row-major tensor, one-hot and threshold sums) and the uniqueness of a derivative
+  on a total domain. The operations' semantics are `NodesUnary.antt` (the template), `NodesUnaryDom.antt`
+  (all eighteen unary ops: the smooth ones, those with a domain, and ReLU, `abs` and clamp with the
+  kink avoided at the point), `NodesBinary.antt` (the four elementwise ops and the three broadcasts,
+  division included), `NodesMatMul.antt` (`matmul` in its four layouts and `matmul_batched` with a
+  shared or batched second operand), `NodesLinear.antt` (the sums and means, `reshape`, `transpose`,
+  `gather`, `scatter_add`), `NodesRows.antt` (a softmax row, cross-entropy, GLU, LayerNorm, from
+  `Curves.antt`) and `NodesFlow.antt` (`modulate`, attention in both the causal and the plain case as
+  the softmax theorem composed with the two bilinear maps, `patchify`, `unpatchify`, and `permute4` for
+  the permutation `[0, 2, 1, 3]`). `crates/rt_nn/specs/Chain.antt` builds the arena from a `Graph`'s
+  own node list (`sem_of`: the semantics of each `Op` from the node's and its inputs' shapes),
+  derives the theorem's structural hypotheses from the arena's invariants, states `ChainAt`, the
+  model's invariant at a position of the walk, which `backward`'s loop carries (its init and its four
+  preservation goals are answered in `proofs/Chain.antt` by the model's step, the arena part by the
+  default tactic), and proves `graph_chain_rule`. Its hypotheses: the arena's invariants; every
+  parameter a leaf; every node's operation covered (`covered`: all but a causal softmax row and a
+  `permute4` other than `[0, 2, 1, 3]`); the sizes agreeing with the operations (`shapes_agree`, what
+  `ops.rs` checks when the graph is built); and the curve, `Curve`: the values of every node as
+  functions of t, the parameters moving with velocities `w`, the inputs (leaves that are not
+  parameters) not moving, every other node equal to its operation's real formula on its inputs at every
+  t, with the domain conditions (`C.dom`: a divisor is not 0, a logarithm's argument positive, a
+  LayerNorm row's variance plus eps positive, labels and indices in range, the shape facts an
+  operation's formula uses) and the kinks avoided at t0 (`C.sm`). The conclusion: the loss (one
+  coordinate) has, at t0, the derivative sum over the parameters of `w` dotted with the gradient the
+  model leaves on them. It is a theorem about the real formulas of `local_gradients`, as `Nodes*.antt`
+  states them; the f32 tensors `backward` computes are related to those formulas only by the kernel
+  clauses above, one kernel at a time, and the model's walk is tied to the code's by the loop invariant
+  and by mirroring its branches, not by a proof about the floats.
 - **What the kinks say.** At `x = 0` the kernel returns 0 for ReLU's and `abs`'s derivative, and at a
   bound it returns 1 for clamp's; no derivative exists there, and the clauses say nothing about those
   points. With `p0 == p1` clamp is constant, so its derivative is 0, but the kernel returns 1 at `x ==
@@ -304,11 +353,14 @@ relation between each kernel's f32 result and its real formula. Both are checked
   the proof, is what limits it. The row kernels' clauses hold under stated ranges (at most `2^20`
   columns, inputs below `2^50` for softmax and `2^20` for LayerNorm), which every model here meets by a
   wide margin; outside them nothing is claimed.
-- **The whole graph.** That `backward` computes the gradient of the loss along any curve of the
-  parameters needs each op in curve form (now proved, `specs/Calculus/Curves.antt`) plus curve lemmas
-  for the linear ops, attention and the modulation, a real-valued model of every node, and an
-  invariant on `Graph::backward`'s loop in `crates/rt_nn/src/graph.rt` that uses the arena's order
-  (inputs before their users). The plan is written at the end of `Curves.antt`; none of it is proved.
+- **The whole graph, in floats.** The chain rule through the graph is proved over the reals
+  (`graph_chain_rule`); that the f32 gradients `backward` leaves are close to those real gradients is
+  not, since the kernels' clauses bound one kernel at a time and the row and attention kernels have no
+  composed bound. Two operations are outside the theorem: a causal softmax row (`softmax_causal`; the
+  causal attention is covered) and `permute4` for a permutation other than `[0, 2, 1, 3]`. The theorem
+  also takes as hypotheses what the API guarantees but the type invariant does not state: that every
+  parameter is a leaf, and that the shapes agree with the operations (which `ops.rs` checks at run
+  time). The finite-difference tests cover all of it.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.
@@ -341,7 +393,10 @@ relation between each kernel's f32 result and its real formula. Both are checked
 - Derivatives: the theorems over the reals live in `specs/Calculus/` and import `reals.Analysis` (no
   build change: `reals` is in every crate's logic). Prove such a theorem first in a standalone AnTT
   project that mounts `std`, `native` and `reals` (the checker answers in seconds), then move the file
-  under `specs/`. A kernel's clause about a real formula is a `Type 0` relation on the f32 result
+  under `specs/`. A new operation gets a `NodeSem` in a `Nodes*.antt` module (follow `unary_sem` in
+  `NodesUnary.antt`: the formulas, the chain rule in dot-product form, and the `-ar`/`-inp` lemmas on
+  its positions), a case of `sem_of`, `covered`, `inp_below`, `flags_of` and `leaf_of_ar0` in
+  `crates/rt_nn/specs/Chain.antt`, and nothing else: the arena theorem is generic. A kernel's clause about a real formula is a `Type 0` relation on the f32 result
   (`Rounds`, `RoundsWithin`, or an equation on `val`), never an equation between reals, which is `Type
   1`; an explicit `return` in a `match` arm gives that arm its own goal, so a hand proof covers only the
   arms that need one. A row kernel's clause goes on a per-row helper with the same operations in the

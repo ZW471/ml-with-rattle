@@ -1,0 +1,499 @@
+-- The node semantics of the row operations: softmax over the rows, cross-entropy with integer labels,
+-- GLU and LayerNorm, each over a row-major [rows, cols] tensor read by flat index. The forward and
+-- backward formulas are the kernels' own over the reals, the row read back from a flat index k as
+-- k / cols and the column as k % cols; the chain-rule lemma of each node is its row's curve lemma
+-- (`Curves`), summed over the rows after the output and the input sums are cut into rows of columns.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use add-sub_cancel_left, add-zero, add_assoc, div-eq_of_lt, div-lt_iff_lt-mul, eq-zero-or-pos, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, mul-zero, suc-mul
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Bridge use le_prop
+from reals.Analysis.Exp use exp
+from reals.Analysis.Log use log
+from reals.Analysis.Partial use DerivAt, DerivAt-same
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, <_prop
+from reals.Field.Strict use whole-suc-pos
+from reals.Field.Sum use sum, sum-add, sum-scale, sum-split
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, DerivAt-scale_right, ce_curve, curve_glu, layernorm_curve, ln_mean, ln_rs, ln_var, softmax_curve, sum-ext
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, inv-cong, log-cong, lse-pos, pos_of, softmax, sum_exp, sum_exp-pos
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum, sigmoid
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt, sum-rect
+from std.Bool use cond
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. flat indices: the row and column of r * C + j, the bounds, and sums cut into rows
+
+pub flat-div : {C : ℕ} (r j : ℕ) → j <ℕ C → (r *ℕ C +ℕ j) /ℕ C ≡ r
+flat-div r j l = mul-add-div_right (pos_of l) r j ∙ ap (λ z. r +ℕ z) (div-eq_of_lt l) ∙ add-zero r
+
+pub flat-mod : {C : ℕ} (r j : ℕ) → j <ℕ C → (r *ℕ C +ℕ j) %ℕ C ≡ j
+flat-mod {C} r j l = mul-add-mod_self_right r C j ∙ mod-eq_of_lt l
+
+pub flat-lt : {R C : ℕ} (r j : ℕ) → r <ℕ R → j <ℕ C → r *ℕ C +ℕ j <ℕ R *ℕ C
+flat-lt {R} {C} r j lr lj =
+    let h1 = mul-le-mul_right C lr in
+    let h2 = suc-mul r C in
+    omega
+
+pub row-lt : {R C : ℕ} (k : ℕ) → k <ℕ R *ℕ C → k /ℕ C <ℕ R
+row-lt {R} {C} k l = elim (eq-zero-or-pos C) [
+  | inl z ↦ absurd (let e = mul-zero R in omega (subst (λ c. k <ℕ R *ℕ c) z l))
+  | inr p ↦ (div-lt_iff_lt-mul p).1 l
+  ]
+
+pub cols-pos : {R C : ℕ} (k : ℕ) → k <ℕ R *ℕ C → zero <ℕ C
+cols-pos {R} {C} k l = elim (eq-zero-or-pos C) [
+  | inl z ↦ absurd (let e = mul-zero R in omega (subst (λ c. k <ℕ R *ℕ c) z l))
+  | inr p ↦ p
+  ]
+
+-- a sum over R * C flat indices whose terms are, below the bounds, terms of the row and the column
+pub sum-flat : (F : ℕ → ℝ) (G : ℕ → ℕ → ℝ) (R C : ℕ) → ((r j : ℕ) → r <ℕ R → j <ℕ C → F (r *ℕ C +ℕ j) ≡ G r j)
+    → sum F (R *ℕ C) ≡ sum (λ r. sum (λ j. G r j) C) R
+sum-flat F G R C h = sum-rect F R C ∙ sum-ext-lt _ _ R (λ r l. sum-ext-lt _ _ C (λ j lj. h r j l lj))
+
+pub zero_plus : (x : ℝ) → 𝟘 + x ≡ x
+zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub mul_comm_r : (a b : ℝ) → a * b ≡ b * a
+mul_comm_r = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub whole-pos : (n : ℕ) → zero <ℕ n → 𝟘 < whole {R = ℝ} n
+whole-pos zero l = absurd omega
+whole-pos (suc m) l = whole-suc-pos ℝ m
+
+-- ---- 2. softmax over the rows
+
+-- the softmax of a row reads only the row's first n coordinates, and not which proof of 0 < n it gets
+pub softmax-cong : (s : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (p p' : zero <ℕ n) → ((j : ℕ) → j <ℕ n → y j ≡ y' j)
+    → (i : ℕ) → i <ℕ n → softmax s y n p i ≡ softmax s y' n p' i
+softmax-cong s y y' n p p' h i l =
+    ap (λ u. exp (s * u) * inv (sum_exp s y n) (inr (sum_exp-pos s y n p))) (h i l)
+      ∙ ap (λ w. exp (s * y' i) * w)
+          (inv-cong _ _ (sum-ext-lt _ _ n (λ j lj. ap (λ u. exp (s * u)) (h j lj))) _ _)
+
+-- the weighted output of the node, as rows of columns
+pub softmax-rows : (s : ℝ) (rows cols : ℕ) (X dout : ℕ → ℝ) (p q : zero <ℕ cols)
+    → sum (λ k. dout k * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)) (rows *ℕ cols)
+      ≡ sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * softmax s (λ i. X (r *ℕ cols +ℕ i)) cols q j) cols) rows
+softmax-rows s rows cols X dout p q =
+    sum-flat _ _ rows cols (λ r j l lj.
+      rw (flat-div r j lj, flat-mod r j lj)
+        (ap (λ h. dout (r *ℕ cols +ℕ j) * softmax s (λ i. X (r *ℕ cols +ℕ i)) cols h j) (le_prop _ _)))
+
+-- the rows' derivatives against the velocities, as the flat dot product with the node's vjp
+pub softmax-vjp-rows : (s : ℝ) (rows cols : ℕ) (X v dout : ℕ → ℝ) (p : zero <ℕ cols)
+    → sum (λ r. sum (λ i. s * softmax s (λ j. X (r *ℕ cols +ℕ j)) cols p i
+                          * (dout (r *ℕ cols +ℕ i) - sum (λ j. dout (r *ℕ cols +ℕ j) * softmax s (λ j. X (r *ℕ cols +ℕ j)) cols p j) cols)
+                          * v (r *ℕ cols +ℕ i)) cols) rows
+      ≡ 𝟘 + sum (λ k. v k * (s * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)
+              * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p j) cols)))
+            (rows *ℕ cols)
+softmax-vjp-rows s rows cols X v dout p =
+    sym (zero_plus _ ∙ sum-flat _ _ rows cols (λ r j l lj. rw (flat-div r j lj, flat-mod r j lj) (mul_comm_r _ _)))
+
+-- out (r * cols + c) = softmax s (row r) c; vjp (r * cols + c) = s y_c (dout_c - sum_j dout_j y_j), y the row's softmax
+pub softmax_sem : (x rows cols : ℕ) (s : ℝ) → NodeSem
+unfolding sum
+softmax_sem x rows cols s = record {
+  ar = 1;
+  inp = λ p. x;
+  n = rows *ℕ cols;
+  nin = λ p. rows *ℕ cols;
+  Dom = λ ins. (zero <ℕ cols) × Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols d.0 (k %ℕ cols);
+  vjp = λ ins d sm dout p k.
+    s * softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols d.0 (k %ℕ cols)
+      * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols d.0 j) cols);
+  fwd_cong = λ ins ins' d d' e k kn.
+    softmax-cong s _ _ cols d.0 d'.0 (λ j lj. e 0 _ omega (flat-lt (k /ℕ cols) j (row-lt k kn) lj)) (k %ℕ cols) (mod-lt k d.0);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (softmax-vjp-rows s rows cols (λ c. ins 0 c t0) (v 0) dout (dom t0).0)
+      (DerivAt-fun
+        (λ t. sum (λ k. dout k * softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j) t) cols (dom t).0 (k %ℕ cols)) (rows *ℕ cols))
+        (λ t. sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * softmax s (λ i. ins 0 (r *ℕ cols +ℕ i) t) cols (dom t0).0 j) cols) rows)
+        t0 _
+        (λ t. softmax-rows s rows cols (λ c. ins 0 c t) dout (dom t).0 (dom t0).0)
+        (DerivAt-sum
+          (λ r t. sum (λ j. dout (r *ℕ cols +ℕ j) * softmax s (λ i. ins 0 (r *ℕ cols +ℕ i) t) cols (dom t0).0 j) cols)
+          _ t0 rows
+          (λ r l. softmax_curve s (λ i t. ins 0 (r *ℕ cols +ℕ i) t) (λ j. dout (r *ℕ cols +ℕ j)) (λ i. v 0 (r *ℕ cols +ℕ i))
+            cols (dom t0).0 t0 (λ j lj. dv 0 (r *ℕ cols +ℕ j) omega (flat-lt r j l lj))))); }
+
+-- ---- 3. cross-entropy with integer labels, the mean over the rows
+
+-- the loss of row r: the log-sum-exp of its logits less the logit of its label
+abbrev pub ce_row : (X : ℕ → ℝ) (cols : ℕ) (lab : ℕ → ℕ) → zero <ℕ cols → ℕ → ℝ
+ce_row X cols lab p r =
+    log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p) - X (r *ℕ cols +ℕ lab r)
+
+-- the mean of the rows' losses
+abbrev pub ce_loss : (X : ℕ → ℝ) (rows cols : ℕ) (lab : ℕ → ℕ) → zero <ℕ rows → zero <ℕ cols → ℝ
+ce_loss X rows cols lab pr pc = sum (λ r. ce_row X cols lab pc r) rows * inv (whole rows) (inr (whole-pos rows pr))
+
+-- a row's loss reads only the row, and not which proof of 0 < cols it gets
+pub ce_row-cong : (X X' : ℕ → ℝ) (cols : ℕ) (lab : ℕ → ℕ) (p p' : zero <ℕ cols) (r : ℕ)
+    → ((j : ℕ) → j <ℕ cols → X (r *ℕ cols +ℕ j) ≡ X' (r *ℕ cols +ℕ j)) → lab r <ℕ cols
+    → ce_row X cols lab p r ≡ ce_row X' cols lab p' r
+ce_row-cong X X' cols lab p p' r h ll =
+    ap (λ u. u - X (r *ℕ cols +ℕ lab r)) (log-cong _ _ (sum-ext-lt _ _ cols (λ j lj. ap exp (h j lj))) _ _)
+      ∙ ap (λ w. log (sum (λ j. exp (X' (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X' (r *ℕ cols +ℕ j)) cols p') - w) (h (lab r) ll)
+
+pub ce_loss-cong : (X X' : ℕ → ℝ) (rows cols : ℕ) (lab : ℕ → ℕ) (pr pr' : zero <ℕ rows) (pc pc' : zero <ℕ cols)
+    → ((c : ℕ) → c <ℕ rows *ℕ cols → X c ≡ X' c) → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols)
+    → ce_loss X rows cols lab pr pc ≡ ce_loss X' rows cols lab pr' pc'
+ce_loss-cong X X' rows cols lab pr pr' pc pc' h lb =
+    ap (λ u. u * inv (whole rows) (inr (whole-pos rows pr)))
+      (sum-ext-lt _ _ rows (λ r l. ce_row-cong X X' cols lab pc pc' r (λ j lj. h _ (flat-lt r j l lj)) (lb r l)))
+      ∙ ap (λ w. sum (λ r. ce_row X' cols lab pc' r) rows * w) (inv-cong _ _ refl _ _)
+
+-- along curves of the logits, row r's loss has the derivative sum_i (p_i - [i = label]) v_i
+pub ce-row-curve : (X : ℕ → ℝ → ℝ) (v : ℕ → ℝ) (cols : ℕ) (lab : ℕ → ℕ) (p : zero <ℕ cols) (r : ℕ) (ll : lab r <ℕ cols) (t0 : ℝ)
+    → ((j : ℕ) → j <ℕ cols → DerivAt (λ t (k : Unit {0}). X (r *ℕ cols +ℕ j) t) t0 tt (v (r *ℕ cols +ℕ j)))
+    → DerivAt (λ t (k : Unit {0}). ce_row (λ c. X c t) cols lab p r) t0 tt
+        (sum (λ i. (exp (X (r *ℕ cols +ℕ i) t0)
+                      * inv (sum (λ j. exp (X (r *ℕ cols +ℕ j) t0)) cols) (inr (lse-pos (λ j. X (r *ℕ cols +ℕ j) t0) cols p))
+                    - cond (eqb i (lab r)) 𝟙 𝟘) * v (r *ℕ cols +ℕ i)) cols)
+ce-row-curve X v cols lab p r ll t0 dx =
+    DerivAt-fun (λ t. ce_row (λ c. X c t) cols lab p r)
+      (λ t. log (sum (λ j. exp (X (r *ℕ cols +ℕ j) t)) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j) t) cols (pos_of ll))
+            - X (r *ℕ cols +ℕ lab r) t)
+      t0 _
+      (λ t. ap (λ q. ce_row (λ c. X c t) cols lab q r) (le_prop _ _))
+      (DerivAt-same _ t0 tt _ _
+        (ap (λ q. sum (λ i. (exp (X (r *ℕ cols +ℕ i) t0)
+                               * inv (sum (λ j. exp (X (r *ℕ cols +ℕ j) t0)) cols) (inr (lse-pos (λ j. X (r *ℕ cols +ℕ j) t0) cols q))
+                             - cond (eqb i (lab r)) 𝟙 𝟘) * v (r *ℕ cols +ℕ i)) cols)
+            (le_prop _ _))
+        (ce_curve (λ j t. X (r *ℕ cols +ℕ j) t) (λ j. v (r *ℕ cols +ℕ j)) cols (lab r) ll t0 dx))
+
+-- the scaled sum of the rows' derivatives, as the flat dot product with the node's vjp
+pub ce-vjp-rows : (rows cols : ℕ) (X v : ℕ → ℝ) (lab : ℕ → ℕ) (D I : ℝ) (p : zero <ℕ cols)
+    → D * (sum (λ r. sum (λ i. (exp (X (r *ℕ cols +ℕ i))
+                                  * inv (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p))
+                                - cond (eqb i (lab r)) 𝟙 𝟘) * v (r *ℕ cols +ℕ i)) cols) rows * I)
+      ≡ 𝟘 + sum (λ k. v k * (D * I * (exp (X k)
+              * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p))
+            - cond (eqb (k %ℕ cols) (lab (k /ℕ cols))) 𝟙 𝟘))) (rows *ℕ cols)
+ce-vjp-rows rows cols X v lab D I p =
+    regroup D _ I
+      ∙ sym (zero_plus _
+          ∙ sum-flat _ _ rows cols (λ r i l li. rw (flat-div r i li, flat-mod r i li) (swap D I _ _))
+          ∙ sum-ext _ _ rows (λ r. sum-scale (D * I) _ cols)
+          ∙ sum-scale (D * I) _ rows)
+  where
+    regroup : (D S I : ℝ) → D * (S * I) ≡ D * I * S
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    swap : (D I g v : ℝ) → v * (D * I * g) ≡ D * I * (g * v)
+    swap = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- out 0 = (sum_r lse (row r) - x (r * cols + lab r)) / rows; vjp (r * cols + c) = dout 0 / rows * (p_c - [c = lab r])
+pub cross_entropy_sem : (x rows cols : ℕ) (lab : ℕ → ℕ) → NodeSem
+unfolding sum
+cross_entropy_sem x rows cols lab = record {
+  ar = 1;
+  inp = λ p. x;
+  n = 1;
+  nin = λ p. rows *ℕ cols;
+  Dom = λ ins. (zero <ℕ rows) × (zero <ℕ cols) × ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) × Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d c. cond (eqb c 0) (ce_loss (ins 0) rows cols lab d.0 d.1) 𝟘;
+  vjp = λ ins d sm dout p k.
+    dout 0 * inv (whole rows) (inr (whole-pos rows d.0))
+      * (exp (ins 0 k)
+           * inv (sum (λ j. exp (ins 0 (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols d.1))
+         - cond (eqb (k %ℕ cols) (lab (k /ℕ cols))) 𝟙 𝟘);
+  fwd_cong = λ ins ins' d d' e c cn.
+    ap (λ u. cond (eqb c 0) u 𝟘)
+      (ce_loss-cong (ins 0) (ins' 0) rows cols lab d.0 d'.0 d.1 d'.1 (λ c l. e 0 c omega l) d.2);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _
+      (ce-vjp-rows rows cols (λ c. ins 0 c t0) (v 0) lab (dout 0) (inv (whole rows) (inr (whole-pos rows (dom t0).0))) (dom t0).1)
+      (DerivAt-fun
+        (λ t. 𝟘 + dout 0 * cond (eqb 0 0) (ce_loss (λ c. ins 0 c t) rows cols lab (dom t).0 (dom t).1) 𝟘)
+        (λ t. dout 0 * (sum (λ r. ce_row (λ c. ins 0 c t) cols lab (dom t0).1 r) rows * inv (whole rows) (inr (whole-pos rows (dom t0).0))))
+        t0 _
+        (λ t. zero_plus _
+          ∙ ap (λ u. dout 0 * u)
+              (ce_loss-cong (λ c. ins 0 c t) (λ c. ins 0 c t) rows cols lab (dom t).0 (dom t0).0 (dom t).1 (dom t0).1
+                (λ c l. refl) (dom t0).2))
+        (DerivAt-scale_left (dout 0) _ t0 _
+          (DerivAt-scale_right (inv (whole rows) (inr (whole-pos rows (dom t0).0))) _ t0 _
+            (DerivAt-sum (λ r t. ce_row (λ c. ins 0 c t) cols lab (dom t0).1 r) _ t0 rows
+              (λ r l. ce-row-curve (λ c t. ins 0 c t) (v 0) cols lab (dom t0).1 r ((dom t0).2 r l) t0
+                (λ j lj. dv 0 _ omega (flat-lt r j l lj))))))); }
+
+-- ---- 4. GLU: row r of the input holds a (columns below cols) and b (the next cols); out = a * sigmoid b
+
+-- the local gradient at the input coordinate j of row r: to a, dout * sigmoid b; to b, dout * a * sigmoid b * (1 - sigmoid b)
+abbrev pub glu_grad : (X dout : ℕ → ℝ) (cols r j : ℕ) → ℝ
+glu_grad X dout cols r j = cond (ltb j cols)
+    (dout (r *ℕ cols +ℕ j) * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)))
+    (dout (r *ℕ cols +ℕ (j -ℕ cols)) * X (r *ℕ (cols +ℕ cols) +ℕ (j -ℕ cols))
+       * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ (j -ℕ cols)))
+       * (𝟙 - sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ (j -ℕ cols)))))
+
+-- the weighted output of the node, as rows of columns
+pub glu-rows : (rows cols : ℕ) (X dout : ℕ → ℝ)
+    → sum (λ k. dout k * (X (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols)
+                           * sigmoid (X (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols)))) (rows *ℕ cols)
+      ≡ sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * (X (r *ℕ (cols +ℕ cols) +ℕ j)
+                                                       * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)))) cols) rows
+glu-rows rows cols X dout = sum-flat _ _ rows cols (λ r j l lj. rw (flat-div r j lj, flat-mod r j lj) refl)
+
+-- the rows' derivatives against the velocities, as the flat dot product with the node's vjp: the
+-- input row of cols + cols is cut into its a half and its b half
+pub glu-vjp-rows : (rows cols : ℕ) (X v dout : ℕ → ℝ)
+    → sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j)
+          * (sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)) * v (r *ℕ (cols +ℕ cols) +ℕ j)
+             + X (r *ℕ (cols +ℕ cols) +ℕ j)
+               * (sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)) * (𝟙 - sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j))))
+               * v (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j))) cols) rows
+      ≡ 𝟘 + sum (λ c. v c * glu_grad X dout cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))) (rows *ℕ (cols +ℕ cols))
+glu-vjp-rows rows cols X v dout =
+    sum-ext _ _ rows (λ r.
+      sum-ext _ _ cols (λ j. split (dout (r *ℕ cols +ℕ j)) (sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)))
+                          (v (r *ℕ (cols +ℕ cols) +ℕ j)) (X (r *ℕ (cols +ℕ cols) +ℕ j)) (v (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)))
+        ∙ sum-add _ _ cols
+        ∙ sym (sum-split (λ j. v (r *ℕ (cols +ℕ cols) +ℕ j) * glu_grad X dout cols r j) cols cols
+            ∙ ap (λ u. u + sum (λ k. v (r *ℕ (cols +ℕ cols) +ℕ (cols +ℕ k)) * glu_grad X dout cols r (cols +ℕ k)) cols)
+                (sum-ext-lt _ _ cols (λ j lj. rw ((ltb-eq-true_iff j cols).1 lj) refl))
+            ∙ ap (λ w. sum (λ j. v (r *ℕ (cols +ℕ cols) +ℕ j) * (dout (r *ℕ cols +ℕ j) * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j)))) cols + w)
+                (sum-ext-lt _ _ cols (λ k lk.
+                  rw ((ltb-eq-false_iff (cols +ℕ k) cols).1 omega, add-sub_cancel_left cols k, add_assoc (r *ℕ (cols +ℕ cols)) cols k) refl))))
+      ∙ sym (zero_plus _ ∙ sum-flat _ (λ r j. v (r *ℕ (cols +ℕ cols) +ℕ j) * glu_grad X dout cols r j) rows (cols +ℕ cols)
+               (λ r j l lj. rw (flat-div r j lj, flat-mod r j lj) refl))
+  where
+    split : (g s va a vb : ℝ) → g * (s * va + a * (s * (𝟙 - s)) * vb) ≡ va * (g * s) + vb * (g * a * s * (𝟙 - s))
+    split = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- out (r * cols + c) = a * sigmoid b with a = x (r * 2cols + c), b = x (r * 2cols + cols + c); vjp from `glu_grad`
+pub glu_sem : (x rows cols : ℕ) → NodeSem
+unfolding sum
+glu_sem x rows cols = record {
+  ar = 1;
+  inp = λ p. x;
+  n = rows *ℕ cols;
+  nin = λ p. rows *ℕ (cols +ℕ cols);
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols) * sigmoid (ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols));
+  vjp = λ ins d sm dout p c. glu_grad (ins 0) dout cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols));
+  fwd_cong = λ ins ins' d d' e k kn.
+    let m = mod-lt k (cols-pos k kn) in
+    ap (λ u. u * sigmoid (ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols)))
+        (e 0 _ omega (flat-lt {R = rows} {C = cols +ℕ cols} (k /ℕ cols) (k %ℕ cols) (row-lt k kn) omega))
+      ∙ ap (λ u. ins' 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols) * sigmoid u)
+          (e 0 _ omega (rw (add_assoc (k /ℕ cols *ℕ (cols +ℕ cols)) cols (k %ℕ cols))
+            (flat-lt {R = rows} {C = cols +ℕ cols} (k /ℕ cols) (cols +ℕ k %ℕ cols) (row-lt k kn) omega)));
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (glu-vjp-rows rows cols (λ c. ins 0 c t0) (v 0) dout)
+      (DerivAt-fun
+        (λ t. sum (λ k. dout k * (ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols) t
+                                   * sigmoid (ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols) t))) (rows *ℕ cols))
+        (λ t. sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * (ins 0 (r *ℕ (cols +ℕ cols) +ℕ j) t
+                                                           * sigmoid (ins 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j) t))) cols) rows)
+        t0 _
+        (λ t. glu-rows rows cols (λ c. ins 0 c t) dout)
+        (DerivAt-sum
+          (λ r t. sum (λ j. dout (r *ℕ cols +ℕ j) * (ins 0 (r *ℕ (cols +ℕ cols) +ℕ j) t
+                                                     * sigmoid (ins 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j) t))) cols)
+          _ t0 rows
+          (λ r l. DerivAt-sum
+            (λ j t. dout (r *ℕ cols +ℕ j) * (ins 0 (r *ℕ (cols +ℕ cols) +ℕ j) t * sigmoid (ins 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j) t)))
+            _ t0 cols
+            (λ j lj. DerivAt-scale_left (dout (r *ℕ cols +ℕ j))
+              (λ t. ins 0 (r *ℕ (cols +ℕ cols) +ℕ j) t * sigmoid (ins 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j) t)) t0 _
+              (curve_glu (λ t. ins 0 (r *ℕ (cols +ℕ cols) +ℕ j) t) (λ t. ins 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j) t) t0
+                (v 0 (r *ℕ (cols +ℕ cols) +ℕ j)) (v 0 (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j))
+                (dv 0 _ omega (flat-lt {R = rows} {C = cols +ℕ cols} r j l omega))
+                (dv 0 _ omega (rw (add_assoc (r *ℕ (cols +ℕ cols)) cols j) (flat-lt {R = rows} {C = cols +ℕ cols} r (cols +ℕ j) l omega)))))))); }
+
+-- ---- 5. LayerNorm over the rows, without the affine part: c = 1 / cols, var + eps positive on every row
+
+abbrev pub ln_c : (cols : ℕ) → zero <ℕ cols → ℝ
+ln_c cols p = inv (whole cols) (inr (whole-pos cols p))
+
+-- the normalized value of a: (a - mean) * rs
+abbrev pub ln_out : (c eps : ℝ) (y : ℕ → ℝ) (n : ℕ) → 𝟘 < ln_var c y n + eps → ℝ → ℝ
+ln_out c eps y n h a = (a - ln_mean c y n) * ln_rs c eps y n h
+
+-- the kernel's dx at the coordinate whose value is a and whose upstream gradient is ga: rs (ga - m1 - xhat m2)
+abbrev pub ln_dx : (c eps : ℝ) (y g : ℕ → ℝ) (n : ℕ) → 𝟘 < ln_var c y n + eps → ℝ → ℝ → ℝ
+ln_dx c eps y g n h a ga =
+    ln_rs c eps y n h * (ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+
+-- a term that reads a positivity proof is the same at equal indices, whichever proofs it gets
+pub fam-cong {κ} : {A : Type κ} (Q : A → ℝ) (F : (a : A) → 𝟘 < Q a → ℝ) (a a' : A) → a ≡ a'
+    → (h : 𝟘 < Q a) (h' : 𝟘 < Q a') → F a h ≡ F a' h'
+fam-cong Q F a a' e h h' = subst (λ z. (k : 𝟘 < Q z) → F a h ≡ F z k) e (λ k. ap (F a) (<_prop _ _ h k)) h'
+
+-- the statistics read only the row's first n coordinates
+pub ln_mean-cong : (c c' : ℝ) (y y' : ℕ → ℝ) (n : ℕ) → c ≡ c' → ((j : ℕ) → j <ℕ n → y j ≡ y' j)
+    → ln_mean c y n ≡ ln_mean c' y' n
+ln_mean-cong c c' y y' n e h = ap (λ u. u * c) (sum-ext-lt _ _ n h) ∙ ap (λ w. sum y' n * w) e
+
+pub ln_var-cong : (c c' : ℝ) (y y' : ℕ → ℝ) (n : ℕ) → c ≡ c' → ((j : ℕ) → j <ℕ n → y j ≡ y' j)
+    → ln_var c y n ≡ ln_var c' y' n
+ln_var-cong c c' y y' n e h =
+    ap (λ u. u * c - ln_mean c y n * ln_mean c y n) (sum-ext-lt _ _ n (λ j lj. ap (λ u. u * u) (h j lj)))
+      ∙ ap (λ w. sum (λ j. y' j * y' j) n * w - ln_mean c y n * ln_mean c y n) e
+      ∙ ap (λ m. sum (λ j. y' j * y' j) n * c' - m * m) (ln_mean-cong c c' y y' n e h)
+
+pub ln_out-cong : (c c' eps : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (a a' : ℝ) → c ≡ c' → ((j : ℕ) → j <ℕ n → y j ≡ y' j) → a ≡ a'
+    → (h : 𝟘 < ln_var c y n + eps) (h' : 𝟘 < ln_var c' y' n + eps) → ln_out c eps y n h a ≡ ln_out c' eps y' n h' a'
+ln_out-cong c c' eps y y' n a a' e hy ea h h' =
+    ap (λ u. (u - ln_mean c y n) * ln_rs c eps y n h) ea
+      ∙ ap (λ m. (a' - m) * ln_rs c eps y n h) (ln_mean-cong c c' y y' n e hy)
+      ∙ ap (λ w. (a' - ln_mean c' y' n) * w)
+          (inv-cong _ _ (ap (λ u. sqrt (u + eps)) (ln_var-cong c c' y y' n e hy)) _ _)
+
+-- a row's positivity for one proof of 0 < cols gives it for another
+pub ln-pos-at : (X : ℕ → ℝ) (rows cols : ℕ) (eps : ℝ) (q q0 : zero <ℕ cols)
+    → ((r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q) (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+    → (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q0) (λ j. X (r *ℕ cols +ℕ j)) cols + eps
+ln-pos-at X rows cols eps q q0 P r l =
+    subst (λ c. 𝟘 < ln_var c (λ j. X (r *ℕ cols +ℕ j)) cols + eps) (ap (λ q'. ln_c cols q') (le_prop q q0)) (P r l)
+
+-- the weighted output of the node, as rows of columns (each row guarded by its bound)
+pub ln-rows : (rows cols : ℕ) (eps : ℝ) (X dout : ℕ → ℝ) (q q0 : zero <ℕ cols)
+    (P : (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q) (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+    (P0 : (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q0) (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+    → sum (λ k. dout k * guarded (rows *ℕ cols) (λ k l.
+          ln_out (ln_c cols q) eps (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols (P (k /ℕ cols) (row-lt k l)) (X k)) k) (rows *ℕ cols)
+      ≡ sum (λ r. guarded rows (λ r l.
+          sum (λ j. dout (r *ℕ cols +ℕ j) * ln_out (ln_c cols q0) eps (λ i. X (r *ℕ cols +ℕ i)) cols (P0 r l) (X (r *ℕ cols +ℕ j))) cols) r) rows
+ln-rows rows cols eps X dout q q0 P P0 =
+    sum-rect _ rows cols
+      ∙ sum-ext-lt _ _ rows (λ r l.
+          sum-ext-lt _ _ cols (λ j lj.
+            ap (λ u. dout (r *ℕ cols +ℕ j) * u)
+              (guarded-lt (rows *ℕ cols) _ (r *ℕ cols +ℕ j) (flat-lt r j l lj)
+                ∙ ln_out-cong _ _ eps _ _ cols _ _ (ap (λ q'. ln_c cols q') (le_prop q q0))
+                    (λ i li. ap (λ z. X (z *ℕ cols +ℕ i)) (flat-div r j lj)) refl _ (P0 r l)))
+            ∙ sym (guarded-lt rows _ r l))
+
+-- along curves of the inputs, row r's weighted output has the derivative sum_i dx_i v_i
+pub ln-row-curve : (X : ℕ → ℝ → ℝ) (v dout : ℕ → ℝ) (rows cols : ℕ) (c eps : ℝ)
+    (pos : (r : ℕ) → r <ℕ rows → (t : ℝ) → 𝟘 < ln_var c (λ j. X (r *ℕ cols +ℕ j) t) cols + eps) (t0 : ℝ) (r : ℕ) (l : r <ℕ rows)
+    → ((j : ℕ) → j <ℕ cols → DerivAt (λ t (k : Unit {0}). X (r *ℕ cols +ℕ j) t) t0 tt (v (r *ℕ cols +ℕ j)))
+    → DerivAt (λ t (k : Unit {0}). guarded rows (λ r l.
+          sum (λ j. dout (r *ℕ cols +ℕ j) * ln_out c eps (λ i. X (r *ℕ cols +ℕ i) t) cols (pos r l t) (X (r *ℕ cols +ℕ j) t)) cols) r) t0 tt
+        (guarded rows (λ r l. sum (λ i. ln_dx c eps (λ j. X (r *ℕ cols +ℕ j) t0) (λ j. dout (r *ℕ cols +ℕ j)) cols (pos r l t0)
+                                          (X (r *ℕ cols +ℕ i) t0) (dout (r *ℕ cols +ℕ i)) * v (r *ℕ cols +ℕ i)) cols) r)
+ln-row-curve X v dout rows cols c eps pos t0 r l dx =
+    DerivAt-fun _
+      (λ t. sum (λ j. dout (r *ℕ cols +ℕ j) * ln_out c eps (λ i. X (r *ℕ cols +ℕ i) t) cols (pos r l t) (X (r *ℕ cols +ℕ j) t)) cols)
+      t0 _ (λ t. guarded-lt rows _ r l)
+      (DerivAt-same _ t0 tt _ _ (sym (guarded-lt rows _ r l))
+        (layernorm_curve c eps (λ j t. X (r *ℕ cols +ℕ j) t) (λ j. dout (r *ℕ cols +ℕ j)) (λ j. v (r *ℕ cols +ℕ j)) cols t0
+          (pos r l) dx))
+
+-- the rows' derivatives against the velocities, as the flat dot product with the node's vjp
+pub ln-vjp-rows : (rows cols : ℕ) (eps : ℝ) (X v dout : ℕ → ℝ) (q q0 : zero <ℕ cols)
+    (P : (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q) (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+    (P0 : (r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols q0) (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+    → sum (λ r. guarded rows (λ r l. sum (λ i. ln_dx (ln_c cols q0) eps (λ j. X (r *ℕ cols +ℕ j)) (λ j. dout (r *ℕ cols +ℕ j)) cols (P0 r l)
+                                                  (X (r *ℕ cols +ℕ i)) (dout (r *ℕ cols +ℕ i)) * v (r *ℕ cols +ℕ i)) cols) r) rows
+      ≡ 𝟘 + sum (λ k. v k * guarded (rows *ℕ cols) (λ k l.
+              ln_dx (ln_c cols q) eps (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols
+                (P (k /ℕ cols) (row-lt k l)) (X k) (dout k)) k) (rows *ℕ cols)
+ln-vjp-rows rows cols eps X v dout q q0 P P0 =
+    sym (zero_plus _
+      ∙ sum-rect _ rows cols
+      ∙ sum-ext-lt _ _ rows (λ r l.
+          sum-ext-lt _ _ cols (λ i li.
+            ap (λ u. v (r *ℕ cols +ℕ i) * u)
+              (guarded-lt (rows *ℕ cols) _ (r *ℕ cols +ℕ i) (flat-lt r i l li)
+                ∙ fam-cong (λ r'. ln_var (ln_c cols q) (λ j. X (r' *ℕ cols +ℕ j)) cols + eps)
+                    (λ r' h. ln_dx (ln_c cols q) eps (λ j. X (r' *ℕ cols +ℕ j)) (λ j. dout (r' *ℕ cols +ℕ j)) cols h
+                               (X (r *ℕ cols +ℕ i)) (dout (r *ℕ cols +ℕ i)))
+                    _ r (flat-div r i li) _ (P r l)
+                ∙ fam-cong (λ c. ln_var c (λ j. X (r *ℕ cols +ℕ j)) cols + eps)
+                    (λ c h. ln_dx c eps (λ j. X (r *ℕ cols +ℕ j)) (λ j. dout (r *ℕ cols +ℕ j)) cols h
+                              (X (r *ℕ cols +ℕ i)) (dout (r *ℕ cols +ℕ i)))
+                    _ _ (ap (λ q'. ln_c cols q') (le_prop q q0)) _ (P0 r l))
+              ∙ mul_comm_r _ _)
+            ∙ sym (guarded-lt rows _ r l)))
+
+-- out (r * cols + c) = (x_rc - mean_r) * rs_r; vjp (r * cols + c) = rs_r (dout_rc - (sum_j dout_rj) c1 - xhat_rc (sum_j dout_rj xhat_rj) c1)
+pub layernorm_sem : (x rows cols : ℕ) (eps : ℝ) → NodeSem
+unfolding sum
+layernorm_sem x rows cols eps = record {
+  ar = 1;
+  inp = λ p. x;
+  n = rows *ℕ cols;
+  nin = λ p. rows *ℕ cols;
+  Dom = λ ins. (p : zero <ℕ cols)
+      × ((r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols p) (λ j. ins 0 (r *ℕ cols +ℕ j)) cols + eps) × Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d. guarded (rows *ℕ cols) (λ k l.
+    ln_out (ln_c cols d.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (d.1 (k /ℕ cols) (row-lt k l)) (ins 0 k));
+  vjp = λ ins d sm dout p. guarded (rows *ℕ cols) (λ k l.
+    ln_dx (ln_c cols d.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols
+      (d.1 (k /ℕ cols) (row-lt k l)) (ins 0 k) (dout k));
+  fwd_cong = λ ins ins' d d' e k kn.
+    guarded-lt (rows *ℕ cols) _ k kn
+      ∙ ln_out-cong _ _ eps _ _ cols _ _ (ap (λ q'. ln_c cols q') (le_prop d.0 d'.0))
+          (λ j lj. e 0 _ omega (flat-lt (k /ℕ cols) j (row-lt k kn) lj)) (e 0 k omega kn) _ _
+      ∙ sym (guarded-lt (rows *ℕ cols) _ k kn);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _
+      (ln-vjp-rows rows cols eps (λ c. ins 0 c t0) (v 0) dout (dom t0).0 (dom t0).0 (dom t0).1
+        (ln-pos-at (λ c. ins 0 c t0) rows cols eps (dom t0).0 (dom t0).0 (dom t0).1))
+      (DerivAt-fun _
+        (λ t. sum (λ r. guarded rows (λ r l.
+            sum (λ j. dout (r *ℕ cols +ℕ j) * ln_out (ln_c cols (dom t0).0) eps (λ i. ins 0 (r *ℕ cols +ℕ i) t) cols
+                        (ln-pos-at (λ c. ins 0 c t) rows cols eps (dom t).0 (dom t0).0 (dom t).1 r l) (ins 0 (r *ℕ cols +ℕ j) t)) cols) r) rows)
+        t0 _
+        (λ t. ln-rows rows cols eps (λ c. ins 0 c t) dout (dom t).0 (dom t0).0 (dom t).1
+                (ln-pos-at (λ c. ins 0 c t) rows cols eps (dom t).0 (dom t0).0 (dom t).1))
+        (DerivAt-sum _ _ t0 rows (λ r l.
+          ln-row-curve (λ c t. ins 0 c t) (v 0) dout rows cols (ln_c cols (dom t0).0) eps
+            (λ r l t. ln-pos-at (λ c. ins 0 c t) rows cols eps (dom t).0 (dom t0).0 (dom t).1 r l) t0 r l
+            (λ j lj. dv 0 _ omega (flat-lt r j l lj))))); }
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub softmax_sem-ar : (x rows cols : ℕ) (s : ℝ) → (softmax_sem x rows cols s).ar ≡ 1
+unfolding softmax_sem
+softmax_sem-ar x rows cols s = refl
+
+pub softmax_sem-inp : (x rows cols : ℕ) (s : ℝ) (q : ℕ) → (softmax_sem x rows cols s).inp q ≡ x
+unfolding softmax_sem
+softmax_sem-inp x rows cols s q = refl
+
+pub cross_entropy_sem-ar : (x rows cols : ℕ) (lab : ℕ → ℕ) → (cross_entropy_sem x rows cols lab).ar ≡ 1
+unfolding cross_entropy_sem
+cross_entropy_sem-ar x rows cols lab = refl
+
+pub cross_entropy_sem-inp : (x rows cols : ℕ) (lab : ℕ → ℕ) (q : ℕ) → (cross_entropy_sem x rows cols lab).inp q ≡ x
+unfolding cross_entropy_sem
+cross_entropy_sem-inp x rows cols lab q = refl
+
+pub glu_sem-ar : (x rows cols : ℕ) → (glu_sem x rows cols).ar ≡ 1
+unfolding glu_sem
+glu_sem-ar x rows cols = refl
+
+pub glu_sem-inp : (x rows cols : ℕ) (q : ℕ) → (glu_sem x rows cols).inp q ≡ x
+unfolding glu_sem
+glu_sem-inp x rows cols q = refl
+
+pub layernorm_sem-ar : (x rows cols : ℕ) (eps : ℝ) → (layernorm_sem x rows cols eps).ar ≡ 1
+unfolding layernorm_sem
+layernorm_sem-ar x rows cols eps = refl
+
+pub layernorm_sem-inp : (x rows cols : ℕ) (eps : ℝ) (q : ℕ) → (layernorm_sem x rows cols eps).inp q ≡ x
+unfolding layernorm_sem
+layernorm_sem-inp x rows cols eps q = refl

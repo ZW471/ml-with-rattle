@@ -1,0 +1,379 @@
+-- The node semantics of the unary elementwise operations beyond `unary_sem`: an f with a domain the
+-- inputs must stay in (log, sqrt, rsqrt, pow on 0 < u; 1 / x on u # 0), an f with kinks the point must
+-- avoid (ReLU, abs, clamp), and every unary kernel of graph.rt as an instance of one of the three.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Analysis.Exp use exp, exp_deriv
+from reals.Analysis.Log use log
+from reals.Analysis.Partial use DerivAt, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Analysis.PartialReal use log_deriv, sqrt_deriv
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Analysis.Trig use cos, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, min, neg, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, <_prop
+from reals.Field.Strict use #_prop, square-pos
+from reals.Field.Sum use sum
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.Basic use add_scalar_deriv, neg_deriv, scale_deriv, square_deriv
+from Rattle.rt_tensor.specs.Calculus.Curves use DerivAt-scale_left, curve_after, curve_after_on
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt, unary_sem
+from Rattle.rt_tensor.specs.Calculus.Piecewise use relu_deriv_neg, relu_deriv_pos
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum, recip_deriv, sigmoid, sigmoid_deriv, silu_deriv
+from Rattle.rt_tensor.specs.Calculus.Unary use abs_deriv_neg, abs_deriv_pos, clamp_deriv_above, clamp_deriv_below, clamp_deriv_inside, cos_at, pow_at, rsqrt_deriv, sin_at, tanh, tanh_deriv
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use unary_sem-ar, unary_sem-inp
+
+-- ---- 1. the algebra shared by the three kinds
+
+-- a proposition about reals (Type 0) as a condition of a node (Type 1, as `NodeSem` asks)
+pub record Up (A : Type 0) : Type 1 where
+  pub down : A
+
+-- the velocity times dout times f' in the order the vjp is dotted with the velocity
+regroup : (g d v : ℝ) → g * (d * v) ≡ v * (g * d)
+regroup = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the sum over the one input position
+zero_plus : (x : ℝ) → x ≡ 𝟘 + x
+zero_plus = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- an f on a domain D whose proofs are all equal takes equal values at equal points
+dom-cong : (D : ℝ → Type 0) (pr : (u : ℝ) (h k : D u) → h ≡ k) (f : (u : ℝ) → D u → ℝ) (a b : ℝ) → a ≡ b
+    → (h : D a) (k : D b) → f a h ≡ f b k
+dom-cong D pr f a b e h k = subst (λ c. (k' : D c) → f a h ≡ f c k') e (λ k'. ap (f a) (pr a h k')) k
+
+-- ---- 2. an f on a domain D of the line: every in-range input coordinate must lie in D
+
+-- the node reads input x (n coordinates) and applies f to each; df says f' is f's derivative on D
+pub unary_on_sem : (D : ℝ → Type 0) (pr : (u : ℝ) (h k : D u) → h ≡ k) (x n : ℕ) (f f' : (u : ℝ) → D u → ℝ)
+    → ((u : ℝ) (h : D u) → DerivAt (λ y (k : D y). f y k) u h (f' u h)) → NodeSem
+unfolding sum
+unary_on_sem D pr x n f f' df = record {
+  ar = 1;
+  inp = λ p. x;
+  n = n;
+  nin = λ p. n;
+  Dom = λ ins. (c : ℕ) → c <ℕ n → Up (D (ins 0 c));
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d. guarded n (λ c l. f (ins 0 c) (d c l).down);
+  vjp = λ ins d s dout p. guarded n (λ c l. dout c * f' (ins 0 c) (d c l).down);
+  fwd_cong = λ ins ins' d d' e c cn.
+    guarded-lt n (λ c l. f (ins 0 c) (d c l).down) c cn
+      ∙ dom-cong D pr f _ _ (e 0 c omega cn) (d c cn).down (d' c cn).down
+      ∙ sym (guarded-lt n (λ c l. f (ins' 0 c) (d' c l).down) c cn);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (zero_plus _)
+      (DerivAt-sum (λ r t. dout r * guarded n (λ c l. f (ins 0 c t) (dom t c l).down) r)
+        (λ r. v 0 r * guarded n (λ c l. dout c * f' (ins 0 c t0) (dom t0 c l).down) r) t0 n
+        (λ r l. DerivAt-fun (λ t. dout r * guarded n (λ c l'. f (ins 0 c t) (dom t c l').down) r)
+          (λ t. dout r * f (ins 0 r t) (dom t r l).down) t0 _
+          (λ t. ap (λ z. dout r * z) (guarded-lt n (λ c l'. f (ins 0 c t) (dom t c l').down) r l))
+          (DerivAt-same _ t0 tt _ _
+            (regroup (dout r) (f' (ins 0 r t0) (dom t0 r l).down) (v 0 r)
+              ∙ ap (λ z. v 0 r * z) (sym (guarded-lt n (λ c l'. dout c * f' (ins 0 c t0) (dom t0 c l').down) r l)))
+            (DerivAt-scale_left (dout r) (λ t. f (ins 0 r t) (dom t r l).down) t0 _
+              (curve_after_on f (ins 0 r) (λ t. (dom t r l).down) t0 (v 0 r) (f' (ins 0 r t0) (dom t0 r l).down)
+                (df (ins 0 r t0) (dom t0 r l).down) (dv 0 r omega l)))))); }
+
+-- the domain 0 < u: log, sqrt, rsqrt, pow
+pub unary_pos_sem : (x n : ℕ) (f f' : (u : ℝ) → 𝟘 < u → ℝ)
+    → ((u : ℝ) (h : 𝟘 < u) → DerivAt (λ y (k : 𝟘 < y). f y k) u h (f' u h)) → NodeSem
+unary_pos_sem x n f f' df = unary_on_sem (λ u. 𝟘 < u) (λ u. <_prop 𝟘 u) x n f f' df
+
+-- the domain u # 0: 1 / x
+pub unary_nz_sem : (x n : ℕ) (f f' : (u : ℝ) → u # 𝟘 → ℝ)
+    → ((u : ℝ) (h : u # 𝟘) → DerivAt (λ y (k : y # 𝟘). f y k) u h (f' u h)) → NodeSem
+unary_nz_sem x n f f' df = unary_on_sem (λ u. u # 𝟘) (λ u. #_prop u 𝟘) x n f f' df
+
+-- ---- 3. an f with kinks: total, differentiable at the points that are Good, where its derivative is d
+
+-- the backward formula needs every in-range input coordinate away from the kinks (sm c l)
+pub unary_kink_sem : (x n : ℕ) (f : ℝ → ℝ) (Good : ℝ → Type 1) (d : (u : ℝ) → Good u → ℝ)
+    → ((u : ℝ) (g : Good u) → DerivAt (λ y (k : Unit {0}). f y) u tt (d u g)) → NodeSem
+unfolding sum
+unary_kink_sem x n f Good d df = record {
+  ar = 1;
+  inp = λ p. x;
+  n = n;
+  nin = λ p. n;
+  Dom = λ ins. Unit {1};
+  Sm = λ ins. (c : ℕ) → c <ℕ n → Good (ins 0 c);
+  fwd = λ ins dm c. f (ins 0 c);
+  vjp = λ ins dm sm dout p. guarded n (λ c l. dout c * d (ins 0 c) (sm c l));
+  fwd_cong = λ ins ins' dm dm' e c cn. ap f (e 0 c omega cn);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (zero_plus _)
+      (DerivAt-sum (λ r t. dout r * f (ins 0 r t))
+        (λ r. v 0 r * guarded n (λ c l. dout c * d (ins 0 c t0) (sm c l)) r) t0 n
+        (λ r l. DerivAt-same _ t0 tt _ _
+          (regroup (dout r) (d (ins 0 r t0) (sm r l)) (v 0 r)
+            ∙ ap (λ z. v 0 r * z) (sym (guarded-lt n (λ c l'. dout c * d (ins 0 c t0) (sm c l')) r l)))
+          (DerivAt-scale_left (dout r) (λ t. f (ins 0 r t)) t0 _
+            (curve_after f (ins 0 r) t0 (v 0 r) (d (ins 0 r t0) (sm r l)) (df (ins 0 r t0) (sm r l))
+              (dv 0 r omega l))))); }
+
+-- ---- 4. the kinks of ReLU, abs and clamp: which side of each kink, and the derivative there
+
+-- ReLU max u 0: 1 above 0, 0 below
+abbrev pub relu_good : ℝ → Type 1
+relu_good u = Up ((𝟘 < u) ⊎ (u < 𝟘))
+
+unfoldable pub relu_side : (u : ℝ) → (𝟘 < u) ⊎ (u < 𝟘) → ℝ
+relu_side u (inl a) = 𝟙
+relu_side u (inr b) = 𝟘
+
+abbrev pub relu_d : (u : ℝ) → relu_good u → ℝ
+relu_d u g = relu_side u g.down
+
+relu_side_deriv : (u : ℝ) (g : (𝟘 < u) ⊎ (u < 𝟘)) → DerivAt (λ y (k : Unit {0}). max y 𝟘) u tt (relu_side u g)
+unfolding relu_side reals.Field.CompleteField.rat
+relu_side_deriv u (inl a) = relu_deriv_pos u a
+relu_side_deriv u (inr b) = relu_deriv_neg u b
+
+-- abs: 1 above 0, -1 below
+unfoldable pub abs_side : (u : ℝ) → (𝟘 < u) ⊎ (u < 𝟘) → ℝ
+abs_side u (inl a) = 𝟙
+abs_side u (inr b) = neg 𝟙
+
+abbrev pub abs_d : (u : ℝ) → relu_good u → ℝ
+abs_d u g = abs_side u g.down
+
+abs_side_deriv : (u : ℝ) (g : (𝟘 < u) ⊎ (u < 𝟘)) → DerivAt (λ y (k : Unit {0}). abs y) u tt (abs_side u g)
+unfolding abs_side reals.Field.CompleteField.rat
+abs_side_deriv u (inl a) = abs_deriv_pos u a
+abs_side_deriv u (inr b) = abs_deriv_neg u b
+
+-- clamp min (max u p0) p1: 1 strictly inside, 0 strictly below or above
+abbrev pub clamp_good : ℝ → ℝ → ℝ → Type 1
+clamp_good p0 p1 u = Up (((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u)))
+
+unfoldable pub clamp_side : (p0 p1 u : ℝ) → ((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u)) → ℝ
+clamp_side p0 p1 u (inl a) = 𝟙
+clamp_side p0 p1 u (inr (inl b)) = 𝟘
+clamp_side p0 p1 u (inr (inr c)) = 𝟘
+
+abbrev pub clamp_d : (p0 p1 u : ℝ) → clamp_good p0 p1 u → ℝ
+clamp_d p0 p1 u g = clamp_side p0 p1 u g.down
+
+clamp_side_deriv : (p0 p1 u : ℝ) (g : ((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u)))
+    → DerivAt (λ y (k : Unit {0}). min (max y p0) p1) u tt (clamp_side p0 p1 u g)
+unfolding clamp_side reals.Field.CompleteField.rat
+clamp_side_deriv p0 p1 u (inl (a, b)) = clamp_deriv_inside p0 p1 u a b
+clamp_side_deriv p0 p1 u (inr (inl b)) = clamp_deriv_below p0 p1 u b
+clamp_side_deriv p0 p1 u (inr (inr c)) = clamp_deriv_above p0 p1 u c
+
+-- ---- 5. every unary kernel of graph.rt, with the kernel's derivative formula
+
+pub exp_sem : (x n : ℕ) → NodeSem
+exp_sem x n = unary_sem x n exp exp (λ u. DerivAt-of_DerivEverywhere exp exp exp_deriv u tt)
+
+pub neg_sem : (x n : ℕ) → NodeSem
+neg_sem x n = unary_sem x n (λ y. neg y) (λ y. neg 𝟙) (λ u. DerivAt-of_DerivEverywhere _ _ neg_deriv u tt)
+
+pub square_sem : (x n : ℕ) → NodeSem
+square_sem x n = unary_sem x n (λ y. y * y) (λ y. whole 2 * y) (λ u. DerivAt-of_DerivEverywhere _ _ square_deriv u tt)
+
+pub scale_sem : (x n : ℕ) (p : ℝ) → NodeSem
+scale_sem x n p =
+    unary_sem x n (λ y. y * p) (λ y. p) (λ u. DerivAt-of_DerivEverywhere _ _ (λ a b. scale_deriv a b p) u tt)
+
+pub add_scalar_sem : (x n : ℕ) (p : ℝ) → NodeSem
+add_scalar_sem x n p =
+    unary_sem x n (λ y. y + p) (λ y. 𝟙) (λ u. DerivAt-of_DerivEverywhere _ _ (λ a b. add_scalar_deriv a b p) u tt)
+
+pub sigmoid_sem : (x n : ℕ) → NodeSem
+sigmoid_sem x n = unary_sem x n sigmoid (λ y. sigmoid y * (𝟙 - sigmoid y)) sigmoid_deriv
+
+pub silu_sem : (x n : ℕ) → NodeSem
+silu_sem x n = unary_sem x n (λ y. y * sigmoid y) (λ y. sigmoid y * (𝟙 + y * (𝟙 - sigmoid y))) silu_deriv
+
+pub tanh_sem : (x n : ℕ) → NodeSem
+tanh_sem x n = unary_sem x n tanh (λ y. 𝟙 - tanh y * tanh y) tanh_deriv
+
+pub sin_sem : (x n : ℕ) → NodeSem
+sin_sem x n = unary_sem x n sin cos sin_at
+
+pub cos_sem : (x n : ℕ) → NodeSem
+cos_sem x n = unary_sem x n cos (λ y. neg (sin y)) cos_at
+
+pub log_sem : (x n : ℕ) → NodeSem
+log_sem x n = unary_pos_sem x n log (λ u h. inv u (inr h)) log_deriv
+
+pub sqrt_sem : (x n : ℕ) → NodeSem
+sqrt_sem x n = unary_pos_sem x n (λ u h. sqrt u) (λ u h. ½ * inv (sqrt u) (inr (sqrt-pos u h))) sqrt_deriv
+
+pub rsqrt_sem : (x n : ℕ) → NodeSem
+rsqrt_sem x n =
+    unary_pos_sem x n (λ u h. inv (sqrt u) (inr (sqrt-pos u h)))
+      (λ u h. neg ½ * inv (sqrt u) (inr (sqrt-pos u h)) * inv (sqrt u) (inr (sqrt-pos u h))
+        * inv (sqrt u) (inr (sqrt-pos u h)))
+      rsqrt_deriv
+
+pub pow_sem : (x n : ℕ) (p : ℝ) → NodeSem
+pow_sem x n p = unary_pos_sem x n (λ u h. pow u h p) (λ u h. p * pow u h (p - 𝟙)) (pow_at p)
+
+pub recip_sem : (x n : ℕ) → NodeSem
+recip_sem x n = unary_nz_sem x n inv (λ u h. neg (inv (u * u) (inr (square-pos u h)))) recip_deriv
+
+pub relu_sem : (x n : ℕ) → NodeSem
+relu_sem x n = unary_kink_sem x n (λ y. max y 𝟘) relu_good relu_d (λ u g. relu_side_deriv u g.down)
+
+pub abs_sem : (x n : ℕ) → NodeSem
+abs_sem x n = unary_kink_sem x n abs relu_good abs_d (λ u g. abs_side_deriv u g.down)
+
+pub clamp_sem : (x n : ℕ) (p0 p1 : ℝ) → NodeSem
+clamp_sem x n p0 p1 =
+    unary_kink_sem x n (λ y. min (max y p0) p1) (clamp_good p0 p1) (clamp_d p0 p1) (λ u g. clamp_side_deriv p0 p1 u g.down)
+
+-- ---- the input positions of each constructor, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub exp_sem-ar : (x n : ℕ) → (exp_sem x n).ar ≡ 1
+unfolding exp_sem
+exp_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub exp_sem-inp : (x n : ℕ) (q : ℕ) → (exp_sem x n).inp q ≡ x
+unfolding exp_sem
+exp_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub neg_sem-ar : (x n : ℕ) → (neg_sem x n).ar ≡ 1
+unfolding neg_sem
+neg_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub neg_sem-inp : (x n : ℕ) (q : ℕ) → (neg_sem x n).inp q ≡ x
+unfolding neg_sem
+neg_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub square_sem-ar : (x n : ℕ) → (square_sem x n).ar ≡ 1
+unfolding square_sem
+square_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub square_sem-inp : (x n : ℕ) (q : ℕ) → (square_sem x n).inp q ≡ x
+unfolding square_sem
+square_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub sigmoid_sem-ar : (x n : ℕ) → (sigmoid_sem x n).ar ≡ 1
+unfolding sigmoid_sem
+sigmoid_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub sigmoid_sem-inp : (x n : ℕ) (q : ℕ) → (sigmoid_sem x n).inp q ≡ x
+unfolding sigmoid_sem
+sigmoid_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub silu_sem-ar : (x n : ℕ) → (silu_sem x n).ar ≡ 1
+unfolding silu_sem
+silu_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub silu_sem-inp : (x n : ℕ) (q : ℕ) → (silu_sem x n).inp q ≡ x
+unfolding silu_sem
+silu_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub tanh_sem-ar : (x n : ℕ) → (tanh_sem x n).ar ≡ 1
+unfolding tanh_sem
+tanh_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub tanh_sem-inp : (x n : ℕ) (q : ℕ) → (tanh_sem x n).inp q ≡ x
+unfolding tanh_sem
+tanh_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub sin_sem-ar : (x n : ℕ) → (sin_sem x n).ar ≡ 1
+unfolding sin_sem
+sin_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub sin_sem-inp : (x n : ℕ) (q : ℕ) → (sin_sem x n).inp q ≡ x
+unfolding sin_sem
+sin_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub cos_sem-ar : (x n : ℕ) → (cos_sem x n).ar ≡ 1
+unfolding cos_sem
+cos_sem-ar x n = unary_sem-ar x n _ _ _
+
+pub cos_sem-inp : (x n : ℕ) (q : ℕ) → (cos_sem x n).inp q ≡ x
+unfolding cos_sem
+cos_sem-inp x n q = unary_sem-inp x n _ _ _ q
+
+pub scale_sem-ar : (x n : ℕ) (p : ℝ) → (scale_sem x n p).ar ≡ 1
+unfolding scale_sem
+scale_sem-ar x n p = unary_sem-ar x n _ _ _
+
+pub scale_sem-inp : (x n : ℕ) (p : ℝ) (q : ℕ) → (scale_sem x n p).inp q ≡ x
+unfolding scale_sem
+scale_sem-inp x n p q = unary_sem-inp x n _ _ _ q
+
+pub add_scalar_sem-ar : (x n : ℕ) (p : ℝ) → (add_scalar_sem x n p).ar ≡ 1
+unfolding add_scalar_sem
+add_scalar_sem-ar x n p = unary_sem-ar x n _ _ _
+
+pub add_scalar_sem-inp : (x n : ℕ) (p : ℝ) (q : ℕ) → (add_scalar_sem x n p).inp q ≡ x
+unfolding add_scalar_sem
+add_scalar_sem-inp x n p q = unary_sem-inp x n _ _ _ q
+
+pub log_sem-ar : (x n : ℕ) → (log_sem x n).ar ≡ 1
+unfolding log_sem unary_pos_sem unary_on_sem
+log_sem-ar x n = refl
+
+pub log_sem-inp : (x n : ℕ) (q : ℕ) → (log_sem x n).inp q ≡ x
+unfolding log_sem unary_pos_sem unary_on_sem
+log_sem-inp x n q = refl
+
+pub sqrt_sem-ar : (x n : ℕ) → (sqrt_sem x n).ar ≡ 1
+unfolding sqrt_sem unary_pos_sem unary_on_sem
+sqrt_sem-ar x n = refl
+
+pub sqrt_sem-inp : (x n : ℕ) (q : ℕ) → (sqrt_sem x n).inp q ≡ x
+unfolding sqrt_sem unary_pos_sem unary_on_sem
+sqrt_sem-inp x n q = refl
+
+pub rsqrt_sem-ar : (x n : ℕ) → (rsqrt_sem x n).ar ≡ 1
+unfolding rsqrt_sem unary_pos_sem unary_on_sem
+rsqrt_sem-ar x n = refl
+
+pub rsqrt_sem-inp : (x n : ℕ) (q : ℕ) → (rsqrt_sem x n).inp q ≡ x
+unfolding rsqrt_sem unary_pos_sem unary_on_sem
+rsqrt_sem-inp x n q = refl
+
+pub pow_sem-ar : (x n : ℕ) (p : ℝ) → (pow_sem x n p).ar ≡ 1
+unfolding pow_sem unary_pos_sem unary_on_sem
+pow_sem-ar x n p = refl
+
+pub pow_sem-inp : (x n : ℕ) (p : ℝ) (q : ℕ) → (pow_sem x n p).inp q ≡ x
+unfolding pow_sem unary_pos_sem unary_on_sem
+pow_sem-inp x n p q = refl
+
+pub recip_sem-ar : (x n : ℕ) → (recip_sem x n).ar ≡ 1
+unfolding recip_sem unary_nz_sem unary_on_sem
+recip_sem-ar x n = refl
+
+pub recip_sem-inp : (x n : ℕ) (q : ℕ) → (recip_sem x n).inp q ≡ x
+unfolding recip_sem unary_nz_sem unary_on_sem
+recip_sem-inp x n q = refl
+
+pub relu_sem-ar : (x n : ℕ) → (relu_sem x n).ar ≡ 1
+unfolding relu_sem unary_kink_sem
+relu_sem-ar x n = refl
+
+pub relu_sem-inp : (x n : ℕ) (q : ℕ) → (relu_sem x n).inp q ≡ x
+unfolding relu_sem unary_kink_sem
+relu_sem-inp x n q = refl
+
+pub abs_sem-ar : (x n : ℕ) → (abs_sem x n).ar ≡ 1
+unfolding abs_sem unary_kink_sem
+abs_sem-ar x n = refl
+
+pub abs_sem-inp : (x n : ℕ) (q : ℕ) → (abs_sem x n).inp q ≡ x
+unfolding abs_sem unary_kink_sem
+abs_sem-inp x n q = refl
+
+pub clamp_sem-ar : (x n : ℕ) (p0 p1 : ℝ) → (clamp_sem x n p0 p1).ar ≡ 1
+unfolding clamp_sem unary_kink_sem
+clamp_sem-ar x n p0 p1 = refl
+
+pub clamp_sem-inp : (x n : ℕ) (p0 p1 : ℝ) (q : ℕ) → (clamp_sem x n p0 p1).inp q ≡ x
+unfolding clamp_sem unary_kink_sem
+clamp_sem-inp x n p0 p1 q = refl
