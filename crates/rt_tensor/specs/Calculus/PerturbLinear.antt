@@ -1,0 +1,448 @@
+-- Perturbation data (`PerturbSem`, Perturb.antt) of the operations of NodesLinear.antt: the reductions
+-- (sum_all, mean_all, sum_rows, sum_cols, sum_mid) and the index maps (reshape, transpose, gather,
+-- scatter_add). An output coordinate of each is a sum of input coordinates read at indices that the
+-- semantics fixes (divided by n for the mean), and a local gradient is a sum of upstream coordinates read
+-- the same way. So, with K the number of terms: at inputs at most B in size the output is at most K B; it
+-- moves by at most K d when the inputs move by d; the local gradient is at most K g for an upstream gradient
+-- at most g; and it does not depend on the inputs at all (LJ = 0). The range is `InsRange`: every input
+-- coordinate at most B in size, and the inputs in the node's domain, whose conditions here are on sizes and
+-- on the fixed indices of gather and scatter_add, never on the input values; there are no kinks, so the
+-- margin m plays no part. The constructors of NodesLinear.antt are read through its bundle `linear_sems`,
+-- and each instance is `unfoldable`, so that a user can read its range and constants.
+from Prim.Native.Nat use
+    suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use
+    div-lt_iff_lt-mul, eq-zero-or-pos, le_refl, lt_of_lt_of_le, mod-lt, mul-le-mul_right, mul-zero, mul_assoc, not-le_of_lt,
+    suc-mul
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify, ≤_of_<, ≤_refl, ≤_trans
+from reals.Field.Size use ≤_of_≡
+from reals.Field.Strict use inv-pos, inv_irrelevant, whole-suc-pos
+from reals.Field.Sum use abs-sum, sum, sum-const, sum_mono
+from reals.Solver.Linear use lin, multiple, of_≡, over, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, follows, var
+from reals.Solver.Ring use ring
+use reals.Solver.Order as Ord
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use
+    gather_sem, linear_sems, mean_all_sem, reshape_sem, scatter_add_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem,
+    transpose_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use NearIns, PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.Rows use inv-cong
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sizes of reals
+
+-- a number within d of one at most B in size is at most B + d in size
+pub abs-near : (a b B d : ℝ) → abs a ≤ B → abs (a - b) ≤ d → abs b ≤ B + d
+abs-near a b B d h k =
+    Ord.abs-≤ (algebra ℝ) b (B + d)
+      (up a b B d (abs a) (abs (a - b)) (Ord.≤-abs (algebra ℝ) a) (Ord.neg-≤-abs (algebra ℝ) (a - b)) h k)
+      (down a b B d (abs a) (abs (a - b)) (Ord.neg-≤-abs (algebra ℝ) a) (Ord.≤-abs (algebra ℝ) (a - b)) h k)
+  where
+    up : (a b B d A D : ℝ) → a ≤ A → neg (a - b) ≤ D → A ≤ B → D ≤ d → b ≤ B + d
+    up = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3 h4. lin (h1 & h2 & h3 & h4) unfold follows in tt
+
+    down : (a b B d A D : ℝ) → neg a ≤ A → a - b ≤ D → A ≤ B → D ≤ d → neg b ≤ B + d
+    down = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3 h4. lin (h1 & h2 & h3 & h4) unfold follows in tt
+
+-- a sum of n terms, each at most B in size, is at most n B in size
+pub sum-le : (f : ℕ → ℝ) (n : ℕ) (B : ℝ) → ((k : ℕ) → k <ℕ n → abs (f k) ≤ B) → abs (sum f n) ≤ whole n * B
+sum-le f n B h =
+    ≤_trans _ _ _ (abs-sum f n) (≤_trans _ _ _ (sum_mono (λ k. abs (f k)) (λ k. B) n h) (≤_of_≡ _ _ (sum-const B n)))
+
+-- the difference of two sums is the sum of the differences
+pub sum-sub : (f g : ℕ → ℝ) (n : ℕ) → sum (λ k. f k - g k) n ≡ sum f n - sum g n
+unfolding sum
+sum-sub f g zero = self-sub 𝟘
+  where
+    self-sub : (x : ℝ) → 𝟘 ≡ x - x
+    self-sub = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+sum-sub f g (suc n) = rw (sum-sub f g n) (regroup _ _ _ _)
+  where
+    regroup : (a b c d : ℝ) → a - b + (c - d) ≡ a + c - (b + d)
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- two sums whose terms differ by at most d differ by at most n d
+pub sum-lip : (f g : ℕ → ℝ) (n : ℕ) (d : ℝ) → ((k : ℕ) → k <ℕ n → abs (f k - g k) ≤ d)
+    → abs (sum f n - sum g n) ≤ whole n * d
+sum-lip f g n d h = subst (λ s. abs s ≤ whole n * d) (sum-sub f g n) (sum-le (λ k. f k - g k) n d h)
+
+-- a bound times one, and plus nothing from the inputs
+pub le-one-mul : (a g : ℝ) → a ≤ g → a ≤ 𝟙 * g
+le-one-mul = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+pub le-lip0 : (a J g d e : ℝ) → a ≤ J * e → a ≤ 𝟘 * g * d + J * e
+le-lip0 = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- a size is not negative, so a bound on one is not negative either
+pub nonneg-of-abs : (a b : ℝ) → abs a ≤ b → 𝟘 ≤ b
+nonneg-of-abs a b h = ≤_trans _ _ _ (Ord.abs_nonneg (algebra ℝ) a) h
+
+-- ---- 2. the selected terms of gather and scatter_add
+
+pub cond-le : (b : Bool) (a B : ℝ) → abs a ≤ B → 𝟘 ≤ B → abs (cond b a 𝟘) ≤ B
+cond-le true a B h z = h
+cond-le false a B h z = subst (λ u. u ≤ B) (sym (Ord.abs_of_nonneg (algebra ℝ) 𝟘 (≤_refl 𝟘))) z
+
+pub cond-sub : (b : Bool) (a a' : ℝ) → cond b a 𝟘 - cond b a' 𝟘 ≡ cond b (a - a') 𝟘
+cond-sub true a a' = refl
+cond-sub false a a' = zero-sub 𝟘
+  where
+    zero-sub : (x : ℝ) → x - x ≡ 𝟘
+    zero-sub = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. the range: every input coordinate at most B in size, and the inputs in the node's domain
+
+-- the linear operations have no kinks and no domain edges in their inputs (their domain conditions are on sizes
+-- and indices), so the margin m does not enter
+pub record InsRange (S : NodeSem) (B : ℝ) (ins : ℕ → RT) : Type 1 where
+  pub bound : (p : ℕ) → p <ℕ S.ar → Within (ins p) (S.nin p) B
+  pub dom : S.Dom ins
+
+-- inputs within d of inputs at most B are at most B + d
+pub ins-near : (S : NodeSem) (B d : ℝ) (ins ins' : ℕ → RT) → ((p : ℕ) → p <ℕ S.ar → Within (ins p) (S.nin p) B)
+    → NearIns S ins ins' d → (p : ℕ) → p <ℕ S.ar → Within (ins' p) (S.nin p) (B + d)
+ins-near S B d ins ins' h k p l c cl = abs-near (ins p c) (ins' p c) B d (h p l c cl) (k p l c cl)
+
+-- ---- 4. flat indices (copies of NodesLinear's private lemmas)
+
+-- row r below R and column c below C give a flat index below R * C
+pub lt-rect : (r c R C : ℕ) → r <ℕ R → c <ℕ C → r *ℕ C +ℕ c <ℕ R *ℕ C
+lt-rect r c R C hr hc =
+    lt_of_lt_of_le {n = r *ℕ C +ℕ c} {m = r *ℕ C +ℕ C} {k = R *ℕ C} omega
+      (subst (λ z. z ≤ℕ R *ℕ C) (suc-mul r C) (mul-le-mul_right {m = suc r} {n = R} C omega))
+
+pub lt-rect3 : (o m i O M I : ℕ) → o <ℕ O → m <ℕ M → i <ℕ I → (o *ℕ M +ℕ m) *ℕ I +ℕ i <ℕ O *ℕ (M *ℕ I)
+lt-rect3 o m i O M I ho hm hi =
+    subst (λ z. (o *ℕ M +ℕ m) *ℕ I +ℕ i <ℕ z) (mul_assoc O M I)
+      (lt-rect (o *ℕ M +ℕ m) i (O *ℕ M) I (lt-rect o m O M ho hm) hi)
+
+-- a flat index below R * C has its row below R and its column below C
+pub dec2-row : (k R C : ℕ) → k <ℕ R *ℕ C → k /ℕ C <ℕ R
+dec2-row k R C h = elim (eq-zero-or-pos C) [
+  | inl z ↦ absurd (not-le_of_lt (subst (λ w. k <ℕ w) (ap (λ c. R *ℕ c) z ∙ mul-zero R) h) omega)
+  | inr p ↦ (div-lt_iff_lt-mul {k = C} {x = k} {y = R} p).1 h
+  ]
+
+pub dec2-col : (k R C : ℕ) → k <ℕ R *ℕ C → k %ℕ C <ℕ C
+dec2-col k R C h = elim (eq-zero-or-pos C) [
+  | inl z ↦ absurd (not-le_of_lt (subst (λ w. k <ℕ w) (ap (λ c. R *ℕ c) z ∙ mul-zero R) h) omega)
+  | inr p ↦ mod-lt k p
+  ]
+
+-- the innermost coordinate of a flat index below O * (M * I) is below I
+pub dec3-in : (k O M I : ℕ) → k <ℕ O *ℕ (M *ℕ I) → k %ℕ I <ℕ I
+dec3-in k O M I h = dec2-col k (O *ℕ M) I (subst (λ w. k <ℕ w) (sym (mul_assoc O M I)) h)
+
+-- ---- 5. the one-coordinate outputs (sum_all, mean_all)
+
+-- the one coordinate of such an output is X, so a bound on X bounds it, and a bound on X - Y bounds two of them apart
+pub at0 : (c : ℕ) → c <ℕ 1 → (X b : ℝ) → abs X ≤ b → abs (cond (eqb c 0) X 𝟘) ≤ b
+at0 zero l X b h = h
+at0 (suc c) l X b h = absurd (not-le_of_lt l omega)
+
+pub at0-sub : (c : ℕ) → c <ℕ 1 → (X Y b : ℝ) → abs (X - Y) ≤ b
+    → abs (cond (eqb c 0) X 𝟘 - cond (eqb c 0) Y 𝟘) ≤ b
+at0-sub zero l X Y b h = h
+at0-sub (suc c) l X Y b h = absurd (not-le_of_lt l omega)
+
+-- sum_all: the n input coordinates summed into one. The output is at most n B (FB = n B) and moves by at most
+-- n d (LF = n); every input coordinate receives the upstream gradient itself (JB = 1), whatever the inputs
+-- (LJ = 0).
+unfoldable pub sum_all_perturb : (x n : ℕ) → PerturbSem (sum_all_sem x n)
+unfolding linear_sems
+sum_all_perturb x n = record {
+  Range = λ B m ins. InsRange (sum_all_sem x n) B ins;
+  dom = λ B m ins pm r. r.dom;
+  sm = λ B m ins pm r. tt;
+  range_near = λ B m d ins ins' r hd hm near.
+    record { bound = ins-near (sum_all_sem x n) B d ins ins' r.bound near; dom = tt; };
+  FB = λ B m. whole n * B;
+  LF = λ B m. whole n;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm r c l. at0 c l _ _ (sum-le (λ k. ins 0 k) n B (r.bound 0 omega));
+  fwd_lip = λ B m d ins ins' pm r d' hd hm near c l.
+    at0-sub c l _ _ _ (sum-lip (λ k. ins 0 k) (λ k. ins' 0 k) n d (near 0 omega));
+  vjp_bound = λ B m g ins pm r dout hg p pl c cl. le-one-mul _ _ (hg 0 omega);
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' hd hm near hg he p pl c cl.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he 0 omega)); }
+
+-- a count that is not 0 is a positive real
+pub whole-lt : (n : ℕ) → 0 <ℕ n → 𝟘 < whole {R = ℝ} n
+whole-lt zero h = absurd (not-le_of_lt h (le_refl zero))
+whole-lt (suc k) h = whole-suc-pos ℝ k
+
+-- 1 / n, the gradient a mean of n coordinates hands each of them per unit of upstream gradient (1 at n = 0,
+-- where the domain of a mean is empty)
+abbrev pub inv_count : ℕ → ℝ
+inv_count n = inv (whole (suc (n -ℕ 1))) (inr (whole-suc-pos ℝ (n -ℕ 1)))
+
+pub inv_count-is : (n : ℕ) (h : whole {R = ℝ} n # 𝟘) → 0 <ℕ n → inv (whole n) h ≡ inv_count n
+inv_count-is n h pos =
+    let e : n ≡ suc (n -ℕ 1) = omega in
+    inv-cong (whole n) (whole (suc (n -ℕ 1))) (ap (λ k. whole {R = ℝ} k) e) h (inr (whole-suc-pos ℝ (n -ℕ 1)))
+
+-- a number at most w B in size, times i with w i = 1 and i > 0, is at most B in size
+pub mean-le : (S w i B : ℝ) → abs S ≤ w * B → w * i ≡ 𝟙 → 𝟘 < i → abs (S * i) ≤ B
+mean-le S w i B h e p =
+    let ip : 𝟘 ≤ i = ≤_of_< _ _ p in
+    subst (λ u. u ≤ B) (sym (Ord.abs-mul (algebra ℝ) S i ∙ ap (λ v. abs S * v) (Ord.abs_of_nonneg (algebra ℝ) i ip)))
+      (go S w i B (abs S) h e ip)
+  where
+    go : (S w i B A : ℝ) → A ≤ w * B → w * i ≡ 𝟙 → 𝟘 ≤ i → A * i ≤ B
+    go = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e p. lin (h ✕ p & multiple (var 3) (of_≡ e)) unfold follows in tt
+
+-- a number at most g in size, times i ≥ 0, is at most i g in size
+pub scale-le : (a g i : ℝ) → abs a ≤ g → 𝟘 ≤ i → abs (a * i) ≤ i * g
+scale-le a g i h p =
+    subst (λ u. u ≤ i * g) (sym (Ord.abs-mul (algebra ℝ) a i ∙ ap (λ v. abs a * v) (Ord.abs_of_nonneg (algebra ℝ) i p)))
+      (go a g i (abs a) h p)
+  where
+    go : (a g i A : ℝ) → A ≤ g → 𝟘 ≤ i → A * i ≤ i * g
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h p. lin (h ✕ p) unfold follows in tt
+
+pub mean-fwd : (S B : ℝ) (n : ℕ) (h : whole n # 𝟘) → 0 <ℕ n → abs S ≤ whole n * B
+    → abs (S * inv (whole n) h) ≤ B
+mean-fwd S B n h pos k = mean-le S (whole n) (inv (whole n) h) B k (mul-inv (whole n) h) (inv-pos (whole n) h (whole-lt n pos))
+
+pub mean-lip : (S S' d : ℝ) (n : ℕ) (h h' : whole n # 𝟘) → 0 <ℕ n → abs (S - S') ≤ whole n * d
+    → abs (S * inv (whole n) h - S' * inv (whole n) h') ≤ 𝟙 * d
+mean-lip S S' d n h h' pos k =
+    subst (λ u. abs (S * inv (whole n) h - S' * u) ≤ 𝟙 * d) (inv_irrelevant (whole n) h h')
+      (subst (λ u. abs u ≤ 𝟙 * d) (distrib S S' (inv (whole n) h)) (le-one-mul _ _ (mean-fwd (S - S') d n h pos k)))
+  where
+    distrib : (a b c : ℝ) → (a - b) * c ≡ a * c - b * c
+    distrib = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub mean-vjp : (a g : ℝ) (n : ℕ) (h : whole n # 𝟘) → 0 <ℕ n → abs a ≤ g
+    → abs (a * inv (whole n) h) ≤ inv_count n * g
+mean-vjp a g n h pos k =
+    subst (λ u. abs (a * inv (whole n) h) ≤ u * g) (inv_count-is n h pos)
+      (scale-le a g (inv (whole n) h) k (≤_of_< _ _ (inv-pos (whole n) h (whole-lt n pos))))
+
+pub mean-vjp-lip : (a a' g d e : ℝ) (n : ℕ) (h h' : whole n # 𝟘) → 0 <ℕ n → abs (a - a') ≤ e
+    → abs (a * inv (whole n) h - a' * inv (whole n) h') ≤ 𝟘 * g * d + inv_count n * e
+mean-vjp-lip a a' g d e n h h' pos k =
+    subst (λ u. abs (a * inv (whole n) h - a' * u) ≤ 𝟘 * g * d + inv_count n * e) (inv_irrelevant (whole n) h h')
+      (subst (λ u. abs u ≤ 𝟘 * g * d + inv_count n * e) (distrib a a' (inv (whole n) h))
+        (le-lip0 _ (inv_count n) g d e (mean-vjp (a - a') e n h pos k)))
+  where
+    distrib : (a b c : ℝ) → (a - b) * c ≡ a * c - b * c
+    distrib = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- mean_all: the mean of the n input coordinates (n > 0, the domain). The output is at most B (FB = B) and
+-- moves by at most d (LF = 1); every input coordinate receives the upstream gradient divided by n
+-- (JB = 1 / n, `inv_count n`), whatever the inputs (LJ = 0).
+unfoldable pub mean_all_perturb : (x n : ℕ) → PerturbSem (mean_all_sem x n)
+unfolding linear_sems
+mean_all_perturb x n = record {
+  Range = λ B m ins. InsRange (mean_all_sem x n) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (mean_all_sem x n) B d ins ins' rg.bound near; dom = rg.dom; };
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. inv_count n;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg c l. at0 c l _ _ (mean-fwd _ B n _ rg.dom.down (sum-le (λ k. ins 0 k) n B (rg.bound 0 omega)));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near c l.
+    at0-sub c l _ _ _ (mean-lip _ _ d n _ _ rg.dom.down (sum-lip (λ k. ins 0 k) (λ k. ins' 0 k) n d (near 0 omega)));
+  vjp_bound = λ B m g ins pm rg dout hg p pl c cl. mean-vjp (dout 0) g n _ rg.dom.down (hg 0 omega);
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl c cl.
+    mean-vjp-lip (dout 0) (dout' 0) g d e n _ _ rg.dom.down (he 0 omega); }
+
+-- ---- 6. the reductions along one axis (sum_rows, sum_cols, sum_mid)
+
+-- sum_rows: [rows, cols] summed along each row. An output is a sum of cols coordinates, so it is at most
+-- cols B (FB = cols B) and moves by at most cols d (LF = cols); a coordinate receives the gradient of its row
+-- (JB = 1), whatever the inputs (LJ = 0).
+unfoldable pub sum_rows_perturb : (x rows cols : ℕ) → PerturbSem (sum_rows_sem x rows cols)
+unfolding linear_sems
+sum_rows_perturb x rows cols = record {
+  Range = λ B m ins. InsRange (sum_rows_sem x rows cols) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (sum_rows_sem x rows cols) B d ins ins' rg.bound near; dom = tt; };
+  FB = λ B m. whole cols * B;
+  LF = λ B m. whole cols;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg j l. sum-le _ cols B (λ c cl. rg.bound 0 omega _ (lt-rect j c rows cols l cl));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near j l. sum-lip _ _ cols d (λ c cl. near 0 omega _ (lt-rect j c rows cols l cl));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l. le-one-mul _ _ (hg _ (dec2-row k rows cols l));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he _ (dec2-row k rows cols l))); }
+
+-- sum_cols: [rows, cols] summed along each column. An output is a sum of rows coordinates, so it is at most
+-- rows B (FB = rows B) and moves by at most rows d (LF = rows); a coordinate receives the gradient of its
+-- column (JB = 1), whatever the inputs (LJ = 0).
+unfoldable pub sum_cols_perturb : (x rows cols : ℕ) → PerturbSem (sum_cols_sem x rows cols)
+unfolding linear_sems
+sum_cols_perturb x rows cols = record {
+  Range = λ B m ins. InsRange (sum_cols_sem x rows cols) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (sum_cols_sem x rows cols) B d ins ins' rg.bound near; dom = tt; };
+  FB = λ B m. whole rows * B;
+  LF = λ B m. whole rows;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg c l. sum-le _ rows B (λ j jl. rg.bound 0 omega _ (lt-rect j c rows cols jl l));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near c l. sum-lip _ _ rows d (λ j jl. near 0 omega _ (lt-rect j c rows cols jl l));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l. le-one-mul _ _ (hg _ (dec2-col k rows cols l));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he _ (dec2-col k rows cols l))); }
+
+-- sum_mid: [O, M, I] summed over the middle axis. An output is a sum of M coordinates, so it is at most M B
+-- (FB = M B) and moves by at most M d (LF = M); a coordinate receives the gradient at its (o, i) (JB = 1),
+-- whatever the inputs (LJ = 0).
+unfoldable pub sum_mid_perturb : (x O M I : ℕ) → PerturbSem (sum_mid_sem x O M I)
+unfolding linear_sems
+sum_mid_perturb x O M I = record {
+  Range = λ B m ins. InsRange (sum_mid_sem x O M I) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (sum_mid_sem x O M I) B d ins ins' rg.bound near; dom = tt; };
+  FB = λ B m. whole M * B;
+  LF = λ B m. whole M;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg k l.
+    sum-le _ M B (λ j jl. rg.bound 0 omega _ (lt-rect3 (k /ℕ I) j (k %ℕ I) O M I (dec2-row k O I l) jl (dec2-col k O I l)));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near k l.
+    sum-lip _ _ M d (λ j jl. near 0 omega _ (lt-rect3 (k /ℕ I) j (k %ℕ I) O M I (dec2-row k O I l) jl (dec2-col k O I l)));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l.
+    le-one-mul _ _ (hg _ (lt-rect (k /ℕ (M *ℕ I)) (k %ℕ I) O I (dec2-row k O (M *ℕ I) l) (dec3-in k O M I l)));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _
+      (he _ (lt-rect (k /ℕ (M *ℕ I)) (k %ℕ I) O I (dec2-row k O (M *ℕ I) l) (dec3-in k O M I l)))); }
+
+-- ---- 7. the index maps (reshape, transpose, gather)
+
+-- reshape: the same n coordinates under another shape. The output is at most B (FB = B) and moves by at most
+-- d (LF = 1); the gradient passes through (JB = 1), whatever the inputs (LJ = 0).
+unfoldable pub reshape_perturb : (x n : ℕ) → PerturbSem (reshape_sem x n)
+unfolding linear_sems
+reshape_perturb x n = record {
+  Range = λ B m ins. InsRange (reshape_sem x n) B ins;
+  dom = λ B m ins pm r. r.dom;
+  sm = λ B m ins pm r. tt;
+  range_near = λ B m d ins ins' r hd hm near.
+    record { bound = ins-near (reshape_sem x n) B d ins ins' r.bound near; dom = tt; };
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm r k l. r.bound 0 omega k l;
+  fwd_lip = λ B m d ins ins' pm r d' hd hm near k l. le-one-mul _ _ (near 0 omega k l);
+  vjp_bound = λ B m g ins pm r dout hg p pl k l. le-one-mul _ _ (hg k l);
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he k l)); }
+
+-- the transposed index of k below Bt * (C * R) is below Bt * (R * C), and back
+pub tr-fwd : (k Bt R C : ℕ) → k <ℕ Bt *ℕ (C *ℕ R)
+    → (k /ℕ (C *ℕ R) *ℕ R +ℕ (k %ℕ (C *ℕ R)) %ℕ R) *ℕ C +ℕ (k %ℕ (C *ℕ R)) /ℕ R <ℕ Bt *ℕ (R *ℕ C)
+tr-fwd k Bt R C kn =
+    let rl = dec2-col k Bt (C *ℕ R) kn in
+    lt-rect3 (k /ℕ (C *ℕ R)) ((k %ℕ (C *ℕ R)) %ℕ R) ((k %ℕ (C *ℕ R)) /ℕ R) Bt R C
+      (dec2-row k Bt (C *ℕ R) kn) (dec2-col (k %ℕ (C *ℕ R)) C R rl) (dec2-row (k %ℕ (C *ℕ R)) C R rl)
+
+-- transpose: [Bt, R, C] to [Bt, C, R]. Every output coordinate is one input coordinate, so the output is at
+-- most B (FB = B) and moves by at most d (LF = 1); every gradient coordinate is one upstream coordinate
+-- (JB = 1), whatever the inputs (LJ = 0).
+unfoldable pub transpose_perturb : (x Bt R C : ℕ) → PerturbSem (transpose_sem x Bt R C)
+unfolding linear_sems
+transpose_perturb x Bt R C = record {
+  Range = λ B m ins. InsRange (transpose_sem x Bt R C) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (transpose_sem x Bt R C) B d ins ins' rg.bound near; dom = tt; };
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg k l. rg.bound 0 omega _ (tr-fwd k Bt R C l);
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near k l. le-one-mul _ _ (near 0 omega _ (tr-fwd k Bt R C l));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l. le-one-mul _ _ (hg _ (tr-fwd k Bt C R l));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he _ (tr-fwd k Bt C R l))); }
+
+-- the row a gathered coordinate reads, and the coordinate of a source row that a scattered one adds
+pub gather-at : (idx : ℕ → ℕ) (V D count k : ℕ) → ((i : ℕ) → i <ℕ count → idx i <ℕ V) → k <ℕ count *ℕ D
+    → idx (k /ℕ D) *ℕ D +ℕ k %ℕ D <ℕ V *ℕ D
+gather-at idx V D count k h l =
+    lt-rect (idx (k /ℕ D)) (k %ℕ D) V D (h (k /ℕ D) (dec2-row k count D l)) (dec2-col k count D l)
+
+-- gather: rows idx i (i below count, each below V, the domain) of a table [V, D]. Every output coordinate is
+-- one table coordinate, so the output is at most B (FB = B) and moves by at most d (LF = 1); a table
+-- coordinate receives the sum of the upstream gradients of the rows that read it, at most count of them
+-- (JB = count), whatever the inputs (LJ = 0).
+unfoldable pub gather_perturb : (table V D count : ℕ) (idx : ℕ → ℕ) → PerturbSem (gather_sem table V D count idx)
+unfolding linear_sems
+gather_perturb table V D count idx = record {
+  Range = λ B m ins. InsRange (gather_sem table V D count idx) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (gather_sem table V D count idx) B d ins ins' rg.bound near; dom = rg.dom; };
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. whole count;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg k l. rg.bound 0 omega _ (gather-at idx V D count k rg.dom.down l);
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near k l. le-one-mul _ _ (near 0 omega _ (gather-at idx V D count k rg.dom.down l));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l.
+    sum-le _ count g (λ i il.
+      let h = hg _ (lt-rect i (k %ℕ D) count D il (dec2-col k V D l)) in cond-le _ _ g h (nonneg-of-abs _ g h));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ (whole count) g d e (sum-lip _ _ count e (λ i il.
+      let h = he _ (lt-rect i (k %ℕ D) count D il (dec2-col k V D l)) in
+      subst (λ u. abs u ≤ e)
+        (sym (cond-sub (eqb (idx i) (k /ℕ D)) (dout (i *ℕ D +ℕ k %ℕ D)) (dout' (i *ℕ D +ℕ k %ℕ D))))
+        (cond-le (eqb (idx i) (k /ℕ D)) _ e h (nonneg-of-abs _ e h)))); }
+
+-- ---- 8. scatter_add
+
+-- scatter_add: the count rows of src [count, D] added into [rows, D] at rows idx i (each below rows, the
+-- domain). An output coordinate is a sum of at most count source coordinates, so it is at most count B
+-- (FB = count B) and moves by at most count d (LF = count); a source coordinate receives the gradient of the
+-- coordinate it was added to (JB = 1), whatever the inputs (LJ = 0).
+unfoldable pub scatter_add_perturb : (src count D rows : ℕ) (idx : ℕ → ℕ)
+    → PerturbSem (scatter_add_sem src count D rows idx)
+unfolding linear_sems
+scatter_add_perturb src count D rows idx = record {
+  Range = λ B m ins. InsRange (scatter_add_sem src count D rows idx) B ins;
+  dom = λ B m ins pm rg. rg.dom;
+  sm = λ B m ins pm rg. tt;
+  range_near = λ B m d ins ins' rg hd hm near.
+    record { bound = ins-near (scatter_add_sem src count D rows idx) B d ins ins' rg.bound near; dom = rg.dom; };
+  FB = λ B m. whole count * B;
+  LF = λ B m. whole count;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm rg k l.
+    sum-le _ count B (λ i il.
+      let h = rg.bound 0 omega _ (lt-rect i (k %ℕ D) count D il (dec2-col k rows D l)) in
+      cond-le _ _ B h (nonneg-of-abs _ B h));
+  fwd_lip = λ B m d ins ins' pm rg d' hd hm near k l.
+    sum-lip _ _ count d (λ i il.
+      let h = near 0 omega _ (lt-rect i (k %ℕ D) count D il (dec2-col k rows D l)) in
+      subst (λ u. abs u ≤ d)
+        (sym (cond-sub (eqb (idx i) (k /ℕ D)) (ins 0 (i *ℕ D +ℕ k %ℕ D)) (ins' 0 (i *ℕ D +ℕ k %ℕ D))))
+        (cond-le (eqb (idx i) (k /ℕ D)) _ d h hd));
+  vjp_bound = λ B m g ins pm rg dout hg p pl k l. le-one-mul _ _ (hg _ (gather-at idx rows D count k rg.dom.down l));
+  vjp_lip = λ B m d g e ins ins' pm rg d' s' dout dout' hd hm near hg he p pl k l.
+    le-lip0 _ 𝟙 g d e (le-one-mul _ _ (he _ (gather-at idx rows D count k rg.dom.down l))); }
