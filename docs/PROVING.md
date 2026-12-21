@@ -834,6 +834,32 @@ relation between each kernel's f32 result and its real formula. Both are checked
   + 128) 2^-24` and `ε_G = (2 dh + 7) 2^-24`. The saved weights, which the semantics does not model, are 0 past
   the tokens a row sees and otherwise within `ε_W (1 + K) P + 2^6 ε_G (1 + K) + 2^-125` of the softmax `P` of the
   exact scores, `ε_W = (24 dh + 7 T + 100) 2^-24` (`attention_weights`), for the backward pass.
+- **Backward residuals of the row, attention and unary operations.** `crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt`
+  (with `ResidualBwdRowsBase.antt`, `ResidualBwdRowsLn.antt`, `ResidualBwdRowsAttn.antt` and `ResidualBwdRowsUnary.antt`)
+  proves the backward residual `BwdRes` of `Residual.antt` of each of these operations from its kernel's clause (and
+  the hypotheses that clause names), a bound G on the upstream gradient and B on the inputs; a kernel that reads a
+  saved tensor goes through one general step, `saved_bwd`: the clause bounds the result against the kernel's formula
+  on the saved values, the forward residual puts the saved values within δ of the exact function of the inputs, the
+  formula moves boundedly between the two, and at the exact values it is the node's local gradient. With u = 2^-24,
+  n the row width and s the scale, the constants are these. Softmax rows (`softmax_bwd_res`, saved outputs within δ;
+  `softmax_like_bwd` takes any node whose output is at most 1 and whose local gradient is that formula on its output,
+  as the causal softmax's `cprob` and `cgrad` are, `cprob_le1`): (n + 4) 2^-23 |s| (n + 1) G + 2^-149 (1 + (2 n + 2) |s|
+  + (n + 1) G) + |s| (2 n + 1) G δ. Cross-entropy (`ce_bwd_res`, |dout| ≤ G, saved probabilities within δ, none equal
+  to its target, as the clause asks): (2^-22 + u + 2^-22 u) G (2 + δ) + 2^-150 + G δ. GLU (`glu_bwd_res`, nonzero
+  upstream gradients and tame gates, as the clause asks): (2^-21 + u + 2^-21 u) G + 2^-150 + 2^-20 G B + 2^-148.
+  LayerNorm (`ln_bwd_res`, saved mean and 1 / σ within δm and δr, K ≥ 1 / sqrt eps, X = (2 B + δm) (K + δr) and
+  dX = (2 B + δm) δr + (K + δr) δm): (n + 10) 2^-23 (K + δr) (2 G + X² G) + 2^-120 (1 + K + δr) (1 + X) (1 + G + G X)
+  + 2 G δr + δr X² G + 2 (K + δr) X G dX. Attention without the mask (`attn_bwd_spec`, for any node with attention's
+  coordinate counts and local gradient `att_vjp`; saved weights within δ of `row_w`; dh = D / H, P = dh G B, S = |s|
+  (P + T P)): (6 T + 3 dh + 15) u T S B + 2^-147 T (1 + P + T P) B + 2^-105 |s| T B + 2^-128 + (2 T + 2) u T G
+  + 3 T 2^-150 + T B |s| ((P + T P) δ + T P δ) + T G δ. A unary operation (`unary_bwd_gen`, a derivative value at most
+  FB in size and within E of the derivative): u G FB + 2^-150 + G E, with, per op in `ResidualBwdRowsUnary.antt` and
+  ee e M = (2^-e + u + 2^-e u) M + 2^-150, (FB, E) = (1, 0) for neg, x + p0, ReLU, abs and clamp; (|p0|, 0) for
+  x * p0; (e^B + E, ee 52 e^B) for exp; (1 + E, ee 52 1) for sin and cos; (2 B + E, ee 52 (2 B)) for x * x; (L + E,
+  ee 52 L) for ln with L x ≥ 1; (L / 2 + E, ee 23 (L / 2)) for sqrt with L sqrt x ≥ 1; (L³ / 2 + E, ee 21 (L³ / 2)) for
+  1 / sqrt x; (L² + E, ee 23 L²) for 1 / x with L |x| ≥ 1; (1 + E, 2^-20 + 2^-149) for the sigmoid; (1 + B + E,
+  2^-20 (1 + B) + 2^-148) for SiLU; (1 + E, 2^-21) for tanh. `powf` is not covered: its clause asks that the
+  derivative value itself be finite.
 
 ## What is not proved yet, and how it is covered instead
 

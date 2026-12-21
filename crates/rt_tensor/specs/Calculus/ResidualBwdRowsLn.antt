@@ -1,0 +1,429 @@
+-- The backward residual of LayerNorm (`ResidualBwdRows`'s companion): `layernorm_rows_bwd` reads the input rows,
+-- the upstream gradient and the saved mean and reciprocal deviation of each row; its clause (`LayerNormBwdElement`,
+-- over ℚ) bounds each element against the exact formula at the saved statistics, which the forward residual puts
+-- within δm and δr of the exact ones. The formula moves by a bounded amount between the two, and at the exact
+-- statistics it is the node's local gradient.
+from Prim.Native.Nat use ℕ, suc, zero, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+use Prim.Native.Nat as N
+from native.Nat use div-add-mod', mod-lt
+from native.List use drop, get_elem?, get_or, length, take
+from native.Rat use inv-pos, mul-inv_of_pos, nat_mono
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_pos
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul_nonneg
+from reals.Field.Size use whole_nonneg
+from reals.Field.Sum use sum, sum_nonneg
+use reals.Rational.Rat as Q
+from std.List use List
+from std.Logic use inr
+from std.Option use some as Some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-lt, layernorm_sem, ln_c, ln_dx, row-lt, rows_open, whole-pos
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from Rattle.rt_tensor.specs.Calculus.Curves use ln_mean, ln_rs, ln_var, sum-ext
+from reals.Analysis.Sqrt use sqrt
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use LnSpec, abs_ge, abs_le, abs_nonneg, ln_c0, ln_cn, mean_abs, mul_le, mul_sz, rs_abs, sum-sub
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use ElementBound, LayerNormBwdElement, RowFine, at, eps_rel, ex, exact_dx, mean1, mean2, size1, size2, size_dx, tau_abs
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, row_get, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
+
+-- ---- 1. the kernel's formula over the reals, and the clause's rationals as reals
+
+-- the kernel's dx at the coordinate with value a and upstream gradient ga, from statistics mu and rs, the row's g and x,
+-- and c for 1 / n: rs (ga - (Σ g) c - (a - mu) rs (Σ_j g_j (x_j - mu) rs) c); at the exact statistics it is `ln_dx`
+abbrev pub ln_k : (mu rs : ℝ) (g x : ℕ → ℝ) (n : ℕ) (c a ga : ℝ) → ℝ
+ln_k mu rs g x n c a ga = rs * (ga - sum g n * c - ((a - mu) * rs) * (sum (λ j. g j * ((x j - mu) * rs)) n * c))
+
+-- 1 / n as the rationals compute it (0 for n = 0)
+abbrev pub qinv : ℕ → ℝ
+qinv n = rat (Q.inv (Q.nat n))
+
+-- the exact sum over ℚ, as a sum of reals
+pub rat_qs : (f : ℕ → Q.ℚ) (n : ℕ) → rat {R = ℝ} (qs f n) ≡ sum (λ j. rat (f j)) n
+unfolding qs sum
+rat_qs f zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+rat_qs f (suc n) = rat-add (qs f n) (f n) ∙ ap (λ z. z + rat (f n)) (rat_qs f n)
+
+pub rat_ex : (row : List Float) (mu rs : Float) (j : ℕ) → rat (ex row mu rs j) ≡ (real (at row j) - real mu) * real rs
+rat_ex row mu rs j = rat-mul _ _ ∙ ap (λ z. z * real rs) (rat-sub _ _)
+
+pub rat_mean1 : (drow : List Float) (n : ℕ) → rat (mean1 drow n) ≡ sum (λ j. real (at drow j)) n * qinv n
+rat_mean1 drow n = rat-mul _ _ ∙ ap (λ z. z * qinv n) (rat_qs (λ j. val (at drow j)) n)
+
+pub rat_mean2 : (drow row : List Float) (mu rs : Float) (n : ℕ)
+    → rat (mean2 drow row mu rs n) ≡ sum (λ j. real (at drow j) * ((real (at row j) - real mu) * real rs)) n * qinv n
+rat_mean2 drow row mu rs n =
+    rat-mul _ _
+      ∙ ap (λ z. z * qinv n)
+          (rat_qs _ n ∙ sum-ext _ _ n (λ j. rat-mul _ _ ∙ ap (λ z. real (at drow j) * z) (rat_ex row mu rs j)))
+
+-- the clause's exact element is the kernel's formula at the saved statistics
+pub ln_exact : (drow row : List Float) (mu rs : Float) (n c : ℕ)
+    → rat (exact_dx drow row mu rs n c)
+      ≡ ln_k (real mu) (real rs) (λ j. real (at drow j)) (λ j. real (at row j)) n (qinv n) (real (at row c)) (real (at drow c))
+ln_exact drow row mu rs n c =
+    rat-mul _ _
+      ∙ ap (λ z. real rs * z)
+          (rat-sub _ _
+            ∙ ap₂ (λ u w. u - w) (rat-sub _ _ ∙ ap (λ z. real (at drow c) - z) (rat_mean1 drow n))
+                (rat-mul _ _ ∙ ap₂ (λ u w. u * w) (rat_ex row mu rs c) (rat_mean2 drow row mu rs n)))
+
+-- ---- 2. the clause's bound at one element, with the sizes bounded
+
+-- whole n * qinv n is 1 and qinv n is positive, for n > 0
+pub qinv_n : (n : ℕ) → 0 <ℕ n → (whole n * qinv n ≡ 𝟙) × (𝟘 ≤ qinv n)
+qinv_n n pn =
+    let np : Q.◌<◌ Q.𝟘 (Q.nat n) = SR.lin (nat_mono 1 n pn) (reify SR.atom) unfold SR.follows in tt in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    (sym (rat-mul (Q.nat n) (Q.inv (Q.nat n))) ∙ ap rat (mul-inv_of_pos (Q.nat n) np) ∙ one,
+     lin (rat_pos _ (inv-pos (Q.nat n) np)) (reify atom) unfold follows in tt)
+
+-- the clause's error with |g_j| ≤ G, |rs| ≤ K and |(x_j - mu) rs| ≤ X: (n + 10) 2^-23 K (2 G + X^2 G) + 2^-120 (1 + K) (1 + X) (1 + G + G X)
+abbrev pub ln_err : ℕ → ℝ → ℝ → ℝ → ℝ
+ln_err n G K X =
+    whole (N.◌+◌ n 10) * rat (bit 23) * (K * (G + G + X * (G * X)))
+      + rat (bit 120) * ((𝟙 + K) * (𝟙 + X)) * (𝟙 + G + G * X)
+
+pub ln_bound : (drow row : List Float) (mu rs v : Float) (n c : ℕ) (G K X : ℝ)
+    → ElementBound drow row mu rs n c v → 0 <ℕ n → c <ℕ n
+    → ((j : ℕ) → j <ℕ n → abs (real (at drow j)) ≤ G) → ((j : ℕ) → j <ℕ n → abs ((real (at row j) - real mu) * real rs) ≤ X)
+    → abs (real rs) ≤ K
+    → abs (real v - ln_k (real mu) (real rs) (λ j. real (at drow j)) (λ j. real (at row j)) n (qinv n) (real (at row c)) (real (at drow c)))
+      ≤ ln_err n G K X
+ln_bound drow row mu rs v n c G K X E pn lc hg exb hr =
+    let (WJ, J0) = qinv_n n pn in
+    let S1 : sum (λ j. abs (real (at drow j))) n ≤ whole n * G = sum_abs_le_n _ n G hg in
+    let S2 : sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n ≤ whole n * (G * X) =
+      sum_abs_le_n _ n (G * X) (λ j l. mul_le _ _ G X (hg j l) (exb j l)) in
+    let S10 : 𝟘 ≤ sum (λ j. abs (real (at drow j))) n = sum_nonneg _ n (λ j l. abs_nonneg _) in
+    let S20 : 𝟘 ≤ sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n = sum_nonneg _ n (λ j l. abs_nonneg _) in
+    let s1 : sum (λ j. abs (real (at drow j))) n * qinv n ≤ G = lin (S1 ✕ J0 & multiple G (of_≡ WJ)) (reify atom) unfold follows in tt in
+    let s2 : sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n ≤ G * X =
+      lin (S2 ✕ J0 & multiple (G * X) (of_≡ WJ)) (reify atom) unfold follows in tt in
+    let s10 : 𝟘 ≤ sum (λ j. abs (real (at drow j))) n * qinv n = mul_nonneg _ _ S10 J0 in
+    let s20 : 𝟘 ≤ sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n = mul_nonneg _ _ S20 J0 in
+    let es1 : rat (size1 drow n) ≡ sum (λ j. abs (real (at drow j))) n * qinv n =
+      rat-mul _ _ ∙ ap (λ z. z * qinv n) (rat_qs _ n ∙ sum-ext _ _ n (λ j. rat-abs ℝ_algebra _)) in
+    let es2 : rat (size2 drow row mu rs n) ≡ sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n =
+      rat-mul _ _ ∙ ap (λ z. z * qinv n)
+        (rat_qs _ n ∙ sum-ext _ _ n (λ j. rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _ ∙ ap (λ z. real (at drow j) * z) (rat_ex row mu rs j)))) in
+    let eex : rat (Q.abs (ex row mu rs c)) ≡ abs ((real (at row c) - real mu) * real rs) = rat-abs ℝ_algebra _ ∙ ap abs (rat_ex row mu rs c) in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let esz : rat (size_dx drow row mu rs n c)
+          ≡ abs (real rs) * ((abs (real (at drow c)) + sum (λ j. abs (real (at drow j))) n * qinv n)
+              + abs ((real (at row c) - real mu) * real rs) * (sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n)) =
+      rat-mul _ _ ∙ ap₂ (λ u w. u * w) (rat-abs ℝ_algebra _)
+        (rat-add _ _ ∙ ap₂ (λ u w. u + w) (rat-add _ _ ∙ ap₂ (λ u w. u + w) (rat-abs ℝ_algebra _) es1) (rat-mul _ _ ∙ ap₂ (λ u w. u * w) eex es2)) in
+    let etau : rat (tau_abs drow row mu rs n c)
+          ≡ rat (bit 120) * (((𝟙 + abs (real rs)) * (𝟙 + abs ((real (at row c) - real mu) * real rs)))
+              * ((𝟙 + sum (λ j. abs (real (at drow j))) n * qinv n) + sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n)) =
+      rat-mul _ _ ∙ ap (λ w. rat (bit 120) * w)
+        (rat-mul _ _ ∙ ap₂ (λ u w. u * w)
+          (rat-mul _ _ ∙ ap₂ (λ u w. u * w) (rat-add _ _ ∙ ap₂ (λ u w. u + w) one (rat-abs ℝ_algebra _))
+            (rat-add _ _ ∙ ap₂ (λ u w. u + w) one eex))
+          (rat-add _ _ ∙ ap₂ (λ u w. u + w) (rat-add _ _ ∙ ap₂ (λ u w. u + w) one es1) es2)) in
+    let eL : rat (Q.abs (Q.◌-◌ (val v) (exact_dx drow row mu rs n c)))
+          ≡ abs (real v - ln_k (real mu) (real rs) (λ j. real (at drow j)) (λ j. real (at row j)) n (qinv n) (real (at row c)) (real (at drow c))) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ z. real v - z) (ln_exact drow row mu rs n c)) in
+    let eR : rat (Q.◌+◌ (Q.◌*◌ (eps_rel n) (size_dx drow row mu rs n c)) (tau_abs drow row mu rs n c))
+          ≡ whole (N.◌+◌ n 10) * rat (bit 23) * rat (size_dx drow row mu rs n c) + rat (tau_abs drow row mu rs n c) =
+      rat-add _ _ ∙ ap (λ u. u + rat (tau_abs drow row mu rs n c)) (rat-mul _ _ ∙ ap (λ u. u * rat (size_dx drow row mu rs n c)) (rat-mul _ _)) in
+    let R1 = subst (λ z. z ≤ whole (N.◌+◌ n 10) * rat (bit 23) * rat (size_dx drow row mu rs n c) + rat (tau_abs drow row mu rs n c)) eL
+      (subst (λ z. rat (Q.abs (Q.◌-◌ (val v) (exact_dx drow row mu rs n c))) ≤ z) eR (rat_mono _ _ E.1)) in
+    let gc_b = hg c lc in
+    let ex_b = exb c lc in
+    let X0 : 𝟘 ≤ X = lin (abs_nonneg ((real (at row c) - real mu) * real rs) & ex_b) (reify atom) unfold follows in tt in
+    let K0 : 𝟘 ≤ K = lin (abs_nonneg (real rs) & hr) (reify atom) unfold follows in tt in
+    let hexs2 : abs ((real (at row c) - real mu) * real rs) * (sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n)
+          ≤ X * (G * X) = lin (ex_b ✕ s20 & X0 ✕ s2) (reify atom) unfold follows in tt in
+    let hY : (abs (real (at drow c)) + sum (λ j. abs (real (at drow j))) n * qinv n)
+              + abs ((real (at row c) - real mu) * real rs) * (sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n)
+          ≤ G + G + X * (G * X) = lin (gc_b & s1 & hexs2) (reify atom) unfold follows in tt in
+    let Y0 : 𝟘 ≤ (abs (real (at drow c)) + sum (λ j. abs (real (at drow j))) n * qinv n)
+              + abs ((real (at row c) - real mu) * real rs) * (sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n) =
+      lin (abs_nonneg (real (at drow c)) & s10 & abs_nonneg ((real (at row c) - real mu) * real rs) ✕ s20) (reify atom) unfold follows in tt in
+    let hSZ : rat (size_dx drow row mu rs n c) ≤ K * (G + G + X * (G * X)) =
+      subst (λ z. z ≤ K * (G + G + X * (G * X))) (sym esz) (lin (hr ✕ Y0 & K0 ✕ hY) (reify atom) unfold follows in tt) in
+    let c0 : 𝟘 ≤ whole (N.◌+◌ n 10) * rat (bit 23) =
+      mul_nonneg _ _ (whole_nonneg ℝ (N.◌+◌ n 10)) (lin tt (reify atom) unfold follows in tt) in
+    let e1 : 𝟘 ≤ 𝟙 + abs ((real (at row c) - real mu) * real rs) = lin (abs_nonneg ((real (at row c) - real mu) * real rs)) (reify atom) unfold follows in tt in
+    let k1 : 𝟘 ≤ 𝟙 + K = lin K0 (reify atom) unfold follows in tt in
+    let hA : (𝟙 + abs (real rs)) * (𝟙 + abs ((real (at row c) - real mu) * real rs)) ≤ (𝟙 + K) * (𝟙 + X) =
+      lin (hr ✕ e1 & k1 ✕ ex_b) (reify atom) unfold follows in tt in
+    let A0 : 𝟘 ≤ (𝟙 + abs (real rs)) * (𝟙 + abs ((real (at row c) - real mu) * real rs)) =
+      mul_nonneg _ _ (lin (abs_nonneg (real rs)) (reify atom) unfold follows in tt) e1 in
+    let B0 : 𝟘 ≤ (𝟙 + sum (λ j. abs (real (at drow j))) n * qinv n) + sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n =
+      lin (s10 & s20) (reify atom) unfold follows in tt in
+    let Ab0 : 𝟘 ≤ (𝟙 + K) * (𝟙 + X) = mul_nonneg _ _ k1 (lin X0 (reify atom) unfold follows in tt) in
+    let hB : (𝟙 + sum (λ j. abs (real (at drow j))) n * qinv n) + sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n
+          ≤ 𝟙 + G + G * X = lin (s1 & s2) (reify atom) unfold follows in tt in
+    let hAB : ((𝟙 + abs (real rs)) * (𝟙 + abs ((real (at row c) - real mu) * real rs)))
+              * ((𝟙 + sum (λ j. abs (real (at drow j))) n * qinv n) + sum (λ j. abs (real (at drow j) * ((real (at row j) - real mu) * real rs))) n * qinv n)
+          ≤ ((𝟙 + K) * (𝟙 + X)) * (𝟙 + G + G * X) = lin (hA ✕ B0 & Ab0 ✕ hB) (reify atom) unfold follows in tt in
+    let hTAU : rat (tau_abs drow row mu rs n c) ≤ rat (bit 120) * ((𝟙 + K) * (𝟙 + X)) * (𝟙 + G + G * X) =
+      subst (λ z. z ≤ rat (bit 120) * ((𝟙 + K) * (𝟙 + X)) * (𝟙 + G + G * X)) (sym etau) (lin hAB (reify atom) unfold follows in tt) in
+    lin (R1 & c0 ✕ hSZ & hTAU) (reify atom) unfold follows in tt
+
+-- ---- 3. the formula moves boundedly with the statistics
+
+-- the move of the formula: (2 G) δr + δr X (G X) + K dX (G X) + K X (G dX), for gradients at most G, the deviations
+-- (x - mu) rs at most X and moving by at most dX, rs at most K and moving by at most δr
+abbrev pub ln_lip : ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+ln_lip G K X dX δr = (G + G) * δr + δr * (X * (G * X)) + K * dX * (G * X) + K * X * (G * dX)
+
+pub ln_core_lip : (rs rs' Xa Xa' M2 M2' ga A G K X dX δr : ℝ)
+    → abs (rs - rs') ≤ δr → abs rs' ≤ K → abs ga ≤ G → abs A ≤ G → abs Xa ≤ X → abs Xa' ≤ X → abs (Xa - Xa') ≤ dX
+    → abs M2 ≤ G * X → abs (M2 - M2') ≤ G * dX
+    → abs (rs * (ga - A - Xa * M2) - rs' * (ga - A - Xa' * M2')) ≤ ln_lip G K X dX δr
+ln_core_lip rs rs' Xa Xa' M2 M2' ga A G K X dX δr h1 h2 h3 h4 h5 h6 h7 h8 h9 =
+    let (a1, a2) = abs_ge ga in
+    let (b1, b2) = abs_ge A in
+    let T : abs (ga - A) ≤ G + G =
+      abs_le _ _ (lin (a1 & b2 & h3 & h4) (reify atom) unfold follows in tt) (lin (a2 & b1 & h3 & h4) (reify atom) unfold follows in tt) in
+    let (u1, v1) = mul_sz (rs - rs') (ga - A) δr (G + G) h1 T in
+    let (u2, v2) = mul_sz (rs - rs') (Xa * M2) δr (X * (G * X)) h1 (mul_le _ _ X (G * X) h5 h8) in
+    let (u3, v3) = mul_sz rs' ((Xa - Xa') * M2) K (dX * (G * X)) h2 (mul_le _ _ dX (G * X) h7 h8) in
+    let (u4, v4) = mul_sz rs' (Xa' * (M2 - M2')) K (X * (G * dX)) h2 (mul_le _ _ X (G * dX) h6 h9) in
+    abs_le _ _ (lin (u1 & v2 & v3 & v4) (reify atom) unfold follows in tt) (lin (v1 & u2 & u3 & u4) (reify atom) unfold follows in tt)
+
+-- the formula at two pairs of statistics, for a row of n > 0 gradients at most G and inputs whose deviations are at
+-- most X and move by at most dX
+pub ln_k_lip : (mu rs mu' rs' : ℝ) (g x : ℕ → ℝ) (n : ℕ) (c a ga G K X dX δr : ℝ)
+    → whole n * c ≡ 𝟙 → 𝟘 ≤ c → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G) → abs ga ≤ G
+    → abs (rs - rs') ≤ δr → abs rs' ≤ K
+    → abs ((a - mu) * rs) ≤ X → abs ((a - mu') * rs') ≤ X → abs ((a - mu) * rs - (a - mu') * rs') ≤ dX
+    → ((j : ℕ) → j <ℕ n → abs ((x j - mu) * rs) ≤ X) → ((j : ℕ) → j <ℕ n → abs ((x j - mu) * rs - (x j - mu') * rs') ≤ dX)
+    → abs (ln_k mu rs g x n c a ga - ln_k mu' rs' g x n c a ga) ≤ ln_lip G K X dX δr
+ln_k_lip mu rs mu' rs' g x n c a ga G K X dX δr cn c0 hg hga hr hr' ha ha' hda hx hdx =
+    let A : abs (sum g n * c) ≤ G = mean_abs c g n G c0 cn hg in
+    let M : abs (sum (λ j. g j * ((x j - mu) * rs)) n * c) ≤ G * X =
+      mean_abs c _ n (G * X) c0 cn (λ j l. mul_le _ _ G X (hg j l) (hx j l)) in
+    let D0 : abs (sum (λ j. g j * ((x j - mu) * rs) - g j * ((x j - mu') * rs')) n * c) ≤ G * dX =
+      mean_abs c _ n (G * dX) c0 cn (λ j l. scale_diff _ _ _ G dX (hg j l) (hdx j l)) in
+    let eD : sum (λ j. g j * ((x j - mu) * rs) - g j * ((x j - mu') * rs')) n * c
+          ≡ sum (λ j. g j * ((x j - mu) * rs)) n * c - sum (λ j. g j * ((x j - mu') * rs')) n * c =
+      ap (λ z. z * c) (sum-sub (λ j. g j * ((x j - mu) * rs)) (λ j. g j * ((x j - mu') * rs')) n)
+        ∙ ring (reify atom) unfold alike in tt in
+    ln_core_lip rs rs' ((a - mu) * rs) ((a - mu') * rs') _ _ ga (sum g n * c) G K X dX δr hr hr' hga A ha ha' hda M
+      (subst (λ z. abs z ≤ G * dX) eD D0)
+
+-- ---- 4. the deviations (x - mu) rs, bounded and moving
+
+pub dev_le : (y mu rs B Bm Kr : ℝ) → abs y ≤ B → abs mu ≤ Bm → abs rs ≤ Kr → abs ((y - mu) * rs) ≤ (B + Bm) * Kr
+dev_le y mu rs B Bm Kr hy hm hr =
+    let (a1, a2) = abs_ge y in
+    let (b1, b2) = abs_ge mu in
+    mul_le _ _ (B + Bm) Kr
+      (abs_le _ _ (lin (a1 & b2 & hy & hm) (reify atom) unfold follows in tt) (lin (a2 & b1 & hy & hm) (reify atom) unfold follows in tt)) hr
+
+pub dev_lip : (y mu rs mu' rs' B Bm Kr δm δr : ℝ) → abs y ≤ B → abs mu ≤ Bm → abs rs' ≤ Kr → abs (mu - mu') ≤ δm
+    → abs (rs - rs') ≤ δr → abs ((y - mu) * rs - (y - mu') * rs') ≤ (B + Bm) * δr + Kr * δm
+dev_lip y mu rs mu' rs' B Bm Kr δm δr hy hm hr' hdm hdr =
+    let (a1, a2) = abs_ge y in
+    let (b1, b2) = abs_ge mu in
+    let (u1, v1) = mul_sz (y - mu) (rs - rs') (B + Bm) δr
+      (abs_le _ _ (lin (a1 & b2 & hy & hm) (reify atom) unfold follows in tt) (lin (a2 & b1 & hy & hm) (reify atom) unfold follows in tt)) hdr in
+    let (u2, v2) = mul_sz (mu - mu') rs' δm Kr hdm hr' in
+    abs_le _ _ (lin (u1 & v2) (reify atom) unfold follows in tt) (lin (v1 & u2) (reify atom) unfold follows in tt)
+
+-- the bounds the residual is stated with: the saved statistics at most B + δm and K + δr; X bounds the deviations, dX their move
+abbrev pub ln_X : ℝ → ℝ → ℝ → ℝ → ℝ
+ln_X B K δm δr = (B + (B + δm)) * (K + δr)
+
+abbrev pub ln_dX : ℝ → ℝ → ℝ → ℝ → ℝ
+ln_dX B K δm δr = (B + (B + δm)) * δr + (K + δr) * δm
+
+pub ln_k-cong : (mu rs : ℝ) (g g' x x' : ℕ → ℝ) (n : ℕ) (c a ga : ℝ) → ((j : ℕ) → j <ℕ n → g j ≡ g' j)
+    → ((j : ℕ) → j <ℕ n → x j ≡ x' j) → ln_k mu rs g x n c a ga ≡ ln_k mu rs g' x' n c a ga
+ln_k-cong mu rs g g' x x' n c a ga eg ex =
+    ap₂ (λ u w. rs * (ga - u * c - ((a - mu) * rs) * (w * c))) (sum-ext-lt g g' n eg)
+      (sum-ext-lt _ _ n (λ j l. ap₂ (λ p q. p * ((q - mu) * rs)) (eg j l) (ex j l)))
+
+-- the formula on statistics st (means, reciprocal deviations, by row), the inputs xv and the upstream gradient gv
+abbrev pub ln_phi : ℕ → RT → RT → RT × RT → RT
+ln_phi cols xv gv st k =
+    ln_k (st.0 (k /ℕ cols)) (st.1 (k /ℕ cols)) (λ j. gv (k /ℕ cols *ℕ cols +ℕ j)) (λ j. xv (k /ℕ cols *ℕ cols +ℕ j)) cols (qinv cols)
+      (xv k) (gv k)
+
+-- ---- 5. the clause read on the flat lists
+
+pub ln_clause : (rows cols : ℕ) (xs mean rstd dout gs : List Float) (G B K δm δr : ℝ)
+    → length xs ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols → length mean ≡ rows → length rstd ≡ rows
+    → ((r c : ℕ) (mu rs v : Float) → c <ℕ cols → get_elem? mean r ≡ Some mu → get_elem? rstd r ≡ Some rs
+        → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some v → LayerNormBwdElement (row_of cols dout r) (row_of cols xs r) mu rs cols c v)
+    → ((r : ℕ) → r <ℕ rows → RowFine (row_of cols dout r) (row_of cols xs r) (get_or mean r zf) (get_or rstd r zf) cols)
+    → Within (vals xs) (rows *ℕ cols) B → Within (vals dout) (rows *ℕ cols) G
+    → Within (vals mean) rows (B + δm) → Within (vals rstd) rows (K + δr)
+    → Near (vals gs) (ln_phi cols (vals xs) (vals dout) (vals mean, vals rstd)) (rows *ℕ cols) (ln_err cols G (K + δr) (ln_X B K δm δr))
+ln_clause rows cols xs mean rstd dout gs G B K δm δr lx ld lg lm lr cl fine wx wd wm wr k kn =
+    let pc : 0 <ℕ cols = cols-pos k kn in
+    let lrr : k /ℕ cols <ℕ rows = row-lt k kn in
+    let lc : k %ℕ cols <ℕ cols = mod-lt k pc in
+    let dm : k /ℕ cols *ℕ cols +ℕ k %ℕ cols ≡ k = div-add-mod' k cols in
+    let elG : get_elem? gs (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or gs k zf) =
+      subst (λ i. get_elem? gs i ≡ Some (get_or gs k zf)) (sym dm) (elem_at gs k (subst (λ m. k <ℕ m) (sym lg) kn)) in
+    let elM = elem_at mean (k /ℕ cols) (subst (λ m. k /ℕ cols <ℕ m) (sym lm) lrr) in
+    let elR = elem_at rstd (k /ℕ cols) (subst (λ m. k /ℕ cols <ℕ m) (sym lr) lrr) in
+    let EB = cl (k /ℕ cols) (k %ℕ cols) (get_or mean (k /ℕ cols) zf) (get_or rstd (k /ℕ cols) zf) (get_or gs k zf) lc elM elR elG
+      (fine (k /ℕ cols) lrr) lc in
+    let ix : (j : ℕ) → j <ℕ cols → k /ℕ cols *ℕ cols +ℕ j <ℕ rows *ℕ cols = λ j l. flat-lt (k /ℕ cols) j lrr l in
+    let gj : (j : ℕ) → j <ℕ cols → at (row_of cols dout (k /ℕ cols)) j ≡ get_or dout (k /ℕ cols *ℕ cols +ℕ j) zf =
+      λ j l. row_get cols (k /ℕ cols) j dout l in
+    let xj : (j : ℕ) → j <ℕ cols → at (row_of cols xs (k /ℕ cols)) j ≡ get_or xs (k /ℕ cols *ℕ cols +ℕ j) zf =
+      λ j l. row_get cols (k /ℕ cols) j xs l in
+    let hg : (j : ℕ) → j <ℕ cols → abs (real (at (row_of cols dout (k /ℕ cols)) j)) ≤ G =
+      λ j l. subst (λ z. abs (real z) ≤ G) (sym (gj j l)) (wd _ (ix j l)) in
+    let hx : (j : ℕ) → j <ℕ cols
+          → abs ((real (at (row_of cols xs (k /ℕ cols)) j) - real (get_or mean (k /ℕ cols) zf)) * real (get_or rstd (k /ℕ cols) zf))
+            ≤ ln_X B K δm δr = λ j l.
+      dev_le _ _ _ B (B + δm) (K + δr) (subst (λ z. abs (real z) ≤ B) (sym (xj j l)) (wx _ (ix j l))) (wm _ lrr) (wr _ lrr) in
+    let LB = ln_bound (row_of cols dout (k /ℕ cols)) (row_of cols xs (k /ℕ cols)) (get_or mean (k /ℕ cols) zf) (get_or rstd (k /ℕ cols) zf)
+      (get_or gs k zf) cols (k %ℕ cols) G (K + δr) (ln_X B K δm δr) EB pc lc hg hx (wr _ lrr) in
+    let eK : ln_k (vals mean (k /ℕ cols)) (vals rstd (k /ℕ cols)) (λ j. real (at (row_of cols dout (k /ℕ cols)) j))
+               (λ j. real (at (row_of cols xs (k /ℕ cols)) j)) cols (qinv cols)
+               (real (at (row_of cols xs (k /ℕ cols)) (k %ℕ cols))) (real (at (row_of cols dout (k /ℕ cols)) (k %ℕ cols)))
+          ≡ ln_phi cols (vals xs) (vals dout) (vals mean, vals rstd) k =
+      ln_k-cong _ _ _ _ _ _ cols _ _ _ (λ j l. ap real (gj j l)) (λ j l. ap real (xj j l))
+        ∙ ap₂ (λ u w. ln_k (vals mean (k /ℕ cols)) (vals rstd (k /ℕ cols)) (λ j. vals dout (k /ℕ cols *ℕ cols +ℕ j))
+                 (λ j. vals xs (k /ℕ cols *ℕ cols +ℕ j)) cols (qinv cols) u w)
+            (ap real (xj (k %ℕ cols) lc ∙ ap (λ i. get_or xs i zf) dm)) (ap real (gj (k %ℕ cols) lc ∙ ap (λ i. get_or dout i zf) dm)) in
+    subst (λ z. abs (vals gs k - z) ≤ ln_err cols G (K + δr) (ln_X B K δm δr)) eK LB
+
+-- ---- 6. the residual
+
+-- the exact statistics of the node's input rows (means, reciprocal deviations), for a domain proof d
+abbrev pub ln_stats : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) → LnSpec S rows cols eps → (ins : ℕ → RT) → S.Dom ins → RT × RT
+ln_stats S rows cols eps Gs ins d =
+    (λ r. ln_mean (ln_c cols (Gs.pos ins d)) (λ j. ins 0 (r *ℕ cols +ℕ j)) cols,
+     guarded rows (λ r l. ln_rs (ln_c cols (Gs.pos ins d)) eps (λ j. ins 0 (r *ℕ cols +ℕ j)) cols (Gs.rpos ins d r l)))
+
+-- 1 / cols as the rationals compute it is the node's c = 1 / cols
+pub qinv_c : (cols : ℕ) (p : 0 <ℕ cols) → qinv cols ≡ ln_c cols p
+qinv_c cols p =
+    let (WQ, Q0) = qinv_n cols p in
+    to_≡ (lin (multiple (qinv cols) (of_≡ (ln_cn cols p)) & multiple (ln_c cols p) (of_≡ WQ)) (reify atom) unfold follows in tt)
+
+-- a value within d of one at most b in size
+pub near_le : (a a' b d : ℝ) → abs a ≤ b → abs (a' - a) ≤ d → abs a' ≤ b + d
+near_le a a' b d h k =
+    let (p, q) = abs_ge a in
+    let (r, s) = abs_ge (a' - a) in
+    abs_le _ _ (lin (p & r & h & k) (reify atom) unfold follows in tt) (lin (q & s & h & k) (reify atom) unfold follows in tt)
+
+-- LayerNorm (any node whose fields are LayerNorm's, with eps > 0 through K): the kernel's clause and its hypotheses
+-- (`RowFine` on every row), the saved means and reciprocal deviations within δm and δr of the exact ones (the forward
+-- residuals), inputs at most B and upstream gradients at most G in size, and K ≥ 1 / sqrt eps give the backward
+-- residual ln_err + ln_lip, with the saved statistics at most B + δm and K + δr and X = (2 B + δm) (K + δr) bounding
+-- the deviations (x - mu) rs, dX = (2 B + δm) δr + (K + δr) δm their move: (n + 10) 2^-23 (K + δr) (2 G + X^2 G)
+-- + 2^-120 (1 + K + δr) (1 + X) (1 + G + G X) + 2 G δr + δr X^2 G + 2 (K + δr) X G dX.
+pub ln_bwd_spec : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) (Gs : LnSpec S rows cols eps)
+    (ls : ℕ → List Float) (mean rstd dout gs : List Float) (G B K δm δr : ℝ)
+    → length (ls 0) ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → length mean ≡ rows → length rstd ≡ rows
+    → ((r c : ℕ) (mu rs v : Float) → c <ℕ cols → get_elem? mean r ≡ Some mu → get_elem? rstd r ≡ Some rs
+        → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some v → LayerNormBwdElement (row_of cols dout r) (row_of cols (ls 0) r) mu rs cols c v)
+    → ((r : ℕ) → r <ℕ rows → RowFine (row_of cols dout r) (row_of cols (ls 0) r) (get_or mean r zf) (get_or rstd r zf) cols)
+    → ((p : 0 <ℕ cols) (r : ℕ) → r <ℕ rows → (h : 𝟘 < ln_var (ln_c cols p) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols + eps)
+        → (abs (vals mean r - ln_mean (ln_c cols p) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols) ≤ δm)
+          × (abs (vals rstd r - ln_rs (ln_c cols p) eps (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols h) ≤ δr))
+    → Within (ins_of ls 0) (rows *ℕ cols) B → Within (vals dout) (rows *ℕ cols) G
+    → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → BwdRes S ls dout 0 gs (ln_err cols G (K + δr) (ln_X B K δm δr) + ln_lip G (K + δr) (ln_X B K δm δr) (ln_dX B K δm δr) δr)
+ln_bwd_spec S rows cols eps Gs ls mean rstd dout gs G B K δm δr lx ld lg lm lr cl fine fres0 wx wd K0 hK d0 s0 =
+    let fres : (d : S.Dom (ins_of ls)) (r : ℕ) (l : r <ℕ rows)
+          → (abs (vals mean r - ln_mean (ln_c cols (Gs.pos (ins_of ls) d)) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols) ≤ δm)
+            × (abs (vals rstd r - ln_rs (ln_c cols (Gs.pos (ins_of ls) d)) eps (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols (Gs.rpos (ins_of ls) d r l)) ≤ δr) =
+      λ d r l. fres0 (Gs.pos (ins_of ls) d) r l (Gs.rpos (ins_of ls) d r l) in
+    let mexact : (d : S.Dom (ins_of ls)) (r : ℕ) → r <ℕ rows
+          → abs (ln_mean (ln_c cols (Gs.pos (ins_of ls) d)) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols) ≤ B = λ d r l.
+      mean_abs (ln_c cols (Gs.pos (ins_of ls) d)) _ cols B (ln_c0 cols (Gs.pos (ins_of ls) d)) (ln_cn cols (Gs.pos (ins_of ls) d))
+        (λ j lj. wx _ (flat-lt r j l lj)) in
+    let rexact : (d : S.Dom (ins_of ls)) (r : ℕ) (l : r <ℕ rows)
+          → abs (ln_rs (ln_c cols (Gs.pos (ins_of ls) d)) eps (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols (Gs.rpos (ins_of ls) d r l)) ≤ K = λ d r l.
+      rs_abs (ln_c cols (Gs.pos (ins_of ls) d)) eps _ cols K (Gs.rpos (ins_of ls) d r l) (ln_c0 cols (Gs.pos (ins_of ls) d))
+        (ln_cn cols (Gs.pos (ins_of ls) d)) K0 hK in
+    let rY : (d : S.Dom (ins_of ls))
+          → Within (ln_stats S rows cols eps Gs (ins_of ls) d).0 rows (B + δm) × Within (ln_stats S rows cols eps Gs (ins_of ls) d).1 rows (K + δr) = λ d.
+      (λ r l. lin (mexact d r l & abs_nonneg (vals mean r - ln_mean (ln_c cols (Gs.pos (ins_of ls) d)) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols)
+                   & (fres d r l).0) (reify atom) unfold follows in tt,
+       λ r l. subst (λ z. abs z ≤ K + δr) (sym (guarded-lt rows _ r l))
+         (lin (rexact d r l
+                & abs_nonneg (vals rstd r - ln_rs (ln_c cols (Gs.pos (ins_of ls) d)) eps (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols (Gs.rpos (ins_of ls) d r l))
+                & (fres d r l).1) (reify atom) unfold follows in tt)) in
+    let close : (d : S.Dom (ins_of ls))
+          → Near (vals mean) (ln_stats S rows cols eps Gs (ins_of ls) d).0 rows δm × Near (vals rstd) (ln_stats S rows cols eps Gs (ins_of ls) d).1 rows δr = λ d.
+      (λ r l. (fres d r l).0, λ r l. subst (λ z. abs (vals rstd r - z) ≤ δr) (sym (guarded-lt rows _ r l)) (fres d r l).1) in
+    let rsaved : Within (vals mean) rows (B + δm) × Within (vals rstd) rows (K + δr) =
+      (λ r l. near_le _ _ B δm (mexact d0 r l) (fres d0 r l).0, λ r l. near_le _ _ K δr (rexact d0 r l) (fres d0 r l).1) in
+    saved_bwd S ls dout gs 0 (ln_err cols G (K + δr) (ln_X B K δm δr)) (ln_lip G (K + δr) (ln_X B K δm δr) (ln_dX B K δm δr) δr)
+      (RT × RT) (λ a b. Near a.0 b.0 rows δm × Near a.1 b.1 rows δr) (λ a. Within a.0 rows (B + δm) × Within a.1 rows (K + δr))
+      (vals mean, vals rstd) (λ d. ln_stats S rows cols eps Gs (ins_of ls) d) (ln_phi cols (vals (ls 0)) (vals dout))
+      (subst (λ m. Near (vals gs) (ln_phi cols (vals (ls 0)) (vals dout) (vals mean, vals rstd)) m (ln_err cols G (K + δr) (ln_X B K δm δr)))
+        (sym (Gs.nin 0))
+        (ln_clause rows cols (ls 0) mean rstd dout gs G B K δm δr lx ld lg lm lr cl fine wx wd rsaved.0 rsaved.1))
+      close rsaved rY
+      (λ a b ra rb nab.
+        subst (λ m. Near (ln_phi cols (vals (ls 0)) (vals dout) a) (ln_phi cols (vals (ls 0)) (vals dout) b) m
+                      (ln_lip G (K + δr) (ln_X B K δm δr) (ln_dX B K δm δr) δr))
+          (sym (Gs.nin 0))
+          (λ k kn.
+            let lrr : k /ℕ cols <ℕ rows = row-lt k kn in
+            let pc : 0 <ℕ cols = cols-pos k kn in
+            let (cn, c0) = qinv_n cols pc in
+            let ix : (j : ℕ) → j <ℕ cols → k /ℕ cols *ℕ cols +ℕ j <ℕ rows *ℕ cols = λ j l. flat-lt (k /ℕ cols) j lrr l in
+            ln_k_lip (a.0 (k /ℕ cols)) (a.1 (k /ℕ cols)) (b.0 (k /ℕ cols)) (b.1 (k /ℕ cols))
+              (λ j. vals dout (k /ℕ cols *ℕ cols +ℕ j)) (λ j. vals (ls 0) (k /ℕ cols *ℕ cols +ℕ j)) cols (qinv cols)
+              (vals (ls 0) k) (vals dout k) G (K + δr) (ln_X B K δm δr) (ln_dX B K δm δr) δr
+              cn c0 (λ j l. wd _ (ix j l)) (wd k kn) (nab.1 _ lrr) (rb.1 _ lrr)
+              (dev_le _ _ _ B (B + δm) (K + δr) (wx k kn) (ra.0 _ lrr) (ra.1 _ lrr))
+              (dev_le _ _ _ B (B + δm) (K + δr) (wx k kn) (rb.0 _ lrr) (rb.1 _ lrr))
+              (dev_lip _ _ _ _ _ B (B + δm) (K + δr) δm δr (wx k kn) (ra.0 _ lrr) (rb.1 _ lrr) (nab.0 _ lrr) (nab.1 _ lrr))
+              (λ j l. dev_le _ _ _ B (B + δm) (K + δr) (wx _ (ix j l)) (ra.0 _ lrr) (ra.1 _ lrr))
+              (λ j l. dev_lip _ _ _ _ _ B (B + δm) (K + δr) δm δr (wx _ (ix j l)) (ra.0 _ lrr) (rb.1 _ lrr) (nab.0 _ lrr) (nab.1 _ lrr))))
+      (λ d h c l.
+        let c' : c <ℕ rows *ℕ cols = subst (λ m. c <ℕ m) (Gs.nin 0) l in
+        let pc : 0 <ℕ cols = Gs.pos (ins_of ls) d in
+        ap₂ (λ u w. ln_k (ln_mean (ln_c cols pc) (λ j. ins_of ls 0 (c /ℕ cols *ℕ cols +ℕ j)) cols) u
+                 (λ j. vals dout (c /ℕ cols *ℕ cols +ℕ j)) (λ j. vals (ls 0) (c /ℕ cols *ℕ cols +ℕ j)) cols w (vals (ls 0) c) (vals dout c))
+            (guarded-lt rows _ (c /ℕ cols) (row-lt c c')) (qinv_c cols pc)
+          ∙ sym (guarded-lt (rows *ℕ cols)
+              (λ k l. ln_dx (ln_c cols pc) eps (λ j. ins_of ls 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. vals dout (k /ℕ cols *ℕ cols +ℕ j)) cols
+                (Gs.rpos (ins_of ls) d (k /ℕ cols) (row-lt k l)) (ins_of ls 0 k) (vals dout k)) c c')
+          ∙ sym (Gs.vjp (ins_of ls) d h (vals dout) 0 c))
+      d0 s0
+
+-- the LayerNorm node's own fields, read where its constructor unfolds
+pub ln_spec : (x rows cols : ℕ) (eps : ℝ) → LnSpec (layernorm_sem x rows cols eps) rows cols eps
+unfolding rows_open
+ln_spec x rows cols eps = record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins p h. (p, h, tt); pos = λ ins d. d.0; rpos = λ ins d. d.1;
+  sm = λ ins. tt; fwd = λ ins d k. refl; vjp = λ ins d h dout p k. refl; }
+
+-- `Op.LayerNorm`: the node `layernorm_sem x rows cols eps`
+pub ln_bwd_res : (x rows cols : ℕ) (eps : ℝ) (ls : ℕ → List Float) (mean rstd dout gs : List Float) (G B K δm δr : ℝ)
+    → length (ls 0) ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → length mean ≡ rows → length rstd ≡ rows
+    → ((r c : ℕ) (mu rs v : Float) → c <ℕ cols → get_elem? mean r ≡ Some mu → get_elem? rstd r ≡ Some rs
+        → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some v → LayerNormBwdElement (row_of cols dout r) (row_of cols (ls 0) r) mu rs cols c v)
+    → ((r : ℕ) → r <ℕ rows → RowFine (row_of cols dout r) (row_of cols (ls 0) r) (get_or mean r zf) (get_or rstd r zf) cols)
+    → ((p : 0 <ℕ cols) (r : ℕ) → r <ℕ rows → (h : 𝟘 < ln_var (ln_c cols p) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols + eps)
+        → (abs (vals mean r - ln_mean (ln_c cols p) (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols) ≤ δm)
+          × (abs (vals rstd r - ln_rs (ln_c cols p) eps (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols h) ≤ δr))
+    → Within (ins_of ls 0) (rows *ℕ cols) B → Within (vals dout) (rows *ℕ cols) G
+    → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → BwdRes (layernorm_sem x rows cols eps) ls dout 0 gs
+        (ln_err cols G (K + δr) (ln_X B K δm δr) + ln_lip G (K + δr) (ln_X B K δm δr) (ln_dX B K δm δr) δr)
+ln_bwd_res x rows cols eps = ln_bwd_spec (layernorm_sem x rows cols eps) rows cols eps (ln_spec x rows cols eps)
