@@ -1,0 +1,119 @@
+-- One element of `modulate`: s = fl (base + cs), p = fl (x s), o = fl (p + shift), against x (base + cs) + shift.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fits, rounded
+from RattleFloats.Proofs.FloatOps use add_val, mul_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, square, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.LayerNormFwdValues use approx_of
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModClose, mod_elem
+
+-- the rounding of q: within u |q| + η
+pub fl_abs : (q : ℚ) → abs (fl binary32 q - q) ≤ unit_error binary32 * abs q + underflow_error binary32
+fl_abs q = let (f1, f2) = fl_error binary32 q in
+    Ord.abs-≤ ℚ_algebra _ _ (lin (f1 & f2) (reify atom) unfold follows in tt) (lin (f1 & f2) (reify atom) unfold follows in tt)
+
+pub mod_err : (x b c h s p o : ℚ)
+    → s ≡ fl binary32 (b + c) → p ≡ fl binary32 (x * s) → o ≡ fl binary32 (p + h)
+    → abs x ≤ nat (2 ^ℕ 20) → abs b ≤ nat (2 ^ℕ 20) → abs c ≤ nat (2 ^ℕ 20)
+    → abs (o - (x * (b + c) + h)) ≤ bit 22 * (abs x * (abs b + abs c) + abs h) + bit 148 * (𝟙 + abs x)
+mod_err x b c h s p o se pe oe xb bb cb =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let X0 = Ord.abs_nonneg ℚ_algebra x in
+    let B0 = Ord.abs_nonneg ℚ_algebra b in
+    let C0 = Ord.abs_nonneg ℚ_algebra c in
+    let H0 = Ord.abs_nonneg ℚ_algebra h in
+    let bc : abs (b + c) ≤ abs b + abs c = Ord.abs-add ℚ_algebra b c in
+    let e1 : abs (s - (b + c)) ≤ u * abs (b + c) + η = subst (λ z. abs (z - (b + c)) ≤ u * abs (b + c) + η) (sym se) (fl_abs (b + c)) in
+    let e1' : abs (s - (b + c)) ≤ u * (abs b + abs c) + η = lin (e1 & bc) (reify atom) unfold follows in tt in
+    let sp1 : x * s - x * (b + c) ≡ x * (s - (b + c)) = SR.ring (reify atom) unfold alike in tt in
+    let xe : abs (x * s - x * (b + c)) ≤ abs x * (u * (abs b + abs c) + η) =
+      subst (λ z. abs z ≤ abs x * (u * (abs b + abs c) + η)) (sym sp1)
+        (lin (Ord.abs-mul ℚ_algebra x (s - (b + c)) & e1' ✕ X0) (reify atom) unfold follows in tt) in
+    let T = abs x * (abs b + abs c) in
+    let xbc : abs (x * (b + c)) ≤ T = lin (Ord.abs-mul ℚ_algebra x (b + c) & bc ✕ X0) (reify atom) unfold follows in tt in
+    let q1 = Ord.≤-abs ℚ_algebra (x * s - x * (b + c)) in
+    let q2 = Ord.neg-≤-abs ℚ_algebra (x * s - x * (b + c)) in
+    let xs : abs (x * s) ≤ T + abs x * (u * (abs b + abs c) + η) =
+      Ord.abs-≤ ℚ_algebra _ _
+        (lin (xe & q1 & xbc & Ord.≤-abs ℚ_algebra (x * (b + c))) (reify atom) unfold follows in tt)
+        (lin (xe & q2 & xbc & Ord.neg-≤-abs ℚ_algebra (x * (b + c))) (reify atom) unfold follows in tt) in
+    let e2 : abs (p - x * s) ≤ u * abs (x * s) + η = subst (λ z. abs (z - x * s) ≤ u * abs (x * s) + η) (sym pe) (fl_abs (x * s)) in
+    let e3 : abs (o - (p + h)) ≤ u * abs (p + h) + η = subst (λ z. abs (z - (p + h)) ≤ u * abs (p + h) + η) (sym oe) (fl_abs (p + h)) in
+    let ph : abs (p + h) ≤ abs p + abs h = Ord.abs-add ℚ_algebra p h in
+    let r1 = Ord.≤-abs ℚ_algebra (p - x * s) in
+    let r2 = Ord.neg-≤-abs ℚ_algebra (p - x * s) in
+    let pb : abs p ≤ abs (x * s) + (u * abs (x * s) + η) =
+      Ord.abs-≤ ℚ_algebra _ _
+        (lin (e2 & r1 & Ord.≤-abs ℚ_algebra (x * s)) (reify atom) unfold follows in tt)
+        (lin (e2 & r2 & Ord.neg-≤-abs ℚ_algebra (x * s)) (reify atom) unfold follows in tt) in
+    let sp : o - (x * (b + c) + h) ≡ (o - (p + h)) + ((p - x * s) + (x * s - x * (b + c))) = SR.ring (reify atom) unfold alike in tt in
+    let tri : abs (o - (x * (b + c) + h)) ≤ abs (o - (p + h)) + (abs (p - x * s) + abs (x * s - x * (b + c))) =
+      subst (λ z. abs z ≤ abs (o - (p + h)) + (abs (p - x * s) + abs (x * s - x * (b + c)))) (sym sp)
+        (lin (Ord.abs-add ℚ_algebra (o - (p + h)) ((p - x * s) + (x * s - x * (b + c)))
+            & Ord.abs-add ℚ_algebra (p - x * s) (x * s - x * (b + c))) (reify atom) unfold follows in tt) in
+    let BC0 : 𝟘 ≤ abs b + abs c = lin (B0 & C0) (reify atom) unfold follows in tt in
+    let T0 : 𝟘 ≤ T = lin (X0 ✕ BC0) (reify atom) unfold follows in tt in
+    lin (tri & e3 & ph & pb & e2 & xs & xe & T0 & X0 & H0 & B0 & C0) (reify atom) unfold follows in tt
+
+-- the element, from the kernel's float equation: finite inputs of magnitude at most 2 ^ 20 give the clause
+pub mod_close : (x base cs sh sh' v : Float)
+    → T (fits binary32 x) → T (fits binary32 base) → T (fits binary32 cs)
+    → (IsFinite sh → sh' ≡ sh)
+    → canonicalize v ≡ mod_elem x base cs sh'
+    → ModClose x base cs sh v
+mod_close x base cs sh sh' v fx fb fc shs same ((Fx, xb), (Fb, bb), (Fc, cb), (Fh, hb)) =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let rx = operand_of x fx Fx in
+    let rb = operand_of base fb Fb in
+    let rc = operand_of cs fc Fc in
+    let sh_is = shs Fh in
+    let bcb : abs (val base + val cs) ≤ nat (2 ^ℕ 21) = lin (Ord.abs-add ℚ_algebra (val base) (val cs) & bb & cb) (reify atom) unfold follows in tt in
+    let (Sf, sv) = add_val binary32 base cs Fb Fc (in_range _ (lin bcb (reify atom) unfold follows in tt)) in
+    let s = F.add binary32 base cs in
+    let es = fl_abs (val base + val cs) in
+    let q1 = Ord.≤-abs ℚ_algebra (fl binary32 (val base + val cs) - (val base + val cs)) in
+    let q2 = Ord.neg-≤-abs ℚ_algebra (fl binary32 (val base + val cs) - (val base + val cs)) in
+    let sb : abs (val s) ≤ nat (2 ^ℕ 22) =
+      subst (λ z. abs z ≤ nat (2 ^ℕ 22)) (sym sv)
+        (Ord.abs-≤ ℚ_algebra _ _
+          (lin (es & q1 & bcb & Ord.≤-abs ℚ_algebra (val base + val cs)) (reify atom) unfold follows in tt)
+          (lin (es & q2 & bcb & Ord.neg-≤-abs ℚ_algebra (val base + val cs)) (reify atom) unfold follows in tt)) in
+    let X0 = Ord.abs_nonneg ℚ_algebra (val x) in
+    let xsb : abs (val x * val s) ≤ nat (2 ^ℕ 42) =
+      lin (Ord.abs-mul ℚ_algebra (val x) (val s) & xb ✕ (Ord.abs_nonneg ℚ_algebra (val s)) & sb) (reify atom) unfold follows in tt in
+    let (Pf, pv) = mul_val binary32 x s Fx Sf (in_range _ (lin xsb (reify atom) unfold follows in tt)) in
+    let p = F.mul binary32 x s in
+    let ep = fl_abs (val x * val s) in
+    let r1 = Ord.≤-abs ℚ_algebra (fl binary32 (val x * val s) - val x * val s) in
+    let r2 = Ord.neg-≤-abs ℚ_algebra (fl binary32 (val x * val s) - val x * val s) in
+    let pb : abs (val p) ≤ nat (2 ^ℕ 43) =
+      subst (λ z. abs z ≤ nat (2 ^ℕ 43)) (sym pv)
+        (Ord.abs-≤ ℚ_algebra _ _
+          (lin (ep & r1 & xsb & Ord.≤-abs ℚ_algebra (val x * val s)) (reify atom) unfold follows in tt)
+          (lin (ep & r2 & xsb & Ord.neg-≤-abs ℚ_algebra (val x * val s)) (reify atom) unfold follows in tt)) in
+    let phb : abs (val p + val sh) ≤ nat (2 ^ℕ 127) = lin (Ord.abs-add ℚ_algebra (val p) (val sh) & pb & hb) (reify atom) unfold follows in tt in
+    let (Of, ov) = add_val binary32 p sh Pf Fh (in_range _ phb) in
+    let o = F.add binary32 p sh in
+    let model : mod_elem x base cs sh' ≡ o =
+      ap (λ z. F.add binary32 (F.mul binary32 z (F.add binary32 (rounded binary32 base) (rounded binary32 cs))) sh') rx
+      ∙ ap₂ (λ y z. F.add binary32 (F.mul binary32 x (F.add binary32 y z)) sh') rb rc
+      ∙ ap (λ z. F.add binary32 p z) sh_is in
+    let v_is : v ≡ o = result_of v _ (same ∙ model) Of in
+    let e = mod_err (val x) (val base) (val cs) (val sh) (val s) (val p) (val o) sv pv ov xb bb cb in
+    let e' = subst (λ z. abs (val z - (val x * (val base + val cs) + val sh))
+        ≤ bit 22 * (abs (val x) * (abs (val base) + abs (val cs)) + abs (val sh)) + bit 148 * (𝟙 + abs (val x))) (sym v_is) e in
+    approx_of v _ _ _ _ (subst IsFinite (sym v_is) Of) e'

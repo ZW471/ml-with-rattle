@@ -1,0 +1,138 @@
+-- What one row of `layernorm_rows` computes, as its clauses name it. The row holds n floats x_j; the kernel
+-- computes the mean mu = sum_all(row) / n (`simd_sum`, the lane-wise fold of `LaneSum.antt`), the variance as
+-- the fold from +0 of the rounded squares of the rounded deviations x_j - mu, divided by n, the reciprocal
+-- deviation rs = 1.0 / (var + eps).sqrt() and the outputs (x_j - mu) * rs, each step rounded.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, of_bits, of_int, rounded
+from RattleIntegers.Integer use pos
+from native.List use get_elem?, length
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+from Rattle.rt_tensor.specs.Calculus.LaneSum use simd_sum
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Analysis.Sqrt use inv_sqrt
+
+-- ---- The float model: the kernel's own operations
+
+-- n as the kernel's divisor, `cols as f32`, as an operand
+abbrev pub nf : ℕ → Float
+nf n = rounded binary32 (of_int binary32 (pos n))
+
+-- the literal 1.0 as an operand
+abbrev pub one_f : Float
+one_f = rounded binary32 (of_bits binary32 1065353216)
+
+-- the kernel's mean
+abbrev pub ln_mu : List Float → ℕ → Float
+ln_mu row n = F.div binary32 (simd_sum row) (nf n)
+
+-- the kernel's deviation x_j - mu and its square
+abbrev pub dev : List Float → Float → ℕ → Float
+dev row mu j = F.sub binary32 (rounded binary32 (at row j)) mu
+
+abbrev pub sqdev : List Float → Float → ℕ → Float
+sqdev row mu j = F.mul binary32 (dev row mu j) (dev row mu j)
+
+-- the kernel's variance and reciprocal deviation, for a mean mu
+abbrev pub ln_var : List Float → ℕ → Float → Float
+ln_var row n mu = F.div binary32 (fsum (sqdev row mu) n) (nf n)
+
+abbrev pub ln_rs : List Float → ℕ → Float → Float → Float
+ln_rs row n eps mu = F.div binary32 one_f (F.sqrt binary32 (F.add binary32 (ln_var row n mu) (rounded binary32 eps)))
+
+-- the kernel's output j, for a mean mu and a reciprocal deviation rs
+abbrev pub ln_y : List Float → Float → Float → ℕ → Float
+ln_y row mu rs j = F.mul binary32 (dev row mu j) rs
+
+-- the row the kernel writes: its mean, its reciprocal deviation and every output are the IEEE results of
+-- those operations (up to a NaN's bits)
+abbrev pub FloatRow : List Float → ℕ → Float → Float → Float → List Float → Type 0
+FloatRow row n eps mu rs out =
+    (canonicalize mu ≡ ln_mu row n) × (canonicalize rs ≡ ln_rs row n eps (ln_mu row n))
+    × ((c : ℕ) (v : Float) → get_elem? out c ≡ some v → canonicalize v ≡ ln_y row (ln_mu row n) (ln_rs row n eps (ln_mu row n)) c)
+
+-- ---- The exact formulas, on the values of the inputs
+
+-- the value of element j
+abbrev pub xq : List Float → ℕ → ℚ
+xq row j = val (at row j)
+
+-- the mean m, the mean magnitude a (the size of the terms before x_j - m cancels), the variance V about m
+abbrev pub lmean : List Float → ℕ → ℚ
+lmean row n = Q.◌/◌ (qs (λ j. xq row j) n) (Q.nat n)
+
+abbrev pub lsize : List Float → ℕ → ℚ
+lsize row n = Q.◌/◌ (qs (λ j. Q.abs (xq row j)) n) (Q.nat n)
+
+abbrev pub lvar : List Float → ℕ → ℚ
+lvar row n = Q.◌/◌ (qs (λ j. Q.◌*◌ (Q.◌-◌ (xq row j) (lmean row n)) (Q.◌-◌ (xq row j) (lmean row n))) n) (Q.nat n)
+
+-- the exact rstd, 1 / sqrt (V + eps), and output j, (x_j - m) rstd
+abbrev pub lR : List Float → ℕ → Float → ℝ
+lR row n eps = inv_sqrt (Q.◌+◌ (lvar row n) (val eps))
+
+abbrev pub lY : List Float → ℕ → Float → ℕ → ℝ
+lY row n eps j = rat (Q.◌-◌ (xq row j) (lmean row n)) * lR row n eps
+
+-- r is finite, and its value is y to within ε C + τ: C the size of the terms before the cancellations, τ a
+-- part that matters only near the subnormal range
+abbrev pub Approx : ℚ → ℝ → ℝ → ℝ → Float → Type 0
+Approx ε C τ y r = IsFinite r × (abs (real r - y) ≤ rat ε * C + τ)
+
+-- the hypotheses: 1 ≤ n ≤ 2 ^ 20 elements, each finite and at most 2 ^ 20 in magnitude; eps finite, at most
+-- 2 ^ 20 and at least 2 ^ -126 (a normal float)
+abbrev pub RowHyp : List Float → ℕ → Type 0
+RowHyp row n = N.◌<◌ 0 n × N.◌≤◌ n (2 ^ 20) × ((j : ℕ) → N.◌<◌ j n → Fine (at row j))
+
+abbrev pub EpsHyp : Float → Type 0
+EpsHyp eps = Fine eps × Q.◌≤◌ (bit 126) (val eps)
+
+-- the relative parts: (n + 9) 2 ^ -23 for the mean, (n + 12) 2 ^ -23 for rstd, (3 n + 32) 2 ^ -23 for an output
+abbrev pub mean_eps : ℕ → ℚ
+mean_eps n = Q.◌*◌ (Q.nat (N.◌+◌ n 9)) (bit 23)
+
+abbrev pub rstd_eps : ℕ → ℚ
+rstd_eps n = Q.◌*◌ (Q.nat (N.◌+◌ n 12)) (bit 23)
+
+abbrev pub out_eps : ℕ → ℚ
+out_eps n = Q.◌*◌ (Q.nat (N.◌+◌ (N.◌*◌ 3 n) 32)) (bit 23)
+
+-- the size of rstd's terms, R (1 + (a R)²): the second part is the mean's rounding, squared in the variance
+abbrev pub rsize : ℝ → ℝ → ℝ
+rsize a R = R + a * a * (R * R * R)
+
+-- the mean: within (n + 9) 2 ^ -23 a + 2 ^ -145 of m
+abbrev pub MeanClose : List Float → ℕ → Float → Type 0
+MeanClose row n mu = RowHyp row n → Approx (mean_eps n) (rat (lsize row n)) (rat (bit 145)) (rat (lmean row n)) mu
+
+-- rstd: within (n + 12) 2 ^ -23 R (1 + (a R)²) + 2 ^ -100 R³ of R = 1 / sqrt (V + eps)
+abbrev pub RstdClose : List Float → ℕ → Float → Float → Type 0
+RstdClose row n eps rs = RowHyp row n → EpsHyp eps
+    → Approx (rstd_eps n) (rsize (rat (lsize row n)) (lR row n eps))
+        (rat (bit 100) * (lR row n eps * lR row n eps * lR row n eps)) (lR row n eps) rs
+
+-- output c: within (3 n + 32) 2 ^ -23 (|x_c| + a) R (1 + (a R)²) + 2 ^ -96 (1 + |x_c| + a) (1 + R + R³) of (x_c - m) R
+abbrev pub OutClose : List Float → ℕ → Float → ℕ → Float → Type 0
+OutClose row n eps c v = RowHyp row n → EpsHyp eps → N.◌<◌ c n
+    → Approx (out_eps n) (rat (Q.◌+◌ (Q.abs (xq row c)) (lsize row n)) * rsize (rat (lsize row n)) (lR row n eps))
+        (rat (bit 96) * (rat (Q.◌+◌ (Q.◌+◌ Q.𝟙 (Q.abs (xq row c))) (lsize row n))
+          * (𝟙 + lR row n eps + lR row n eps * lR row n eps * lR row n eps)))
+        (lY row n eps c) v
+
+-- the row's clauses: its mean, its rstd and every output it writes
+abbrev pub RowClose : List Float → ℕ → Float → Float → Float → List Float → Type 0
+RowClose row n eps mu rs out =
+    MeanClose row n mu × RstdClose row n eps rs
+    × ((c : ℕ) (v : Float) → get_elem? out c ≡ some v → OutClose row n eps c v)

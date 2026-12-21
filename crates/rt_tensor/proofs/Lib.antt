@@ -170,6 +170,27 @@ pub from Rattle.rt_tensor.crate.proofs.AttnFwdLoops use
 pub mod AttnFwdKernel
 pub from Rattle.rt_tensor.crate.proofs.AttnFwdKernel use
     cpu-attention_fwd-loop-i-preserved, cpu-attention_fwd-loop-hi-preserved, cpu-attention_fwd-loop-bi-preserved
+pub mod LaneSumKernel
+pub from Rattle.rt_tensor.crate.proofs.LaneSumKernel use
+    cpu-sum_all-loop-i-init, cpu-sum_all-loop-i-preserved, cpu-sum_all-loop-i-2-init, cpu-sum_all-loop-i-2-preserved
+pub mod LaneSumErr
+pub mod LayerNormFwdErr
+pub mod LayerNormFwdReal
+pub mod LayerNormFwdSteps
+pub mod LayerNormFwdValues
+pub mod LayerNormFwdRow
+pub from Rattle.rt_tensor.crate.proofs.LayerNormFwdRow use
+    cpu-layernorm_row-loop-c-init, cpu-layernorm_row-loop-c-preserved, cpu-layernorm_row-loop-c-2-preserved,
+    cpu-layernorm_row-returns
+pub mod LayerNormFwdRows
+pub from Rattle.rt_tensor.crate.proofs.LayerNormFwdRows use cpu-layernorm_rows-loop-r-preserved, cpu-layernorm_rows-returns
+pub mod ModulateErr
+pub mod ModulateKernel
+pub mod ModulateBwdErr
+pub mod ModulateBwdKernel
+pub from Rattle.rt_tensor.crate.proofs.ModulateBwdKernel use cpu-modulate_bwd_row-loop-ti-init, cpu-modulate_bwd_row-loop-di-preserved,
+    cpu-modulate_bwd_cond-loop-bi-preserved
+pub from Rattle.rt_tensor.crate.proofs.ModulateKernel use cpu-modulate-loop-bi-preserved, cpu-modulate-loop-ti-preserved, cpu-modulate-loop-di-preserved
 
 pub mod GemmFloats
 pub mod GemmLists

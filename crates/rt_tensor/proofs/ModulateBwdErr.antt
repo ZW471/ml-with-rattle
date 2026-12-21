@@ -1,0 +1,126 @@
+-- One position of the gradient for the condition matrix: the fold of the rounded products g x (or of the g) over
+-- the tokens, against the exact sum.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, ℕ, ◌^◌ as ◌^ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fits, rounded
+from RattleFloats.Rounds use bit
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, largest, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleSep.Proofs.Floats use rounded_same
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Rat use nat-add, nat_mono
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+from std.List use List
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.Modulate use GradHyp, ScaleGrad, ShiftGrad, hterm, sterm
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.Sums use dot_close, fsum_close_simple, grow, grow_ge_one, qs_nonneg
+from Rattle.rt_tensor.crate.proofs.LaneSumErr use fits_of, grow_small2, qs_le_const
+from Rattle.rt_tensor.crate.proofs.LayerNormFwdErr use qs_ext_lt
+from Rattle.rt_tensor.crate.proofs.LayerNormFwdValues use approx_of
+
+pub fits_big : (D : ℕ) (A c : ℚ) → N.◌≤◌ D (2 ^ℕ 21) → A ≤ nat (2 ^ℕ 100) → c ≤ nat (2 ^ℕ 22)
+    → grow D * (A + c * underflow_error binary32) ≤ largest binary32
+fits_big D A c hD hA hc =
+    let g = grow_small2 D hD in
+    let m : nat D ≤ nat (2 ^ℕ 21) = nat_mono D (2 ^ℕ 21) hD in
+    let G1 : 𝟙 ≤ grow D = grow_ge_one D in
+    let G2 : grow D ≤ 5 // 4 = lin (g & m) (reify atom) unfold follows in tt in
+    let X : A + c * underflow_error binary32 ≤ nat (2 ^ℕ 100) + nat (2 ^ℕ 22) * underflow_error binary32 =
+      lin (hA & hc) (reify atom) unfold follows in tt in
+    lin (G1 ✕ X & G2 & X) (reify atom) unfold follows in tt
+
+-- a float that fits and rounds to a finite one is that one
+pub of_rounded : (v w : Float) → T (fits binary32 v) → rounded binary32 v ≡ w → IsFinite w → v ≡ w
+of_rounded v w fv e W = result_of v w (sym (rounded_same binary32 v fv) ∙ e) W
+
+pub scale_value : (dy xs : List Float) (t d di : ℕ) (v : Float)
+    → ((ti : ℕ) → N.◌<◌ ti t → T (fits binary32 (at dy (N.◌+◌ (N.◌*◌ ti d) di))) × T (fits binary32 (at xs (N.◌+◌ (N.◌*◌ ti d) di))))
+    → T (fits binary32 v)
+    → rounded binary32 v ≡ fsum (sterm dy xs d di) t
+    → ScaleGrad dy xs t d di v
+scale_value dy xs t d di v fs fv rv = (rv, λ (tb, fine).
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let a = λ (ti : ℕ). rounded binary32 (at dy (N.◌+◌ (N.◌*◌ ti d) di)) in
+    let b = λ (ti : ℕ). rounded binary32 (at xs (N.◌+◌ (N.◌*◌ ti d) di)) in
+    let ae : (ti : ℕ) → N.◌<◌ ti t → a ti ≡ at dy (N.◌+◌ (N.◌*◌ ti d) di) = λ ti l. operand_of _ (fs ti l).0 (fine ti l).0.0 in
+    let be : (ti : ℕ) → N.◌<◌ ti t → b ti ≡ at xs (N.◌+◌ (N.◌*◌ ti d) di) = λ ti l. operand_of _ (fs ti l).1 (fine ti l).1.0 in
+    let FA : (ti : ℕ) → N.◌<◌ ti t → IsFinite (a ti) = λ ti l. subst IsFinite (sym (ae ti l)) (fine ti l).0.0 in
+    let FB : (ti : ℕ) → N.◌<◌ ti t → IsFinite (b ti) = λ ti l. subst IsFinite (sym (be ti l)) (fine ti l).1.0 in
+    let P = qs (λ k. val (at dy (N.◌+◌ (N.◌*◌ k d) di)) * val (at xs (N.◌+◌ (N.◌*◌ k d) di))) t in
+    let PA = qs (λ k. abs (val (at dy (N.◌+◌ (N.◌*◌ k d) di)) * val (at xs (N.◌+◌ (N.◌*◌ k d) di)))) t in
+    let dse : qs (λ k. val (a k) * val (b k)) t ≡ P =
+      qs_ext_lt _ _ t (λ k l. ap₂ (λ p q. val p * val q) (ae k l) (be k l)) in
+    let dae : qs (λ k. abs (val (a k) * val (b k))) t ≡ PA =
+      qs_ext_lt _ _ t (λ k l. ap₂ (λ p q. abs (val p * val q)) (ae k l) (be k l)) in
+    let tb' : nat t ≤ nat (2 ^ℕ 20) = nat_mono t (2 ^ℕ 20) tb in
+    let T0 : 𝟘 ≤ nat t = nat_mono 0 t (omega) in
+    let term : (k : ℕ) → N.◌<◌ k t → abs (val (at dy (N.◌+◌ (N.◌*◌ k d) di)) * val (at xs (N.◌+◌ (N.◌*◌ k d) di))) ≤ nat (2 ^ℕ 40) =
+      λ k l. let (Fx, xb) = (fine k l).0 in let (Fy, yb) = (fine k l).1 in
+        lin (Ord.abs-mul ℚ_algebra (val (at dy (N.◌+◌ (N.◌*◌ k d) di))) (val (at xs (N.◌+◌ (N.◌*◌ k d) di))) & xb ✕ (Ord.abs_nonneg ℚ_algebra (val (at xs (N.◌+◌ (N.◌*◌ k d) di)))) & yb)
+          (reify atom) unfold follows in tt in
+    let PAb : PA ≤ nat t * nat (2 ^ℕ 40) = qs_le_const _ _ t term in
+    let c40 : 𝟘 ≤ nat (2 ^ℕ 40) = lin tt (reify atom) unfold follows in tt in
+    let A' : PA ≤ nat (2 ^ℕ 100) = lin (PAb & tb' ✕ c40 & tb') (reify atom) unfold follows in tt in
+    let A0 : 𝟘 ≤ PA = qs_nonneg _ t (λ k l. Ord.abs_nonneg ℚ_algebra _) in
+    let F0' = fits_big (N.◌+◌ t 1) PA (2 // 1 * nat t) (omega only (tb)) A' (lin tb' (reify atom) unfold follows in tt) in
+    let ts : N.◌+◌ t 1 ≡ suc t = omega in
+    let F0 : grow (suc t) * (qs (λ k. abs (val (a k) * val (b k))) t + 2 // 1 * nat t * η) ≤ largest binary32 =
+      subst (λ z. grow (suc t) * (z + 2 // 1 * nat t * η) ≤ largest binary32) (sym dae)
+        (subst (λ m. grow m * (PA + 2 // 1 * nat t * η) ≤ largest binary32) ts F0') in
+    let (S, E) = dot_close a b t FA FB F0 in
+    let g1 = grow_small2 (N.◌+◌ t 1) (omega only (tb)) in
+    let g2 = grow_small2 t (omega only (tb)) in
+    let e1 : nat (N.◌+◌ t 1) ≡ nat t + 1 // 1 = nat-add t 1 in
+    let PA0 : 𝟘 ≤ PA = A0 in
+    let g1' : grow (suc t) ≤ 𝟙 + 2 // 1 * nat (N.◌+◌ t 1) * u = subst (λ m. grow m ≤ 𝟙 + 2 // 1 * nat (N.◌+◌ t 1) * u) ts g1 in
+    let gA : (grow (suc t) - 𝟙) * PA ≤ 2 // 1 * nat (N.◌+◌ t 1) * u * PA = lin (g1' ✕ PA0) (reify atom) unfold follows in tt in
+    let g2' : grow t ≤ 2 // 1 = lin (g2 & tb') (reify atom) unfold follows in tt in
+    let gt : grow t * nat t ≤ 2 // 1 * nat t = lin (g2' ✕ T0) (reify atom) unfold follows in tt in
+    let W = fsum (sterm dy xs d di) t in
+    let E1 : abs (val W - P) ≤ (grow (suc t) - 𝟙) * qs (λ k. abs (val (a k) * val (b k))) t + 2 // 1 * grow t * nat t * η =
+      subst (λ z. abs (val W - z) ≤ (grow (suc t) - 𝟙) * qs (λ k. abs (val (a k) * val (b k))) t + 2 // 1 * grow t * nat t * η) dse E in
+    let E2 : abs (val W - P) ≤ (grow (suc t) - 𝟙) * PA + 2 // 1 * grow t * nat t * η =
+      subst (λ z. abs (val W - P) ≤ (grow (suc t) - 𝟙) * z + 2 // 1 * grow t * nat t * η) dae E1 in
+    let bnd : abs (val W - P) ≤ nat (N.◌+◌ t 1) * bit 23 * PA + nat t * bit 148 =
+      lin (E2 & gA & gt) (reify atom) unfold follows in tt in
+    let v_is : v ≡ W = of_rounded v W fv rv S in
+    approx_of v P (nat (N.◌+◌ t 1) * bit 23) PA (nat t * bit 148) (subst IsFinite (sym v_is) S)
+      (subst (λ z. abs (val z - P) ≤ nat (N.◌+◌ t 1) * bit 23 * PA + nat t * bit 148) (sym v_is) bnd))
+
+pub shift_value : (dy xs : List Float) (t d di : ℕ) (v : Float)
+    → ((ti : ℕ) → N.◌<◌ ti t → T (fits binary32 (at dy (N.◌+◌ (N.◌*◌ ti d) di))))
+    → T (fits binary32 v)
+    → rounded binary32 v ≡ fsum (hterm dy d di) t
+    → ShiftGrad dy xs t d di v
+shift_value dy xs t d di v fs fv rv = (rv, λ (tb, fine).
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let a = hterm dy d di in
+    let ae : (ti : ℕ) → N.◌<◌ ti t → a ti ≡ at dy (N.◌+◌ (N.◌*◌ ti d) di) = λ ti l. operand_of _ (fs ti l) (fine ti l).0.0 in
+    let FA : (ti : ℕ) → N.◌<◌ ti t → IsFinite (a ti) = λ ti l. subst IsFinite (sym (ae ti l)) (fine ti l).0.0 in
+    let G = qs (λ k. val (at dy (N.◌+◌ (N.◌*◌ k d) di))) t in
+    let GA = qs (λ k. abs (val (at dy (N.◌+◌ (N.◌*◌ k d) di)))) t in
+    let qe : qs (λ k. val (a k)) t ≡ G = qs_ext_lt _ _ t (λ k l. ap val (ae k l)) in
+    let ae' : qs (λ k. abs (val (a k))) t ≡ GA = qs_ext_lt _ _ t (λ k l. ap (λ p. abs (val p)) (ae k l)) in
+    let tb' : nat t ≤ nat (2 ^ℕ 20) = nat_mono t (2 ^ℕ 20) tb in
+    let c20 : 𝟘 ≤ nat (2 ^ℕ 20) = lin tt (reify atom) unfold follows in tt in
+    let GAb : GA ≤ nat t * nat (2 ^ℕ 20) = qs_le_const _ _ t (λ k l. (fine k l).0.1) in
+    let tot : qs (λ k. abs (val (a k))) t ≤ nat (2 ^ℕ 100) = lin (ae' & GAb & tb' ✕ c20 & tb') (reify atom) unfold follows in tt in
+    let (S, _, E) = fsum_close_simple a t FA tb tot in
+    let W = fsum (hterm dy d di) t in
+    let E1 : abs (val W - G) ≤ 2 // 1 * nat t * u * qs (λ k. abs (val (a k))) t + 2 // 1 * nat t * η =
+      subst (λ z. abs (val W - z) ≤ 2 // 1 * nat t * u * qs (λ k. abs (val (a k))) t + 2 // 1 * nat t * η) qe E in
+    let E2 : abs (val W - G) ≤ 2 // 1 * nat t * u * GA + 2 // 1 * nat t * η =
+      subst (λ z. abs (val W - G) ≤ 2 // 1 * nat t * u * z + 2 // 1 * nat t * η) ae' E1 in
+    let bnd : abs (val W - G) ≤ nat t * bit 23 * GA + nat t * bit 149 = lin E2 (reify atom) unfold follows in tt in
+    let v_is : v ≡ W = of_rounded v W fv rv S in
+    approx_of v G (nat t * bit 23) GA (nat t * bit 149) (subst IsFinite (sym v_is) S)
+      (subst (λ z. abs (val z - G) ≤ nat t * bit 23 * GA + nat t * bit 149) (sym v_is) bnd))

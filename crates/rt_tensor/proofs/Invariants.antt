@@ -17,6 +17,7 @@ from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Sha
 from Rattle.rt_tensor.crate.given use cpu-gather_rows-given, cpu-transpose_batched-given, cpu-patchify-given, cpu-patchify_image-given, cpu-patchify_plane-given, cpu-unpatchify-given, cpu-unpatchify_image-given, cpu-unpatchify_plane-given, cpu-permute4-given, cpu-scatter_add_row-given, cpu-scatter_add_rows-given
 from Rattle.rt_tensor.specs.Calculus.Movement use AddedTo, ScatterHyp, hits, sfold, sterm, odim, out4, Permuted4Below, Patchified, ImagePatched, PlanePatched, OthersKept, Unpatchified, ImageUnpatched, PlaneUnpatched
 from Rattle.rt_tensor.crate.given use cpu-scale_in_place-given, cpu-gemm_row-given, cpu-gemm_batched_range-given
+from Rattle.rt_tensor.crate.given use cpu-layernorm_row-given, cpu-layernorm_rows-given, cpu-modulate_bwd_row-given, cpu-modulate_bwd_cond-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
@@ -31,9 +32,15 @@ from std.Bool use false, true
 from reals.Rational.Rat use ℚ
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
-from RattleFloats.Ieee use binary32, rounded
+from RattleFloats.Ieee use binary32, canonicalize, rounded
 from std.Bool use true
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌, ◌<◌
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, Outside, OutsideShift, RowGrad, RowGradPart, ScaleGrad, ShiftGrad
+from RattleFloats.Ieee use of_bits
+from std.Logic use ◌⊎◌
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdClose, ln_y, sqdev
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.rt_tensor.specs.Calculus.LaneSum use lanes8, reduced, tail_from
 use reals.Rational.Rat as Q
 from native.List use length, take, get_or, get_elem?
 from RattleGenerated.Prelude use pos, ◌≤ℤ◌, ◌<ℤ◌, ⊤, ℤ, Some
@@ -185,6 +192,10 @@ cpu-sum_all = record {
   loop-i = λ now. (now.i ≤ now.n) × (SumHyp now.x.now → (k : ℕ) × (now.i ≡ 8 * k) × LanesAt now.x.now k now.acc);
   loop-i-2 = λ now. (now.i ≤ now.n)
       × (SumHyp now.x.now → (k : ℕ) × (8 * k ≤ now.i) × (now.n < 8 * k + 8) × HasVal now.total (tail now.x.now k (now.i - 8 * k)));
+  loop-i = λ now. (now.i ≤ now.n) × (8 * (now.i / 8) ≡ now.i) × (floats now.acc ≡ lanes8 now.args.x.now (now.i / 8));
+  loop-i-2 = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.n) × (8 * (now.i-initial / 8) ≡ now.i-initial)
+    × (rounded binary32 now.total
+        ≡ tail_from now.args.x.now now.i-initial (reduced now.args.x.now (now.i-initial / 8)) (now.i - now.i-initial));
 }
 
 -- same() compares the first ndim dimensions one by one; up to i they agree.
@@ -196,9 +207,19 @@ shape-impl-Shape-same = record {
 -- The modulation kernel walks the tokens with a running base index, (bi * t + ti) * d.
 abbrev pub cpu-modulate {𝓁} : cpu-modulate-given {𝓁, _}
 cpu-modulate = record {
-  loop-bi = λ now. now.base_index ≡ now.bi * now.t * now.d;
-  loop-ti = λ now. now.base_index ≡ (now.bi * now.t + now.ti) * now.d;
-  loop-di = λ now. now.base_index ≡ (now.bi * now.t + now.ti) * now.d;
+  loop-bi = λ now. (now.base_index ≡ now.bi * now.t * now.d)
+    × ((bi ti di : ℕ) (v : Float) → bi < now.bi → ti < now.t → di < now.d
+      → get_elem? now.out.old ((bi * now.t + ti) * now.d + di) ≡ Some v
+      → ModOut now.args.x.now ((bi * now.t + ti) * now.d + di) now.args.base now.args.cond.now (bi * now.c) now.args.scale_at now.args.shift_at di v);
+  loop-ti = λ now. (now.base_index ≡ (now.bi * now.t + now.ti) * now.d)
+    × ((bi ti di : ℕ) (v : Float) → (bi < now.bi) ⊎ ((bi ≡ now.bi) × (ti < now.ti)) → ti < now.t → di < now.d
+      → get_elem? now.out.old ((bi * now.t + ti) * now.d + di) ≡ Some v
+      → ModOut now.args.x.now ((bi * now.t + ti) * now.d + di) now.args.base now.args.cond.now (bi * now.c) now.args.scale_at now.args.shift_at di v);
+  loop-di = λ now. (now.base_index ≡ (now.bi * now.t + now.ti) * now.d)
+    × ((bi ti di : ℕ) (v : Float) → (bi < now.bi) ⊎ ((bi ≡ now.bi) × ((ti < now.ti) ⊎ ((ti ≡ now.ti) × (di < now.di))))
+      → ti < now.t → di < now.d
+      → get_elem? now.out.old ((bi * now.t + ti) * now.d + di) ≡ Some v
+      → ModOut now.args.x.now ((bi * now.t + ti) * now.d + di) now.args.base now.args.cond.now (bi * now.c) now.args.scale_at now.args.shift_at di v);
 }
 
 -- rows_in_range checks the indices one by one; the ones before i are known to be in range.
@@ -599,4 +620,43 @@ cpu-attention_fwd = record {
               (i * now.args.d) now.outb.old)
         × ((i : ℕ) → i < now.i
           → ORowDone now.args.t now.args.d (now.args.d / now.args.h) now.args.causal now.args.qkv.now now.args.scale now.bi now.hi i
+-- layernorm_row: the variance so far is the fold of the squared deviations from the rounded mean, and the
+-- outputs before c are the products of their deviations with the rounded rstd (as IEEE results, up to a
+-- NaN's bits).
+abbrev pub cpu-layernorm_row {𝓁} : cpu-layernorm_row-given {𝓁, _}
+cpu-layernorm_row = record {
+  loop-c = λ now. rounded binary32 now.var ≡ fsum (sqdev now.args.row.now (rounded binary32 now.mu)) now.c;
+  loop-c-2 = λ now. (j : ℕ) (v : Float) → j < now.c → get_elem? now.orow.old j ≡ Some v
+      → canonicalize v ≡ ln_y now.args.row.now (rounded binary32 now.mu) (rounded binary32 now.rs) j;
+-- layernorm_rows hands each row to layernorm_row; the rows before r hold its clauses.
+abbrev pub cpu-layernorm_rows {𝓁} : cpu-layernorm_rows-given {𝓁, _}
+cpu-layernorm_rows = record {
+    ((q : ℕ) (mu : Float) → q < now.r → get_elem? now.mean.old q ≡ Some mu
+      → MeanClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols mu)
+    × ((q : ℕ) (rs : Float) → q < now.r → get_elem? now.rstd.old q ≡ Some rs
+      → RstdClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols now.args.eps rs)
+    × ((q c : ℕ) (v : Float) → q < now.r → c < now.args.cols → get_elem? now.out.old (q * now.args.cols + c) ≡ Some v
+      → OutClose (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) now.args.cols now.args.eps c v);
+-- modulate_bwd_row: after the tokens before ti (and, in token ti, the positions before di) every position of one
+-- window holds the fold of its terms so far from its old value; the others keep theirs.
+abbrev pub cpu-modulate_bwd_row {𝓁} : cpu-modulate_bwd_row-given {𝓁, _}
+cpu-modulate_bwd_row = record {
+  loop-ti = λ now. RowGrad now.args.drow.old now.drow.old now.args.douts.now now.args.xs.now now.ti now.args.d now.args.c
+      now.args.scale_at now.args.shift_at;
+  loop-di = λ now. RowGradPart now.args.drow.old now.drow.old now.args.douts.now now.args.xs.now now.ti now.di now.args.d now.args.c
+-- modulate_bwd_cond: the batch items before bi hold their gradients; the rows from bi on still hold the 0.0 of fill.
+abbrev pub cpu-modulate_bwd_cond {𝓁} : cpu-modulate_bwd_cond-given {𝓁, _}
+cpu-modulate_bwd_cond = record {
+  loop-bi = λ now.
+    ((bi di : ℕ) (v : Float) → bi < now.bi → di < now.args.d → OutsideShift now.args.shift_at (now.args.scale_at + di) now.args.d
+        → get_elem? now.dcond.old (bi * now.args.c + (now.args.scale_at + di)) ≡ Some v
+        → ScaleGrad (between now.args.dout.now (bi * (now.args.t * now.args.d)) (bi * (now.args.t * now.args.d) + now.args.t * now.args.d))
+            (between now.args.x.now (bi * (now.args.t * now.args.d)) (bi * (now.args.t * now.args.d) + now.args.t * now.args.d))
+            now.args.t now.args.d di v)
+    × ((bi a di : ℕ) (v : Float) → bi < now.bi → now.args.shift_at ≡ Some a → di < now.args.d → Outside (a + di) now.args.scale_at now.args.d
+        → get_elem? now.dcond.old (bi * now.args.c + (a + di)) ≡ Some v
+        → ShiftGrad (between now.args.dout.now (bi * (now.args.t * now.args.d)) (bi * (now.args.t * now.args.d) + now.args.t * now.args.d))
+    × ((bi p : ℕ) (v : Float) → bi < now.bi → p < now.args.c → Outside p now.args.scale_at now.args.d → OutsideShift now.args.shift_at p now.args.d
+        → get_elem? now.dcond.old (bi * now.args.c + p) ≡ Some v → v ≡ of_bits binary32 0)
+    × ((k : ℕ) (v : Float) → now.bi * now.args.c ≤ k → get_elem? now.dcond.old k ≡ Some v → v ≡ of_bits binary32 0);
 }

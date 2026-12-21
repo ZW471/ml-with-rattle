@@ -71,6 +71,9 @@ pub mod Reductions
 pub mod Gemm
 pub mod SoftmaxFwd
 pub mod AttentionFwd
+pub mod LaneSum
+pub mod LayerNormFwd
+pub mod Modulate
 
 -- -1.0
 abbrev pub minus_one : Float

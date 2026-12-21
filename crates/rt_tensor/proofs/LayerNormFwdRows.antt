@@ -1,0 +1,152 @@
+-- The goals of `layernorm_rows`: it lends the rows of out one by one to `layernorm_row` and writes the row's mean
+-- and rstd at index r. Writing row r leaves the rows before it alone, so after the loop every row's mean, rstd
+-- and outputs have `layernorm_row`'s clauses on that row of x.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take, ◌%◌
+mod LayerNormFwdRows ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-layernorm_rows-loop-r-preserved-goal, cpu-layernorm_rows-returns-goal
+from Rattle.rt_tensor.crate.proofs.Splices use splice_left, splice_mid
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdClose
+from Rattle.core.specs.Sequences.Slice use between
+from RattleLanguage.Target use address_space
+from RattleFloats.Ieee use Float
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length-drop, length-set, length-take_of_le, set
+from native.Nat use mod-eq_of_lt, mul-le-mul_right
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- a list after one index is set: the other indices keep their elements, the index holds the new one
+set_other : (L : List Float) (r q : ℕ) (m v : Float) → q < r → r < length L → get_elem? (set L r m) q ≡ Some v → get_elem? L q ≡ Some v
+set_other L r q m v qr rl at =
+    let q_in : q < length L = omega only (qr, rl) in
+    let q_in_set : q < length (set L r m) = omega only (q_in, length-set L r m) in
+    let ne : r ≡ q → ⊥ = λ e. omega only (e, qr) in
+    sym (get_elem?-eq-get_or _ v q_in_set ∙ ap Some (get_or-set-ne L r q m v ne) ∙ sym (get_elem?-eq-get_or L v q_in)) ∙ at
+
+set_here : (L : List Float) (r : ℕ) (m v : Float) → r < length L → get_elem? (set L r m) r ≡ Some v → v ≡ m
+set_here L r m v rl at =
+    let r_in_set : r < length (set L r m) = omega only (rl, length-set L r m) in
+    some_same _ _ (sym at ∙ get_elem?-eq-get_or _ m r_in_set ∙ ap Some (get_or-set_same L r m m rl))
+
+pub cpu-layernorm_rows-loop-r-preserved {𝓁} : cpu-layernorm_rows-loop-r-preserved-goal {𝓁}
+cpu-layernorm_rows-loop-r-preserved known =
+    let n = known.args.cols in
+    let r = known.loop-r.r in
+    let L = known.loop-r.out in
+    let S = known.start.result in
+    let x = known.args.x.now in
+    let eps = known.args.eps in
+    let (inv_mean, inv_rstd, inv_out) = known.loop-r.invariant in
+    let (_, (row_mean, row_rstd, row_out)) = known.layernorm_row-mu.ensures.value in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let wrap : (r + 1) % address_space known.target ≡ r + 1 = mod-eq_of_lt small in
+    let row_is : known.checked_subslice-row.result.now ≡ between x (r * n) (r * n + n) =
+      known.checked_subslice-row.ensures.picks ∙ ap (λ s. between x s (s + n)) known.start.is in
+    let lm : r < length known.loop-r.mean = omega only (known.loop-r-test.is, known.loop-r.mean-keeps_length, known.requires.2) in
+    let lr : r < length known.loop-r.rstd = omega only (known.loop-r-test.is, known.loop-r.rstd-keeps_length, known.requires.3) in
+    let mean_part : (q : ℕ) (mu : Float) → q < (r + 1) % address_space known.target
+        → get_elem? (set known.loop-r.mean r known.layernorm_row-mu.result.0) q ≡ Some mu
+        → MeanClose (between x (q * n) (q * n + n)) n mu = λ q mu q_lt at.
+      let q_le : q < r + 1 = subst (λ k. q < k) wrap q_lt in
+      elim (dec_lt q r) [
+      | yes before ↦ inv_mean q mu before (set_other _ r q _ mu before lm at)
+      | no last ↦
+          let at_r : q ≡ r = omega only (q_le, last) in
+          let at' : get_elem? (set known.loop-r.mean r known.layernorm_row-mu.result.0) r ≡ Some mu =
+            ap (λ k. get_elem? (set known.loop-r.mean r known.layernorm_row-mu.result.0) k) (sym at_r) ∙ at in
+          let mu_is : mu ≡ known.layernorm_row-mu.result.0 = set_here _ r _ mu lm at' in
+          subst (λ k. MeanClose (between x (k * n) (k * n + n)) n mu) (sym at_r)
+            (subst (λ w. MeanClose w n mu) row_is (subst (λ z. MeanClose known.checked_subslice-row.result.now n z) (sym mu_is) row_mean))
+      ] in
+    let rstd_part : (q : ℕ) (rs : Float) → q < (r + 1) % address_space known.target
+        → get_elem? (set known.loop-r.rstd r known.layernorm_row-mu.result.1) q ≡ Some rs
+        → RstdClose (between x (q * n) (q * n + n)) n eps rs = λ q rs q_lt at.
+      let q_le : q < r + 1 = subst (λ k. q < k) wrap q_lt in
+      elim (dec_lt q r) [
+      | yes before ↦ inv_rstd q rs before (set_other _ r q _ rs before lr at)
+      | no last ↦
+          let at_r : q ≡ r = omega only (q_le, last) in
+          let at' : get_elem? (set known.loop-r.rstd r known.layernorm_row-mu.result.1) r ≡ Some rs =
+            ap (λ k. get_elem? (set known.loop-r.rstd r known.layernorm_row-mu.result.1) k) (sym at_r) ∙ at in
+          let rs_is : rs ≡ known.layernorm_row-mu.result.1 = set_here _ r _ rs lr at' in
+          subst (λ k. RstdClose (between x (k * n) (k * n + n)) n eps rs) (sym at_r)
+            (subst (λ w. RstdClose w n eps rs) row_is (subst (λ z. RstdClose known.checked_subslice-row.result.now n eps z) (sym rs_is) row_rstd))
+      ] in
+    let out_part : (q c : ℕ) (v : Float) → q < (r + 1) % address_space known.target → c < n
+        → get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ Some v
+        → OutClose (between x (q * n) (q * n + n)) n eps c v = λ q c v q_lt c_lt v_is.
+      let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+      let lenL : length L ≡ known.args.rows * n = known.loop-r.out-keeps_length ∙ known.requires.1 in
+      let rn : r * n + n ≤ known.args.rows * n = mul-suc-le r known.args.rows n known.loop-r-test.is in
+      let sE : S + n ≤ length L = omega only (rn, lenL, known.start.is) in
+      let lPold : length known.checked_subslice.result.old ≡ n =
+        ap length Pold ∙ grind (length-take_of_le, length-drop) in
+      let lP : length known.checked_subslice.result.new ≡ S + n - S =
+        known.checked_subslice.range-last_length ∙ omega only (lPold) in
+      let q_le : q < r + 1 = subst (λ k. q < k) wrap q_lt in
+      elim (dec_lt q r) [
+      | yes before ↦
+          let qn : q * n + n ≤ r * n = mul-suc-le q r n before in
+          let left : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? L (q * n + c) =
+            ap (λ w. get_elem? w (q * n + c)) Pnew
+            ∙ splice_left L known.checked_subslice.result.new S (S + n) (q * n + c) omega sE lP
+                (omega only (qn, c_lt, known.start.is)) in
+          inv_out q c v before c_lt (sym left ∙ v_is)
+      | no last ↦
+          let at_r : q ≡ r = omega only (q_le, last) in
+          let mid : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? known.borrow.new c =
+            ap (λ w. get_elem? w (q * n + c)) Pnew
+            ∙ splice_mid L known.checked_subslice.result.new S (S + n) (q * n + c) omega sE lP
+                (subst (λ k. S ≤ k * n + c) (sym at_r) (omega only (known.start.is)))
+                (subst (λ k. k * n + c < S + n) (sym at_r) (omega only (known.start.is, c_lt)))
+            ∙ ap (λ w. get_elem? w (q * n + c - S)) known.end-value
+            ∙ ap (λ k. get_elem? known.borrow.new k) (subst (λ k. k * n + c - S ≡ c) (sym at_r) (omega only (known.start.is))) in
+          let el = row_out c v (sym mid ∙ v_is) in
+          subst (λ k. OutClose (between x (k * n) (k * n + n)) n eps c v) (sym at_r)
+            (subst (λ w. OutClose w n eps c v) row_is el)
+      ] in
+    (mean_part, rstd_part, out_part)
+
+pub cpu-layernorm_rows-returns {𝓁} : cpu-layernorm_rows-returns-goal {𝓁}
+cpu-layernorm_rows-returns known =
+    let n = known.args.cols in
+    let (inv_mean, inv_rstd, inv_out) = known.loop-r.invariant in
+    let r_end : known.args.rows ≤ known.loop-r.r = known.loop-r-test.is in
+    let mean_part : (q : ℕ) (mu : Float) → get_elem? known.args.mean.new q ≡ Some mu
+        → MeanClose (between known.args.x.now (q * n) (q * n + n)) n mu = λ q mu at.
+      let at' : get_elem? known.loop-r.mean q ≡ Some mu = sym (ap (λ l. get_elem? l q) known.end-mean) ∙ at in
+      elim (dec_lt q known.loop-r.r) [
+      | yes before ↦ inv_mean q mu before at'
+      | no past ↦
+          let never : None ≡ Some mu =
+            sym (get_elem?-eq-none known.loop-r.mean (omega only (past, known.loop-r.mean-keeps_length, known.requires.2, known.loop-r.is-between, known.loop-r-test.is))) ∙ at' in
+          absurd (grind_qf only (never))
+      ] in
+    let rstd_part : (q : ℕ) (rs : Float) → get_elem? known.args.rstd.new q ≡ Some rs
+        → RstdClose (between known.args.x.now (q * n) (q * n + n)) n known.args.eps rs = λ q rs at.
+      let at' : get_elem? known.loop-r.rstd q ≡ Some rs = sym (ap (λ l. get_elem? l q) known.end-rstd) ∙ at in
+      elim (dec_lt q known.loop-r.r) [
+      | yes before ↦ inv_rstd q rs before at'
+      | no past ↦
+          let never : None ≡ Some rs =
+            sym (get_elem?-eq-none known.loop-r.rstd (omega only (past, known.loop-r.rstd-keeps_length, known.requires.3, known.loop-r.is-between, known.loop-r-test.is))) ∙ at' in
+          absurd (grind_qf only (never))
+      ] in
+    let out_part : (q c : ℕ) (v : Float) → c < n → get_elem? known.args.out.new (q * n + c) ≡ Some v
+        → OutClose (between known.args.x.now (q * n) (q * n + n)) n known.args.eps c v = λ q c v c_lt at.
+      let at' : get_elem? known.loop-r.out (q * n + c) ≡ Some v = sym (ap (λ l. get_elem? l (q * n + c)) known.end-out) ∙ at in
+      let lenL : length known.loop-r.out ≡ known.args.rows * n = known.loop-r.out-keeps_length ∙ known.requires.1 in
+      elim (dec_lt q known.loop-r.r) [
+      | yes before ↦ inv_out q c v before c_lt at'
+      | no past ↦
+          let big : known.args.rows * n ≤ q * n =
+            mul-le-mul_right n (omega only (past, known.loop-r-test.is, known.loop-r.is-between)) in
+          let never : None ≡ Some v = sym (get_elem?-eq-none known.loop-r.out (omega only (big, lenL))) ∙ at' in
+          absurd (grind_qf only (never))
+      ] in
+    (mean_part, rstd_part, out_part)

@@ -1,0 +1,213 @@
+-- The real part of one row of layernorm_rows: 1 / sqrt over the rationals (`inv_sqrt`), its relative change under
+-- a relative change of its argument, and its change when the argument grows by e².
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+use RattleFloats.Solve.Real as SRl
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, ℝ_algebra
+use reals.Solver.Order as Ord
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, inv_sqrt_nonpos, sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_mono, sqrt_nonneg, sqrt_unique
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+use RattleFloats.Solve.Rat as SR
+from native.Rat use <_of_<_of_≤
+from reals.Rational.Rat use ℚ, ◌//◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use fl, underflow_error, unit_error
+from RattleFloats.Ieee use binary32
+from Rattle.rt_tensor.crate.proofs.Glue use err_fl, err_mul, err_size
+
+-- 1 / sqrt q, and sqrt q, for a positive rational: the facts the solver uses
+pub isqrt_facts : (q : ℚ) → Q.◌<◌ Q.𝟘 q
+    → (inv_sqrt q * sqrt (rat q) ≡ 𝟙) × (sqrt (rat q) * sqrt (rat q) ≡ rat q) × (𝟘 ≤ sqrt (rat q)) × (𝟘 ≤ inv_sqrt q)
+isqrt_facts q h =
+    let e1 : inv_sqrt q * sqrt (rat q) ≡ 𝟙 = inv_sqrt-mul-sqrt q h in
+    let q0 : 𝟘 ≤ rat {R = ℝ} q = rat_nonneg q (QL.total _ _ h) in
+    (e1, sqrt-mul-sqrt_of_nonneg (rat q) q0, sqrt_nonneg _, lin (square (inv_sqrt q) ✕ sqrt_nonneg (rat q) & multiple (inv_sqrt q) (of_≡ e1)) (reify atom) unfold follows in tt)
+
+-- when the argument grows by e2 ≥ 0, 1 / sqrt shrinks by at most e2 R³ / 2, with R = 1 / sqrt W
+pub isqrt_shift : (W e2 : ℚ) → Q.◌<◌ Q.𝟘 W → Q.◌≤◌ Q.𝟘 e2
+    → (𝟘 ≤ inv_sqrt W - inv_sqrt (Q.◌+◌ W e2))
+      × (inv_sqrt W - inv_sqrt (Q.◌+◌ W e2) ≤ rat (1 // 2) * rat e2 * (inv_sqrt W * inv_sqrt W * inv_sqrt W))
+isqrt_shift W e2 Wp E0 =
+    let W' = Q.◌+◌ W e2 in
+    let wl : Q.◌≤◌ W W' = SR.lin E0 (reify SR.atom) unfold SR.follows in tt in
+    let W'p : Q.◌<◌ Q.𝟘 W' = <_of_<_of_≤ Q.𝟘 W W' Wp wl in
+    let (hR, s0, S00, R0) = isqrt_facts W Wp in
+    let (hR', s1, S10, R'0) = isqrt_facts W' W'p in
+    let R = inv_sqrt W in
+    let R' = inv_sqrt W' in
+    let S0 = sqrt (rat W) in
+    let S1 = sqrt (rat W') in
+    let e2r : rat {R = ℝ} W' ≡ rat W + rat e2 = rat-add W e2 in
+    let e20 : 𝟘 ≤ rat {R = ℝ} e2 = rat_nonneg e2 E0 in
+    let wle : rat {R = ℝ} W ≤ rat W' = lin (of_≡ e2r & e20) (reify atom) unfold follows in tt in
+    let mono : S0 ≤ S1 = sqrt_mono _ _ wle in
+    let RR' : 𝟘 ≤ R * R' = lin (R0 ✕ R'0) (reify atom) unfold follows in tt in
+    let d : R - R' ≡ R * R' * (S1 - S0) =
+      to_≡ (lin (multiple R (of_≡ hR') & multiple R' (of_≡ hR)) (reify atom) unfold follows in tt) in
+    let pos : 𝟘 ≤ R - R' = lin (RR' ✕ mono & of_≡ d) (reify atom) unfold follows in tt in
+    let k : rat (2 // 1) * (S1 - S0) * S0 ≤ rat e2 =
+      lin (square (S1 - S0) & of_≡ s0 & of_≡ s1 & of_≡ e2r) (reify atom) unfold follows in tt in
+    let kR : rat (2 // 1) * (S1 - S0) ≤ rat e2 * R =
+      lin (k ✕ R0 & multiple (rat (2 // 1) * (S1 - S0)) (of_≡ hR)) (reify atom) unfold follows in tt in
+    let h1 : R * R' * (S1 - S0) ≤ R * R' * (rat (1 // 2) * rat e2 * R) = lin (RR' ✕ kR) (reify atom) unfold follows in tt in
+    let RR : 𝟘 ≤ R * R = lin (R0 ✕ R0) (reify atom) unfold follows in tt in
+    let eR : 𝟘 ≤ rat e2 * R * R = lin (e20 ✕ RR) (reify atom) unfold follows in tt in
+    let h2 : R * R' * (rat e2 * R) ≤ R * R * (rat e2 * R) = lin (pos ✕ eR) (reify atom) unfold follows in tt in
+    (pos, lin (of_≡ d & h1 & h2) (reify atom) unfold follows in tt)
+
+-- a relative change ρ ≤ 1/4 of the argument changes 1 / sqrt by at most (2/3) ρ of itself
+pub isqrt_rel : (w W ρ : ℚ) → Q.◌<◌ Q.𝟘 W → Q.◌≤◌ Q.𝟘 ρ → Q.◌≤◌ ρ (1 // 4)
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ w W)) (Q.◌*◌ ρ W)
+    → abs (inv_sqrt w - inv_sqrt W) ≤ rat (2 // 3) * rat ρ * inv_sqrt W
+isqrt_rel w W ρ Wp R0 R4 h =
+    let q1 = Ord.≤-abs QL.ℚ_algebra (Q.◌-◌ w W) in
+    let q2 = Ord.neg-≤-abs QL.ℚ_algebra (Q.◌-◌ w W) in
+    let W0 : Q.◌≤◌ Q.𝟘 W = QL.total _ _ Wp in
+    let ρW : Q.◌≤◌ Q.𝟘 (Q.◌*◌ ρ W) = SR.lin (R0 SR.✕ W0) (reify SR.atom) unfold SR.follows in tt in
+    let lo_q : Q.◌≤◌ (Q.◌-◌ W (Q.◌*◌ ρ W)) w = SR.lin (h SR.& q2) (reify SR.atom) unfold SR.follows in tt in
+    let hi_q : Q.◌≤◌ w (Q.◌+◌ W (Q.◌*◌ ρ W)) = SR.lin (h SR.& q1) (reify SR.atom) unfold SR.follows in tt in
+    let wpos : Q.◌<◌ Q.𝟘 w = <_of_<_of_≤ Q.𝟘 _ w (SR.lin (Wp SR.& R4 SR.✕ W0) (reify SR.atom) unfold SR.follows in tt) lo_q in
+    let (ha, sw, sw0, a0) = isqrt_facts w wpos in
+    let (hA, sW, sW0, A0) = isqrt_facts W Wp in
+    let a = inv_sqrt w in
+    let A = inv_sqrt W in
+    let s = sqrt (rat w) in
+    let S = sqrt (rat W) in
+    let r = rat {R = ℝ} ρ in
+    let rr0 : 𝟘 ≤ r = rat_nonneg ρ R0 in
+    let r4 : r ≤ rat (1 // 4) = rat_mono _ _ R4 in
+    let em : rat {R = ℝ} (Q.◌*◌ ρ W) ≡ r * rat W = rat-mul ρ W in
+    let lo : rat (W) - r * rat W ≤ rat {R = ℝ} w =
+      lin (rat_mono _ _ lo_q & of_≡ (rat-sub W (Q.◌*◌ ρ W)) & of_≡ em) (reify atom) unfold follows in tt in
+    let hi : rat {R = ℝ} w ≤ rat W + r * rat W =
+      lin (rat_mono _ _ hi_q & of_≡ (rat-add W (Q.◌*◌ ρ W)) & of_≡ em) (reify atom) unfold follows in tt in
+    let Wr0 : 𝟘 ≤ rat {R = ℝ} W = rat_nonneg W W0 in
+    let rW : 𝟘 ≤ r * rat W = lin (rr0 ✕ Wr0) (reify atom) unfold follows in tt in
+    -- the root between (1 - 9 ρ / 16) S and (1 + ρ / 2) S
+    let L = 𝟙 - rat (9 // 16) * r in
+    let H = 𝟙 + rat (1 // 2) * r in
+    let L0 : 𝟘 ≤ L = lin r4 (reify atom) unfold follows in tt in
+    let H0 : 𝟘 ≤ H = lin rr0 (reify atom) unfold follows in tt in
+    let LL : L * L * rat W ≤ rat w = lin (lo & r4 ✕ rW & rW) (reify atom) unfold follows in tt in
+    let HH : rat {R = ℝ} w ≤ H * H * rat W = lin (hi & rr0 ✕ rW & rW) (reify atom) unfold follows in tt in
+    let LS : sqrt (L * L * rat W) ≡ L * S =
+      sqrt_unique _ _ (lin (L0 ✕ sW0) (reify atom) unfold follows in tt)
+        (to_≡ (lin (multiple (L * L) (of_≡ sW)) (reify atom) unfold follows in tt)) in
+    let HS : sqrt (H * H * rat W) ≡ H * S =
+      sqrt_unique _ _ (lin (H0 ✕ sW0) (reify atom) unfold follows in tt)
+        (to_≡ (lin (multiple (H * H) (of_≡ sW)) (reify atom) unfold follows in tt)) in
+    let s_lo : L * S ≤ s = subst (λ z. z ≤ s) LS (sqrt_mono _ _ LL) in
+    let s_hi : s ≤ H * S = subst (λ z. s ≤ z) HS (sqrt_mono _ _ HH) in
+    -- a - A = a A (S - s), and a is at most 64 / 55 of A
+    let aA : 𝟘 ≤ a * A = lin (a0 ✕ A0) (reify atom) unfold follows in tt in
+    let d : a - A ≡ a * A * (S - s) =
+      to_≡ (lin (multiple a (of_≡ hA) & multiple A (of_≡ ha)) (reify atom) unfold follows in tt) in
+    let la : L * a ≤ A = lin (aA ✕ s_lo & multiple A (of_≡ ha) & multiple (L * a) (of_≡ hA)) (reify atom) unfold follows in tt in
+    let a_le : a ≤ rat (64 // 55) * A = lin (la & r4 ✕ a0 & a0) (reify atom) unfold follows in tt in
+    let up : a - A ≤ rat (9 // 16) * r * a =
+      lin (of_≡ d & aA ✕ s_lo & multiple a (of_≡ hA) & multiple (r * a) (of_≡ hA)) (reify atom) unfold follows in tt in
+    let dn : A - a ≤ rat (1 // 2) * r * a =
+      lin (of_≡ d & aA ✕ s_hi & multiple a (of_≡ hA) & multiple (r * a) (of_≡ hA)) (reify atom) unfold follows in tt in
+    let ra : r * a ≤ r * (rat (64 // 55) * A) = lin (rr0 ✕ a_le) (reify atom) unfold follows in tt in
+    let rA : 𝟘 ≤ r * A = lin (rr0 ✕ A0) (reify atom) unfold follows in tt in
+    abs_le _ _ (lin (dn & ra & rA) (reify atom) unfold follows in tt) (lin (up & ra & rA) (reify atom) unfold follows in tt)
+
+-- rstd: r within ρ1 of 1 / sqrt w, w within ρ of W + e2: r against R = 1 / sqrt W
+pub rstd_real : (w W e2 r ρ ρ1 : ℚ)
+    → Q.◌<◌ Q.𝟘 W → Q.◌≤◌ Q.𝟘 e2 → Q.◌≤◌ Q.𝟘 ρ → Q.◌≤◌ ρ (1 // 4) → Q.◌≤◌ Q.𝟘 ρ1
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ w (Q.◌+◌ W e2))) (Q.◌*◌ ρ (Q.◌+◌ W e2))
+    → abs (rat r - inv_sqrt w) ≤ rat ρ1 * abs (inv_sqrt w)
+    → abs (rat r - inv_sqrt W)
+      ≤ (rat ρ1 * (𝟙 + rat ρ) + rat (2 // 3) * rat ρ) * inv_sqrt W
+        + rat (1 // 2) * rat e2 * (inv_sqrt W * inv_sqrt W * inv_sqrt W)
+rstd_real w W e2 r ρ ρ1 Wp E0 R0 R4 P0 hw hr =
+    let W' = Q.◌+◌ W e2 in
+    let wl : Q.◌≤◌ W W' = SR.lin E0 (reify SR.atom) unfold SR.follows in tt in
+    let W'p : Q.◌<◌ Q.𝟘 W' = <_of_<_of_≤ Q.𝟘 W W' Wp wl in
+    let k1 = isqrt_rel w W' ρ W'p R0 R4 hw in
+    let (k2a, k2b) = isqrt_shift W e2 Wp E0 in
+    let a = inv_sqrt w in
+    let A' = inv_sqrt W' in
+    let R = inv_sqrt W in
+    let (_, _, _, A'0) = isqrt_facts W' W'p in
+    let (_, _, _, Rr0) = isqrt_facts W Wp in
+    let rr0 : 𝟘 ≤ rat {R = ℝ} ρ = rat_nonneg ρ R0 in
+    let p10 : 𝟘 ≤ rat {R = ℝ} ρ1 = rat_nonneg ρ1 P0 in
+    let (k1a, k1b) = of_abs_le _ _ k1 in
+    let rA : 𝟘 ≤ rat ρ * A' = lin (rr0 ✕ A'0) (reify atom) unfold follows in tt in
+    let r4 : rat {R = ℝ} ρ ≤ rat (1 // 4) = rat_mono _ _ R4 in
+    let AR : A' ≤ R = lin k2a (reify atom) unfold follows in tt in
+    let rAR : rat ρ * A' ≤ rat ρ * R = lin (rr0 ✕ AR) (reify atom) unfold follows in tt in
+    let a_le : a ≤ (𝟙 + rat ρ) * R = lin (k1b & rA & AR & rAR) (reify atom) unfold follows in tt in
+    let a0 : 𝟘 ≤ a = lin (k1a & A'0 & r4 ✕ A'0) (reify atom) unfold follows in tt in
+    let aa : abs a ≡ a = Ord.abs_of_nonneg ℝ_algebra a a0 in
+    let (h1, h2) = of_abs_le _ _ hr in
+    let pa : rat ρ1 * a ≤ rat ρ1 * ((𝟙 + rat ρ) * R) = lin (p10 ✕ a_le) (reify atom) unfold follows in tt in
+    abs_le _ _
+      (lin (h1 & multiple (rat ρ1) (of_≡ aa) & pa & k1a & rAR & k2b) (reify atom) unfold follows in tt)
+      (lin (h2 & multiple (rat ρ1) (of_≡ aa) & pa & k1b & rAR & k2a & k2b) (reify atom) unfold follows in tt)
+
+-- ---- An output: y = fl (d r), d within k Z + 2 ^ -144 of D, r within e C + 2 ^ -100 R³ of R
+
+pub out_real : (d r D Z : ℚ) (R C R3 A kr er ey : ℝ)
+    → abs (rat d - rat D) ≤ kr * rat Z + rat (bit 144)
+    → abs (rat {R = ℝ} D) ≤ rat Z
+    → abs (rat r - R) ≤ er * C + rat (bit 100) * R3
+    → 𝟘 ≤ R → 𝟘 ≤ R3 → C ≡ R + A * A * R3 → 𝟘 ≤ A → A ≤ rat (Q.nat (N.◌^◌ 2 20))
+    → 𝟘 ≤ kr → kr ≤ rat (1 // 4) → 𝟘 ≤ er → er ≤ rat (1 // 4)
+    → (𝟙 + rat (unit_error binary32)) * (kr + rat (5 // 4) * er) + rat (unit_error binary32) ≤ ey
+    → abs (rat (fl binary32 (Q.◌*◌ d r)) - rat D * R)
+      ≤ ey * (rat Z * C) + rat (bit 96) * ((𝟙 + rat Z) * (𝟙 + R + R3))
+out_real d r D Z R C R3 A kr er ey hd hD hr R0 R30 Ce A0 Ab k0 k8 e0 e8 hk =
+    let u = rat {R = ℝ} (unit_error binary32) in
+    let Zr = rat {R = ℝ} Z in
+    let Z0 : 𝟘 ≤ Zr = lin (hD & Ord.abs_nonneg ℝ_algebra (rat {R = ℝ} D)) (reify atom) unfold follows in tt in
+    let ra = kr * Zr + rat (bit 144) in
+    let rb = er * C + rat (bit 100) * R3 in
+    let AA0 : 𝟘 ≤ A * A = lin (A0 ✕ A0) (reify atom) unfold follows in tt in
+    let AA : 𝟘 ≤ A * A * R3 = lin (AA0 ✕ R30) (reify atom) unfold follows in tt in
+    let RC : R ≤ C = lin (of_≡ Ce & AA) (reify atom) unfold follows in tt in
+    let AAb : A * A ≤ rat (Q.nat (N.◌^◌ 2 40)) = lin (Ab ✕ A0 & Ab) (reify atom) unfold follows in tt in
+    let Cb : C ≤ R + rat (Q.nat (N.◌^◌ 2 40)) * R3 = lin (of_≡ Ce & AAb ✕ R30) (reify atom) unfold follows in tt in
+    let C0 : 𝟘 ≤ C = lin (RC & R0) (reify atom) unfold follows in tt in
+    let aR : abs R ≡ R = Ord.abs_of_nonneg ℝ_algebra R R0 in
+    let m = err_mul (rat D) R d r ra rb hd hr in
+    let prev = ra * abs R + abs (rat {R = ℝ} D) * rb + ra * rb in
+    let f = err_fl binary32 (rat D * R) (Q.◌*◌ d r) prev m in
+    let sz = err_size (rat D * R) (Q.◌*◌ d r) prev m in
+    let dr : abs (rat {R = ℝ} D * R) ≤ Zr * R =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (rat D) R) & multiple (abs (rat {R = ℝ} D)) (of_≡ aR) & hD ✕ R0) (reify atom) unfold follows in tt in
+    -- prev, term by term
+    let rb0 : 𝟘 ≤ rb = lin (e0 ✕ C0 & R30) (reify atom) unfold follows in tt in
+    let ZC0 : 𝟘 ≤ Zr * C = lin (Z0 ✕ C0) (reify atom) unfold follows in tt in
+    let ZRC : Zr * R ≤ Zr * C = lin (Z0 ✕ RC) (reify atom) unfold follows in tt in
+    let p1 : ra * abs R ≤ kr * (Zr * C) + rat (bit 144) * R =
+      lin (multiple ra (of_≡ aR) & k0 ✕ ZRC) (reify atom) unfold follows in tt in
+    let p2 : abs (rat {R = ℝ} D) * rb ≤ Zr * rb = lin (hD ✕ rb0) (reify atom) unfold follows in tt in
+    let rak : ra ≤ rat (1 // 4) * Zr + rat (bit 144) = lin (k8 ✕ Z0) (reify atom) unfold follows in tt in
+    let p3 : ra * rb ≤ (rat (1 // 4) * Zr + rat (bit 144)) * rb = lin (rak ✕ rb0) (reify atom) unfold follows in tt in
+    let eC : er * C ≤ rat (1 // 4) * (R + rat (Q.nat (N.◌^◌ 2 40)) * R3) =
+      lin (e8 ✕ C0 & Cb) (reify atom) unfold follows in tt in
+    let eZC : er * (Zr * C) ≤ er * (Zr * C) = lin tt (reify atom) unfold follows in tt in
+    let pv : prev ≤ (kr + rat (5 // 4) * er) * (Zr * C) + rat (bit 144) * R + rat (5 // 4) * rat (bit 100) * (Zr * R3)
+        + rat (bit 144) * (rat (1 // 4) * (R + rat (Q.nat (N.◌^◌ 2 40)) * R3)) + rat (bit 144) * rat (bit 100) * R3 =
+      lin (p1 & p2 & p3 & eC) (reify atom) unfold follows in tt in
+    let ZR0 : 𝟘 ≤ Zr * R = lin (Z0 ✕ R0) (reify atom) unfold follows in tt in
+    let ZR30 : 𝟘 ≤ Zr * R3 = lin (Z0 ✕ R30) (reify atom) unfold follows in tt in
+    let key : ((𝟙 + u) * (kr + rat (5 // 4) * er) + u) * (Zr * C) ≤ ey * (Zr * C) = lin (hk ✕ ZC0) (reify atom) unfold follows in tt in
+    lin (f & sz & dr & pv & key & ZRC & ZR0 & ZR30 & Z0 & R0 & R30 & k0 & e0 & ZC0) (reify atom) unfold follows in tt
+
+-- 1 / sqrt q is never negative
+pub inv_sqrt_nonneg : (q : ℚ) → 𝟘 ≤ inv_sqrt q
+inv_sqrt_nonneg q =
+    elim (QL.≤_dec q Q.𝟘) [
+    | inl le ↦ subst (λ z. 𝟘 ≤ z) (sym (inv_sqrt_nonpos q le)) (lin tt (reify atom) unfold follows in tt)
+    | inr lt ↦ (isqrt_facts q lt).3
+    ]
