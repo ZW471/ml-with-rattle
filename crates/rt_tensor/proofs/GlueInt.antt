@@ -1,0 +1,21 @@
+-- Casting a small whole number to binary32 is exact.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌, ℕ
+from RattleFloats.Ieee use binary32, of_int
+from RattleFloats.Proofs.FloatOps use round_gives
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use HasVal
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use nat
+use reals.Rational.RatLaws as QL
+from std.Bool use false
+from std.Logic use inl
+from std.Path use ◌∙◌
+
+pub of_int32_val : (n : ℕ) → N.◌≤◌ n (2 ^ 24) → HasVal (of_int binary32 (pos n)) (nat n)
+of_int32_val n h =
+    let upper = QL.nat_mono n _ (omega only h) in
+    let lower = lin (upper & QL.//_nonneg n 1) (reify atom) unfold follows in tt in
+    let (fine, v) = round_gives binary32 false n 1 omega (inl (lower, upper)) in
+    (fine, v ∙ fl-nat binary32 n h)

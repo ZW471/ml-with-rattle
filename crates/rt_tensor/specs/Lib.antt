@@ -14,6 +14,8 @@ from RattleIntegers.Integer use negsuc, pos
 pub from RattleFloats.Value use IsFinite
 pub from RattleFloats.Proofs.Bounds use NotNan
 
+pub mod Calculus
+
 -- The product of a list of numbers: the element count of a shape.
 abbrev pub product : List ℕ → ℕ
 product [] = 1

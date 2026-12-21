@@ -1,7 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rt_tensor.specs.Calculus use BackwardElement
+from RattleIeee.Float use Float
 
-from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
 from std.Bool use true
@@ -82,4 +84,11 @@ abbrev pub cpu-row_loss {𝓁} : cpu-row_loss-given {𝓁, _}
 cpu-row_loss = record {
   loop-c = λ now. AllFinite now.row.now → ((now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → IsFinite now.m));
   loop-c-2 = λ now. AllFinite now.row.now → IsFinite now.m → Plus now.s × IsFinite now.picked;
+}
+
+-- unary_bwd writes dx[i] = dout[i] * un_deriv(x[i]); the elements before i are the backward elements.
+abbrev pub cpu-unary_bwd {𝓁} : cpu-unary_bwd-given {𝓁, _}
+cpu-unary_bwd = record {
+  loop-i = λ now. (j : ℕ) (g v r : Float) → j < now.i → get_elem? now.dout.now j ≡ Some g → get_elem? now.x.now j ≡ Some v
+      → get_elem? now.dx.old j ≡ Some r → BackwardElement now.op now.p0 now.p1 g v r;
 }

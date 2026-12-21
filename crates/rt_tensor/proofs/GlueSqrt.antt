@@ -1,0 +1,104 @@
+-- binary32's sqrt rounds a rational within a part in 2 ^ 2000 of the real square root.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, fin
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.FloatOps use Made, root_nonneg, root_squares, root_to_round_near, val-zero
+from RattleFloats.Proofs.Fractions use //_pos
+from RattleFloats.Proofs.Powers use RoundsWithin-fewer
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-mul, rat_mono, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Results use Close, RoundsWithin-of_Close, round_rat-of_Made
+from RattleFloats.Proofs.Sqrt use root_to_round-//
+use RattleFloats.Solve.Real as SReal
+from RattleFloats.Rounds use RoundsWithin, bit, real, round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Value use IsFinite, root, root_to_round, val
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+use native.Nat as Nat
+from reals.Analysis.Sqrt use sqrt, sqrt_mono, sqrt_nonneg, sqrt_unique
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+use reals.Rational.RatLaws as QL
+from reals.Rational.Rat use 𝟘, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Path use refl, subst, ◌≡◌
+
+-- a positive finite float's sqrt is `round` of a fraction whose value is root_to_round
+sqrt_made : (f : Format) (x : Float) → IsFinite x → 𝟘 < val x → Made f (F.sqrt f x) (root_to_round (val x))
+unfolding val
+sqrt_made f (fin false (suc _) e) _ _ =
+    (false, _, _, pow_pos 2272, refl, root_to_round-// _ _ (down_pos e))
+sqrt_made f (fin s zero e) _ positive =
+    absurd (lin (positive & val-zero s e) (reify atom) unfold follows in tt)
+sqrt_made f (fin true (suc m) e) _ positive =
+    let size = //_pos _ _ (Nat.mul-pos {m = suc m} omega (up_pos e)) (down_pos e) in
+    absurd (lin (size & positive) (reify atom) unfold follows in tt)
+sqrt_made _ _ never _ = absurd never
+
+pub sqrt_rounds_within : (f : Format) (x : Float)
+    → IsFinite x
+    → bit 300 ≤ val x
+    → RoundsWithin f 2000 (sqrt (real x)) (F.sqrt f x)
+sqrt_rounds_within f x X big =
+    let v = val x in
+    let r = root v in
+    let t = root_to_round v in
+    let sl : 𝟘 ≤ root_slack = QL.//_nonneg _ _ in
+    let B : 𝟘 ≤ bit 300 = QL.//_nonneg _ _ in
+    let V : 𝟘 ≤ v = lin (big & B) (reify atom) unfold follows in tt in
+    let (sq1, sq2) = root_squares v V in
+    let (n1, n2) = root_to_round_near v in
+    let R0 = root_nonneg v in
+    let C : 𝟘 ≤ bit 151 = QL.//_nonneg _ _ in
+    let reach : bit 151 ≤ r + root_slack = elim (QL.≤_dec (bit 151) (r + root_slack)) [
+      | inl ok ↦ ok
+      | inr beyond ↦
+          let under = QL.total _ _ beyond in
+          let A : 𝟘 ≤ r + root_slack = lin (R0 & sl) (reify atom) unfold follows in tt in
+          absurd (lin (sq2 & big & under ✕ A & under ✕ C) (reify atom) unfold follows in tt)
+    ] in
+    let a = r + root_slack in
+    let A : 𝟘 ≤ a = lin (R0 & sl) (reify atom) unfold follows in tt in
+    let nonzero : ¬ (t ≡ 𝟘) = λ z. lin (z & n1 & reach) (reify atom) unfold follows in tt in
+    let positive : 𝟘 < v = λ n. lin (n & big) (reify atom) unfold follows in tt in
+    let is : F.sqrt f x ≡ round_rat f t =
+      round_rat-of_Made f _ _ (sqrt_made f x X positive) nonzero in
+    let y : ℝ = sqrt (rat v) in
+    let lowS : R.◌≤◌ (rat r) y =
+      subst (λ w. R.◌≤◌ w y) (sqrt_unique (R.◌*◌ (rat r) (rat r)) (rat r) (rat_nonneg r R0) refl)
+        (sqrt_mono _ _ (subst (λ w. R.◌≤◌ w (rat v)) (rat-mul r r) (rat_mono _ _ sq1))) in
+    let highS : R.◌≤◌ y (rat a) =
+      subst (λ w. R.◌≤◌ y w) (sqrt_unique (R.◌*◌ (rat a) (rat a)) (rat a) (rat_nonneg a A) refl)
+        (sqrt_mono _ _ (subst (λ w. R.◌≤◌ (rat v) w) (rat-mul a a) (rat_mono _ _ sq2))) in
+    let k : root_slack ≤ bit 2000 * r = lin reach (reify atom) unfold follows in tt in
+    let n1' = rat_mono _ _ n1 in
+    let n2' = rat_mono _ _ n2 in
+    let k' = rat_mono _ _ k in
+    let eA = rat-add r root_slack in
+    let eK = rat-mul (bit 2000) r in
+    let P = rat_nonneg (bit 2000) (QL.//_nonneg _ _) in
+    let ay = abs_of_nonneg ℝ_algebra y (sqrt_nonneg _) in
+    let close : Close (bit 2000) y t =
+      abs_le _ _
+        (SReal.lin (highS & n1' & k' & SReal.of_≡ eA & SReal.of_≡ eK & P ✕ lowS
+            & SReal.multiple (rat (bit 2000)) (SReal.of_≡ ay))
+          (reify atom) unfold follows in tt)
+        (SReal.lin (lowS & n2' & k' & SReal.of_≡ eA & SReal.of_≡ eK & P ✕ lowS
+            & SReal.multiple (rat (bit 2000)) (SReal.of_≡ ay))
+          (reify atom) unfold follows in tt) in
+    RoundsWithin-of_Close f 2000 (bit 2000) y t (F.sqrt f x) is close
+      (lin tt (reify atom) unfold follows in tt)
+
+-- the same with any coarser part
+pub sqrt_rounds_fewer : (f : Format) (e : ℕ) (x : Float)
+    → IsFinite x
+    → bit 300 ≤ val x
+    → N.◌≤◌ e 2000
+    → RoundsWithin f e (sqrt (real x)) (F.sqrt f x)
+sqrt_rounds_fewer f e x X big h = RoundsWithin-fewer f e 2000 _ _ h (sqrt_rounds_within f x X big)

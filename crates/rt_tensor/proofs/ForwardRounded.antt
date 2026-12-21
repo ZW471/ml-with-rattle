@@ -1,0 +1,209 @@
+-- The forward formulas of `un_scalar` that round once: a product, a sum or a quotient of finite
+-- operands is the rounding of its exact value, and `sin` and `ln` are within a part in 2 ^ 52 of the
+-- real function before they round.
+from RattleGenerated.Prelude use ThisTarget
+mod ForwardRounded ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-un_scalar-returns-in-AddScalar-goal, cpu-un_scalar-returns-in-Log-goal,
+    cpu-un_scalar-returns-in-Recip-goal, cpu-un_scalar-returns-in-Scale-goal,
+    cpu-un_scalar-returns-in-Sin-goal, cpu-un_scalar-returns-in-Square-goal
+from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
+from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+use Rattle.core.specs.Numbers.Elementary as E
+from Rattle.core.specs.Numbers.Elementary.Functions use ln-log
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, nan, of_bits, rounded
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Proofs.Real use rat-add, rat-mul, ≤_refl
+from RattleFloats.Proofs.Results use add_rounds, div_rounds, mul_rounds
+from RattleFloats.Rounds use Rounds, RoundsWithin, real, round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+from RattleIntegers.Integer use ℤ
+use reals.Analysis.Trig as Trig
+from reals.Analysis.Log use log
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, rat, 𝟘, ◌#◌, ◌*◌, ◌+◌, ◌<◌
+from reals.Field.FieldLaws use rat-lt
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.RatFacts use zero-lt-one
+from reals.Rational.RatLaws use //_nonneg, mul-inv, mul-one, mul_assoc
+from native.Rat use mul-zero, zero-mul, <_irrefl, <_of_<_of_≤
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rounding a rational
+
+-- A rational rounds as itself: both ends of the interval are the number.
+pub rounds_exact : (f : Format) (q : Q.ℚ) → Rounds f (rat q) (round_rat f q)
+unfolding Rounds
+rounds_exact f q none = none (q, q, ≤_refl _, ≤_refl _, refl, refl)
+
+-- r rounds a rational q whose real value is y.
+rounds_of : (y : ℝ) (q : Q.ℚ) (r : Float) → rat q ≡ y → r ≡ round_rat binary32 q → Rounds binary32 y r
+rounds_of y q r same is =
+    subst (Rounds binary32 y) (sym is) (subst (λ z. Rounds binary32 z (round_rat binary32 q)) same (rounds_exact binary32 q))
+
+-- ---- Facts of ℚ
+
+one_ne_zero : ¬ (Q.𝟙 ≡ Q.𝟘)
+one_ne_zero same = <_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) same zero-lt-one)
+
+-- A square of what is not 0 is not 0.
+square_ne_zero : (q : Q.ℚ) → ¬ (q ≡ Q.𝟘) → ¬ (Q.◌*◌ q q ≡ Q.𝟘)
+square_ne_zero q nonzero zero_square =
+    nonzero (sym (mul-one q) ∙ ap (λ w. Q.◌*◌ q w) (sym (mul-inv q nonzero)) ∙ sym (mul_assoc q q (Q.inv q))
+      ∙ ap (λ w. Q.◌*◌ w (Q.inv q)) zero_square ∙ zero-mul (Q.inv q))
+
+nonpos_neg : (a b : ℕ) → Q.◌≤◌ (Q.neg (Q.◌//◌ a b)) Q.𝟘
+nonpos_neg a b = lin (//_nonneg a b) (reify atom) unfold follows in tt
+
+-- A float with the sign - is at most 0.
+val_minus_nonpos : (m : ℕ) (e : ℤ) → Q.◌≤◌ (val (fin true m e)) Q.𝟘
+unfolding val
+val_minus_nonpos m e = nonpos_neg _ _
+
+-- ---- Operations that give no NaN
+
+mul_no_nan : (x y : Float) → IsFinite x → IsFinite y → NotNan (F.mul binary32 x y)
+mul_no_nan (fin _ _ _) (fin _ _ _) _ _ = rw is_nan-round refl
+mul_no_nan _ (fin _ _ _) never _ = absurd never
+mul_no_nan _ _ _ never = absurd never
+
+div_no_nan : (x y : Float) → IsFinite x → IsFinite y → ¬ (val y ≡ Q.𝟘) → NotNan (F.div binary32 x y)
+div_no_nan (fin _ _ _) (fin _ (suc n) _) _ _ _ = rw (eqb-suc-zero n, is_nan-round) refl
+div_no_nan (fin _ _ _) (fin t zero d) _ _ nonzero = absurd (nonzero (val-zero t d))
+div_no_nan _ (fin _ _ _) never _ _ = absurd never
+div_no_nan _ _ _ never _ = absurd never
+
+-- ---- The cases
+
+-- x * x
+square_case : (x r : Float) → T (fits binary32 x)
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 x)
+    → IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (real x * real x) r
+square_case x r held same finite nonzero =
+    let is : r ≡ F.mul binary32 x x =
+      result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x held finite) (operand_of x held finite))
+        (mul_no_nan x x finite finite) in
+    rounds_of _ _ r (rat-mul (val x) (val x))
+      (is ∙ mul_rounds binary32 x x finite finite (square_ne_zero (val x) nonzero))
+
+-- x * p0
+scale_case : (x p r : Float) → T (fits binary32 x) → T (fits binary32 p)
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 p)
+    → IsFinite x → IsFinite p → ¬ (Q.◌*◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x * real p) r
+scale_case x p r x_held p_held same x_finite p_finite nonzero =
+    let is : r ≡ F.mul binary32 x p =
+      result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x x_held x_finite) (operand_of p p_held p_finite))
+        (mul_no_nan x p x_finite p_finite) in
+    rounds_of _ _ r (rat-mul (val x) (val p)) (is ∙ mul_rounds binary32 x p x_finite p_finite nonzero)
+
+-- x + p0
+add_case : (x p r : Float) → T (fits binary32 x) → T (fits binary32 p)
+    → canonicalize r ≡ F.add binary32 (rounded binary32 x) (rounded binary32 p)
+    → IsFinite x → IsFinite p → ¬ (Q.◌+◌ (val x) (val p) ≡ Q.𝟘) → Rounds binary32 (real x + real p) r
+add_case x p r x_held p_held same x_finite p_finite nonzero =
+    let is : r ≡ F.add binary32 x p =
+      result_of_number r _ (same ∙ ap₂ (F.add binary32) (operand_of x x_held x_finite) (operand_of p p_held p_finite))
+        (add_no_nan x p (finite_no_nan x x_finite) p_finite) in
+    rounds_of _ _ r (rat-add (val x) (val p)) (is ∙ add_rounds binary32 x p x_finite p_finite nonzero)
+
+-- The literal 1.0 of the kernel, as the goal writes it: converted to a `MaybeNan`.
+abbrev lit_one : Float
+lit_one = rounded binary32 (of_bits binary32 1065353216)
+
+lit_one_val : val lit_one ≡ Q.𝟙
+unfolding val
+lit_one_val = refl
+
+-- What is apart from 0 is not 0.
+nonzero_of_apart : (x : Float) → real x # 𝟘 → ¬ (val x ≡ Q.𝟘)
+nonzero_of_apart x apart vanishes = elim apart [
+  | inl below ↦ <_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ z Q.𝟘) vanishes ((rat-lt ℝ (val x) Q.𝟘).1 below))
+  | inr above ↦ <_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) vanishes ((rat-lt ℝ Q.𝟘 (val x)).1 above))
+]
+
+-- 1.0 / x
+recip_case : (x r : Float) → T (fits binary32 x)
+    → canonicalize r ≡ F.div binary32 lit_one (rounded binary32 x)
+    → IsFinite x → (k : real x # 𝟘) → Rounds binary32 (inv (real x) k) r
+recip_case x r held same finite apart =
+    let nonzero = nonzero_of_apart x apart in
+    let unit : Q.◌*◌ (val x) (Q.◌/◌ (val lit_one) (val x)) ≡ Q.𝟙 =
+      ap (λ w. Q.◌*◌ (val x) w) (ap (λ w. Q.◌*◌ w (Q.inv (val x))) lit_one_val ∙ one_mul (Q.inv (val x)))
+      ∙ mul-inv (val x) nonzero in
+    let quotient_nonzero : ¬ (Q.◌/◌ (val lit_one) (val x) ≡ Q.𝟘) =
+      λ vanishes. one_ne_zero (sym unit ∙ ap (λ w. Q.◌*◌ (val x) w) vanishes ∙ mul-zero (val x)) in
+    let is : r ≡ F.div binary32 lit_one x =
+      result_of_number r _ (same ∙ ap (F.div binary32 lit_one) (operand_of x held finite))
+        (div_no_nan lit_one x tt finite nonzero) in
+    let exact : rat (Q.◌/◌ (val lit_one) (val x)) ≡ inv (real x) apart =
+      sym (inv_unique (real x) _ apart (sym (rat-mul (val x) _) ∙ ap rat unit)) in
+    rounds_of _ _ r exact (is ∙ div_rounds binary32 lit_one x tt finite nonzero quotient_nonzero)
+
+-- sin x
+sin_case : (x r : Float) → E.Near32 (E.sin x) r
+    → IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) r
+sin_case (fin _ (suc _) _) _ near _ _ = near
+sin_case (fin s zero e) _ _ _ nonzero = absurd (nonzero (val-zero s e))
+sin_case (inf _) _ _ never _ = absurd never
+sin_case (nan _ _ _) _ _ never _ = absurd never
+
+-- ln x
+log_case : (x r : Float) → E.Near32 (E.ln x) r
+    → IsFinite x → (h : 𝟘 < real x) → RoundsWithin binary32 52 (log (real x) h) r
+log_case (fin false (suc m) e) r near _ h =
+    subst (λ y. RoundsWithin binary32 52 y r) (ln-log (val (fin false (suc m) e)) h) near
+log_case (fin true (suc m) e) _ _ _ h =
+    absurd (<_irrefl Q.𝟘
+      (<_of_<_of_≤ Q.𝟘 _ Q.𝟘 ((rat-lt ℝ Q.𝟘 (val (fin true (suc m) e))).1 h) (val_minus_nonpos (suc m) e)))
+log_case (fin s zero e) _ _ _ h =
+    absurd (<_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) (val-zero s e) ((rat-lt ℝ Q.𝟘 (val (fin s zero e))).1 h)))
+log_case (inf _) _ _ never _ = absurd never
+log_case (nan _ _ _) _ _ never _ = absurd never
+
+-- ---- The goals: the arm's op makes `ForwardModel` its case
+
+pub cpu-un_scalar-returns-in-Square {𝓁} : cpu-un_scalar-returns-in-Square-goal {𝓁}
+cpu-un_scalar-returns-in-Square known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.mul.result) (sym known.in-Square.is)
+      (square_case known.args.x known.mul.result known.ranges.x.0 known.mul.ensures.value)
+
+pub cpu-un_scalar-returns-in-Scale {𝓁} : cpu-un_scalar-returns-in-Scale-goal {𝓁}
+cpu-un_scalar-returns-in-Scale known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.mul-in-Scale.result)
+      (sym known.in-Scale.is)
+      (scale_case known.args.x known.args.p0 known.mul-in-Scale.result known.ranges.x.0 known.ranges.p0.0
+        known.mul-in-Scale.ensures.value)
+
+pub cpu-un_scalar-returns-in-AddScalar {𝓁} : cpu-un_scalar-returns-in-AddScalar-goal {𝓁}
+cpu-un_scalar-returns-in-AddScalar known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.add.result) (sym known.in-AddScalar.is)
+      (add_case known.args.x known.args.p0 known.add.result known.ranges.x.0 known.ranges.p0.0 known.add.ensures.value)
+
+pub cpu-un_scalar-returns-in-Recip {𝓁} : cpu-un_scalar-returns-in-Recip-goal {𝓁}
+cpu-un_scalar-returns-in-Recip known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.div-in-Recip.result)
+      (sym known.in-Recip.is)
+      (recip_case known.args.x known.div-in-Recip.result known.ranges.x.0 known.div-in-Recip.ensures.value)
+
+pub cpu-un_scalar-returns-in-Sin {𝓁} : cpu-un_scalar-returns-in-Sin-goal {𝓁}
+cpu-un_scalar-returns-in-Sin known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.sin.result) (sym known.in-Sin.is)
+      (sin_case known.args.x known.sin.result known.sin.ensures.near)
+
+pub cpu-un_scalar-returns-in-Log {𝓁} : cpu-un_scalar-returns-in-Log-goal {𝓁}
+cpu-un_scalar-returns-in-Log known =
+    subst (λ o. ForwardModel o known.args.p0 known.args.p1 known.args.x known.ln.result) (sym known.in-Log.is)
+      (log_case known.args.x known.ln.result known.ln.ensures.near)

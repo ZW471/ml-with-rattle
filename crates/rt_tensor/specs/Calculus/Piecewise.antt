@@ -1,0 +1,62 @@
+-- The derivatives of the piecewise unary kernels away from their kinks: ReLU and the absolute value.
+from reals.Analysis.Partial use DerivAt, DerivAt-of_square, Near
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use Archimedean, abs, max, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, max-eq_left, max-eq_right, rat-lt, reify, zero-add, ≤_of_<, ≤_refl
+from reals.Field.Strict use sub-pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Solver.Linear use decide, lin, over, ◌&◌
+from reals.Solver.Poly use follows
+from std.Logic use ∥∥₁_map
+from std.Path use subst, ◌≡◌
+
+-- y - x - (y - x) * 1 is within 0 of 0: the remainder of a function that is the identity nearby
+zero_rest : (x y : ℝ) → y - x - (y - x) * 𝟙 ≤± 𝟘 * ((y - x) * (y - x))
+zero_rest = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt, decide unfold follows in tt)
+
+-- 0 - 0 - (y - x) * 0 is within 0 of 0: the remainder of a function that is 0 nearby
+flat_rest : (x y : ℝ) → 𝟘 - 𝟘 - (y - x) * 𝟘 ≤± 𝟘 * ((y - x) * (y - x))
+flat_rest = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt, decide unfold follows in tt)
+
+-- near a positive x, every y is positive: within q of x, where 0 < q < x
+near_pos : (x y q : ℝ) → q < x → y - x ≤± q → 𝟘 ≤ y
+near_pos x y q below close = go x y q (≤_of_< _ _ below) close
+  where
+    go : (x y q : ℝ) → q ≤ x → y - x ≤± q → 𝟘 ≤ y
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k.0) unfold follows in tt
+
+-- near a negative x, every y is negative: within q of x, where 0 < q < -x
+near_neg : (x y q : ℝ) → q < neg x → y - x ≤± q → y ≤ 𝟘
+near_neg x y q below close = go x y q (≤_of_< _ _ below) close
+  where
+    go : (x y q : ℝ) → q ≤ neg x → y - x ≤± q → y ≤ 𝟘
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k.1) unfold follows in tt
+
+-- ReLU is max x 0; at a positive x its derivative is 1
+pub relu_deriv_pos : (x : ℝ) → 𝟘 < x → DerivAt (λ y (k : Unit {0}). max y 𝟘) x tt 𝟙
+relu_deriv_pos x pos =
+    DerivAt-of_square (λ y k. max y 𝟘) x tt 𝟙 𝟘 near (≤_refl 𝟘)
+  where
+    near : Near x (λ y (k : Unit {0}). max y 𝟘 - max x 𝟘 - (y - x) * 𝟙 ≤± 𝟘 * ((y - x) * (y - x)))
+    near = ∥∥₁_map (ℝ_archimedean.archimedean 𝟘 x pos) λ (q, above, below).
+        (q, (rat-lt ℝ Q.𝟘 q).1 above,
+          λ y k close.
+            rw (max-eq_left ℝ y 𝟘 (near_pos x y (rat q) below close), max-eq_left ℝ x 𝟘 (≤_of_< _ _ pos))
+              (zero_rest x y))
+
+-- at a negative x its derivative is 0
+pub relu_deriv_neg : (x : ℝ) → x < 𝟘 → DerivAt (λ y (k : Unit {0}). max y 𝟘) x tt 𝟘
+relu_deriv_neg x negative =
+    DerivAt-of_square (λ y k. max y 𝟘) x tt 𝟘 𝟘 near (≤_refl 𝟘)
+  where
+    neg_pos : 𝟘 < neg x
+    neg_pos = subst (λ z. 𝟘 < z) (zero-add (neg x)) (sub-pos x 𝟘 negative)
+
+    near : Near x (λ y (k : Unit {0}). max y 𝟘 - max x 𝟘 - (y - x) * 𝟘 ≤± 𝟘 * ((y - x) * (y - x)))
+    near = ∥∥₁_map (ℝ_archimedean.archimedean 𝟘 (neg x) neg_pos) λ (q, above, below).
+        (q, (rat-lt ℝ Q.𝟘 q).1 above,
+          λ y k close.
+            rw (max-eq_right ℝ y 𝟘 (near_neg x y (rat q) below close), max-eq_right ℝ x 𝟘 (≤_of_< _ _ negative))
+              (flat_rest x y))

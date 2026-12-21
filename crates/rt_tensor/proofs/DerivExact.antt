@@ -1,0 +1,132 @@
+-- The derivatives of the piecewise-constant unary ops: what `un_deriv` returns for Relu, Abs and Clamp,
+-- against the real value of its arguments. Each arm returns a literal; the branch it takes is fixed by a
+-- float comparison, which for finite operands says what the order of their real values says.
+from RattleGenerated.Prelude use ThisTarget
+mod DerivExact ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-un_deriv-returns-in-Relu-goal, cpu-un_deriv-returns-in-Abs-goal, cpu-un_deriv-returns-in-Clamp-goal
+from Rattle.rt_tensor.specs use one, plus_zero
+from Rattle.rt_tensor.specs.Calculus use DerivModel, minus_one
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, of_bits
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Rounds use real
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌<◌
+from reals.Field.FieldLaws use rat-lt
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use total
+from native.Rat use <_irrefl, <_trans
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The literals of the kernel
+
+abbrev lit_zero : Float
+lit_zero = of_bits binary32 0
+
+lit_one_is : of_bits binary32 1065353216 ≡ one
+lit_one_is = refl
+
+lit_zero_is : lit_zero ≡ plus_zero
+lit_zero_is = refl
+
+lit_minus_one_is : of_bits binary32 3212836864 ≡ minus_one
+lit_minus_one_is = refl
+
+lit_zero_finite : IsFinite lit_zero
+lit_zero_finite = tt
+
+lit_zero_val : val lit_zero ≡ Q.𝟘
+lit_zero_val = val-zero false (pos 0)
+
+-- ---- Comparisons of finite floats, through their values
+
+-- A strict order of the real values makes `<` true.
+lt_true : (a b : Float) → IsFinite a → IsFinite b → real a < real b → F.lt a b ≡ true
+lt_true a b af bf h = true_of_T _ ((lt_iff a b af bf).1 ((rat-lt ℝ (val a) (val b)).1 h))
+
+-- ... and `<=`.
+le_true : (a b : Float) → IsFinite a → IsFinite b → real a < real b → F.le a b ≡ true
+le_true a b af bf h =
+    true_of_T _ ((le_iff a b af bf).1 (total (val b) (val a) ((rat-lt ℝ (val a) (val b)).1 h)))
+
+-- `<` true and the reverse strict order of the real values cannot both hold.
+lt_asym : (a b : Float) → IsFinite a → IsFinite b → F.lt a b ≡ true → ¬ (real b < real a)
+lt_asym a b af bf e h =
+    <_irrefl (val a) (<_trans _ _ _ ((lt_iff a b af bf).0 (T_of_true _ e)) ((rat-lt ℝ (val b) (val a)).1 h))
+
+-- `<=` true and the reverse strict order of the real values cannot both hold.
+le_asym : (a b : Float) → IsFinite a → IsFinite b → F.le a b ≡ true → ¬ (real b < real a)
+le_asym a b af bf e h = ((rat-lt ℝ (val b) (val a)).1 h) ((le_iff a b af bf).0 (T_of_true _ e))
+
+-- A test that is false is not true.
+both : {b : Bool} → b ≡ false → ¬ (b ≡ true)
+both is_false is_true = false≢true (sym is_false ∙ is_true)
+
+-- 0 < x and x < 0 against the literal 0.0.
+zero_lt : (x : Float) → 𝟘 < real x → real lit_zero < real x
+zero_lt x h = subst (λ q. rat q < real x) (sym lit_zero_val) h
+
+lt_zero : (x : Float) → real x < 𝟘 → real x < real lit_zero
+lt_zero x h = subst (λ q. real x < rat q) (sym lit_zero_val) h
+
+-- ---- The goals
+
+pub cpu-un_deriv-returns-in-Relu {𝓁} : cpu-un_deriv-returns-in-Relu-goal {𝓁}
+cpu-un_deriv-returns-in-Relu known =
+    subst (λ o. DerivModel o known.args.p0 known.args.p1 known.args.x known.if-x-gt0.value) (sym known.in-Relu.is)
+      (λ x_fin. elim known.if-x-gt0.branch [
+        | inl way ↦
+            (λ _. way.value-is ∙ lit_one_is,
+              λ negative. absurd (lt_asym lit_zero known.args.x lit_zero_finite x_fin way.if-x-gt0.is
+                (lt_zero known.args.x negative)))
+        | inr way ↦
+            (λ positive. absurd (both way.if-x-gt0.is
+                (lt_true lit_zero known.args.x lit_zero_finite x_fin (zero_lt known.args.x positive))),
+              λ _. way.value-is ∙ lit_zero_is)
+      ])
+
+pub cpu-un_deriv-returns-in-Abs {𝓁} : cpu-un_deriv-returns-in-Abs-goal {𝓁}
+cpu-un_deriv-returns-in-Abs known =
+    subst (λ o. DerivModel o known.args.p0 known.args.p1 known.args.x known.if-x-gt0-in-Abs.value)
+      (sym known.in-Abs.is)
+      (λ x_fin. elim known.if-x-gt0-in-Abs.branch [
+        | inl way ↦
+            (λ _. way.value-is ∙ lit_one_is,
+              λ negative. absurd (lt_asym lit_zero known.args.x lit_zero_finite x_fin way.if-x-gt0-in-Abs.is
+                (lt_zero known.args.x negative)))
+        | inr way ↦
+            (λ positive. absurd (both way.if-x-gt0-in-Abs.is
+                (lt_true lit_zero known.args.x lit_zero_finite x_fin (zero_lt known.args.x positive))),
+              λ negative. elim way.if-x-lt0.branch [
+                | inl inner ↦ way.value-is ∙ inner.value-is ∙ lit_minus_one_is
+                | inr inner ↦ absurd (both inner.if-x-lt0.is
+                    (lt_true known.args.x lit_zero x_fin lit_zero_finite (lt_zero known.args.x negative)))
+              ])
+      ])
+
+pub cpu-un_deriv-returns-in-Clamp {𝓁} : cpu-un_deriv-returns-in-Clamp-goal {𝓁}
+cpu-un_deriv-returns-in-Clamp known =
+    subst (λ o. DerivModel o known.args.p0 known.args.p1 known.args.x known.after-if-x-p0.value)
+      (sym known.in-Clamp.is)
+      (λ x_fin p0_fin p1_fin. elim known.after-if-x-p0.branch [
+        | inl way ↦
+            (λ _ _. way.value-is ∙ lit_one_is,
+              λ below. absurd (le_asym known.args.p0 known.args.x p0_fin x_fin way.if-x-p0.is below),
+              λ above. absurd (le_asym known.args.x known.args.p1 x_fin p1_fin way.if-x-p1.is above))
+        | inr way ↦
+            (λ low high. elim way.not-then-x-p0.branch [
+                | inl inner ↦ absurd (both inner.if-x-p0.is (le_true known.args.p0 known.args.x p0_fin x_fin low))
+                | inr inner ↦ absurd (both inner.if-x-p1.is (le_true known.args.x known.args.p1 x_fin p1_fin high))
+              ],
+              λ _. way.value-is ∙ lit_zero_is,
+              λ _. way.value-is ∙ lit_zero_is)
+      ])

@@ -1,0 +1,130 @@
+-- The unary kernels against the real numbers: what `un_scalar`, `un_deriv` and `sigmoid` return, op by
+-- op, in terms of the real value of their float arguments. Each case is a Type 0 statement a clause may
+-- name; the theorems that the derivative formulas are the derivatives of the forward formulas, over
+-- AnTT's reals, live in `Calculus/`.
+from RattleGenerated.Prelude use true, ⊤, ◌≡◌
+from Prim.Native.Nat use ◌^◌
+from Rattle.rt_tensor.types use ops-UnOp as UnOp
+use Rattle.core.specs.Numbers.Elementary.Functions as Functions
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use Rounds, RoundsWithin, bit, real
+from RattleFloats.Value use IsFinite, least_normal, val
+from RattleIeee.Float use Float, binary32, fin
+from RattleIntegers.Integer use pos
+from Rattle.rt_tensor.specs use one, plus_zero
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+use reals.Analysis.Exp as Exp
+use reals.Analysis.Trig as Trig
+from reals.Analysis.Log use log
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.Strict use square-pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Logic use inr
+
+-- The derivatives of the forward formulas, over the reals.
+pub mod Basic
+pub mod Sigmoid
+pub mod Softmax
+pub mod Piecewise
+pub mod Unary
+pub mod Rows
+pub mod LayerNorm
+
+-- -1.0
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+-- x is finite and at least -64, so that exp (-x) is at most 3 ^ 64 and stays well inside binary32: the
+-- hypothesis of every clause that goes through the sigmoid.
+abbrev pub Tame : Float → Type 0
+Tame x = IsFinite x × Q.◌≤◌ (Q.neg (Q.nat 64)) (val x)
+
+-- r is finite, and its value is y to within a part ε of the size c, plus τ. The formulas that subtract
+-- nearly equal values (`1.0 - s`, `1.0 - t * t`) lose their relative accuracy there, so their clauses
+-- measure the error against the size c of the terms before the cancellation.
+abbrev pub Nearly : ℚ → ℚ → ℝ → ℝ → Float → Type 0
+Nearly ε τ c y r = IsFinite r × (abs (real r - y) ≤ rat ε * c + rat τ)
+
+-- 1 / sqrt x of a positive real: the forward formula of Rsqrt, and the factor of its derivative
+abbrev pub rsqrt : (x : ℝ) → 𝟘 < x → ℝ
+rsqrt x h = inv (sqrt x) (inr (sqrt-pos x h))
+
+-- What `sigmoid x` returns for a tame x: the rounding of a rational within a part in 2 ^ 22 of the real
+-- sigmoid, and a finite value above 0 and at most 1.
+abbrev pub SigmoidModel : Float → Float → Type 0
+SigmoidModel x r =
+    Tame x → RoundsWithin binary32 22 (sigmoid (real x)) r × IsFinite r × Q.◌<◌ Q.𝟘 (val r) × Q.◌≤◌ (val r) Q.𝟙
+
+-- What `un_deriv op x p0 p1` returns: `r` against the derivative of `op` at `x`. Four kinds of relation:
+-- exact (the piecewise ops and the constants), correctly rounded (`Rounds`: one rounding of an exact
+-- value), within a part in 2 ^ e (`RoundsWithin`: the rounding of a rational that near), and `Nearly`
+-- for the formulas with a cancellation. Pow's derivative `p0 * x.powf(p0 - 1.0)` has no clause: the
+-- rounded exponent `p0 - 1.0` moves `powf`'s result by a factor the real derivative does not bound.
+abbrev pub DerivModel : UnOp → Float → Float → Float → Float → Type 0
+DerivModel UnOp.Neg p0 p1 x r = r ≡ minus_one
+DerivModel UnOp.Exp p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Exp.exp (real x)) r
+DerivModel UnOp.Log p0 p1 x r = IsFinite x → (h : 𝟘 < real x) → Rounds binary32 (inv (real x) (inr h)) r
+DerivModel UnOp.Sqrt p0 p1 x r = IsFinite x → (h : 𝟘 < real x) → RoundsWithin binary32 23 (½ * rsqrt (real x) h) r
+DerivModel UnOp.Rsqrt p0 p1 x r =
+    IsFinite x → (h : 𝟘 < real x) → Q.◌≤◌ (least_normal binary32) (val x) → Q.◌≤◌ (val x) (Q.nat (2 ^ 124))
+    → RoundsWithin binary32 21 (neg ½ * rsqrt (real x) h * rsqrt (real x) h * rsqrt (real x) h) r
+DerivModel UnOp.Square p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (whole 2 * real x) r
+DerivModel UnOp.Relu p0 p1 x r = IsFinite x → (𝟘 < real x → r ≡ one) × (real x < 𝟘 → r ≡ plus_zero)
+DerivModel UnOp.Silu p0 p1 x r =
+    Tame x
+    → Nearly (bit 20) (bit 148) (sigmoid (real x) * (𝟙 + abs (real x)))
+        (sigmoid (real x) * (𝟙 + real x * (𝟙 - sigmoid (real x)))) r
+DerivModel UnOp.Tanh p0 p1 x r =
+    IsFinite x → ¬ (val x ≡ Q.𝟘)
+    → Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - Functions.tanh (real x) * Functions.tanh (real x)) r
+DerivModel UnOp.Sin p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Trig.cos (real x)) r
+DerivModel UnOp.Cos p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) (F.neg r)
+DerivModel UnOp.Scale p0 p1 x r = r ≡ p0
+DerivModel UnOp.AddScalar p0 p1 x r = r ≡ one
+DerivModel UnOp.Pow p0 p1 x r = ⊤
+DerivModel UnOp.Clamp p0 p1 x r =
+    IsFinite x → IsFinite p0 → IsFinite p1
+    → (real p0 < real x → real x < real p1 → r ≡ one) × (real x < real p0 → r ≡ plus_zero) × (real p1 < real x → r ≡ plus_zero)
+DerivModel UnOp.Abs p0 p1 x r = IsFinite x → (𝟘 < real x → r ≡ one) × (real x < 𝟘 → r ≡ minus_one)
+DerivModel UnOp.Sigmoid p0 p1 x r =
+    Tame x → Nearly (bit 20) (bit 149) (sigmoid (real x)) (sigmoid (real x) * (𝟙 - sigmoid (real x))) r
+DerivModel UnOp.Recip p0 p1 x r =
+    IsFinite x → (k : real x # 𝟘) → Q.◌≤◌ (bit 63) (Q.abs (val x)) → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 63))
+    → RoundsWithin binary32 23 (neg (inv (real x * real x) (inr (square-pos (real x) k)))) r
+
+-- What `un_scalar op x p0 p1` returns: `r` against the forward formula of `op` at `x`, in the same
+-- kinds of relation. The library's `tanh` and `powf` are within a part in 2 ^ 52, like `exp`; the
+-- kernel's `sqrt` is within a part in 2 ^ 2000 of the real root; and the formulas with one rounded
+-- operand (`1 / sqrt x`, `x * sigmoid x`, the sigmoid itself) are within a part in 2 ^ 23 to 2 ^ 21.
+abbrev pub ForwardModel : UnOp → Float → Float → Float → Float → Type 0
+ForwardModel UnOp.Neg p0 p1 x r = IsFinite x → IsFinite r × (val r ≡ Q.neg (val x))
+ForwardModel UnOp.Exp p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Exp.exp (real x)) r
+ForwardModel UnOp.Log p0 p1 x r = IsFinite x → (h : 𝟘 < real x) → RoundsWithin binary32 52 (log (real x) h) r
+ForwardModel UnOp.Sqrt p0 p1 x r = IsFinite x → 𝟘 < real x → RoundsWithin binary32 2000 (sqrt (real x)) r
+ForwardModel UnOp.Rsqrt p0 p1 x r = IsFinite x → (h : 𝟘 < real x) → RoundsWithin binary32 23 (rsqrt (real x) h) r
+ForwardModel UnOp.Square p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (real x * real x) r
+ForwardModel UnOp.Relu p0 p1 x r = IsFinite x → IsFinite r × (val r ≡ Q.max (val x) Q.𝟘)
+ForwardModel UnOp.Silu p0 p1 x r =
+    Tame x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 21 (real x * sigmoid (real x)) r
+ForwardModel UnOp.Tanh p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Functions.tanh (real x)) r
+ForwardModel UnOp.Sin p0 p1 x r = IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) r
+ForwardModel UnOp.Cos p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Trig.cos (real x)) r
+ForwardModel UnOp.Scale p0 p1 x r = IsFinite x → IsFinite p0 → ¬ (Q.◌*◌ (val x) (val p0) ≡ Q.𝟘) → Rounds binary32 (real x * real p0) r
+ForwardModel UnOp.AddScalar p0 p1 x r = IsFinite x → IsFinite p0 → ¬ (Q.◌+◌ (val x) (val p0) ≡ Q.𝟘) → Rounds binary32 (real x + real p0) r
+ForwardModel UnOp.Pow p0 p1 x r =
+    IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → ¬ (val p0 ≡ Q.𝟘) → RoundsWithin binary32 52 (pow (real x) h (real p0)) r
+ForwardModel UnOp.Clamp p0 p1 x r = IsFinite x → IsFinite p0 → IsFinite p1 → IsFinite r × (val r ≡ Q.min (Q.max (val x) (val p0)) (val p1))
+ForwardModel UnOp.Abs p0 p1 x r = IsFinite x → IsFinite r × (val r ≡ Q.abs (val x))
+ForwardModel UnOp.Sigmoid p0 p1 x r = Tame x → RoundsWithin binary32 22 (sigmoid (real x)) r
+ForwardModel UnOp.Recip p0 p1 x r = IsFinite x → (k : real x # 𝟘) → Rounds binary32 (inv (real x) k) r
+
+-- One element of `unary_bwd`: `r` is `dx[i]`, `g` the upstream gradient `dout[i]` and `v` the input `x[i]`.
+-- The kernel multiplies the gradient by the derivative value `d` that `DerivModel` describes; the product
+-- is the IEEE product when both are finite.
+abbrev pub BackwardElement : UnOp → Float → Float → Float → Float → Float → Type 0
+BackwardElement op p0 p1 g v r = (d : Float) × DerivModel op p0 p1 v d × (IsFinite g → IsFinite d → r ≡ F.mul binary32 g d)

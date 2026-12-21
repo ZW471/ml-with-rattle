@@ -1,0 +1,247 @@
+-- The row kernels' derivatives, for a whole row. A row of n logits is x : ℕ → ℝ (the indices below n
+-- matter), the upstream gradient g : ℕ → ℝ, the scale s. Varying the logit i and keeping the others
+-- fixed, the softmax and cross-entropy rows reduce to the one-variable cores of `Softmax`, with
+-- A the sum of the other exponentials and C the weighted sum of the others.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Exp use exp, exp-pos, exp_nonneg
+from reals.Analysis.Log use log
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, <_of_<_of_≤, ≤_of_<, ≤_refl, <_prop
+from reals.Field.Strict use inv_irrelevant
+from reals.Field.Sum use sum, sum_nonneg
+from reals.Solver.Linear use lin, of_≡, over, to_≡
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Softmax use den-pos, log_sum_exp_deriv, row_loss_label_deriv, softmax_core, weighted
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr, ◌≢◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- positivity of a sum of positive terms
+
+pub sum-pos : (f : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → 𝟘 < f k) → 0 <ℕ n → 𝟘 < sum f n
+unfolding sum
+sum-pos f zero h p = absurd omega
+sum-pos f (suc m) h p =
+    <_of_<_of_≤ 𝟘 (f m) (sum f m + f m) (h m) (grow (sum f m) (f m) (sum_nonneg f m λ k l. ≤_of_pos (f k) (h k)))
+  where
+    grow : (A e : ℝ) → 𝟘 ≤ A → e ≤ A + e
+    grow = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+    ≤_of_pos : (e : ℝ) → 𝟘 < e → 𝟘 ≤ e
+    ≤_of_pos e q = ≤_of_< _ _ q
+
+pub pos_of : {i n : ℕ} → i <ℕ n → 0 <ℕ n
+pos_of lt = omega
+
+-- ---- the softmax of a row
+
+abbrev pub sum_exp : ℝ → (ℕ → ℝ) → ℕ → ℝ
+sum_exp s x n = sum (λ k. exp (s * x k)) n
+
+pub sum_exp-pos : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → 𝟘 < sum_exp s x n
+sum_exp-pos s x n p = sum-pos (λ k. exp (s * x k)) n (λ k. exp-pos (s * x k)) p
+
+abbrev pub softmax : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → ℕ → ℝ
+softmax s x n pos j = exp (s * x j) * inv (sum_exp s x n) (inr (sum_exp-pos s x n pos))
+
+-- the row with the coordinate i replaced by t
+abbrev pub upd : (ℕ → ℝ) → ℕ → ℝ → ℕ → ℝ
+upd x i t j = cond (eqb j i) t (x j)
+
+-- the sum over the coordinates other than i
+abbrev pub rest : (ℕ → ℝ) → ℕ → ℕ → ℝ
+rest h i n = sum (λ j. cond (eqb j i) 𝟘 (h j)) n
+
+-- ---- 1. a sum is the rest plus the term i
+
+-- below i, the rest is the whole sum
+pub rest-below : (h : ℕ → ℝ) (i n : ℕ) → n ≤ℕ i → rest h i n ≡ sum h n
+unfolding sum
+rest-below h i zero le = refl
+rest-below h i (suc m) le =
+    rw ((eqb-eq-false_iff m i).1 (λ q. absurd (omega q)), rest-below h i m omega) refl
+
+pub sum-rest : (h : ℕ → ℝ) (i n : ℕ) → i <ℕ n → sum h n ≡ rest h i n + h i
+unfolding sum
+sum-rest h i zero lt = absurd omega
+sum-rest h i (suc m) lt = go (eqb m i) refl (sum-rest h i m)
+  where
+    zero_mid : (a b : ℝ) → a + b ≡ a + 𝟘 + b
+    zero_mid = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    swap : (a r b c : ℝ) → a ≡ r + c → a + b ≡ r + b + c
+    swap = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+    go : (b : Bool) → eqb m i ≡ b → (i <ℕ m → sum h m ≡ rest h i m + h i)
+        → sum h m + h m ≡ sum (λ j. cond (eqb j i) 𝟘 (h j)) m + cond (eqb m i) 𝟘 (h m) + h i
+    go true e ih =
+        let mi = (eqb-eq-true_iff m i).0 e in
+        rw (e, rest-below h i m (omega mi), ap h mi) (zero_mid _ _)
+    go false e ih =
+        let ne = (eqb-eq-false_iff m i).0 e in
+        rw e (swap _ _ _ _ (ih (omega ne)))
+
+-- ---- 2. the updated row
+
+pub upd-same : (x : ℕ → ℝ) (i : ℕ) (t : ℝ) → upd x i t i ≡ t
+upd-same x i t = rw ((eqb-eq-true_iff i i).1 refl) refl
+
+pub upd-other : (x : ℕ → ℝ) (i j : ℕ) (t : ℝ) → j ≢ i → upd x i t j ≡ x j
+upd-other x i j t ne = rw ((eqb-eq-false_iff j i).1 ne) refl
+
+-- the terms other than i do not see the update
+pub rest-upd : (F : ℕ → ℝ → ℝ) (x : ℕ → ℝ) (i : ℕ) (t : ℝ) (n : ℕ)
+    → rest (λ j. F j (upd x i t j)) i n ≡ rest (λ j. F j (x j)) i n
+rest-upd F x i t n = ap (λ f. sum f n) (fun_ext λ j. pt (eqb j i) (F j) (x j))
+  where
+    pt : (b : Bool) (G : ℝ → ℝ) (y : ℝ) → cond b 𝟘 (G (cond b t y)) ≡ cond b 𝟘 (G y)
+    pt true G y = refl
+    pt false G y = refl
+
+-- a sum over the updated row: the rest plus the new term
+pub sum-upd : (F : ℕ → ℝ → ℝ) (x : ℕ → ℝ) (i : ℕ) (t : ℝ) (n : ℕ) → i <ℕ n
+    → sum (λ j. F j (upd x i t j)) n ≡ rest (λ j. F j (x j)) i n + F i t
+sum-upd F x i t n lt =
+    sum-rest (λ j. F j (upd x i t j)) i n lt
+      ∙ ap (λ r. r + F i (upd x i t i)) (rest-upd F x i t n)
+      ∙ ap (λ u. rest (λ j. F j (x j)) i n + F i u) (upd-same x i t)
+
+pub sum-upd-exp : (s : ℝ) (x : ℕ → ℝ) (i : ℕ) (t : ℝ) (n : ℕ) → i <ℕ n
+    → sum (λ j. exp (s * upd x i t j)) n ≡ rest (λ j. exp (s * x j)) i n + exp (s * t)
+sum-upd-exp s x i t n lt = sum-upd (λ j u. exp (s * u)) x i t n lt
+
+pub sum-upd-gexp : (s : ℝ) (x g : ℕ → ℝ) (i : ℕ) (t : ℝ) (n : ℕ) → i <ℕ n
+    → sum (λ j. g j * exp (s * upd x i t j)) n ≡ rest (λ j. g j * exp (s * x j)) i n + g i * exp (s * t)
+sum-upd-gexp s x g i t n lt = sum-upd (λ j u. g j * exp (s * u)) x i t n lt
+
+-- updating a coordinate to its own value changes nothing
+pub upd-self : (x : ℕ → ℝ) (i : ℕ) → (λ j. upd x i (x i) j) ≡ x
+upd-self x i = fun_ext λ j. go j (eqb j i) refl
+  where
+    go : (j : ℕ) (b : Bool) → eqb j i ≡ b → cond (eqb j i) (x i) (x j) ≡ x j
+    go j true e = rw e (ap x (sym ((eqb-eq-true_iff j i).0 e)))
+    go j false e = rw e refl
+
+-- ---- tools: a constant factor out of a sum, inv and log at equal arguments, DerivAt at equal functions
+
+pub sum-mul-assoc : (a b : ℕ → ℝ) (c : ℝ) (n : ℕ) → sum (λ j. a j * (b j * c)) n ≡ sum (λ j. a j * b j) n * c
+unfolding sum
+sum-mul-assoc a b c zero = zero_mul c
+  where
+    zero_mul : (c : ℝ) → 𝟘 ≡ 𝟘 * c
+    zero_mul = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+sum-mul-assoc a b c (suc m) = rw (sum-mul-assoc a b c m) (regroup _ _ _ _)
+  where
+    regroup : (S x y c : ℝ) → S * c + x * (y * c) ≡ (S + x * y) * c
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub inv-cong : (a b : ℝ) → a ≡ b → (h : a # 𝟘) (k : b # 𝟘) → inv a h ≡ inv b k
+inv-cong a b e h k = subst (λ c. (k' : c # 𝟘) → inv a h ≡ inv c k') e (λ k'. inv_irrelevant a h k') k
+
+pub log-cong : (a b : ℝ) → a ≡ b → (h : 𝟘 < a) (k : 𝟘 < b) → log a h ≡ log b k
+log-cong a b e h k = subst (λ c. (k' : 𝟘 < c) → log a h ≡ log c k') e (λ k'. ap (log a) (<_prop 𝟘 a h k')) k
+
+pub DerivAt-fun : (f g : ℝ → ℝ) (x d : ℝ) → ((t : ℝ) → f t ≡ g t)
+    → DerivAt (λ t (k : Unit {0}). g t) x tt d
+    → DerivAt (λ t (k : Unit {0}). f t) x tt d
+DerivAt-fun f g x d p D = subst (λ φ. DerivAt (λ t (k : Unit {0}). φ t) x tt d) (sym (fun_ext p)) D
+
+pub cond-nonneg : (b : Bool) (y : ℝ) → 𝟘 ≤ y → 𝟘 ≤ cond b 𝟘 y
+cond-nonneg true y h = ≤_refl 𝟘
+cond-nonneg false y h = h
+
+pub rest-nonneg : (f : ℕ → ℝ) (i n : ℕ) → ((k : ℕ) → 𝟘 ≤ f k) → 𝟘 ≤ rest f i n
+rest-nonneg f i n h = sum_nonneg _ n λ k l. cond-nonneg (eqb k i) (f k) (h k)
+
+-- ---- 3. softmax: the vector-Jacobian product of a row
+
+-- as a function of the logit i, the weighted output is the one-variable core
+pub row-weighted : (s : ℝ) (x g : ℕ → ℝ) (n i : ℕ) (lt : i <ℕ n) (nonneg : 𝟘 ≤ rest (λ j. exp (s * x j)) i n) (t : ℝ)
+    → sum (λ j. g j * softmax s (upd x i t) n (pos_of lt) j) n
+      ≡ weighted (rest (λ j. exp (s * x j)) i n) (rest (λ j. g j * exp (s * x j)) i n) (g i) s nonneg t
+row-weighted s x g n i lt nonneg t =
+    sum-mul-assoc g (λ j. exp (s * upd x i t j)) (inv (sum_exp s (upd x i t) n) (inr (sum_exp-pos s (upd x i t) n (pos_of lt)))) n
+      ∙ ap (λ u. u * inv (sum_exp s (upd x i t) n) (inr (sum_exp-pos s (upd x i t) n (pos_of lt))))
+          (sum-upd-gexp s x g i t n lt)
+      ∙ ap (λ v. (rest (λ j. g j * exp (s * x j)) i n + g i * exp (s * t)) * v)
+          (inv-cong _ _ (sum-upd-exp s x i t n lt) _ _)
+
+pub softmax_vjp : (s : ℝ) (x g : ℕ → ℝ) (n i : ℕ) (lt : i <ℕ n)
+    → DerivAt (λ t (k : Unit {0}). sum (λ j. g j * softmax s (upd x i t) n (pos_of lt) j) n) (x i) tt
+        (s * softmax s x n (pos_of lt) i * (g i - sum (λ j. g j * softmax s x n (pos_of lt) j) n))
+softmax_vjp s x g n i lt =
+    let nn = rest-nonneg (λ j. exp (s * x j)) i n (λ k. exp_nonneg (s * x k)) in
+    DerivAt-same _ (x i) tt _ _
+      (value _ _ _ _ _ _
+        (ap (λ v. exp (s * x i) * v) (inv-cong _ _ (sym (sum-rest (λ j. exp (s * x j)) i n lt)) _ _))
+        (sym (row-weighted s x g n i lt nn (x i))
+          ∙ ap (λ y. sum (λ j. g j * softmax s y n (pos_of lt) j) n) (upd-self x i)))
+      (DerivAt-fun (λ t. sum (λ j. g j * softmax s (upd x i t) n (pos_of lt) j) n)
+        (λ t. weighted (rest (λ j. exp (s * x j)) i n) (rest (λ j. g j * exp (s * x j)) i n) (g i) s nn t)
+        (x i) _ (row-weighted s x g n i lt nn)
+        (softmax_core (rest (λ j. exp (s * x j)) i n) (rest (λ j. g j * exp (s * x j)) i n) (g i) s (x i) nn))
+  where
+    value : (s p p' gi w w' : ℝ) → p ≡ p' → w ≡ w' → s * p * (gi - w) ≡ s * p' * (gi - w')
+    value s p p' gi w w' e f = rw (e, f) refl
+
+-- ---- 4. cross-entropy: the gradient of ln (sum exp) - x_l in the logit i
+
+pub lse-pos : (y : ℕ → ℝ) (n : ℕ) → 0 <ℕ n → 𝟘 < sum (λ j. exp (y j)) n
+lse-pos y n p = sum-pos (λ j. exp (y j)) n (λ k. exp-pos (y k)) p
+
+-- the log-sum-exp of the updated row is the one-variable ln (A + exp t)
+pub lse-upd : (x : ℕ → ℝ) (n i : ℕ) (lt : i <ℕ n) (nonneg : 𝟘 ≤ rest (λ j. exp (x j)) i n) (t : ℝ)
+    → log (sum (λ j. exp (upd x i t j)) n) (lse-pos (upd x i t) n (pos_of lt))
+      ≡ log (rest (λ j. exp (x j)) i n + exp t) (den-pos (rest (λ j. exp (x j)) i n) t nonneg)
+lse-upd x n i lt nonneg t = log-cong _ _ (sum-upd (λ j u. exp u) x i t n lt) _ _
+
+pub ce_row_vjp : (x : ℕ → ℝ) (n i l : ℕ) (lt : i <ℕ n)
+    → DerivAt (λ t (k : Unit {0}). log (sum (λ j. exp (upd x i t j)) n) (lse-pos (upd x i t) n (pos_of lt)) - upd x i t l)
+        (x i) tt
+        (exp (x i) * inv (sum (λ j. exp (x j)) n) (inr (lse-pos x n (pos_of lt))) - cond (eqb i l) 𝟙 𝟘)
+ce_row_vjp x n i l lt = go (eqb i l) refl
+  where
+    plus_zero : (a b : ℝ) → a ≡ b → a + 𝟘 ≡ b - 𝟘
+    plus_zero = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+    sub-cong : (a a' b b' : ℝ) → a ≡ a' → b ≡ b' → a - b ≡ a' - b'
+    sub-cong a a' b b' p q = rw (p, q) refl
+
+    go : (b : Bool) → eqb i l ≡ b
+        → DerivAt (λ t (k : Unit {0}). log (sum (λ j. exp (upd x i t j)) n) (lse-pos (upd x i t) n (pos_of lt)) - upd x i t l)
+            (x i) tt
+            (exp (x i) * inv (sum (λ j. exp (x j)) n) (inr (lse-pos x n (pos_of lt))) - cond (eqb i l) 𝟙 𝟘)
+    -- the label's logit: ln (A + exp t) - t
+    go true e =
+        let il = (eqb-eq-true_iff i l).0 e in
+        let li = (eqb-eq-true_iff l i).1 (sym il) in
+        let nn = rest-nonneg (λ j. exp (x j)) i n (λ k. exp_nonneg (x k)) in
+        DerivAt-same _ (x i) tt _ _
+          (rw e (ap (λ v. exp (x i) * v - 𝟙) (inv-cong _ _ (sym (sum-rest (λ j. exp (x j)) i n lt)) _ _)))
+          (DerivAt-fun
+            (λ t. log (sum (λ j. exp (upd x i t j)) n) (lse-pos (upd x i t) n (pos_of lt)) - upd x i t l)
+            (λ t. log (rest (λ j. exp (x j)) i n + exp t) (den-pos (rest (λ j. exp (x j)) i n) t nn) - t)
+            (x i) _
+            (λ t. sub-cong _ _ _ _ (lse-upd x n i lt nn t) (rw li refl))
+            (row_loss_label_deriv (rest (λ j. exp (x j)) i n) (x i) nn))
+    -- another logit: ln (A + exp t) less a constant
+    go false e =
+        let ne = (eqb-eq-false_iff i l).0 e in
+        let nn = rest-nonneg (λ j. exp (x j)) i n (λ k. exp_nonneg (x k)) in
+        DerivAt-same _ (x i) tt _ _
+          (rw e (plus_zero _ _ (ap (λ v. exp (x i) * v) (inv-cong _ _ (sym (sum-rest (λ j. exp (x j)) i n lt)) _ _))))
+          (DerivAt-fun
+            (λ t. log (sum (λ j. exp (upd x i t j)) n) (lse-pos (upd x i t) n (pos_of lt)) - upd x i t l)
+            (λ t. log (rest (λ j. exp (x j)) i n + exp t) (den-pos (rest (λ j. exp (x j)) i n) t nn) - x l)
+            (x i) _
+            (λ t. sub-cong _ _ _ _ (lse-upd x n i lt nn t) (upd-other x i l t (λ q. ne (sym q))))
+            (DerivAt-add (λ u k. log (rest (λ j. exp (x j)) i n + exp u) (den-pos (rest (λ j. exp (x j)) i n) u nn))
+              (λ u k. neg (x l)) (x i) tt _ 𝟘
+              (log_sum_exp_deriv (rest (λ j. exp (x j)) i n) (x i) nn)
+              (DerivAt-of_DerivEverywhere _ _ (λ a b. constant (neg (x l))) (x i) tt)))

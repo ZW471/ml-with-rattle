@@ -93,8 +93,11 @@ for a 1000-line CUDA/cuBLAS shim in C.
   proved never to index out of bounds or overflow, all but `permute4`, whose index bound stays a run-time
   check. The autograd arena's rules (parameters first, inputs
   before their users, parameters never freed) are a proved type invariant.
-  [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is not proved; gradients are checked by
-  tests, against finite differences.
+  Over AnTT's real numbers, every backward formula (the unary ops, GLU, softmax, cross-entropy,
+  LayerNorm) is proved to be the derivative of its forward, and the unary kernels are proved to compute
+  those formulas exactly or to within a stated rounding error (every forward, and every derivative but
+  `powf`'s); the row kernels' gradients are checked by tests, against finite differences. [`docs/PROVING.md`](docs/PROVING.md) says exactly what is and is
+  not proved.
 
 ## Proved, not only tested
 
@@ -116,12 +119,12 @@ discipline are proved as contracts and type invariants.
 | Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in every CPU reference kernel but `permute4`; aborts with a message elsewhere |
 | Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed) is a proved type invariant |
 | Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
-| A wrong gradient | Tests (gradcheck) | Tests: finite differences on every op, and CUDA against CPU; not provable with Rattle's tools today |
+| A wrong gradient | Tests (gradcheck) | Proved, in two layers: every backward formula (unary ops, GLU, softmax, cross-entropy, LayerNorm) is the derivative of its forward over AnTT's reals, and the unary kernels are proved to compute those formulas exactly or to within a stated rounding error (all eighteen forward, seventeen of the eighteen derivatives; `powf`'s derivative is the one left); the row kernels' floats stay tested, by finite differences and CUDA against CPU |
 | A NaN from finite inputs | Tests | Tests, plus two proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, and one row of the cross-entropy loss is not NaN for finite logits; the other numerics are tested only |
 | What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base |
 
 [`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception, and
-what is not provable today.
+what is not proved yet.
 The site's [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#bugs) shows three bugs that
 tests missed: a Triton kernel that silently overwrites a neighbouring tensor, the 32-bit index overflow
 PyTorch fixed in 2019, and a scatter with an edge past the last node, each next to the compiler refusing

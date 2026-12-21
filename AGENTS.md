@@ -19,7 +19,7 @@ read a crate in one sitting, then change it.
 | `crates/rt_tensor/src/shape.rt` | `Shape`: up to four dimensions with their element and row counts, proved by an invariant and `ensures` clauses | `Shape::new` |
 | `crates/rt_tensor/src/ops.rs` | Every tensor operation: shape checks, output allocation, dispatch to CPU or CUDA | the function list (`grep "pub fn"`) |
 | `crates/rt_tensor/src/cpu.rt` | CPU kernels: f32x8 SIMD, fork-join threads, plain reference loops for the fused ops; every kernel has a `requires` clause and is proved never to index out of bounds or overflow | `gemm`, `softmax_rows`, `attention_fwd` |
-| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`); `Numerics.antt` and `Loss.antt` hold the IEEE lemmas behind the two numeric clauses, `Adam.antt` and `CrossEntropy.antt` their goal answers | `specs/Lib.antt` |
+| `crates/rt_tensor/specs/`, `proofs/` | AnTT: `product`, the shape and index lemmas, the loop invariants, the default tactic's lemma list (the same layout in `crates/rt_nn`); `Numerics.antt` and `Loss.antt` hold the IEEE lemmas behind the two numeric clauses, `Adam.antt` and `CrossEntropy.antt` their goal answers; `specs/Calculus.antt` states how each unary kernel's f32 result relates to its real formula (`ForwardModel`, `DerivModel`, `SigmoidModel`, `BackwardElement`, the mixed bound `Nearly`), `specs/Calculus/` proves over the reals that the backward formulas are derivatives, `proofs/Glue.antt` holds the float-to-real lemmas (relative errors and the error algebra of the mixed bounds), `proofs/Reals.antt` the bounds on exp, tanh and the sigmoid, `proofs/Steps.antt` and `Chains.antt` a step's value and the error chains, and `proofs/{ForwardExact,ForwardRounded,ForwardCompound,DerivExact,DerivRounded,DerivCompound,SigmoidKernel,Backward}.antt` the goal answers | `specs/Lib.antt` |
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
 | `crates/rt_tensor/src/io.rs` | `Tensor::save`/`load` and `to_rtd`/`from_rtd`: one tensor to and from an RTD file | |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
@@ -73,7 +73,10 @@ differences. Run them before and after any change to an op.
   accumulator or a SIMD stride needs an invariant in `proofs/Invariants.antt`; a loop that slices
   `&x[k * S..(k + 1) * S]` out of a slice of length `K * S` needs nothing. A claim about float values
   is a conditional `ensures` on a per-element helper (`adam_step`, `row_loss`), proved by hand in
-  `proofs/` from Rattle's IEEE library (`docs/rattle_notes/11_contracts_and_proofs.md`, "Floats").
+  `proofs/` from Rattle's IEEE library (`docs/rattle_notes/11_contracts_and_proofs.md`, "Floats"). A
+  claim that a formula is a derivative is a theorem over AnTT's reals in `specs/Calculus/`, and the
+  kernel's clause relates its f32 result to that formula (`docs/rattle_notes/11_contracts_and_proofs.md`,
+  "Derivatives and the reals").
   `bazel run //crates/rt_tensor:rt_tensor.dev` (or `rt_nn.dev`) lists the open goals with the facts
   they may use.
 - **One op set, two devices.** An op lives in five places: a kernel in `cuda/rtcuda.cu` plus its

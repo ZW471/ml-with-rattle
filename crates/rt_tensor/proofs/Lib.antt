@@ -4,8 +4,37 @@ pub mod Numerics
 pub mod Adam
 pub mod Loss
 pub mod CrossEntropy
+pub mod GlueInt
+pub mod GlueSqrt
+pub mod Glue
+pub mod Reals
+pub mod Steps
+pub mod Chains
 pub from Rattle.rt_tensor.crate.proofs.Adam use cpu-adam_step-returns
 pub from Rattle.rt_tensor.crate.proofs.CrossEntropy use cpu-row_loss-loop-c-2-preserved, cpu-row_loss-returns
+pub mod ForwardExact
+pub from Rattle.rt_tensor.crate.proofs.ForwardExact use
+    cpu-un_scalar-returns-in-Abs, cpu-un_scalar-returns-in-Clamp, cpu-un_scalar-returns-in-Neg, cpu-un_scalar-returns-in-Relu
+pub mod ForwardRounded
+pub from Rattle.rt_tensor.crate.proofs.ForwardRounded use
+    cpu-un_scalar-returns-in-Square, cpu-un_scalar-returns-in-Scale, cpu-un_scalar-returns-in-AddScalar,
+    cpu-un_scalar-returns-in-Recip, cpu-un_scalar-returns-in-Sin, cpu-un_scalar-returns-in-Log
+pub mod DerivExact
+pub from Rattle.rt_tensor.crate.proofs.DerivExact use cpu-un_deriv-returns-in-Relu, cpu-un_deriv-returns-in-Abs, cpu-un_deriv-returns-in-Clamp
+pub mod DerivRounded
+pub from Rattle.rt_tensor.crate.proofs.DerivRounded use cpu-un_deriv-returns-in-Square, cpu-un_deriv-returns-in-Log, cpu-un_deriv-returns-in-Cos
+pub mod Backward
+pub from Rattle.rt_tensor.crate.proofs.Backward use cpu-unary_bwd-loop-i-preserved, cpu-unary_bwd-returns
+pub mod SigmoidKernel
+pub from Rattle.rt_tensor.crate.proofs.SigmoidKernel use cpu-sigmoid-returns
+pub mod ForwardCompound
+pub from Rattle.rt_tensor.crate.proofs.ForwardCompound use
+    cpu-un_scalar-returns-in-Sqrt, cpu-un_scalar-returns-in-Rsqrt, cpu-un_scalar-returns-in-Silu,
+    cpu-un_scalar-returns-in-Tanh, cpu-un_scalar-returns-in-Pow
+pub mod DerivCompound
+pub from Rattle.rt_tensor.crate.proofs.DerivCompound use
+    cpu-un_deriv-returns-in-Sqrt, cpu-un_deriv-returns-in-Rsqrt, cpu-un_deriv-returns-in-Silu,
+    cpu-un_deriv-returns-in-Tanh, cpu-un_deriv-returns-in-Sigmoid, cpu-un_deriv-returns-in-Recip
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

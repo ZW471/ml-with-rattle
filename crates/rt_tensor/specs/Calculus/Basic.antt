@@ -1,0 +1,36 @@
+-- The derivatives of the polynomial unary kernels over AnTT's reals: x * x, -x, x * c and x + c, from the
+-- product, sum and constant rules of `reals.Analysis.Deriv`.
+from reals.Analysis.Deriv use Deriv, constant, identity, minus, plus, same, times
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, whole, 𝟘, 𝟙, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Path use refl, ◌≡◌
+
+-- x * x has the derivative 2 x
+pub square_deriv : (a b : ℝ) → Deriv a b (λ x. x * x) (λ x. whole 2 * x)
+square_deriv a b = same _ _ (λ x h. refl) (λ x h. two_x x) (times identity identity)
+  where
+    two_x : (x : ℝ) → 𝟙 * x + x * 𝟙 ≡ whole 2 * x
+    two_x = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- neg x has the derivative -1
+pub neg_deriv : (a b : ℝ) → Deriv a b (λ x. neg x) (λ x. neg 𝟙)
+neg_deriv a b = minus identity
+
+-- x * c has the derivative c
+pub scale_deriv : (a b c : ℝ) → Deriv a b (λ x. x * c) (λ x. c)
+scale_deriv a b c = same _ _ (λ x h. refl) (λ x h. one x c) (times identity (constant c))
+  where
+    one : (x c : ℝ) → 𝟙 * c + x * 𝟘 ≡ c
+    one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- x + c has the derivative 1
+pub add_scalar_deriv : (a b c : ℝ) → Deriv a b (λ x. x + c) (λ x. 𝟙)
+add_scalar_deriv a b c = same _ _ (λ x h. refl) (λ x h. one x) (plus identity (constant c))
+  where
+    one : (x : ℝ) → 𝟙 + 𝟘 ≡ 𝟙 {R = ℝ}
+    one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)

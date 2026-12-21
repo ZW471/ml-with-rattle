@@ -1,0 +1,179 @@
+-- The derivatives of `un_deriv` that round once: Square (2.0 * x), Log (1.0 / x) and Cos (-x.sin()). Each
+-- step's IEEE result is the rounding of its exact rational value, and that rounding is the float that
+-- `Rounds` the real value; `-x.sin()` is exact, so its negation is the `sin` result, which is near.
+from RattleGenerated.Prelude use ThisTarget
+mod DerivRounded ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-un_deriv-returns-in-Cos-goal, cpu-un_deriv-returns-in-Log-goal, cpu-un_deriv-returns-in-Square-goal
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
+from Rattle.rt_tensor.specs.Calculus use DerivModel
+from Rattle.rt_tensor.types use ops-UnOp as UnOp
+use Rattle.core.specs.Numbers.Elementary as E
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, nan, of_bits, rounded
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Proofs.Real use rat-mul, ≤_refl
+from RattleFloats.Proofs.Results use div_rounds, mul_rounds
+from RattleFloats.Rounds use Rounds, RoundsWithin, real, round_rat
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleSep.Proofs.Ieee.Class use is_finite, is_zero
+from RattleSep.Proofs.Ieee.Nan use div_finite_nonzero, finite_mul_finite
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+use reals.Analysis.Trig as Trig
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, rat, whole, 𝟘, 𝟙, ◌*◌, ◌<◌
+from reals.Field.FieldLaws use rat-lt
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ≤_antisymm
+from RattleFloats.Solve.Rat use atom, follows, lin
+from native.Rat use inv-pos, mul-inv_of_pos, <_irrefl
+from std.Bool use Bool, false, not, true
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The literals of the kernel, as the goals write them: converted to a `MaybeNan`
+
+abbrev lit_one : Float
+lit_one = rounded binary32 (of_bits binary32 1065353216)
+
+abbrev lit_two : Float
+lit_two = rounded binary32 (of_bits binary32 1073741824)
+
+lit_one_val : val lit_one ≡ Q.𝟙
+unfolding val
+lit_one_val = refl
+
+lit_two_val : val lit_two ≡ Q.nat 2
+unfolding val
+lit_two_val = refl
+
+-- ---- Pure lemmas
+
+-- A rational rounds to its own rounding.
+rounds_exact : (f : Format) (q : ℚ) → Rounds f (rat q) (round_rat f q)
+unfolding Rounds
+rounds_exact f q none = none (q, q, ≤_refl (rat q), ≤_refl (rat q), refl, refl)
+
+-- The negation of a float is undone by a second one.
+neg_neg : (x : Float) → F.neg (F.neg x) ≡ x
+neg_neg (fin true _ _) = refl
+neg_neg (fin false _ _) = refl
+neg_neg (inf true) = refl
+neg_neg (inf false) = refl
+neg_neg (nan true _ _) = refl
+neg_neg (nan false _ _) = refl
+
+-- RattleSep's `NotNan` (a `T`) to RattleFloats' (an equation).
+no_nan_of_T : (b : Bool) → T (not b) → b ≡ false
+no_nan_of_T true never = absurd never
+no_nan_of_T false _ = refl
+
+-- The product of two finite floats is not a NaN.
+mul_no_nan : (a y : Float) → IsFinite a → IsFinite y → NotNan (F.mul binary32 a y)
+unfolding is_finite
+mul_no_nan (fin s m e) (fin t n d) _ _ = no_nan_of_T _ (finite_mul_finite binary32 (fin s m e) (fin t n d) tt tt)
+mul_no_nan (fin _ _ _) (inf _) _ never = absurd never
+mul_no_nan (fin _ _ _) (nan _ _ _) _ never = absurd never
+mul_no_nan (inf _) _ never _ = absurd never
+mul_no_nan (nan _ _ _) _ never _ = absurd never
+
+-- A finite float over a finite float of a value other than 0 is not a NaN.
+div_no_nan : (a y : Float) → IsFinite a → IsFinite y → ¬ (val y ≡ Q.𝟘) → NotNan (F.div binary32 a y)
+unfolding is_finite is_zero
+div_no_nan (fin _ _ _) (fin t zero d) _ _ nonzero = absurd (nonzero (val-zero t d))
+div_no_nan (fin s m e) (fin t (suc n) d) _ _ _ =
+    no_nan_of_T _ (div_finite_nonzero binary32 (fin s m e) (fin t (suc n) d) tt tt (rw (eqb-suc-zero n) tt))
+div_no_nan (fin _ _ _) (inf _) _ never _ = absurd never
+div_no_nan (fin _ _ _) (nan _ _ _) _ never _ = absurd never
+div_no_nan (inf _) _ never _ _ = absurd never
+div_no_nan (nan _ _ _) _ never _ _ = absurd never
+
+-- Twice a rational is 0 only where it is.
+zero_of_double : (v : ℚ) → Q.◌*◌ (Q.nat 2) v ≡ Q.𝟘 → v ≡ Q.𝟘
+zero_of_double v e = ≤_antisymm _ _ (lin e (reify atom) unfold follows in tt) (lin e (reify atom) unfold follows in tt)
+
+-- What is positive is not 0.
+nonzero_of_pos : (q : ℚ) → Q.◌<◌ Q.𝟘 q → ¬ (q ≡ Q.𝟘)
+nonzero_of_pos q pos vanishes = <_irrefl Q.𝟘 (subst (λ a. Q.◌<◌ Q.𝟘 a) vanishes pos)
+
+-- The derivative at an op: the fact that the op is this one turns `DerivModel` into its case.
+at_op : {o : UnOp} {p0 p1 x r : Float} (c : UnOp) → o ≡ c → DerivModel c p0 p1 x r → DerivModel o p0 p1 x r
+at_op {o} {p0} {p1} {x} {r} c same holds = subst (λ u. DerivModel u p0 p1 x r) (sym same) holds
+
+-- ---- The three cases
+
+-- 2.0 * x: the rounding of 2 * val x.
+square_case : (x r : Float) → T (fits binary32 x)
+    → canonicalize r ≡ F.mul binary32 lit_two (rounded binary32 x)
+    → IsFinite x → ¬ (val x ≡ Q.𝟘) → Rounds binary32 (whole 2 * real x) r
+square_case x r held same finite nonzero =
+    let product_nonzero : ¬ (Q.◌*◌ (val lit_two) (val x) ≡ Q.𝟘) = λ vanishes.
+      nonzero (zero_of_double (val x) (subst (λ a. Q.◌*◌ a (val x) ≡ Q.𝟘) lit_two_val vanishes)) in
+    let is_product : r ≡ F.mul binary32 lit_two x =
+      result_of_number r _ (same ∙ ap (F.mul binary32 lit_two) (operand_of x held finite))
+        (mul_no_nan lit_two x tt finite) in
+    let is_rounding : r ≡ round_rat binary32 (Q.◌*◌ (val lit_two) (val x)) =
+      is_product ∙ mul_rounds binary32 lit_two x tt finite product_nonzero in
+    let exact : rat (Q.◌*◌ (val lit_two) (val x)) ≡ whole 2 * real x =
+      rat-mul (val lit_two) (val x) ∙ ap (λ a. rat a * real x) lit_two_val in
+    subst (λ y. Rounds binary32 y r) exact
+      (subst (Rounds binary32 (rat (Q.◌*◌ (val lit_two) (val x)))) (sym is_rounding)
+        (rounds_exact binary32 (Q.◌*◌ (val lit_two) (val x))))
+
+-- 1.0 / x: the rounding of 1 / val x, which is the real inverse of x.
+log_case : (x r : Float) → T (fits binary32 x)
+    → canonicalize r ≡ F.div binary32 lit_one (rounded binary32 x)
+    → IsFinite x → (h : 𝟘 < real x) → Rounds binary32 (inv (real x) (inr h)) r
+log_case x r held same finite h =
+    let positive : Q.◌<◌ Q.𝟘 (val x) = (rat-lt ℝ Q.𝟘 (val x)).1 h in
+    let x_nonzero : ¬ (val x ≡ Q.𝟘) = nonzero_of_pos (val x) positive in
+    let quotient_is : Q.◌/◌ (val lit_one) (val x) ≡ Q.inv (val x) =
+      ap (λ a. Q.◌*◌ a (Q.inv (val x))) lit_one_val ∙ one_mul (Q.inv (val x)) in
+    let quotient_nonzero : ¬ (Q.◌/◌ (val lit_one) (val x) ≡ Q.𝟘) =
+      nonzero_of_pos _ (subst (λ a. Q.◌<◌ Q.𝟘 a) (sym quotient_is) (inv-pos (val x) positive)) in
+    let is_quotient : r ≡ F.div binary32 lit_one x =
+      result_of_number r _ (same ∙ ap (F.div binary32 lit_one) (operand_of x held finite))
+        (div_no_nan lit_one x tt finite x_nonzero) in
+    let is_rounding : r ≡ round_rat binary32 (Q.◌/◌ (val lit_one) (val x)) =
+      is_quotient ∙ div_rounds binary32 lit_one x tt finite x_nonzero quotient_nonzero in
+    let unit : rat {R = ℝ} (Q.◌*◌ (val x) (Q.◌/◌ (val lit_one) (val x))) ≡ 𝟙 =
+      ap rat (ap (Q.◌*◌ (val x)) quotient_is ∙ mul-inv_of_pos (val x) positive) in
+    let exact : rat (Q.◌/◌ (val lit_one) (val x)) ≡ inv (real x) (inr h) =
+      sym (inv_unique (real x) (rat (Q.◌/◌ (val lit_one) (val x))) (inr h)
+        (sym (rat-mul (val x) (Q.◌/◌ (val lit_one) (val x))) ∙ unit)) in
+    subst (λ y. Rounds binary32 y r) exact
+      (subst (Rounds binary32 (rat (Q.◌/◌ (val lit_one) (val x)))) (sym is_rounding)
+        (rounds_exact binary32 (Q.◌/◌ (val lit_one) (val x))))
+
+-- -x.sin(): the negation is exact, so negated again it is the `sin` result, near sin x where x is
+-- finite and not 0.
+cos_case : (x s : Float) → E.Near32 (E.sin x) s
+    → IsFinite x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 52 (Trig.sin (real x)) (F.neg (F.neg s))
+cos_case (fin t zero e) _ _ _ nonzero = absurd (nonzero (val-zero t e))
+cos_case (fin t (suc m) e) s near _ _ =
+    subst (RoundsWithin binary32 52 (Trig.sin (real (fin t (suc m) e)))) (sym (neg_neg s)) near
+cos_case (inf _) _ _ never _ = absurd never
+cos_case (nan _ _ _) _ _ never _ = absurd never
+
+-- ---- The goals
+
+pub cpu-un_deriv-returns-in-Square {𝓁} : cpu-un_deriv-returns-in-Square-goal {𝓁}
+cpu-un_deriv-returns-in-Square known =
+    at_op UnOp.Square known.in-Square.is
+      (square_case known.args.x known.mul-in-Square.result known.ranges.x.0 known.mul-in-Square.ensures.value)
+
+pub cpu-un_deriv-returns-in-Log {𝓁} : cpu-un_deriv-returns-in-Log-goal {𝓁}
+cpu-un_deriv-returns-in-Log known =
+    at_op UnOp.Log known.in-Log.is (log_case known.args.x known.div.result known.ranges.x.0 known.div.ensures.value)
+
+pub cpu-un_deriv-returns-in-Cos {𝓁} : cpu-un_deriv-returns-in-Cos-goal {𝓁}
+cpu-un_deriv-returns-in-Cos known =
+    at_op UnOp.Cos known.in-Cos.is (cos_case known.args.x known.sin.result known.sin.ensures.near)

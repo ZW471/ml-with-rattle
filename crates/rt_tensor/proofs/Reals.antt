@@ -1,0 +1,81 @@
+-- Bounds over the reals that the float clauses of the compound unary formulas rest on: the exponential
+-- of a whole number, tanh within [-1, 1], and the sigmoid within (0, 1], above 2 ^ -103 from -64 on and
+-- at least 1/2 from 0 on. All from `reals.Analysis.Exp`, with the solver of `RattleFloats.Solve.Real`.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Elementary.Functions use cosh, cosh-pos, sinh, tanh
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use denom-pos, sigmoid
+from RattleFloats.Proofs.Real use rat_mono, ℝ_algebra
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Analysis.Exp use exp, exp-whole-mul, exp-≤-one, exp_mono, exp_nonneg, exp_upper
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul-one, ≤_of_<, ≤_trans
+from reals.Field.Size use whole-^, ^_mono, ≤±_self
+from reals.Field.Strict use inv-pos, zero-lt-one
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from std.Logic use inr
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- exp n ≤ 3 ^ n
+
+pub exp_whole_le : (n : ℕ) → ◌≤◌ {R = ℝ} (exp (whole n)) (whole (N.◌^◌ 3 n))
+exp_whole_le n =
+    let three : ◌≤◌ {R = ℝ} (𝟙 + 𝟙 + 𝟙 * 𝟙) (whole 3) = lin tt (reify atom) unfold follows in tt in
+    let e1 : ◌≤◌ {R = ℝ} (exp 𝟙) (whole 3) =
+      ≤_trans _ _ _ (exp_upper (𝟙 {R = ℝ}) (≤±_self 𝟙 (≤_of_< _ _ (zero-lt-one ℝ)))) three in
+    let as_pow : exp (whole {R = ℝ} n) ≡ exp (𝟙 {R = ℝ}) ^ n = ap exp (sym (mul-one (whole n))) ∙ exp-whole-mul n 𝟙 in
+    subst₂ ◌≤◌ (sym as_pow) (sym (whole-^ 3 n)) (^_mono (exp (𝟙 {R = ℝ})) (whole 3) n (exp_nonneg 𝟙) e1)
+
+-- exp (-x) ≤ 2 ^ 102 where -64 ≤ x
+pub exp_neg_le : (x : ℝ) → neg (whole 64) ≤ x → exp (neg x) ≤ rat (Q.nat (N.◌^◌ 2 102))
+exp_neg_le x h =
+    let order : neg x ≤ whole 64 = lin h (reify atom) unfold follows in tt in
+    let size : whole {R = ℝ} (N.◌^◌ 3 64) ≤ rat (Q.nat (N.◌^◌ 2 102)) =
+      rat_mono _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    ≤_trans _ _ _ (exp_mono _ _ order) (≤_trans _ _ _ (exp_whole_le 64) size)
+
+-- ---- tanh, as the library defines it: sinh x / cosh x
+
+pub tanh_bounded : (x : ℝ) → abs (tanh x) ≤ 𝟙
+tanh_bounded x =
+    let i = inv (cosh x) (inr (cosh-pos x)) in
+    let I : 𝟘 ≤ i = ≤_of_< _ _ (inv-pos (cosh x) (inr (cosh-pos x)) (cosh-pos x)) in
+    let E : cosh x * i ≡ 𝟙 = mul-inv (cosh x) (inr (cosh-pos x)) in
+    let A : 𝟘 ≤ exp x = exp_nonneg x in
+    let B : 𝟘 ≤ exp (neg x) = exp_nonneg (neg x) in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (B ✕ I & of_≡ E) (reify atom) unfold follows in tt)
+      (lin (A ✕ I & of_≡ E) (reify atom) unfold follows in tt)
+
+-- ---- the sigmoid 1 / (1 + exp (-x))
+
+pub sigmoid-pos : (x : ℝ) → 𝟘 < sigmoid x
+sigmoid-pos x = inv-pos _ (inr (denom-pos x)) (denom-pos x)
+
+pub sigmoid-le-one : (x : ℝ) → sigmoid x ≤ 𝟙
+sigmoid-le-one x =
+    let E : 𝟘 ≤ exp (neg x) = exp_nonneg (neg x) in
+    let S : 𝟘 ≤ sigmoid x = ≤_of_< _ _ (sigmoid-pos x) in
+    let M : (𝟙 + exp (neg x)) * sigmoid x ≡ 𝟙 = mul-inv _ (inr (denom-pos x)) in
+    lin (E ✕ S & of_≡ M) (reify atom) unfold follows in tt
+
+-- 2 ^ -103 ≤ sigmoid x where -64 ≤ x: the sigmoid is above 1 / (1 + 2 ^ 102) there
+pub sigmoid_lower : (x : ℝ) → neg (whole 64) ≤ x → rat (bit 103) ≤ sigmoid x
+sigmoid_lower x h =
+    let S : 𝟘 ≤ sigmoid x = ≤_of_< _ _ (sigmoid-pos x) in
+    let M : (𝟙 + exp (neg x)) * sigmoid x ≡ 𝟙 = mul-inv _ (inr (denom-pos x)) in
+    let B : exp (neg x) ≤ rat (Q.nat (N.◌^◌ 2 102)) = exp_neg_le x h in
+    lin (S ✕ B & of_≡ M) (reify atom) unfold follows in tt
+
+-- 1/2 ≤ sigmoid x where 0 ≤ x: exp (-x) is at most 1 there
+pub sigmoid_half : (x : ℝ) → 𝟘 ≤ x → ½ ≤ sigmoid x
+sigmoid_half x h =
+    let S : 𝟘 ≤ sigmoid x = ≤_of_< _ _ (sigmoid-pos x) in
+    let M : (𝟙 + exp (neg x)) * sigmoid x ≡ 𝟙 = mul-inv _ (inr (denom-pos x)) in
+    let B : exp (neg x) ≤ 𝟙 = exp-≤-one (neg x) (lin h (reify atom) unfold follows in tt) in
+    lin (S ✕ B & of_≡ M) (reify atom) unfold follows in tt

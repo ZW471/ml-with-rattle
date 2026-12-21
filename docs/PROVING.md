@@ -47,15 +47,19 @@ to return valid values of its types, and not to exit.
 | The CPU reference kernels never index out of bounds or overflow | **Proved**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
 | The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, and no parameter is ever freed. `push` requires that an operation's inputs exist, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
 | No NaN out of finite inputs for cross-entropy and Adam | **Proved** for one element of Adam and one row of the loss, under stated ranges for Adam | `cpu::adam_step`, one element of Adam: with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], a second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss`, one row of the cross-entropy: with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Both are hand-written proofs in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
-| Gradients are derivatives | **Not provable** with Rattle today | see "What is not provable" |
+| The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; the build checks these theorems |
+| The unary kernels compute those formulas | **Proved** for 11 of the 18 unary ops, both ways; the compound formulas are open | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, or as the library's own "within 2^-52" for `exp`, `sin`, `cos` and `ln`; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
 compiler, with the C shim's 51 entry points as the only, printed, assumptions; the CPU reference kernels,
 which define what the GPU must compute, are proved never to index out of bounds or overflow, every shape
 rule is a compile-time obligation on every call the compiler sees, the autograd arena's discipline is a
-proved invariant, and two numeric facts hold of the reference kernels: an Adam step on inputs in stated
-ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN.*
+proved invariant, two numeric facts hold of the reference kernels (an Adam step on inputs in stated
+ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN), the backward
+formulas of the unary ops, GLU, softmax, cross-entropy and LayerNorm are proved to be the derivatives of
+their forward formulas over the reals, and the unary kernels are proved to compute those formulas
+exactly or to within a stated rounding error (every forward, and every derivative but `powf`'s).*
 
 ## What is proved, in detail
 
@@ -169,14 +173,100 @@ the invariant of the maximum loop of `row_loss` on its own.
   allocations are untouched, so the measured GPU numbers stand. The parity test and the gradient checks
   pass, as before.
 
-## What is not provable today, and how it is covered instead
+### Derivatives
 
-- **Gradients proved to be gradients.** This needs a specification of the derivative of each operation
-  over the reals and a proof that the floating-point backward kernel computes it; no real-analysis
-  library exists for AnTT yet. The backward kernels are checked by central finite differences on every
-  op (`crates/rt_nn/src/tests.rs`) and by the CUDA-versus-CPU parity test. The README says exactly that.
-- **Numerical error bounds** beyond the two clauses above. The tools exist (`RattleFloats` has `fl_error`
-  and the `Rounds`/`RoundsWithin` relations), but every bound would be a hand-written proof per kernel.
+The claim "a backward kernel is the derivative of its forward" has two layers, and the repository
+proves them separately: the mathematics, over AnTT's real numbers, and the floating point, as a
+relation between each kernel's f32 result and its real formula. Both are checked by `bazel build`.
+
+- **The mathematics** is in `crates/rt_tensor/specs/Calculus/` (`Basic`, `Sigmoid`, `Softmax`,
+  `Piecewise`, `Unary`, `Rows`, `LayerNorm`), proved from AnTT's `reals` library, which is axiom-free
+  and part of every crate's logic: `reals.Analysis.Partial` has the derivative at a point of a
+  function on a domain, `DerivAt f x h d`, with the sum, product and chain rules and the derivatives of
+  `exp`, `log`, `sqrt`, `pow`, `sin`, `cos` and `1 / x`. For each unary op, the forward formula read
+  over the reals has the backward formula as its derivative at every point of its domain: `neg`, `exp`,
+  `log` (x > 0), `sqrt` and `1 / sqrt x` (x > 0), `x * x`, `x * p0`, `x + p0`, `powf` (x > 0), `sin`,
+  `cos`, `1 / x` (x ≠ 0), the sigmoid `1 / (1 + exp (-x))` (derivative `s * (1 - s)`), SiLU `x *
+  sigmoid x` (derivative `s * (1 + x * (1 - s))`), `tanh` as `sinh / cosh` (derivative `1 - t * t`),
+  and the piecewise ones away from their kinks: ReLU (1 above 0, 0 below), `abs` (±1), clamp (1
+  strictly between the bounds, 0 strictly outside). GLU's two partial derivatives are proved
+  (`glu_a_deriv`, `glu_b_deriv`). For the row kernels the statement is the one-variable form of the
+  gradient: with every other coordinate fixed, the weighted output `Σ_j g_j softmax(x)_j` of a row of
+  `n` logits has, as a function of the i-th logit, the derivative `scale * y_i * (g_i - Σ_j g_j y_j)`
+  (`softmax_vjp`, with `y` the softmax of the row and the kernel's exact formula); the cross-entropy of
+  a row, `ln Σ exp - x_label`, has the derivative `y_i - [i = label]` (`ce_row_vjp`); and LayerNorm's
+  weighted output, with the row's other sums as constants, has the derivative `rs * (g_i - mean g -
+  xhat_i * mean (g * xhat))` (`layernorm_core`, under the hypothesis that the variance plus eps is
+  positive). The maximum that the kernels subtract before `exp` cancels in the reals, so the theorems
+  are about the formulas without it.
+- **The floating point** is in `crates/rt_tensor/specs/Calculus.antt`: `ForwardModel op p0 p1 x r` and
+  `DerivModel op p0 p1 x r` say, op by op, how the result `r` of `un_scalar` and of `un_deriv` relates to
+  the real formula at the real value of `x`, and both functions carry them as `ensures` (one goal per
+  `match` arm, through an explicit `return`); the `sigmoid` helper has its own clause, `SigmoidModel`,
+  which is all the arms that call it see. Four kinds of relation occur. *Exact*: the result is the
+  formula's value as a rational (`-x`, ReLU as `max x 0`, `abs`, clamp as `min (max x p0) p1`; the
+  derivatives of `neg`, `x * p0` and `x + p0`, and of ReLU, `abs` and clamp away from their kinks).
+  *Correctly rounded* (`Rounds binary32 y r`: `r` is the f32 nearest to the real `y`): `x * x`, `x * p0`,
+  `x + p0`, `1 / x`, and the derivatives `2 * x` and `1 / x` of `x * x` and `ln`. *Within a part in 2^e*
+  (`RoundsWithin binary32 e y r`: `r` is the rounding of a rational within `2^-e` of `y`, relatively):
+  with `e = 52`, the relation Rattle's own library states for its elementary functions, `exp`, `sin`,
+  `cos`, `ln` (as `log` of the real), `tanh` (as the library's `tanh`, which `specs/Calculus/Unary.antt`
+  proves is the one whose derivative it takes) and `powf` (as `pow` of the real, for `x > 0` and an
+  exponent other than 0), and the derivatives `exp`, `cos` and `-sin`; with `e = 2000`, `sqrt` (the IEEE
+  root is the rounding of a 2271-place root, `proofs/GlueSqrt.antt`); with `e = 23`, `1 / sqrt x` and the
+  derivatives `0.5 / sqrt x` and `-1 / (x * x)`, one division after one rounded operand; with `e = 22`,
+  the sigmoid `1 / (1 + exp (-x))`, and with `e = 21`, `x * sigmoid x` and the Rsqrt derivative
+  `-0.5 * r * r * r` (five roundings, the `-0.5 *` proved exact). *Nearly* (`Nearly ε τ c y r`: `r` is
+  finite and its value is within `ε c + τ` of `y`, a mixed absolute-and-relative bound measured against
+  the size `c` of the terms before a cancellation) for the three formulas that subtract nearly equal
+  values: the tanh derivative `1 - t * t` is within `2^-21` of `1 - tanh² x` absolutely (`c = 1`); the
+  sigmoid derivative `s * (1 - s)` is within `2^-20 σ + 2^-149` of `σ (1 - σ)`; the SiLU derivative
+  `s * (1 + x * (1 - s))` is within `2^-20 σ (1 + |x|) + 2^-148` of `σ (1 + x (1 - σ))`. The hypotheses
+  are finiteness of the inputs; for the rounded ones that the exact result is not zero (a `-0` is not a
+  rounding); for everything through the sigmoid, `Tame x`: `-64 ≤ x`, so that `exp (-x) ≤ 3^64` cannot
+  overflow (the kernel is right well below that, but a bound on `exp` over the reals is what the proof
+  has); for the Rsqrt derivative that `x` is normal and at most `2^124`, and for `-1 / (x * x)` that
+  `2^-63 ≤ |x| ≤ 2^63`, so that no intermediate product leaves the normal range, where a rounding's error
+  is relative. `unary_bwd`'s clause (`BackwardElement`) says that every element of `dx` is the IEEE
+  product of the upstream gradient and a value `d` that `DerivModel` describes. Every one of the eighteen
+  unary ops has a forward clause and seventeen have a derivative clause; `powf`'s derivative
+  `p0 * x.powf(p0 - 1.0)` is the one without (see below). The error analyses are in
+  `proofs/Glue.antt` (the relative-error algebra and the error algebra of the mixed bounds),
+  `proofs/Reals.antt` (bounds on `exp`, `tanh` and the sigmoid over the reals), `proofs/Chains.antt`
+  (the sqrt step and the three cancellation chains), `proofs/Steps.antt` (a step's value), and the goal
+  answers in `proofs/SigmoidKernel.antt`, `ForwardCompound.antt` and `DerivCompound.antt`.
+- **What the kinks say.** At `x = 0` the kernel returns 0 for ReLU's and `abs`'s derivative, and at a
+  bound it returns 1 for clamp's; no derivative exists there, and the clauses say nothing about those
+  points. With `p0 == p1` clamp is constant, so its derivative is 0, but the kernel returns 1 at `x ==
+  p0`: a one-point discrepancy the clauses do not cover. `powf`'s derivative at `x = 0` with `p0 = 0` is
+  `0 * inf`, a NaN, where the function is constant; the theorem needs `x > 0`.
+- **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
+  the CUDA path is untouched.
+
+## What is not proved yet, and how it is covered instead
+
+- **`powf`'s derivative.** The kernel computes `p0 * x.powf(p0 - 1.0)`, and the exponent `p0 - 1.0` is
+  rounded before `powf` sees it: the result is near `p0 * x^(fl(p0 - 1))`, which differs from the real
+  derivative `p0 * x^(p0 - 1)` by the factor `x^(fl(p0 - 1) - (p0 - 1))`, as large as `exp(2^-24 * 88)` at
+  the edges of the format. No relation of the result to the derivative alone is true, so the clause
+  stays `⊤`; an honest clause would name the rounded exponent, which `DerivModel`'s shape (the result
+  against the derivative at `x`) does not allow. The finite-difference test covers it.
+- **The row kernels and attention's floats.** `softmax_rows_bwd`, `layernorm_rows_bwd`,
+  `cross_entropy_bwd`, `glu_bwd` and `attention_bwd` sum and multiply many rounded values. Their real
+  formulas are proved to be derivatives (above), but no clause yet relates their f32 results to those
+  formulas: that is a rounding-error analysis per kernel, with a loop invariant over the row for each
+  sum. The tools are there (`RattleFloats` has `fl_error`, `Rounds`, `RoundsWithin`, and
+  `proofs/Glue.antt` adds the relative-error algebra `Close-mul`, `Close-inv`, `rounded_product` and the
+  mixed bounds `err_mul`, `err_add`, `err_fl` that the unary chains use); what the library lacks is any
+  bound on the error of an n-term float sum (its one loop-carried bound, `NearPower`, is
+  multiplicative). The finite-difference tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU
+  parity test cover these kernels in the meantime.
+- **Attention.** Its backward is the softmax theorem composed with two bilinear maps; the composition is
+  not written out. Tests cover it.
+- **The whole graph.** That `backward` computes the gradient of the loss needs the chain rule through
+  functions of many variables, which `reals` does not have (Mathlib does, as `HasFDerivAt.comp`, at the
+  price of the axioms `lem` and `eps` in every verdict above the crate). The per-op theorems are stated
+  per coordinate; a curve form that composes is the natural next step.
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
   axioms and the parity test is their check.
 - **Dependent tensor types** in the sense of `Tensor<B, T, D>` with dimensions as type-level values.
@@ -206,6 +296,14 @@ the invariant of the maximum loop of `row_loss` on its own.
   models from `Rattle.core.specs.Numbers.Elementary`; `docs/rattle_notes/11_contracts_and_proofs.md`
   ("Floats") says how a goal states a float operation and which lemmas close it. State the hypotheses of
   a numeric claim as implications in the `ensures`, so that the kernel's callers owe nothing.
+- Derivatives: the theorems over the reals live in `specs/Calculus/` and import `reals.Analysis` (no
+  build change: `reals` is in every crate's logic). Prove such a theorem first in a standalone AnTT
+  project that mounts `std`, `native` and `reals` (the checker answers in seconds), then move the file
+  under `specs/`. A kernel's clause about a real formula is a `Type 0` relation on the f32 result
+  (`Rounds`, `RoundsWithin`, or an equation on `val`), never an equation between reals, which is `Type
+  1`; an explicit `return` in a `match` arm gives that arm its own goal, so a hand proof covers only the
+  arms that need one. `docs/rattle_notes/11_contracts_and_proofs.md` ("Derivatives and the reals") has
+  the details and the pitfalls.
 - Never pass a build by weakening a contract, strengthening a `requires` or adding `proved = False`.
   If a goal cannot be closed, the status table above says so.
 - The `_o3` binaries are the measured ones. Proving adds proof steps beside the same compile steps and

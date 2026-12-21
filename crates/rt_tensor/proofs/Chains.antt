@@ -1,0 +1,353 @@
+-- The pieces of the compound unary cases that owe nothing to a goal: the size of a value of the format,
+-- the square root step, closeness and signs, and the error chains of the derivatives with a cancellation.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, inf, nan
+from RattleFloats.Proofs.Bounds use plus_zero
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.Exact use val_steps, zero_or_step
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, rat_reflects, ℝ_algebra, ≤_refl
+from RattleFloats.Proofs.Results use Close, RoundsWithin-of_Close, fl_doubled
+from RattleFloats.Proofs.Rounding use fl-neg, step_mono
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use RoundsWithin, bit, real, round_rat
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, least_normal, signed, step, underflow_error, unit_error, val
+from RattleSep.Proofs.Ieee.Class use fits→Proper
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+use RattleSep.Proofs.Ieee.Nan as Nan
+from RattleIntegers.Integer use ℤ
+from Rattle.rt_tensor.crate.proofs.Glue use
+    Close-refl, budget, err_add, err_fl, err_mul, err_size, err_sub, factor_close, finite_of_small, inv_close,
+    sqrt_rounds_within
+from Rattle.rt_tensor.crate.proofs.Numerics use result_of
+use reals.Solver.Order as Ord
+from reals.Analysis.Sqrt use sqrt, sqrt-pos, sqrt_mono, sqrt_nonneg, sqrt_unique
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use add-lt-add, add-neg, mul-pos, rat-lt, zero-add, ≤_of_<, <_of_<_of_≤, <_of_gap
+from reals.Solver.Ring use rat-neg
+from reals.Field.Size use ½-pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Linear use ≤_of_≡
+from native.Rat use ≤_refl as ≤ℚ_refl
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The size of a value of the format
+
+-- a positive value of binary32 is at least 2 ^ -150 (the least is 2 ^ -149)
+pub val_big : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌<◌ Q.𝟘 (val x) → Q.◌≤◌ (bit 150) (val x)
+val_big x held X positive =
+    let (j, whole, _) = val_steps binary32 x held X in
+    elim (zero_or_step binary32 j (val x) whole) [
+      | inl vanishes ↦ absurd (positive (≤_of_≡ ℚ_algebra _ _ vanishes))
+      | inr big ↦
+          let nonneg : Q.◌≤◌ Q.𝟘 (val x) = QL.total _ _ positive in
+          let a : Q.abs (val x) ≡ val x = Ord.abs_of_nonneg ℚ_algebra (val x) nonneg in
+          let s0 : Q.◌≤◌ (step binary32 0) (step binary32 j) = step_mono binary32 0 j omega in
+          let b : Q.◌≤◌ (bit 150) (step binary32 0) = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+          SR.lin (big & s0 & b & a) (reify SR.atom) unfold SR.follows in tt
+    ]
+
+abs_signed : (s : Bool) (q : ℚ) → Q.abs (signed s q) ≡ Q.abs q
+abs_signed false q = refl
+abs_signed true q = Ord.abs-neg ℚ_algebra q
+
+-- a value of binary32 is below 2 ^ 128 in magnitude
+positive_small : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary32 (fin s (suc m) e))
+    → Q.◌≤◌ (Q.abs (val (fin s (suc m) e))) (Q.nat (2 ^ 128))
+unfolding val
+positive_small s m e held =
+    let (_, _, _, under) = fits→Proper binary32 s m e held in
+    let order : Q.◌≤◌ (N.◌*◌ (suc m) (F.up e) Q.// F.down e) (2 ^ 128 Q.// 1) =
+      (//_le_iff (N.◌*◌ (suc m) (F.up e)) (F.down e) (2 ^ 128) 1 (down_pos e) omega).1 (omega only (under, down_pos e)) in
+    let plain : Q.abs (N.◌*◌ (suc m) (F.up e) Q.// F.down e) ≡ N.◌*◌ (suc m) (F.up e) Q.// F.down e =
+      Ord.abs_of_nonneg ℚ_algebra (N.◌*◌ (suc m) (F.up e) Q.// F.down e) (QL.//_nonneg _ _) in
+    SR.lin (abs_signed s (N.◌*◌ (suc m) (F.up e) Q.// F.down e) & plain & order) (reify SR.atom) unfold SR.follows in tt
+
+pub val_small : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 128))
+val_small (fin s zero e) _ _ =
+    subst (λ v. Q.◌≤◌ (Q.abs v) (Q.nat (2 ^ 128))) (sym (val-zero s e))
+      (SR.lin (Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (≤ℚ_refl Q.𝟘)) (reify SR.atom) unfold SR.follows in tt)
+val_small (fin s (suc m) e) held _ = positive_small s m e held
+val_small (inf _) _ never = absurd never
+val_small (nan _ _ _) _ never = absurd never
+
+-- ---- Roots
+
+-- the root of a number between two squares lies between their roots
+pub sqrt_between : (y lo hi : ℝ) → 𝟘 ≤ lo → 𝟘 ≤ hi → lo * lo ≤ y → y ≤ hi * hi → (lo ≤ sqrt y) × (sqrt y ≤ hi)
+sqrt_between y lo hi L H a b =
+    (subst (λ w. w ≤ sqrt y) (sqrt_unique (lo * lo) lo L refl) (sqrt_mono _ _ a),
+      subst (λ w. sqrt y ≤ w) (sqrt_unique (hi * hi) hi H refl) (sqrt_mono _ _ b))
+
+-- the real root of a positive value of binary32 lies between 2 ^ -75 and 2 ^ 64
+pub root_range : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌<◌ Q.𝟘 (val x)
+    → (rat (bit 75) ≤ sqrt (real x)) × (sqrt (real x) ≤ rat (Q.nat (2 ^ 64)))
+root_range x held X positive =
+    let lower : rat {R = ℝ} (bit 150) ≤ real x = rat_mono _ _ (val_big x held X positive) in
+    let upper : real x ≤ rat (Q.nat (2 ^ 128)) =
+      lin (rat_mono _ _ (val_small x held X) & of_≡ (rat-abs ℝ_algebra (val x)) & Ord.≤-abs ℝ_algebra (real x))
+        (reify atom) unfold follows in tt in
+    sqrt_between (real x) (rat (bit 75)) (rat (Q.nat (2 ^ 64)))
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin lower (reify atom) unfold follows in tt) (lin upper (reify atom) unfold follows in tt)
+
+-- the sqrt step of a kernel, on a positive value: the result is the IEEE root, finite, and within a
+-- part in 2 ^ 2000 of the real root, as a rounding and as a value
+pub sqrt_step : (x s : Float)
+    → canonicalize s ≡ F.sqrt binary32 x
+    → T (fits binary32 x)
+    → IsFinite x
+    → Q.◌<◌ Q.𝟘 (val x)
+    → RoundsWithin binary32 2000 (sqrt (real x)) s × IsFinite s × Close (budget binary32 2000) (sqrt (real x)) (val s)
+sqrt_step x s same held X positive =
+    let (lower, upper) = root_range x held X positive in
+    let big : Q.◌≤◌ (bit 300) (val x) =
+      SR.lin (val_big x held X positive) (reify SR.atom) unfold SR.follows in tt in
+    let w : RoundsWithin binary32 2000 (sqrt (real x)) (F.sqrt binary32 x) = sqrt_rounds_within binary32 x X big in
+    let a : abs (sqrt (real x)) ≡ sqrt (real x) = Ord.abs_of_nonneg ℝ_algebra _ (sqrt_nonneg _) in
+    let S : IsFinite (F.sqrt binary32 x) =
+      finite_of_small binary32 2000 _ _ w (lin (upper & of_≡ a) (reify atom) unfold follows in tt) in
+    let is : s ≡ F.sqrt binary32 x = result_of s _ same S in
+    let c : Close (budget binary32 2000) (sqrt (real x)) (val (F.sqrt binary32 x)) =
+      factor_close binary32 2000 _ _ S w (lin (lower & of_≡ a) (reify atom) unfold follows in tt) in
+    subst (λ z. RoundsWithin binary32 2000 (sqrt (real x)) z × IsFinite z × Close (budget binary32 2000) (sqrt (real x)) (val z))
+      (sym is) (w, S, c)
+
+-- ---- Closeness and signs
+
+-- what is close to a positive real, within half of it, is positive
+pub Close_pos : (ρ : ℚ) (y : ℝ) (q : ℚ) → Q.◌≤◌ ρ (1 Q.// 2) → 𝟘 < y → Close ρ y q → Q.◌<◌ Q.𝟘 q
+Close_pos ρ y q small Y c =
+    let (lower, _) = of_abs_le _ _ c in
+    let ay : abs y ≡ y = Ord.abs_of_nonneg ℝ_algebra y (≤_of_< _ _ Y) in
+    let half : rat {R = ℝ} ρ ≤ rat (1 Q.// 2) = rat_mono _ _ small in
+    let Y' : 𝟘 ≤ y = ≤_of_< _ _ Y in
+    let gap : rat {R = ℝ} (1 Q.// 2) * y ≤ rat q =
+      lin (lower & multiple (rat ρ) (of_≡ ay) & half ✕ Y') (reify atom) unfold follows in tt in
+    (rat-lt ℝ Q.𝟘 q).1 (<_of_<_of_≤ _ _ _ (mul-pos _ _ (½-pos ℝ) Y) gap)
+
+-- a rational is itself: no error
+pub zero_err : (q : ℚ) → abs (rat {R = ℝ} q - rat q) ≤ 𝟘
+zero_err q =
+    let z : rat {R = ℝ} q - rat q ≡ 𝟘 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    subst (λ w. abs w ≤ 𝟘) (sym z) (lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘))) (reify atom) unfold follows in tt)
+
+-- ---- 1.0 - t * t against 1 - T²: t is T to within 2 ^ -23, m = fl (t t), d = fl (1 - m)
+pub tanh_deriv_err : (T : ℝ) (t m d : ℚ)
+    → abs T ≤ 𝟙
+    → abs (rat t - T) ≤ rat (bit 23)
+    → m ≡ fl binary32 (Q.◌*◌ t t)
+    → d ≡ fl binary32 (Q.◌-◌ Q.𝟙 m)
+    → abs (rat d - (𝟙 - T * T)) ≤ rat (bit 21)
+tanh_deriv_err T t m d TB ct me de =
+    let a = rat {R = ℝ} (bit 23) in
+    let tsize : abs (rat {R = ℝ} t) ≤ 𝟙 + a = lin (err_size T t a ct & TB) (reify atom) unfold follows in tt in
+    let tn : 𝟘 ≤ abs (rat {R = ℝ} t) + (𝟙 + a) =
+      lin (Ord.abs_nonneg ℝ_algebra (rat {R = ℝ} t)) (reify atom) unfold follows in tt in
+    let e1 = err_mul T T t t a a ct ct in
+    let e2 = err_fl binary32 (T * T) (Q.◌*◌ t t) _ e1 in
+    let tt_size : abs (rat {R = ℝ} (Q.◌*◌ t t)) ≡ abs (rat {R = ℝ} t) * abs (rat {R = ℝ} t) =
+      ap abs (rat-mul t t) ∙ Ord.abs-mul ℝ_algebra _ _ in
+    let e2' : abs (rat {R = ℝ} m - T * T)
+        ≤ a * abs T + abs T * a + a * a + rat (unit_error binary32) * abs (rat {R = ℝ} (Q.◌*◌ t t)) + rat (underflow_error binary32) =
+      subst (λ w. abs (rat {R = ℝ} w - T * T) ≤ _) (sym me) e2 in
+    let e3 = err_sub 𝟙 (T * T) Q.𝟙 m 𝟘 _ (zero_err Q.𝟙) e2' in
+    let e4 = err_fl binary32 (𝟙 - T * T) (Q.◌-◌ Q.𝟙 m) _ e3 in
+    let msize = err_size (𝟙 - T * T) (Q.◌-◌ Q.𝟙 m) _ e3 in
+    let tn1 : 𝟘 ≤ 𝟙 + abs T = lin (Ord.abs_nonneg ℝ_algebra T) (reify atom) unfold follows in tt in
+    let TT2 : T * T ≤ 𝟙 =
+      lin (of_≡ (Ord.abs-square ℝ_algebra T) & TB ✕ tn1) (reify atom) unfold follows in tt in
+    let TT : abs (𝟙 - T * T) ≤ 𝟙 =
+      lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra (𝟙 - T * T) (lin TT2 (reify atom) unfold follows in tt)) & square T)
+        (reify atom) unfold follows in tt in
+    let A : 𝟘 ≤ a = lin tt (reify atom) unfold follows in tt in
+    subst (λ w. abs (rat {R = ℝ} w - (𝟙 - T * T)) ≤ rat (bit 21)) (sym de)
+      (lin (e4 & msize & TT & of_≡ tt_size & tsize ✕ tn & A ✕ TB & A ✕ tsize & Ord.abs_nonneg ℝ_algebra T)
+        (reify atom) unfold follows in tt)
+
+-- ---- The sigmoid's own chains: b22 is the part of the sigmoid's rounding, u' the unit error, d' the underflow error
+
+-- the relative error of a value that rounds within a part in 2 ^ 22, as a real the solver can read:
+-- `rat (budget binary32 22)` is one atom to it, this sum of fractions is a number
+abbrev pub b22 : ℝ
+b22 = rat (bit 22) + rat (unit_error binary32) + rat (bit 22) * rat (unit_error binary32)
+
+pub budget22 : rat {R = ℝ} (budget binary32 22) ≡ b22
+budget22 = rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _)
+
+-- s is σ to within b22 σ
+pub sigmoid_close : (σ : ℝ) (s : ℚ) → 𝟘 ≤ σ → Close (budget binary32 22) σ s → abs (rat s - σ) ≤ b22 * σ
+sigmoid_close σ s S0 c =
+    lin (c & of_≡ (Ord.abs_of_nonneg ℝ_algebra σ S0) & multiple (abs σ) (of_≡ budget22)) (reify atom)
+      unfold follows in tt
+
+-- u = fl (1 - s) against 1 - σ, where s is σ to within ρ σ and 0 ≤ s ≤ 1
+pub one_minus_err : (σ : ℝ) (s u : ℚ)
+    → 𝟘 ≤ σ
+    → Close (budget binary32 22) σ s
+    → Q.◌≤◌ Q.𝟘 s
+    → Q.◌≤◌ s Q.𝟙
+    → u ≡ fl binary32 (Q.◌-◌ Q.𝟙 s)
+    → abs (rat u - (𝟙 - σ)) ≤ b22 * σ + rat (unit_error binary32) + rat (underflow_error binary32)
+one_minus_err σ s u S0 c s0 s1 ue =
+    let ρ = b22 in
+    let cs : abs (rat {R = ℝ} s - σ) ≤ ρ * σ = sigmoid_close σ s S0 c in
+    let sr0 : 𝟘 ≤ rat {R = ℝ} s = rat_nonneg s s0 in
+    let sr1 : rat {R = ℝ} s ≤ 𝟙 = rat_mono s Q.𝟙 s1 in
+    let e1 = err_sub 𝟙 σ Q.𝟙 s 𝟘 (ρ * σ) (zero_err Q.𝟙) cs in
+    let size1 : abs (rat {R = ℝ} (Q.◌-◌ Q.𝟙 s)) ≤ 𝟙 =
+      subst (λ w. abs w ≤ 𝟙) (sym (rat-sub Q.𝟙 s))
+        (Ord.abs-≤ ℝ_algebra _ _ (lin sr0 (reify atom) unfold follows in tt) (lin sr1 (reify atom) unfold follows in tt)) in
+    let e2 = err_fl binary32 (𝟙 - σ) (Q.◌-◌ Q.𝟙 s) _ e1 in
+    subst (λ w. abs (rat {R = ℝ} w - (𝟙 - σ)) ≤ _) (sym ue) (lin (e2 & size1) (reify atom) unfold follows in tt)
+
+-- s * (1.0 - s) against σ (1 - σ): u = fl (1 - s), p = fl (s u)
+pub sigmoid_deriv_err : (σ : ℝ) (s u p : ℚ)
+    → 𝟘 < σ
+    → σ ≤ 𝟙
+    → Close (budget binary32 22) σ s
+    → Q.◌≤◌ Q.𝟘 s
+    → Q.◌≤◌ s Q.𝟙
+    → u ≡ fl binary32 (Q.◌-◌ Q.𝟙 s)
+    → p ≡ fl binary32 (Q.◌*◌ s u)
+    → abs (rat p - σ * (𝟙 - σ)) ≤ rat (bit 20) * σ + rat (bit 149)
+sigmoid_deriv_err σ s u p S0 S1 c s0 s1 ue pe =
+    let ρ = b22 in
+    let ue' = rat {R = ℝ} (unit_error binary32) in
+    let de' = rat {R = ℝ} (underflow_error binary32) in
+    let S0' : 𝟘 ≤ σ = ≤_of_< _ _ S0 in
+    let Sabs : abs σ ≡ σ = Ord.abs_of_nonneg ℝ_algebra σ S0' in
+    let cs : abs (rat {R = ℝ} s - σ) ≤ ρ * σ = sigmoid_close σ s S0' c in
+    let sr0 : 𝟘 ≤ rat {R = ℝ} s = rat_nonneg s s0 in
+    let abs_s : abs (rat {R = ℝ} s) ≡ rat s = Ord.abs_of_nonneg ℝ_algebra _ sr0 in
+    let e2 = one_minus_err σ s u S0' c s0 s1 ue in
+    let B2 = ρ * σ + ue' + de' in
+    let abs1s : abs (𝟙 - σ) ≤ 𝟙 =
+      Ord.abs-≤ ℝ_algebra _ _ (lin S0' (reify atom) unfold follows in tt) (lin S1 (reify atom) unfold follows in tt) in
+    let RS : 𝟘 ≤ ρ * σ = lin S0' (reify atom) unfold follows in tt in
+    let e3 = err_mul σ (𝟙 - σ) s u (ρ * σ) B2 cs e2 in
+    let e3' : abs (rat {R = ℝ} (Q.◌*◌ s u) - σ * (𝟙 - σ)) ≤ (ρ + ρ + ue' + de' + ρ * ρ + ρ * (ue' + de')) * σ =
+      lin (e3 & of_≡ Sabs & multiple σ (of_≡ Sabs) & RS ✕ abs1s & S0' ✕ S1) (reify atom) unfold follows in tt in
+    let e4 = err_fl binary32 (σ * (𝟙 - σ)) (Q.◌*◌ s u) _ e3' in
+    let su : abs (rat {R = ℝ} (Q.◌*◌ s u)) ≡ abs (rat {R = ℝ} s) * abs (rat {R = ℝ} u) =
+      ap abs (rat-mul s u) ∙ Ord.abs-mul ℝ_algebra _ _ in
+    let s_size : abs (rat {R = ℝ} s) ≤ σ + ρ * σ =
+      lin ((of_abs_le _ _ cs).1 & of_≡ abs_s) (reify atom) unfold follows in tt in
+    let u_size : abs (rat {R = ℝ} u) ≤ 𝟙 + B2 = lin (err_size (𝟙 - σ) u B2 e2 & abs1s) (reify atom) unfold follows in tt in
+    let un : 𝟘 ≤ abs (rat {R = ℝ} u) = Ord.abs_nonneg ℝ_algebra _ in
+    let sn : 𝟘 ≤ σ + ρ * σ = lin S0' (reify atom) unfold follows in tt in
+    let su_bound : abs (rat {R = ℝ} s) * abs (rat {R = ℝ} u) ≤ (σ + ρ * σ) * (𝟙 + B2) =
+      lin (s_size ✕ un & u_size ✕ sn) (reify atom) unfold follows in tt in
+    let su_bound' : abs (rat {R = ℝ} s) * abs (rat {R = ℝ} u) ≤ (𝟙 + ρ + ue' + de' + ρ * (ue' + de') + (ρ + ρ * ρ)) * σ =
+      lin (su_bound & S0' ✕ S1) (reify atom) unfold follows in tt in
+    subst (λ w. abs (rat {R = ℝ} w - σ * (𝟙 - σ)) ≤ rat (bit 20) * σ + rat (bit 149)) (sym pe)
+      (lin (e4 & of_≡ su & su_bound' & S0') (reify atom) unfold follows in tt)
+
+-- s * (1.0 + x * (1.0 - s)) against σ (1 + x (1 - σ)): u = fl (1 - s), v = fl (x u), w = fl (1 + v), p = fl (s w)
+pub silu_deriv_err : (σ : ℝ) (xq s u v w p : ℚ)
+    → 𝟘 < σ
+    → σ ≤ 𝟙
+    → Close (budget binary32 22) σ s
+    → Q.◌≤◌ Q.𝟘 s
+    → Q.◌≤◌ s Q.𝟙
+    → u ≡ fl binary32 (Q.◌-◌ Q.𝟙 s)
+    → v ≡ fl binary32 (Q.◌*◌ xq u)
+    → w ≡ fl binary32 (Q.◌+◌ Q.𝟙 v)
+    → p ≡ fl binary32 (Q.◌*◌ s w)
+    → abs (rat p - σ * (𝟙 + rat xq * (𝟙 - σ))) ≤ rat (bit 20) * (σ * (𝟙 + abs (rat xq))) + rat (bit 148)
+silu_deriv_err σ xq s u v w p S0 S1 c s0 s1 ue ve we pe =
+    let ρ = b22 in
+    let ue' = rat {R = ℝ} (unit_error binary32) in
+    let de' = rat {R = ℝ} (underflow_error binary32) in
+    let x = rat {R = ℝ} xq in
+    let X = abs x in
+    let Xn : 𝟘 ≤ X = Ord.abs_nonneg ℝ_algebra x in
+    let S0' : 𝟘 ≤ σ = ≤_of_< _ _ S0 in
+    let Sabs : abs σ ≡ σ = Ord.abs_of_nonneg ℝ_algebra σ S0' in
+    let cs : abs (rat {R = ℝ} s - σ) ≤ ρ * σ = sigmoid_close σ s S0' c in
+    let sr0 : 𝟘 ≤ rat {R = ℝ} s = rat_nonneg s s0 in
+    let abs_s : abs (rat {R = ℝ} s) ≡ rat s = Ord.abs_of_nonneg ℝ_algebra _ sr0 in
+    let abs1s : abs (𝟙 - σ) ≤ 𝟙 =
+      Ord.abs-≤ ℝ_algebra _ _ (lin S0' (reify atom) unfold follows in tt) (lin S1 (reify atom) unfold follows in tt) in
+    -- u, within 98 / 2 ^ 28 absolutely (the error b22 σ + u' + d', with σ ≤ 1)
+    let e_u = one_minus_err σ s u S0' c s0 s1 ue in
+    let b2 = rat {R = ℝ} (98 Q.// 2 ^ 28) in
+    let e_u' : abs (rat {R = ℝ} u - (𝟙 - σ)) ≤ b2 = lin (e_u & S1) (reify atom) unfold follows in tt in
+    let u_size : abs (rat {R = ℝ} u) ≤ 𝟙 + b2 = lin (err_size (𝟙 - σ) u b2 e_u' & abs1s) (reify atom) unfold follows in tt in
+    -- v = fl (x u), within 115 / 2 ^ 28 of x (1 - σ) relative to |x|, plus the underflow error
+    let e_v = err_mul x (𝟙 - σ) xq u 𝟘 b2 (zero_err xq) e_u' in
+    let e_v2 = err_fl binary32 (x * (𝟙 - σ)) (Q.◌*◌ xq u) _ e_v in
+    let xu : abs (rat {R = ℝ} (Q.◌*◌ xq u)) ≡ X * abs (rat {R = ℝ} u) = ap abs (rat-mul xq u) ∙ Ord.abs-mul ℝ_algebra _ _ in
+    let cv = rat {R = ℝ} (115 Q.// 2 ^ 28) in
+    let e_v' : abs (rat {R = ℝ} v - x * (𝟙 - σ)) ≤ cv * X + de' =
+      subst (λ z. abs (rat {R = ℝ} z - x * (𝟙 - σ)) ≤ cv * X + de') (sym ve)
+        (lin (e_v2 & of_≡ xu & Xn ✕ u_size & Xn) (reify atom) unfold follows in tt) in
+    -- w = fl (1 + v), within 132 / 2 ^ 28 |x| + 17 / 2 ^ 28 of W = 1 + x (1 - σ)
+    let W = 𝟙 + x * (𝟙 - σ) in
+    let W_size : abs W ≤ 𝟙 + X =
+      lin (Ord.abs-add ℝ_algebra 𝟙 (x * (𝟙 - σ)) & of_≡ (Ord.abs-mul ℝ_algebra x (𝟙 - σ)) & Xn ✕ abs1s
+          & of_≡ (Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt)))
+        (reify atom) unfold follows in tt in
+    let e_w = err_add 𝟙 (x * (𝟙 - σ)) Q.𝟙 v 𝟘 (cv * X + de') (zero_err Q.𝟙) e_v' in
+    let e_w2 = err_fl binary32 W (Q.◌+◌ Q.𝟙 v) _ e_w in
+    let v1_size = err_size W (Q.◌+◌ Q.𝟙 v) _ e_w in
+    let cw = rat {R = ℝ} (132 Q.// 2 ^ 28) in
+    let dw = rat {R = ℝ} (17 Q.// 2 ^ 28) in
+    let e_w' : abs (rat {R = ℝ} w - W) ≤ cw * X + dw =
+      subst (λ z. abs (rat {R = ℝ} z - W) ≤ cw * X + dw) (sym we)
+        (lin (e_w2 & v1_size & W_size & Xn) (reify atom) unfold follows in tt) in
+    let w_size : abs (rat {R = ℝ} w) ≤ 𝟙 + X + (cw * X + dw) = lin (err_size W w _ e_w' & W_size) (reify atom) unfold follows in tt in
+    -- p = fl (s w)
+    let e_p = err_mul σ W s w (ρ * σ) (cw * X + dw) cs e_w' in
+    let e_p2 = err_fl binary32 (σ * W) (Q.◌*◌ s w) _ e_p in
+    let sw : abs (rat {R = ℝ} (Q.◌*◌ s w)) ≡ abs (rat {R = ℝ} s) * abs (rat {R = ℝ} w) = ap abs (rat-mul s w) ∙ Ord.abs-mul ℝ_algebra _ _ in
+    let s_size : abs (rat {R = ℝ} s) ≤ σ + ρ * σ =
+      lin ((of_abs_le _ _ cs).1 & of_≡ abs_s) (reify atom) unfold follows in tt in
+    let RS : 𝟘 ≤ ρ * σ = lin S0' (reify atom) unfold follows in tt in
+    let wn : 𝟘 ≤ abs (rat {R = ℝ} w) = Ord.abs_nonneg ℝ_algebra _ in
+    let sn : 𝟘 ≤ σ + ρ * σ = lin S0' (reify atom) unfold follows in tt in
+    let sw_bound : abs (rat {R = ℝ} s) * abs (rat {R = ℝ} w) ≤ (σ + ρ * σ) * (𝟙 + X + (cw * X + dw)) =
+      lin (s_size ✕ wn & w_size ✕ sn) (reify atom) unfold follows in tt in
+    let Ep_bound : (ρ * σ) * abs W + abs σ * (cw * X + dw) + (ρ * σ) * (cw * X + dw)
+        ≤ (ρ * σ) * (𝟙 + X) + σ * (cw * X + dw) + (ρ * σ) * (cw * X + dw) =
+      lin (RS ✕ W_size & of_≡ Sabs & multiple X (of_≡ Sabs)) (reify atom) unfold follows in tt in
+    subst (λ z. abs (rat {R = ℝ} z - σ * W) ≤ rat (bit 20) * (σ * (𝟙 + X)) + rat (bit 148)) (sym pe)
+      (lin (e_p2 & of_≡ sw & sw_bound & Ep_bound & S0' & Xn & S0' ✕ Xn) (reify atom) unfold follows in tt)
+
+-- ---- More on closeness
+
+-- closeness is kept by negation
+pub Close-neg : (ρ : ℚ) (y : ℝ) (q : ℚ) → Close ρ y q → Close ρ (neg y) (Q.neg q)
+Close-neg ρ y q h =
+    let turn : rat {R = ℝ} (Q.neg q) - neg y ≡ neg (rat q - y) =
+      ap (λ w. w - neg y) (rat-neg ℝ_algebra q) ∙ ring (reify atom) unfold alike in tt in
+    subst₂ (λ a b. abs a ≤ rat ρ * b) (sym turn) (sym (Ord.abs-neg ℝ_algebra y))
+      (subst (λ a. a ≤ rat ρ * abs y) (sym (Ord.abs-neg ℝ_algebra (rat q - y))) h)
+
+-- what is close to a nonzero real, within half of it, is not 0
+pub Close_nonzero : (ρ : ℚ) (y : ℝ) (q : ℚ) → Q.◌≤◌ ρ (1 Q.// 2) → y # 𝟘 → Close ρ y q → ¬ (q ≡ Q.𝟘)
+Close_nonzero ρ y q small apart c = elim apart [
+  | inl below ↦
+      let positive : Q.◌<◌ Q.𝟘 (Q.neg q) =
+        Close_pos ρ (neg y) (Q.neg q) small (neg_pos y below) (Close-neg ρ y q c) in
+      λ vanishes. positive (SR.lin vanishes (reify SR.atom) unfold SR.follows in tt)
+  | inr above ↦
+      let positive = Close_pos ρ y q small above c in
+      λ vanishes. positive (SR.lin vanishes (reify SR.atom) unfold SR.follows in tt)
+]
+  where
+    neg_pos : (y : ℝ) → y < 𝟘 → 𝟘 < neg y
+    neg_pos y below = subst₂ ◌<◌ (add-neg y) (zero-add (neg y)) ((add-lt-add y 𝟘 (neg y)).0 below)

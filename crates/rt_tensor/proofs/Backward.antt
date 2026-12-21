@@ -1,0 +1,96 @@
+-- The backward kernel of the unary operations: `dx[i] = dout[i] * un_deriv(x[i])`, element by element.
+-- At each turn the new element is the IEEE product of the gradient and the derivative value when both are
+-- finite (a product of finite values is no NaN), and the elements before it are left alone.
+from RattleGenerated.Prelude use ThisTarget, Some, None
+mod Backward ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-unary_bwd-loop-i-preserved-goal, cpu-unary_bwd-returns-goal
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.specs.Calculus use DerivModel
+from RattleLanguage.Target use address_space
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from RattleFloats.Ieee use Float, binary32, fin, inf, mul, nan
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Value use IsFinite
+from RattleSep.Proofs.Ieee.Class use is_infinite, is_zero
+from RattleSep.Proofs.Ieee.Nan use is_nan-mul
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- The product of two finite values is a number or an infinity.
+mul_no_nan : (x y : Float) → IsFinite x → IsFinite y → NotNan (mul binary32 x y)
+unfolding is_infinite is_zero
+mul_no_nan (fin a b c) (fin d e h) _ _ = rw (is_nan-mul binary32 (fin a b c) (fin d e h)) grind_qf
+mul_no_nan (inf _) _ never _ = absurd never
+mul_no_nan (nan _ _ _) _ never _ = absurd never
+mul_no_nan (fin _ _ _) (inf _) _ never = absurd never
+mul_no_nan (fin _ _ _) (nan _ _ _) _ never = absurd never
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+pub cpu-unary_bwd-loop-i-preserved {𝓁} : cpu-unary_bwd-loop-i-preserved-goal {𝓁}
+cpu-unary_bwd-loop-i-preserved known j g v r j_lt g_is v_is r_is =
+    let small : known.loop-i.i + 1 < address_space known.target =
+      omega only (known.loop-i-test.is, known.len-n.range) in
+    let j_le : j < known.loop-i.i + 1 = subst (λ k. j < k) (mod-eq_of_lt small) j_lt in
+    let in_range : known.loop-i.i < length known.loop-i.dx =
+      omega only (known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.dx-keeps_length) in
+    elim (dec_lt j known.loop-i.i) [
+    | yes before ↦
+        let j_in : j < length known.loop-i.dx = omega only (before, in_range) in
+        let j_in_set : j < length (set known.loop-i.dx known.loop-i.i known.mul-dx.result) =
+          omega only (j_in, length-set known.loop-i.dx known.loop-i.i known.mul-dx.result) in
+        let ne : known.loop-i.i ≡ j → ⊥ = λ e. omega only (e, before) in
+        let same : get_elem? (set known.loop-i.dx known.loop-i.i known.mul-dx.result) j ≡ get_elem? known.loop-i.dx j =
+          get_elem?-eq-get_or _ r j_in_set
+          ∙ ap Some (get_or-set-ne known.loop-i.dx known.loop-i.i j known.mul-dx.result r ne)
+          ∙ sym (get_elem?-eq-get_or known.loop-i.dx r j_in) in
+        known.loop-i.invariant j g v r before g_is v_is (sym same ∙ r_is)
+    | no last ↦
+        let at_i : j ≡ known.loop-i.i = omega only (j_le, last) in
+        let i_in_set : known.loop-i.i < length (set known.loop-i.dx known.loop-i.i known.mul-dx.result) =
+          omega only (in_range, length-set known.loop-i.dx known.loop-i.i known.mul-dx.result) in
+        let set_at : get_elem? (set known.loop-i.dx known.loop-i.i known.mul-dx.result) known.loop-i.i
+            ≡ Some known.mul-dx.result =
+          get_elem?-eq-get_or _ known.mul-dx.result i_in_set
+          ∙ ap Some (get_or-set_same known.loop-i.dx known.loop-i.i known.mul-dx.result known.mul-dx.result in_range) in
+        let r_same : r ≡ known.mul-dx.result =
+          some_same _ _
+            (sym r_is ∙ ap (λ k. get_elem? (set known.loop-i.dx known.loop-i.i known.mul-dx.result) k) at_i ∙ set_at) in
+        let g_same : g ≡ known.element-dout.value =
+          some_same _ _ (sym g_is ∙ ap (λ k. get_elem? known.args.dout.now k) at_i ∙ known.element-dout.is) in
+        let v_same : v ≡ known.element-x.value =
+          some_same _ _ (sym v_is ∙ ap (λ k. get_elem? known.args.x.now k) at_i ∙ known.element-x.is) in
+        let product_is : IsFinite known.element-dout.value → IsFinite known.un_deriv.result
+            → known.mul-dx.result ≡ mul binary32 known.element-dout.value known.un_deriv.result =
+          λ g_finite d_finite.
+            result_of_number _ _
+              (known.mul-dx.ensures.value
+                ∙ ap₂ (mul binary32) (operand_of _ known.ranges-dout.value.0 g_finite)
+                    (operand_of _ known.un_deriv.range.0 d_finite))
+              (mul_no_nan _ _ g_finite d_finite) in
+        (known.un_deriv.result,
+          subst (λ w. DerivModel known.args.op known.args.p0 known.args.p1 w known.un_deriv.result) (sym v_same)
+            known.un_deriv.ensures.value,
+          λ g_finite d_finite.
+            r_same
+            ∙ product_is (subst IsFinite g_same g_finite) d_finite
+            ∙ ap (λ w. mul binary32 w known.un_deriv.result) (sym g_same))
+    ]
+
+-- After the loop i has reached the length, so every element that is there is below i.
+pub cpu-unary_bwd-returns {𝓁} : cpu-unary_bwd-returns-goal {𝓁}
+cpu-unary_bwd-returns known i g v r g_is v_is r_is =
+    let r_at : get_elem? known.loop-i.dx i ≡ Some r = sym (ap (λ l. get_elem? l i) known.end-dx) ∙ r_is in
+    elim (dec_lt i known.loop-i.i) [
+    | yes before ↦ known.loop-i.invariant i g v r before g_is v_is r_at
+    | no past ↦
+        let beyond : length known.loop-i.dx ≤ i =
+          omega only (past, known.loop-i-test.is, known.len-n.ensures.value, known.loop-i.dx-keeps_length) in
+        let never : None ≡ Some r = sym (get_elem?-eq-none known.loop-i.dx beyond) ∙ r_at in
+        absurd (grind_qf only (never))
+    ]

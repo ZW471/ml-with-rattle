@@ -1,0 +1,109 @@
+-- The one-variable core of the row kernels' derivatives. Varying one logit t of a row and keeping the
+-- others fixed, the sum of the other exponentials A and the weighted sum of the others C are constants:
+--   softmax: the weighted output is (C + g e) / (A + e) with e = exp (s t), whose derivative is
+--            s y (g - (C + g e) / (A + e)) with y = e / (A + e): the kernel's scale * y * (g - dot)
+--   cross-entropy: ln (A + exp t) - t (the label's logit) or ln (A + exp t) (another logit), whose
+--            derivative is e / (A + e) - 1 or e / (A + e): the kernel's probs - onehot
+from reals.Analysis.Deriv use DerivEverywhere, constant, identity, minus, plus, same, scaled
+from reals.Analysis.Exp use exp, exp-pos, exp_deriv, exp_nonneg
+from reals.Analysis.Log use log
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.PartialReal use log_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify, <_of_<_of_≤
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows, var
+from reals.Solver.Ring use ring
+from std.Logic use inr
+from std.Path use refl, ◌≡◌
+
+-- ---- exp (s t) and A + exp (s t)
+
+-- the derivative of exp (s t) is s exp (s t)
+pub exp_scaled_deriv : (s t : ℝ) → DerivAt (λ u (k : Unit {0}). exp (s * u)) t tt (s * exp (s * t))
+exp_scaled_deriv s t =
+    DerivAt-same _ t tt _ _ (value (exp (s * t)) s)
+      (DerivAt-after (λ v (k : Unit {0}). exp v) (λ u k. s * u) (λ u k. tt) t tt (s * 𝟙) (exp (s * t))
+        (DerivAt-of_DerivEverywhere exp exp exp_deriv (s * t) tt)
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. scaled s identity) t tt))
+  where
+    value : (e s : ℝ) → e * (s * 𝟙) ≡ s * e
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- a non-negative constant plus an exponential is positive
+pub den-pos : (A u : ℝ) → 𝟘 ≤ A → 𝟘 < A + exp u
+den-pos A u nonneg = <_of_<_of_≤ 𝟘 (exp u) (A + exp u) (exp-pos u) (grow A (exp u) nonneg)
+  where
+    grow : (A e : ℝ) → 𝟘 ≤ A → e ≤ A + e
+    grow = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- the derivative of A + exp (s t) is s exp (s t)
+pub den_deriv : (A s t : ℝ) → DerivAt (λ u (k : Unit {0}). A + exp (s * u)) t tt (s * exp (s * t))
+den_deriv A s t =
+    DerivAt-same _ t tt _ _ (value (s * exp (s * t)))
+      (DerivAt-add (λ u k. A) (λ u k. exp (s * u)) t tt 𝟘 _
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. constant A) t tt) (exp_scaled_deriv s t))
+  where
+    value : (d : ℝ) → 𝟘 + d ≡ d
+    value = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- softmax: the weighted output as a function of one logit
+
+-- (C + g e) / (A + e) with e = exp (s t)
+abbrev pub weighted : (A C g s : ℝ) → 𝟘 ≤ A → ℝ → ℝ
+weighted A C g s nonneg t = (C + g * exp (s * t)) * inv (A + exp (s * t)) (inr (den-pos A (s * t) nonneg))
+
+-- e / (A + e), the softmax output of the logit itself
+abbrev pub prob : (A s : ℝ) → 𝟘 ≤ A → ℝ → ℝ
+prob A s nonneg t = exp (s * t) * inv (A + exp (s * t)) (inr (den-pos A (s * t) nonneg))
+
+pub softmax_core : (A C g s t : ℝ) (nonneg : 𝟘 ≤ A)
+    → DerivAt (λ u (k : Unit {0}). weighted A C g s nonneg u) t tt
+        (s * prob A s nonneg t * (g - weighted A C g s nonneg t))
+softmax_core A C g s t nonneg =
+    DerivAt-same _ t tt _ _ (value C g s (exp (s * t)) (inv (A + exp (s * t)) (inr (den-pos A (s * t) nonneg))))
+      (DerivAt-mul (λ u k. C + g * exp (s * u)) (λ u k. inv (A + exp (s * u)) (inr (den-pos A (s * u) nonneg))) t tt _ _
+        (DerivAt-add (λ u k. C) (λ u k. g * exp (s * u)) t tt 𝟘 _
+          (DerivAt-of_DerivEverywhere _ _ (λ a b. constant C) t tt)
+          (DerivAt-mul (λ u k. g) (λ u k. exp (s * u)) t tt 𝟘 _
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant g) t tt) (exp_scaled_deriv s t)))
+        (DerivAt-after inv (λ u k. A + exp (s * u)) (λ u k. inr (den-pos A (s * u) nonneg)) t tt _ _
+          (inv_deriv _ (inr (den-pos A (s * t) nonneg))) (den_deriv A s t)))
+  where
+    -- the product rule's value against the kernel's formula: an identity of polynomials in e and i
+    value : (C g s e i : ℝ)
+        → (𝟘 + (𝟘 * e + g * (s * e))) * i + (C + g * e) * (neg (i * i) * (s * e))
+          ≡ s * (e * i) * (g - (C + g * e) * i)
+    value = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- cross-entropy: ln (A + exp t) less the label's logit, as a function of one logit
+
+-- ln (A + exp t): derivative e / (A + e), the softmax probability of that logit
+pub log_sum_exp_deriv : (A t : ℝ) (nonneg : 𝟘 ≤ A)
+    → DerivAt (λ u (k : Unit {0}). log (A + exp u) (den-pos A u nonneg)) t tt
+        (exp t * inv (A + exp t) (inr (den-pos A t nonneg)))
+log_sum_exp_deriv A t nonneg =
+    DerivAt-same _ t tt _ _ (value (exp t) (inv (A + exp t) (inr (den-pos A t nonneg))))
+      (DerivAt-after log (λ u k. A + exp u) (λ u k. den-pos A u nonneg) t tt (exp t) _
+        (log_deriv (A + exp t) (den-pos A t nonneg))
+        (DerivAt-same _ t tt _ _ (zero_add (exp t))
+          (DerivAt-add (λ u k. A) (λ u k. exp u) t tt 𝟘 (exp t)
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant A) t tt)
+            (DerivAt-of_DerivEverywhere exp exp exp_deriv t tt))))
+  where
+    value : (e i : ℝ) → i * e ≡ e * i
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    zero_add : (e : ℝ) → 𝟘 + e ≡ e
+    zero_add = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the label's logit: ln (A + exp t) - t has the derivative e / (A + e) - 1
+pub row_loss_label_deriv : (A t : ℝ) (nonneg : 𝟘 ≤ A)
+    → DerivAt (λ u (k : Unit {0}). log (A + exp u) (den-pos A u nonneg) - u) t tt
+        (exp t * inv (A + exp t) (inr (den-pos A t nonneg)) - 𝟙)
+row_loss_label_deriv A t nonneg =
+    DerivAt-add (λ u k. log (A + exp u) (den-pos A u nonneg)) (λ u k. neg u) t tt _ (neg 𝟙)
+      (log_sum_exp_deriv A t nonneg)
+      (DerivAt-of_DerivEverywhere _ _ (λ a b. minus identity) t tt)

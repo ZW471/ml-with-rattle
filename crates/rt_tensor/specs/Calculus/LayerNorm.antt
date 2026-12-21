@@ -1,0 +1,147 @@
+-- The one-variable core of the LayerNorm backward kernel. Fix a row, a coordinate i and every other
+-- coordinate; c stands for 1 / n, and the other coordinates enter only through their sums
+--   S1 = sum_(j /= i) x_j, S2 = sum_(j /= i) x_j^2, G = sum_(j /= i) g_j, GX = sum_(j /= i) g_j x_j,
+-- with gi the upstream gradient of coordinate i. As functions of t = x_i:
+--   mu t = (S1 + t) c, var t = (S2 + t t) c - mu t mu t, rs t = 1 / sqrt (var t + eps),
+--   L t = (GX + gi t - mu t (G + gi)) rs t   (= sum_j g_j (x_j - mu) rs, the upstream-weighted output),
+-- and dL/dt is the kernel's rs (g_i - m1 - xhat_i m2) with m1 = (G + gi) c, m2 = (sum_j g_j xhat_j) c.
+-- The hypothesis pos (var u + eps > 0 for every u) stands in for eps > 0: a variance is non-negative,
+-- which is not proved here.
+from reals.Analysis.Deriv use constant, identity, minus
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.PartialReal use sqrt_deriv
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Size use ½
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Logic use inr
+from std.Path use ◌≡◌
+
+-- ---- the forward quantities, as functions of the i-th coordinate t
+
+abbrev pub mu : (S1 c t : ℝ) → ℝ
+mu S1 c t = (S1 + t) * c
+
+abbrev pub vr : (S1 S2 c t : ℝ) → ℝ
+vr S1 S2 c t = (S2 + t * t) * c - mu S1 c t * mu S1 c t
+
+abbrev pub rs : (S1 S2 c eps : ℝ) → ((u : ℝ) → 𝟘 < vr S1 S2 c u + eps) → ℝ → ℝ
+rs S1 S2 c eps pos t = inv (sqrt (vr S1 S2 c t + eps)) (inr (sqrt-pos _ (pos t)))
+
+-- sum_j g_j (x_j - mu) written with the constants
+abbrev pub num : (S1 G GX gi c t : ℝ) → ℝ
+num S1 G GX gi c t = GX + gi * t - mu S1 c t * (G + gi)
+
+abbrev pub L : (S1 S2 G GX gi c eps : ℝ) → ((u : ℝ) → 𝟘 < vr S1 S2 c u + eps) → ℝ → ℝ
+L S1 S2 G GX gi c eps pos t = num S1 G GX gi c t * rs S1 S2 c eps pos t
+
+-- ---- helpers
+
+pub neg-after : (f : ℝ → ℝ) (t d : ℝ)
+    → DerivAt (λ u (k : Unit {0}). f u) t tt d
+    → DerivAt (λ u (k : Unit {0}). neg (f u)) t tt (neg d)
+neg-after f t d h =
+    DerivAt-same _ t tt _ _ (value d)
+      (DerivAt-after (λ y (k : Unit {0}). neg y) (λ u k. f u) (λ u k. tt) t tt d _
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. minus identity) (f t) tt) h)
+  where
+    value : (d : ℝ) → neg 𝟙 * d ≡ neg d
+    value = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- mu' = c
+
+pub mu_deriv : (S1 c t : ℝ) → DerivAt (λ u (k : Unit {0}). mu S1 c u) t tt c
+mu_deriv S1 c t =
+    DerivAt-same _ t tt _ _ (value c (S1 + t))
+      (DerivAt-mul (λ u k. S1 + u) (λ u k. c) t tt _ _
+        (DerivAt-add (λ u k. S1) (λ u k. u) t tt _ _
+          (DerivAt-of_DerivEverywhere _ _ (λ a b. constant S1) t tt)
+          (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) t tt))
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. constant c) t tt))
+  where
+    value : (c m : ℝ) → (𝟘 + 𝟙) * c + m * 𝟘 ≡ c
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- var' = (t - mu) (c + c), i.e. 2 c t - 2 c mu
+
+pub var_deriv : (S1 S2 c t : ℝ)
+    → DerivAt (λ u (k : Unit {0}). vr S1 S2 c u) t tt ((t - mu S1 c t) * (c + c))
+var_deriv S1 S2 c t =
+    DerivAt-same _ t tt _ _ (value S2 c t (mu S1 c t))
+      (DerivAt-add (λ u k. (S2 + u * u) * c) (λ u k. neg (mu S1 c u * mu S1 c u)) t tt _ _
+        (DerivAt-mul (λ u k. S2 + u * u) (λ u k. c) t tt _ _
+          (DerivAt-add (λ u k. S2) (λ u k. u * u) t tt _ _
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant S2) t tt)
+            (DerivAt-mul (λ u k. u) (λ u k. u) t tt _ _
+              (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) t tt)
+              (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) t tt)))
+          (DerivAt-of_DerivEverywhere _ _ (λ a b. constant c) t tt))
+        (neg-after (λ u. mu S1 c u * mu S1 c u) t _
+          (DerivAt-mul (λ u k. mu S1 c u) (λ u k. mu S1 c u) t tt _ _ (mu_deriv S1 c t) (mu_deriv S1 c t))))
+  where
+    value : (S2 c t m : ℝ)
+        → (𝟘 + (𝟙 * t + t * 𝟙)) * c + (S2 + t * t) * 𝟘 + neg (c * m + m * c) ≡ (t - m) * (c + c)
+    value = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- rs' = -c rs^3 (t - mu)
+
+pub rs_deriv : (S1 S2 c eps t : ℝ) (pos : (u : ℝ) → 𝟘 < vr S1 S2 c u + eps)
+    → DerivAt (λ u (k : Unit {0}). rs S1 S2 c eps pos u) t tt
+        (neg (c * (rs S1 S2 c eps pos t * rs S1 S2 c eps pos t * rs S1 S2 c eps pos t) * (t - mu S1 c t)))
+rs_deriv S1 S2 c eps t pos =
+    DerivAt-same _ t tt _ _ (value c t (mu S1 c t) (rs S1 S2 c eps pos t))
+      (DerivAt-after inv (λ u k. sqrt (vr S1 S2 c u + eps)) (λ u k. inr (sqrt-pos _ (pos u))) t tt _ _
+        (inv_deriv _ (inr (sqrt-pos _ (pos t))))
+        (DerivAt-after (λ y (k : 𝟘 < y). sqrt y) (λ u k. vr S1 S2 c u + eps) (λ u k. pos u) t tt _ _
+          (sqrt_deriv (vr S1 S2 c t + eps) (pos t))
+          (DerivAt-add (λ u k. vr S1 S2 c u) (λ u k. eps) t tt _ _
+            (var_deriv S1 S2 c t)
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant eps) t tt))))
+  where
+    value : (c t m r : ℝ)
+        → neg (r * r) * ((½ * r) * ((t - m) * (c + c) + 𝟘)) ≡ neg (c * (r * r * r) * (t - m))
+    value = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- num' = gi - (G + gi) c
+
+pub num_deriv : (S1 G GX gi c t : ℝ)
+    → DerivAt (λ u (k : Unit {0}). num S1 G GX gi c u) t tt (gi - (G + gi) * c)
+num_deriv S1 G GX gi c t =
+    DerivAt-same _ t tt _ _ (value G gi c t (mu S1 c t))
+      (DerivAt-add (λ u k. GX + gi * u) (λ u k. neg (mu S1 c u * (G + gi))) t tt _ _
+        (DerivAt-add (λ u k. GX) (λ u k. gi * u) t tt _ _
+          (DerivAt-of_DerivEverywhere _ _ (λ a b. constant GX) t tt)
+          (DerivAt-mul (λ u k. gi) (λ u k. u) t tt _ _
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant gi) t tt)
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) t tt)))
+        (neg-after (λ u. mu S1 c u * (G + gi)) t _
+          (DerivAt-mul (λ u k. mu S1 c u) (λ u k. G + gi) t tt _ _
+            (mu_deriv S1 c t)
+            (DerivAt-of_DerivEverywhere _ _ (λ a b. constant (G + gi)) t tt))))
+  where
+    value : (G gi c t m : ℝ) → 𝟘 + (𝟘 * t + gi * 𝟙) + neg (c * (G + gi) + m * 𝟘) ≡ gi - (G + gi) * c
+    value = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- the kernel's formula: dL/dt = rs (g_i - m1 - xhat_i m2)
+
+pub layernorm_core : (S1 S2 G GX gi c eps t : ℝ) (pos : (u : ℝ) → 𝟘 < vr S1 S2 c u + eps)
+    → DerivAt (λ u (k : Unit {0}). L S1 S2 G GX gi c eps pos u) t tt
+        (rs S1 S2 c eps pos t
+          * (gi - (G + gi) * c
+             - ((t - mu S1 c t) * rs S1 S2 c eps pos t)
+               * ((GX + gi * t - mu S1 c t * (G + gi)) * rs S1 S2 c eps pos t * c)))
+layernorm_core S1 S2 G GX gi c eps t pos =
+    DerivAt-same _ t tt _ _ (value G GX gi c t (mu S1 c t) (rs S1 S2 c eps pos t))
+      (DerivAt-mul (λ u k. num S1 G GX gi c u) (λ u k. rs S1 S2 c eps pos u) t tt _ _
+        (num_deriv S1 G GX gi c t) (rs_deriv S1 S2 c eps t pos))
+  where
+    -- with N = GX + gi t - m (G + gi): N' r + N rs' = r (gi - (G + gi) c - ((t - m) r) (N r c))
+    value : (G GX gi c t m r : ℝ)
+        → (gi - (G + gi) * c) * r + (GX + gi * t - m * (G + gi)) * neg (c * (r * r * r) * (t - m))
+          ≡ r * (gi - (G + gi) * c - ((t - m) * r) * ((GX + gi * t - m * (G + gi)) * r * c))
+    value = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)

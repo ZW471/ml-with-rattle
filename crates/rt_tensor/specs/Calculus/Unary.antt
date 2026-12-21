@@ -1,0 +1,219 @@
+-- The derivatives of the remaining unary kernels of crates/rt_tensor/src/cpu.rt, over AnTT's reals:
+-- rsqrt, tanh (with sinh and cosh), abs and clamp away from their kinks, the two GLU partials, and
+-- sin and cos in the pointwise form.
+from reals.Analysis.Deriv use DerivEverywhere, constant, minus, plus, same, scaled
+from reals.Analysis.Exp use exp, exp-neg, exp-pos, exp_deriv
+from reals.Analysis.Partial use DerivAt, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-of_square, DerivAt-same, Near, Near-and, Near-map, inv_deriv
+from reals.Analysis.PartialReal use sqrt_deriv
+from reals.Analysis.Power use pow, pow_deriv
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Analysis.Trig use cos, cos_deriv, sin, sin_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, min, neg, rat, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, max-eq_left, max-eq_right, max-le, min-eq_left, min-eq_right, mul-inv, mul-pos, rat-lt, reify, ≤_of_<, ≤_refl, ≤_trans, <_of_gap
+from reals.Field.Size use ½-pos
+from reals.Field.Strict use #_prop, sub-pos
+use Rattle.core.specs.Numbers.Elementary.Functions as Functions
+use reals.Rational.Rat as Q
+from Rattle.rt_tensor.specs.Calculus.Basic use scale_deriv
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use exp_neg_deriv, sigmoid, sigmoid_deriv
+from reals.Solver.Linear use decide, lin, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from std.Logic use inr, ∥∥₁_map
+from std.Path use ap, fun_ext, refl, subst, ◌≡◌
+
+-- ---- 1. a derivative carries over to a function that agrees everywhere on the domain
+pub DerivAt-fun {κ} : {D : ℝ → Type κ} (f g : (x : ℝ) → D x → ℝ) (x : ℝ) (h : D x) (d : ℝ)
+    → ((y : ℝ) (k : D y) → f y k ≡ g y k)
+    → DerivAt f x h d
+    → DerivAt g x h d
+DerivAt-fun f g x h d e p = subst (λ F. DerivAt F x h d) (fun_ext λ y. fun_ext λ k. e y k) p
+
+-- ---- 2. rsqrt 1 / sqrt x, derivative -1/2 r r r with r = 1 / sqrt x: the kernel's ((-0.5 * r) * r) * r
+pub rsqrt_deriv : (x : ℝ) (h : 𝟘 < x)
+    → DerivAt (λ y (k : 𝟘 < y). inv (sqrt y) (inr (sqrt-pos y k))) x h
+        (neg ½ * inv (sqrt x) (inr (sqrt-pos x h)) * inv (sqrt x) (inr (sqrt-pos x h))
+          * inv (sqrt x) (inr (sqrt-pos x h)))
+rsqrt_deriv x h =
+    DerivAt-same _ x h _ _ (value (inv (sqrt x) (inr (sqrt-pos x h))))
+      (DerivAt-after inv (λ y k. sqrt y) (λ y k. inr (sqrt-pos y k)) x h _ _
+        (inv_deriv (sqrt x) (inr (sqrt-pos x h)))
+        (sqrt_deriv x h))
+  where
+    value : (r : ℝ) → neg (r * r) * (½ * r) ≡ neg ½ * r * r * r
+    value = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 3. sinh, cosh and tanh, as Rattle's library defines them (core/specs/Numbers/Elementary/Functions.antt)
+abbrev pub sinh : ℝ → ℝ
+sinh x = ½ * (exp x - exp (neg x))
+
+abbrev pub cosh : ℝ → ℝ
+cosh x = ½ * (exp x + exp (neg x))
+
+pub cosh-pos : (x : ℝ) → 𝟘 < cosh x
+cosh-pos x =
+    <_of_gap _ _ _ (mul-pos _ _ (½-pos ℝ) (exp-pos x)) (go _ _ (≤_of_< _ _ (exp-pos (neg x))))
+  where
+    go : (a b : ℝ) → 𝟘 ≤ b → 𝟘 + ½ * a ≤ ½ * (a + b)
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+abbrev pub tanh : ℝ → ℝ
+tanh x = sinh x * inv (cosh x) (inr (cosh-pos x))
+
+-- the same function as the library's, whose `inv` carries the library's proof that cosh is positive
+pub tanh-library : (x : ℝ) → tanh x ≡ Functions.tanh x
+tanh-library x = ap (λ k. sinh x * inv (cosh x) k) (#_prop (cosh x) 𝟘 _ _)
+
+-- sinh has the derivative cosh
+pub sinh_deriv : DerivEverywhere {R = ℝ} sinh cosh
+sinh_deriv a b =
+    same _ _ (λ x h. refl) (λ x h. value (exp x) (exp (neg x)))
+      (scaled ½ (plus (exp_deriv a b) (minus (exp_neg_deriv a b))))
+  where
+    value : (u v : ℝ) → ½ * (u + neg (neg v)) ≡ ½ * (u + v)
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- cosh has the derivative sinh
+pub cosh_deriv : DerivEverywhere {R = ℝ} cosh sinh
+cosh_deriv a b =
+    same _ _ (λ x h. refl) (λ x h. value (exp x) (exp (neg x)))
+      (scaled ½ (plus (exp_deriv a b) (exp_neg_deriv a b)))
+  where
+    value : (u v : ℝ) → ½ * (u + neg v) ≡ ½ * (u - v)
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- cosh x * cosh x - sinh x * sinh x is 1
+pub cosh-sinh : (x : ℝ) → cosh x * cosh x - sinh x * sinh x ≡ 𝟙
+cosh-sinh x = go (exp x) (exp (neg x)) (exp-neg x)
+  where
+    go : (u v : ℝ) → u * v ≡ 𝟙 → ½ * (u + v) * (½ * (u + v)) - ½ * (u - v) * (½ * (u - v)) ≡ 𝟙
+    go = over (algebra ℝ) 2 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+-- tanh has the derivative 1 - tanh x * tanh x: the kernel's `1.0 - t * t`
+pub tanh_deriv : (x : ℝ) → DerivAt (λ y (k : Unit {0}). tanh y) x tt (𝟙 - tanh x * tanh x)
+tanh_deriv x =
+    DerivAt-same _ x tt _ _
+      (value (cosh x) (sinh x) (inv (cosh x) (inr (cosh-pos x))) (mul-inv _ (inr (cosh-pos x))))
+      (DerivAt-mul (λ y k. sinh y) (λ y k. inv (cosh y) (inr (cosh-pos y))) x tt _ _
+        (DerivAt-of_DerivEverywhere _ _ sinh_deriv x tt)
+        (DerivAt-after inv (λ y k. cosh y) (λ y k. inr (cosh-pos y)) x tt _ _
+          (inv_deriv _ (inr (cosh-pos x)))
+          (DerivAt-of_DerivEverywhere _ _ cosh_deriv x tt)))
+  where
+    value : (c s i : ℝ) → c * i ≡ 𝟙 → c * i + s * (neg (i * i) * s) ≡ 𝟙 - s * i * (s * i)
+    value = over (algebra ℝ) 3 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+-- ---- near a point: a strict bound at x holds at every y near enough to x
+pub near_ge : (p x : ℝ) → p < x → Near x (λ y (k : Unit {0}). p ≤ y)
+near_ge p x h = ∥∥₁_map (ℝ_archimedean.archimedean 𝟘 (x - p) (sub-pos p x h)) λ (q, above, below).
+    (q, (rat-lt ℝ Q.𝟘 q).1 above, λ y k close. go p x y (rat q) (≤_of_< _ _ below) close)
+  where
+    go : (p x y q : ℝ) → q ≤ x - p → y - x ≤± q → p ≤ y
+    go = over (algebra ℝ) 4 _ λ ρ. simp reify λ h k. lin (h & k.0) unfold follows in tt
+
+pub near_le : (p x : ℝ) → x < p → Near x (λ y (k : Unit {0}). y ≤ p)
+near_le p x h = ∥∥₁_map (ℝ_archimedean.archimedean 𝟘 (p - x) (sub-pos x p h)) λ (q, above, below).
+    (q, (rat-lt ℝ Q.𝟘 q).1 above, λ y k close. go p x y (rat q) (≤_of_< _ _ below) close)
+  where
+    go : (p x y q : ℝ) → q ≤ p - x → y - x ≤± q → y ≤ p
+    go = over (algebra ℝ) 4 _ λ ρ. simp reify λ h k. lin (h & k.1) unfold follows in tt
+
+-- the remainders of a function that is, near x, the identity, its negation, or a constant
+id_rest : (x y : ℝ) → y - x - (y - x) * 𝟙 ≤± 𝟘 * ((y - x) * (y - x))
+id_rest = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt, decide unfold follows in tt)
+
+neg_rest : (x y : ℝ) → neg y - neg x - (y - x) * neg 𝟙 ≤± 𝟘 * ((y - x) * (y - x))
+neg_rest = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt, decide unfold follows in tt)
+
+const_rest : (c x y : ℝ) → c - c - (y - x) * 𝟘 ≤± 𝟘 * ((y - x) * (y - x))
+const_rest = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt, decide unfold follows in tt)
+
+-- ---- 4. abs y = max y (neg y): derivative 1 at a positive x, -1 at a negative x
+pub abs_deriv_pos : (x : ℝ) → 𝟘 < x → DerivAt (λ y (k : Unit {0}). abs y) x tt 𝟙
+abs_deriv_pos x pos =
+    DerivAt-of_square (λ y k. abs y) x tt 𝟙 𝟘
+      (Near-map x _ _
+        (λ y k w. rw (max-eq_left ℝ y (neg y) (flip y w), max-eq_left ℝ x (neg x) (flip x (≤_of_< _ _ pos)))
+          (id_rest x y))
+        (near_ge 𝟘 x pos))
+      (≤_refl 𝟘)
+  where
+    flip : (y : ℝ) → 𝟘 ≤ y → neg y ≤ y
+    flip = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+pub abs_deriv_neg : (x : ℝ) → x < 𝟘 → DerivAt (λ y (k : Unit {0}). abs y) x tt (neg 𝟙)
+abs_deriv_neg x negative =
+    DerivAt-of_square (λ y k. abs y) x tt (neg 𝟙) 𝟘
+      (Near-map x _ _
+        (λ y k w. rw (max-eq_right ℝ y (neg y) (flip y w), max-eq_right ℝ x (neg x) (flip x (≤_of_< _ _ negative)))
+          (neg_rest x y))
+        (near_le 𝟘 x negative))
+      (≤_refl 𝟘)
+  where
+    flip : (y : ℝ) → y ≤ 𝟘 → y ≤ neg y
+    flip = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- 5. clamp y = min (max y p0) p1: derivative 1 strictly inside, 0 strictly outside
+pub clamp_deriv_inside : (p0 p1 x : ℝ) → p0 < x → x < p1
+    → DerivAt (λ y (k : Unit {0}). min (max y p0) p1) x tt 𝟙
+clamp_deriv_inside p0 p1 x lo hi =
+    DerivAt-of_square (λ y k. min (max y p0) p1) x tt 𝟙 𝟘
+      (Near-map x _ _
+        (λ y k w.
+          rw (max-eq_left ℝ y p0 w.0, min-eq_left ℝ y p1 w.1,
+              max-eq_left ℝ x p0 (≤_of_< _ _ lo), min-eq_left ℝ x p1 (≤_of_< _ _ hi))
+            (id_rest x y))
+        (Near-and x _ _ (near_ge p0 x lo) (near_le p1 x hi)))
+      (≤_refl 𝟘)
+
+pub clamp_deriv_below : (p0 p1 x : ℝ) → x < p0
+    → DerivAt (λ y (k : Unit {0}). min (max y p0) p1) x tt 𝟘
+clamp_deriv_below p0 p1 x below =
+    DerivAt-of_square (λ y k. min (max y p0) p1) x tt 𝟘 𝟘
+      (Near-map x _ _
+        (λ y k w. rw (max-eq_right ℝ y p0 w, max-eq_right ℝ x p0 (≤_of_< _ _ below))
+          (const_rest (min p0 p1) x y))
+        (near_le p0 x below))
+      (≤_refl 𝟘)
+
+pub clamp_deriv_above : (p0 p1 x : ℝ) → p1 < x
+    → DerivAt (λ y (k : Unit {0}). min (max y p0) p1) x tt 𝟘
+clamp_deriv_above p0 p1 x above =
+    DerivAt-of_square (λ y k. min (max y p0) p1) x tt 𝟘 𝟘
+      (Near-map x _ _
+        (λ y k w. rw (min-eq_right ℝ (max y p0) p1 (up y w), min-eq_right ℝ (max x p0) p1 (up x (≤_of_< _ _ above)))
+          (const_rest p1 x y))
+        (near_ge p1 x above))
+      (≤_refl 𝟘)
+  where
+    up : (y : ℝ) → p1 ≤ y → p1 ≤ max y p0
+    up y h = ≤_trans _ _ _ h ((max-le y p0 _).0 (≤_refl _)).0
+
+-- ---- 6. the GLU partials: out = a * sigmoid b
+pub glu_a_deriv : (a b : ℝ) → DerivAt (λ y (k : Unit {0}). y * sigmoid b) a tt (sigmoid b)
+glu_a_deriv a b = DerivAt-of_DerivEverywhere _ _ (λ u v. scale_deriv u v (sigmoid b)) a tt
+
+pub glu_b_deriv : (a b : ℝ)
+    → DerivAt (λ y (k : Unit {0}). a * sigmoid y) b tt (a * sigmoid b * (𝟙 - sigmoid b))
+glu_b_deriv a b =
+    DerivAt-same _ b tt _ _ (value a (sigmoid b))
+      (DerivAt-mul (λ y k. a) (λ y k. sigmoid y) b tt 𝟘 _
+        (DerivAt-of_DerivEverywhere _ _ (λ u v. constant a) b tt) (sigmoid_deriv b))
+  where
+    value : (a s : ℝ) → 𝟘 * s + a * (s * (𝟙 - s)) ≡ a * s * (𝟙 - s)
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 7. sin and cos, pointwise
+pub sin_at : (x : ℝ) → DerivAt (λ y (k : Unit {0}). sin y) x tt (cos x)
+sin_at x = DerivAt-of_DerivEverywhere _ _ sin_deriv x tt
+
+pub cos_at : (x : ℝ) → DerivAt (λ y (k : Unit {0}). cos y) x tt (neg (sin x))
+cos_at x = DerivAt-of_DerivEverywhere _ _ cos_deriv x tt
+
+-- Pow: the kernel's p0 * x.powf(p0 - 1.0) is the library's pow_deriv p0 x h as it stands
+pub pow_at : (p0 x : ℝ) (h : 𝟘 < x) → DerivAt (λ y (k : 𝟘 < y). pow y k p0) x h (p0 * pow x h (p0 - 𝟙))
+pow_at p0 x h = pow_deriv p0 x h

@@ -1,0 +1,424 @@
+-- The float-to-real glue: what a rounded result says about the real it approximates, the relative-error
+-- algebra of products, sums and inverses, and the error algebra of the mixed absolute-and-relative bounds.
+-- The cast of a small whole number and the square root live in `GlueInt` and `GlueSqrt`, whose float
+-- lemmas use the rationals' operators unqualified; they are brought in here for one import.
+pub from Rattle.rt_tensor.crate.proofs.GlueInt use of_int32_val
+pub from Rattle.rt_tensor.crate.proofs.GlueSqrt use sqrt_rounds_fewer, sqrt_rounds_within
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float, Format
+from RattleFloats.Proofs.Real use
+    abs_le, rat_reflects, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, stable, ℝ_algebra, ≤_refl
+from RattleFloats.Proofs.Results use Close, Close-of_Within, Close-step, RoundsWithin-of_Close, mul_rounds
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat, neg_of_negative, round_rat_of_negative
+from RattleFloats.Support.Numbers use T
+use reals.Rational.RatLaws as QL
+from reals.Field.FieldLaws use mul-inv
+from native.Rat use ≤_refl as ≤ℚ_refl
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from RattleFloats.Proofs.Rounding use fl_error_normal
+use RattleFloats.Solve.Rat as SR
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use binary32
+use reals.Solver.Order as Ord
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Field.CompleteField use neg
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.RoundRat use val-round_rat
+from RattleFloats.Proofs.Rounds use bounds_of_Within
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use Rounds, RoundsWithin, Within, bit, real, round_rat
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, square, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, largest, least_normal, underflow_error, unit_error, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, rat, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use //_nonneg
+from reals.Solver.Order use abs-add, abs-mul, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+pub rounds_exact : (f : Format) (q : ℚ) → Rounds f (rat q) (round_rat f q)
+unfolding Rounds
+rounds_exact f q n = n (q, q, ≤_refl _, ≤_refl _, refl, refl)
+
+-- The rounding of q, as a real, is q to within the format's unit error and underflow error.
+pub fl_close : (f : Format) (q : ℚ)
+    → abs (rat {R = ℝ} (fl f q) - rat q) ≤ rat (unit_error f) * abs (rat q) + rat (underflow_error f)
+fl_close f q =
+    let (above, below) = fl_error f q in
+    let size : rat {R = ℝ} (Q.◌*◌ (unit_error f) (Q.abs q)) ≡ rat (unit_error f) * abs (rat q) =
+      rat-mul _ _ ∙ ap (λ z. rat (unit_error f) * z) (rat-abs ℝ_algebra q) in
+    let up = rat_mono _ _ above in
+    let down = rat_mono _ _ below in
+    let e1 = rat-add q (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e2 = rat-add (fl f q) (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e3 = rat-add (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f) in
+    abs_le _ _ (lin (down & of_≡ e2 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+      (lin (up & of_≡ e1 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+
+pub value_close : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r
+    → IsFinite r
+    → abs (real r - y)
+      ≤ rat (Q.◌+◌ (Q.◌+◌ (bit e) (unit_error f)) (Q.◌*◌ (bit e) (unit_error f))) * abs y
+        + rat (underflow_error f)
+unfolding RoundsWithin
+value_close f e y r h R = stable _ _ λ k. h λ (q, w, is).
+    let F : IsFinite (round_rat f q) = subst (λ z. IsFinite z) (sym is) R in
+    let v : rat {R = ℝ} (val r) ≡ rat (fl f q) = ap rat (ap val (sym is) ∙ val-round_rat f q F) in
+    let (c1, c2) = of_abs_le _ _ (fl_close f q) in
+    let (b1, b2) = bounds_of_Within e y q w in
+    let u = ≤-abs ℝ_algebra y in
+    let n = neg-≤-abs ℝ_algebra y in
+    let size : abs (rat {R = ℝ} q) ≤ abs y + rat (bit e) * abs y =
+      abs_le _ _ (lin (b1 & n) (reify atom) unfold follows in tt)
+        (lin (b2 & u) (reify atom) unfold follows in tt) in
+    let U = rat_nonneg (unit_error f) (//_nonneg _ _) in
+    let eC : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit e) (unit_error f)) (Q.◌*◌ (bit e) (unit_error f)))
+        ≡ rat (bit e) + rat (unit_error f) + rat (bit e) * rat (unit_error f) =
+      rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _) in
+    k (abs_le _ _
+      (lin (b1 & c1 & of_≡ v & U ✕ size & multiple (abs y) (of_≡ eC)) (reify atom)
+        unfold follows in tt)
+      (lin (b2 & c2 & of_≡ v & U ✕ size & multiple (abs y) (of_≡ eC)) (reify atom)
+        unfold follows in tt))
+
+-- ---- Relative errors over ℝ
+
+-- relative errors of a product: ρ + σ + ρ σ (no sign conditions: ρ |y| and σ |z| bound absolute values)
+pub Close-mul : (ρ σ : ℚ) (y z : ℝ) (q p : ℚ)
+    → Close ρ y q → Close σ z p → Close (Q.◌+◌ (Q.◌+◌ ρ σ) (Q.◌*◌ ρ σ)) (y * z) (Q.◌*◌ q p)
+Close-mul ρ σ y z q p h k =
+    let a = rat {R = ℝ} q - y in
+    let b = rat {R = ℝ} p - z in
+    let split : rat {R = ℝ} (Q.◌*◌ q p) - y * z ≡ a * z + (y * b + a * b) =
+      ap (λ w. w - y * z) (rat-mul q p) ∙ ring (reify atom) unfold alike in tt in
+    let t1 = abs-add ℝ_algebra (a * z) (y * b + a * b) in
+    let t2 = abs-add ℝ_algebra (y * b) (a * b) in
+    let m1 = abs-mul ℝ_algebra a z in
+    let m2 = abs-mul ℝ_algebra y b in
+    let m3 = abs-mul ℝ_algebra a b in
+    let ry : 𝟘 ≤ rat ρ * abs y =
+      lin (h & abs_nonneg ℝ_algebra a) (reify atom) unfold follows in tt in
+    let eC : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ ρ σ) (Q.◌*◌ ρ σ)) ≡ rat ρ + rat σ + rat ρ * rat σ =
+      rat-add _ _ ∙ ap₂ (λ c d. c + d) (rat-add _ _) (rat-mul _ _) in
+    let yz = abs-mul ℝ_algebra y z in
+    subst (λ w. abs w ≤ rat (Q.◌+◌ (Q.◌+◌ ρ σ) (Q.◌*◌ ρ σ)) * abs (y * z)) (sym split)
+      (lin (t1 & t2 & of_≡ m1 & of_≡ m2 & of_≡ m3
+          & h ✕ abs_nonneg ℝ_algebra z & k ✕ abs_nonneg ℝ_algebra y
+          & h ✕ abs_nonneg ℝ_algebra b & ry ✕ k
+          & multiple (abs (y * z)) (of_≡ eC)
+          & multiple (rat ρ + rat σ + rat ρ * rat σ) (of_≡ yz))
+        (reify atom) unfold follows in tt)
+
+-- scaling both sides by a rational keeps the relative error
+pub Close-scale : (ρ c : ℚ) (y : ℝ) (q : ℚ) → Close ρ y q → Close ρ (rat c * y) (Q.◌*◌ c q)
+Close-scale ρ c y q h =
+    let split : rat {R = ℝ} (Q.◌*◌ c q) - rat c * y ≡ rat c * (rat q - y) =
+      ap (λ w. w - rat c * y) (rat-mul c q) ∙ ring (reify atom) unfold alike in tt in
+    let m1 = abs-mul ℝ_algebra (rat {R = ℝ} c) (rat q - y) in
+    let m2 = abs-mul ℝ_algebra (rat {R = ℝ} c) y in
+    subst (λ w. abs w ≤ rat ρ * abs (rat c * y)) (sym split)
+      (lin (of_≡ m1 & of_≡ m2 & h ✕ abs_nonneg ℝ_algebra (rat {R = ℝ} c)
+          & multiple (rat ρ) (of_≡ m2))
+        (reify atom) unfold follows in tt)
+
+-- a sum of two non-negative reals keeps the larger relative error ρ of its parts
+pub Close-add_nonneg : (ρ : ℚ) (y z : ℝ) (q p : ℚ)
+    → 𝟘 ≤ y → 𝟘 ≤ z → Close ρ y q → Close ρ z p → Close ρ (y + z) (Q.◌+◌ q p)
+Close-add_nonneg ρ y z q p Y Z h k =
+    let split : rat {R = ℝ} (Q.◌+◌ q p) - (y + z) ≡ (rat q - y) + (rat p - z) =
+      ap (λ w. w - (y + z)) (rat-add q p) ∙ ring (reify atom) unfold alike in tt in
+    let t = abs-add ℝ_algebra (rat {R = ℝ} q - y) (rat p - z) in
+    let ay = abs_of_nonneg ℝ_algebra y Y in
+    let az = abs_of_nonneg ℝ_algebra z Z in
+    let ayz = abs_of_nonneg ℝ_algebra (y + z) (lin (Y & Z) (reify atom) unfold follows in tt) in
+    subst (λ w. abs w ≤ rat ρ * abs (y + z)) (sym split)
+      (lin (t & h & k & multiple (rat ρ) (of_≡ ay) & multiple (rat ρ) (of_≡ az)
+          & multiple (rat ρ) (of_≡ ayz))
+        (reify atom) unfold follows in tt)
+
+-- inverses: w is 1 / y and s is 1 / q; the part τ is any with ρ ≤ τ (1 - ρ), such as ρ / (1 - ρ)
+pub Close-inv : (ρ τ : ℚ) (y w : ℝ) (q s : ℚ)
+    → 𝟘 ≤ y
+    → Q.◌≤◌ ρ Q.𝟙
+    → Q.◌≤◌ Q.𝟘 τ
+    → Q.◌≤◌ ρ (Q.◌*◌ τ (Q.◌-◌ Q.𝟙 ρ))
+    → y * w ≡ 𝟙
+    → Q.◌*◌ q s ≡ Q.𝟙
+    → Close ρ y q
+    → Close τ w s
+Close-inv ρ τ y w q s Y R1 T0 RT yw qs h =
+    let e1 : y * w ≡ rat Q.𝟙 = yw in
+    let e2 : rat {R = ℝ} q * rat s ≡ rat Q.𝟙 = sym (rat-mul q s) ∙ ap rat qs in
+    let r1 : rat {R = ℝ} ρ ≤ rat Q.𝟙 = rat_mono _ _ R1 in
+    let t0 : rat {R = ℝ} Q.𝟘 ≤ rat τ = rat_mono _ _ T0 in
+    let rt : rat {R = ℝ} ρ ≤ rat τ * (rat Q.𝟙 - rat ρ) =
+      subst (λ c. rat ρ ≤ c) (rat-mul _ _ ∙ ap (λ c. rat τ * c) (rat-sub _ _)) (rat_mono _ _ RT) in
+    let ay = abs_of_nonneg ℝ_algebra y Y in
+    let (h1, h2) = of_abs_le _ _ h in
+    let qn : rat {R = ℝ} Q.𝟘 ≤ rat q =
+      lin (h1 & of_≡ ay & multiple (rat ρ) (of_≡ ay) & r1 ✕ Y) (reify atom) unfold follows in tt in
+    let sn : rat {R = ℝ} Q.𝟘 ≤ rat s =
+      lin (qn ✕ square (rat s) & multiple (rat s) (of_≡ e2)) (reify atom) unfold follows in tt in
+    let wn : rat {R = ℝ} Q.𝟘 ≤ w =
+      lin (Y ✕ square w & multiple w (of_≡ e1)) (reify atom) unfold follows in tt in
+    let sw : rat {R = ℝ} Q.𝟘 ≤ rat s * w = lin (sn ✕ wn) (reify atom) unfold follows in tt in
+    let lo : neg (rat ρ * y) ≤ rat q - y =
+      lin (h1 & multiple (rat ρ) (of_≡ ay)) (reify atom) unfold follows in tt in
+    let hi : rat q - y ≤ rat ρ * y =
+      lin (h2 & multiple (rat ρ) (of_≡ ay)) (reify atom) unfold follows in tt in
+    let ws : (rat Q.𝟙 - rat ρ) * rat s ≤ w =
+      lin (sw ✕ lo & multiple (rat s) (of_≡ e1) & multiple w (of_≡ e2)
+          & multiple (rat ρ * rat s) (of_≡ e1))
+        (reify atom) unfold follows in tt in
+    let key : rat ρ * rat s ≤ rat τ * w =
+      lin (t0 ✕ ws & rt ✕ sn) (reify atom) unfold follows in tt in
+    let aw = abs_of_nonneg ℝ_algebra w wn in
+    abs_le _ _
+      (lin (key & sw ✕ hi & multiple (rat s) (of_≡ e1) & multiple w (of_≡ e2)
+          & multiple (rat ρ * rat s) (of_≡ e1) & multiple (rat τ) (of_≡ aw))
+        (reify atom) unfold follows in tt)
+      (lin (key & sw ✕ lo & multiple (rat s) (of_≡ e1) & multiple w (of_≡ e2)
+          & multiple (rat ρ * rat s) (of_≡ e1) & multiple (rat τ) (of_≡ aw))
+        (reify atom) unfold follows in tt)
+
+-- ---- A rounded input, and a rounded product of two
+
+-- the relative error of a float that rounds y to within a part in 2 ^ e, where y is safely normal
+abbrev pub budget : Format → ℕ → ℚ
+budget f e = Q.◌+◌ (Q.◌+◌ (bit e) (unit_error f)) (Q.◌*◌ (bit e) (unit_error f))
+
+-- |y| is at most |q| plus the distance between them
+above_gap : (y : ℝ) (q : ℚ) → abs y ≤ abs (rat {R = ℝ} q) + abs (rat q - y)
+above_gap y q =
+    let turn : y ≡ rat q + neg (rat q - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ abs (rat {R = ℝ} q) + abs (rat q - y)) (sym turn)
+      (subst (λ w. abs (rat q + neg (rat q - y)) ≤ abs (rat {R = ℝ} q) + w)
+        (Ord.abs-neg ℝ_algebra (rat q - y))
+        (abs-add ℝ_algebra (rat q) (neg (rat q - y))))
+
+pub factor_close : (f : Format) (e : ℕ) (y : ℝ) (a : Float)
+    → IsFinite a
+    → RoundsWithin f e y a
+    → rat (least_normal f) + rat (bit e) * abs y ≤ abs y
+    → Close (budget f e) y (val a)
+unfolding RoundsWithin Within
+factor_close f e y a A h big = stable _ _ λ k. h λ (q, w, is).
+    let F : IsFinite (round_rat f q) = subst (λ z. IsFinite z) (sym is) A in
+    let v : fl f q ≡ val a = sym (ap val (sym is) ∙ val-round_rat f q F) in
+    let lower : rat (least_normal f) ≤ rat {R = ℝ} (Q.abs q) =
+      subst (λ z. rat (least_normal f) ≤ z) (sym (rat-abs ℝ_algebra q))
+        (lin (big & w & above_gap y q) (reify atom) unfold follows in tt) in
+    let (n1, n2) = fl_error_normal f q (rat_reflects _ _ lower) in
+    let near : Q.◌≤◌ (Q.abs (Q.◌-◌ (fl f q) q)) (Q.◌*◌ (unit_error f) (Q.abs q)) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin n1 (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin n2 (reify SR.atom) unfold SR.follows in tt) in
+    k (subst (Close (budget f e) y) v
+      (Close-step (bit e) (unit_error f) (budget f e) y q (fl f q) (Close-of_Within e y q w) near
+        (//_nonneg _ _) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)))
+
+-- the product of two rounded inputs, rounded: generic in the format
+pub rounded_product_in : (f : Format) (e₁ e₂ e : ℕ) (y z : ℝ) (a b : Float)
+    → IsFinite a
+    → IsFinite b
+    → RoundsWithin f e₁ y a
+    → RoundsWithin f e₂ z b
+    → rat (least_normal f) + rat (bit e₁) * abs y ≤ abs y
+    → rat (least_normal f) + rat (bit e₂) * abs z ≤ abs z
+    → ¬ (Q.◌*◌ (val a) (val b) ≡ Q.𝟘)
+    → Q.◌≤◌ (Q.◌+◌ (Q.◌+◌ (budget f e₁) (budget f e₂)) (Q.◌*◌ (budget f e₁) (budget f e₂))) (bit e)
+    → RoundsWithin f e (y * z) (F.mul f a b)
+rounded_product_in f e₁ e₂ e y z a b A B ha hb na nb some fits =
+    RoundsWithin-of_Close f e _ (y * z) (Q.◌*◌ (val a) (val b)) (F.mul f a b)
+      (mul_rounds f a b A B some)
+      (Close-mul _ _ y z (val a) (val b) (factor_close f e₁ y a A ha na) (factor_close f e₂ z b B hb nb))
+      fits
+
+pub rounded_product : (e₁ e₂ e : ℕ) (y z : ℝ) (a b : Float)
+    → IsFinite a
+    → IsFinite b
+    → RoundsWithin binary32 e₁ y a
+    → RoundsWithin binary32 e₂ z b
+    → rat (least_normal binary32) + rat (bit e₁) * abs y ≤ abs y
+    → rat (least_normal binary32) + rat (bit e₂) * abs z ≤ abs z
+    → ¬ (Q.◌*◌ (val a) (val b) ≡ Q.𝟘)
+    → Q.◌≤◌
+        (Q.◌+◌ (Q.◌+◌ (budget binary32 e₁) (budget binary32 e₂))
+          (Q.◌*◌ (budget binary32 e₁) (budget binary32 e₂)))
+        (bit e)
+    → RoundsWithin binary32 e (y * z) (F.mul binary32 a b)
+rounded_product = rounded_product_in binary32
+
+-- ---- Finiteness, the closeness of a rounded value, inverses, and the error algebra of the mixed bounds
+
+-- ---- Finiteness
+
+-- A statement of a Bool is stable.
+stable_T : (b : Bool) → ¬ ¬ (T b) → T b
+stable_T true _ = tt
+stable_T false n = absurd (n λ never. never)
+
+-- The rounding of a rational that the format can hold is finite.
+pub finite_round : (f : Format) (q : ℚ) → Q.◌≤◌ (Q.abs q) (largest f) → IsFinite (round_rat f q)
+finite_round f q small = elim (QL.≤_dec Q.𝟘 q) [
+  | inl nonneg ↦
+      (HasVal-round_rat f q nonneg
+        (subst (λ z. Q.◌≤◌ z (largest f)) (Ord.abs_of_nonneg ℚ_algebra q nonneg) small)).0
+  | inr beyond ↦
+      let (nonneg, _) = neg_of_negative q beyond in
+      let size : Q.◌≤◌ (Q.neg q) (largest f) =
+        subst (λ z. Q.◌≤◌ z (largest f)) (Ord.abs_of_nonpos ℚ_algebra q (QL.total _ _ beyond)) small in
+      subst IsFinite (sym (round_rat_of_negative f q beyond))
+        (neg_val _ (HasVal-round_rat f (Q.neg q) nonneg size).0).0
+]
+
+pub err_size : (y : ℝ) (q : ℚ) (a : ℝ) → abs (rat q - y) ≤ a → abs (rat {R = ℝ} q) ≤ abs y + a
+err_size y q a h =
+    let turn : rat {R = ℝ} q ≡ y + (rat q - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ abs y + a) (sym turn)
+      (lin (Ord.abs-add ℝ_algebra y (rat q - y) & h) (reify atom) unfold follows in tt)
+
+-- A float that rounds a rational within a part in 2 ^ e of a real that the format holds with room for
+-- the part is finite.
+pub finite_of_small : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r
+    → abs y + rat (bit e) * abs y ≤ rat (largest f)
+    → IsFinite r
+unfolding RoundsWithin Within
+finite_of_small f e y r h small = stable_T (F.finite r) λ n. h λ (q, w, is).
+    let size : rat {R = ℝ} (Q.abs q) ≤ rat (largest f) =
+      subst (λ z. z ≤ rat (largest f)) (sym (rat-abs ℝ_algebra q))
+        (lin (err_size y q _ w & small) (reify atom) unfold follows in tt) in
+    n (subst IsFinite is (finite_round f q (rat_reflects _ _ size)))
+
+-- ---- Closeness of a rounded value
+
+-- a rational is itself to within any part
+pub Close-refl : (ρ : ℚ) (q : ℚ) → Q.◌≤◌ Q.𝟘 ρ → Close ρ (rat q) q
+Close-refl ρ q nonneg =
+    let z : rat {R = ℝ} q - rat q ≡ 𝟘 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let a : abs (rat {R = ℝ} q - rat q) ≡ 𝟘 = ap abs z ∙ Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘) in
+    lin (of_≡ a & rat_nonneg ρ nonneg ✕ Ord.abs_nonneg ℝ_algebra (rat {R = ℝ} q)) (reify atom)
+      unfold follows in tt
+
+-- the rounding of a normal rational is within the unit error of it, over ℚ
+pub fl_near : (f : Format) (q : ℚ)
+    → Q.◌≤◌ (least_normal f) (Q.abs q)
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (fl f q) q)) (Q.◌*◌ (unit_error f) (Q.abs q))
+fl_near f q normal =
+    let (n1, n2) = fl_error_normal f q normal in
+    Ord.abs-≤ ℚ_algebra _ _ (SR.lin n1 (reify SR.atom) unfold SR.follows in tt)
+      (SR.lin n2 (reify SR.atom) unfold SR.follows in tt)
+
+-- closeness survives a rounding of the normal rational
+pub Close-fl : (f : Format) (ρ : ℚ) (y : ℝ) (q : ℚ)
+    → Close ρ y q
+    → Q.◌≤◌ (least_normal f) (Q.abs q)
+    → Close (Q.◌+◌ (Q.◌+◌ ρ (unit_error f)) (Q.◌*◌ ρ (unit_error f))) y (fl f q)
+Close-fl f ρ y q h normal =
+    Close-step ρ (unit_error f) _ y q (fl f q) h (fl_near f q normal) (//_nonneg _ _) (≤ℚ_refl _)
+
+-- a float that is the rounding of a normal rational has, as a value, that rational to within the unit
+-- error
+pub rounded_close : (f : Format) (q : ℚ) (r : Float)
+    → r ≡ round_rat f q
+    → IsFinite r
+    → Q.◌≤◌ (least_normal f) (Q.abs q)
+    → Close (unit_error f) (rat q) (val r)
+rounded_close f q r is R normal =
+    let v : val r ≡ fl f q = ap val is ∙ val-round_rat f q (subst IsFinite is R) in
+    let unit_sum : Q.◌+◌ (Q.◌+◌ Q.𝟘 (unit_error f)) (Q.◌*◌ Q.𝟘 (unit_error f)) ≡ unit_error f =
+      SR.ring (reify SR.atom) unfold SR.alike in tt in
+    subst (Close (unit_error f) (rat q)) (sym v)
+      (subst (λ ρ. Close ρ (rat q) (fl f q)) unit_sum
+        (Close-fl f Q.𝟘 (rat q) q (Close-refl Q.𝟘 q (≤ℚ_refl _)) normal))
+
+-- ---- Inverses
+
+pub inv_close : (ρ τ : ℚ) (y : ℝ) (h : y # 𝟘) (q : ℚ)
+    → 𝟘 ≤ y
+    → ¬ (q ≡ Q.𝟘)
+    → Q.◌≤◌ ρ Q.𝟙
+    → Q.◌≤◌ Q.𝟘 τ
+    → Q.◌≤◌ ρ (Q.◌*◌ τ (Q.◌-◌ Q.𝟙 ρ))
+    → Close ρ y q
+    → Close τ (inv y h) (Q.inv q)
+inv_close ρ τ y h q Y nz R1 T0 RT c =
+    Close-inv ρ τ y (inv y h) q (Q.inv q) Y R1 T0 RT (mul-inv y h) (QL.mul-inv q nz) c
+
+-- ---- The error algebra of the mixed bounds, over the reals: |q - y| ≤ a
+
+pub err_mul : (y z : ℝ) (q p : ℚ) (a b : ℝ)
+    → abs (rat q - y) ≤ a
+    → abs (rat p - z) ≤ b
+    → abs (rat (Q.◌*◌ q p) - y * z) ≤ a * abs z + abs y * b + a * b
+err_mul y z q p a b h k =
+    let d = rat {R = ℝ} q - y in
+    let e = rat {R = ℝ} p - z in
+    let split : rat {R = ℝ} (Q.◌*◌ q p) - y * z ≡ d * z + (y * e + d * e) =
+      ap (λ w. w - y * z) (rat-mul q p) ∙ ring (reify atom) unfold alike in tt in
+    let t1 = Ord.abs-add ℝ_algebra (d * z) (y * e + d * e) in
+    let t2 = Ord.abs-add ℝ_algebra (y * e) (d * e) in
+    let m1 = Ord.abs-mul ℝ_algebra d z in
+    let m2 = Ord.abs-mul ℝ_algebra y e in
+    let m3 = Ord.abs-mul ℝ_algebra d e in
+    let A : 𝟘 ≤ a = lin (h & Ord.abs_nonneg ℝ_algebra d) (reify atom) unfold follows in tt in
+    subst (λ w. abs w ≤ a * abs z + abs y * b + a * b) (sym split)
+      (lin (t1 & t2 & of_≡ m1 & of_≡ m2 & of_≡ m3
+          & h ✕ Ord.abs_nonneg ℝ_algebra z & k ✕ Ord.abs_nonneg ℝ_algebra y
+          & h ✕ Ord.abs_nonneg ℝ_algebra e & k ✕ A)
+        (reify atom) unfold follows in tt)
+
+pub err_add : (y z : ℝ) (q p : ℚ) (a b : ℝ)
+    → abs (rat q - y) ≤ a
+    → abs (rat p - z) ≤ b
+    → abs (rat (Q.◌+◌ q p) - (y + z)) ≤ a + b
+err_add y z q p a b h k =
+    let split : rat {R = ℝ} (Q.◌+◌ q p) - (y + z) ≡ (rat q - y) + (rat p - z) =
+      ap (λ w. w - (y + z)) (rat-add q p) ∙ ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ a + b) (sym split)
+      (lin (Ord.abs-add ℝ_algebra (rat {R = ℝ} q - y) (rat p - z) & h & k) (reify atom)
+        unfold follows in tt)
+
+pub err_sub : (y z : ℝ) (q p : ℚ) (a b : ℝ)
+    → abs (rat q - y) ≤ a
+    → abs (rat p - z) ≤ b
+    → abs (rat (Q.◌-◌ q p) - (y - z)) ≤ a + b
+err_sub y z q p a b h k =
+    let split : rat {R = ℝ} (Q.◌-◌ q p) - (y - z) ≡ (rat q - y) + neg (rat p - z) =
+      ap (λ w. w - (y - z)) (rat-sub q p) ∙ ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ a + b) (sym split)
+      (lin (Ord.abs-add ℝ_algebra (rat {R = ℝ} q - y) (neg (rat p - z))
+          & of_≡ (Ord.abs-neg ℝ_algebra (rat {R = ℝ} p - z)) & h & k)
+        (reify atom) unfold follows in tt)
+
+-- rounding adds the unit error of the rounded number and the underflow error
+pub err_fl : (f : Format) (y : ℝ) (q : ℚ) (a : ℝ)
+    → abs (rat q - y) ≤ a
+    → abs (rat (fl f q) - y) ≤ a + rat (unit_error f) * abs (rat {R = ℝ} q) + rat (underflow_error f)
+err_fl f y q a h =
+    let split : rat {R = ℝ} (fl f q) - y ≡ (rat (fl f q) - rat q) + (rat q - y) =
+      ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ a + rat (unit_error f) * abs (rat {R = ℝ} q) + rat (underflow_error f)) (sym split)
+      (lin (Ord.abs-add ℝ_algebra (rat {R = ℝ} (fl f q) - rat q) (rat q - y) & fl_close f q & h)
+        (reify atom) unfold follows in tt)
+
+-- the same for a normal q, where there is no underflow error
+pub err_fl_normal : (f : Format) (y : ℝ) (q : ℚ) (a : ℝ)
+    → abs (rat q - y) ≤ a
+    → Q.◌≤◌ (least_normal f) (Q.abs q)
+    → abs (rat (fl f q) - y) ≤ a + rat (unit_error f) * abs (rat {R = ℝ} q)
+err_fl_normal f y q a h normal =
+    let near : abs (rat {R = ℝ} (fl f q) - rat q) ≤ rat (unit_error f) * abs (rat {R = ℝ} q) =
+      subst₂ ◌≤◌ (rat-abs ℝ_algebra _ ∙ ap abs (rat-sub (fl f q) q))
+        (rat-mul _ _ ∙ ap (◌*◌ (rat (unit_error f))) (rat-abs ℝ_algebra q))
+        (rat_mono _ _ (fl_near f q normal)) in
+    let split : rat {R = ℝ} (fl f q) - y ≡ (rat (fl f q) - rat q) + (rat q - y) =
+      ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ a + rat (unit_error f) * abs (rat {R = ℝ} q)) (sym split)
+      (lin (Ord.abs-add ℝ_algebra (rat {R = ℝ} (fl f q) - rat q) (rat q - y) & near & h)
+        (reify atom) unfold follows in tt)

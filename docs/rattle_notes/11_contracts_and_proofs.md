@@ -133,3 +133,93 @@ What we learned proving the two numeric clauses (`cpu::adam_step` and `cpu::row_
   value of the format, a binary step is `binary_step op r a b ...`. An `if` that joins gives `branch :
   inl way | inr way` with the test's `is` and `x-is` equations in each `way`; `elim known.if-....branch
   [ | inl way ↦ ... | inr way ↦ ... ]` takes it apart.
+
+## Derivatives and the reals
+
+What we learned stating and proving that the backward kernels are derivatives (`docs/PROVING.md`,
+"Derivatives"). Everything here was checked against Rattle's compiler and AnTT in December 2026.
+
+- **The library exists.** AnTT's `reals` (`antt/lib/reals`, axiom-free) is in every crate's logic, so a
+  spec or proof imports it with no build change: `from reals.Dedekind use ℝ`, `from reals.Dedekind.Real
+  use ℝ_archimedean, ℝ_complete, ℝ_field` (the instances must be in scope for `exp`, `log` and the
+  rules to elaborate), `from reals.Field.CompleteField use inv, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌`.
+  `reals.Analysis.Partial` has the pointwise derivative on a domain, `DerivAt f x h d` for `f : (x : ℝ)
+  → D x → ℝ`, with `DerivAt-add`, `DerivAt-mul`, the chain rule `DerivAt-after`, `inv_deriv` and
+  `DerivAt-of_DerivEverywhere`; `reals.Analysis.Deriv` has the interval notion `Deriv a b f f'` with
+  `constant`, `identity`, `plus`, `minus`, `times`, `scaled`, `after`, `power` and `same`; the
+  elementary derivatives are `exp_deriv` (`Exp`), `log_deriv` and `sqrt_deriv` (`PartialReal`),
+  `pow_deriv` (`Power`), `sin_deriv` and `cos_deriv` (`Trig`). A total function takes the domain
+  `Unit {0}` with the point `tt` (not the prelude's `⊤`). The Mathlib translation (`antt/mathlib`) has
+  much more, but no Bazel target serves it, and it rests on `lem` and `eps`, which every verdict above
+  the crate would then print.
+- **Levels.** `ℝ` is `Type 1`, so an equation between reals cannot stand in a clause (clauses are
+  `Type 0`). State a value claim on `val x : ℚ` (`val r ≡ Q.max (val x) Q.𝟘`), or as a rounding
+  relation (`Rounds binary32 y r`, `RoundsWithin binary32 e y r : Type 0` from `RattleFloats.Rounds`),
+  and keep the theorems about `DerivAt` in `specs/`, where `Type 1` is fine.
+- **One goal per arm.** A clause on a function whose body is a `match` gets one `returns` goal, and
+  an answer must then treat every arm. Writing `UnOp::Exp => return x.exp(),` for the arms that need a
+  hand proof gives each its own goal, `cpu-un_deriv-returns-in-Exp`, with only that arm's facts; the
+  arms the default tactic proves on its own need no `return`.
+- **The default tactic and the models.** A spec predicate by cases on the crate's enum (`DerivModel
+  UnOp.Neg p0 p1 x r = r ≡ minus_one`) reduces in a goal once the arm's fact `known.in-Neg.is : args.op
+  ≡ ops-UnOp-make-Neg` is used; the tactic does this itself for the exact arms, and even unfolds
+  `Near32 (exp x) r` to `RoundsWithin binary32 52 (exp (real x)) r` for a finite `x`.
+- **What the elementary functions give.** `x.exp()`'s fact is `Near32 (elementary.exp x) result`, and
+  `Near32 = Gives (RoundsWithin binary32 52)`: for a finite `x` the result is the rounding of a rational
+  within a part in 2^52 of `exp (real x)`. `sin`, `tanh` and `ln` go through `through_zero` or
+  `logarithm`: at `±0` they return exactly `±0` (or `-inf` for `ln`), so a claim about them needs
+  `¬ (val x ≡ 𝟘)` (or `𝟘 < real x`), and `ln q` is `log (rat q) h` by `Functions.ln-log`.
+- **Unary minus.** `-x` arrives as `(on_one op_neg (floats (plain_float binary32)) x).result`, which is
+  `RattleIeee.Float.neg x` for a plain float (`on_one neg (floats ty) x = simply (as_stored ty (negated
+  x))` in Rattle's typing semantics), not a `float_sub`.
+- **Rounding, exactly.** `RattleFloats.Proofs.Results` turns a step into its rounding with no range
+  hypothesis: `mul_rounds : ¬ (val x * val y ≡ 𝟘) → F.mul f x y ≡ round_rat f (val x * val y)`, and
+  `add_rounds`, `sub_rounds`, `div_rounds` alike; `Rounds f (rat q) (round_rat f q)` is a one-line
+  lemma (`proofs/Glue.antt`, `rounds_exact`). The zero case is excluded because `-0` is not
+  `round_rat f 𝟘`.
+- **Relative errors compose, and a cancellation wants a mixed bound.** `proofs/Glue.antt` has
+  `Close-mul`, `Close-scale`, `Close-add_nonneg`, `Close-inv`, `Close-fl` (a rounding of a normal
+  rational adds the unit error), `rounded_close` (a float that is `round_rat q` of a normal `q` has `q`
+  to within the unit error), `value_close` (a `RoundsWithin` result's real value is within `bit e +
+  2^-24 + bit e * 2^-24` relative plus `2^-150` of its target), `factor_close` and `rounded_product`.
+  A subtraction of nearly equal values (`1.0 - s` for a sigmoid near 1) has no relative bound: the
+  clause for such a formula is `Nearly ε τ c y r` (`specs/Calculus.antt`), the value of `r` within
+  `ε c + τ` of `y` where `c` is the size of the terms before the cancellation (`σ` for `s * (1 - s)`,
+  `σ (1 + |x|)` for SiLU's derivative, `1` for `1 - t * t`). Its proofs are plain triangle inequalities
+  over the absolute errors, `err_mul`, `err_add`, `err_sub`, `err_fl`, `err_size` (Glue), chained in
+  `proofs/Chains.antt` with the value of each step from `mul_step`, `sub_step`, `add_step`
+  (`proofs/Steps.antt`: `canonicalize r ≡ op (rounded a) (rounded b)` plus `InRange` of the exact result
+  gives `HasVal r (fl (exact))`, through `*_val` of `RattleFloats.Proofs.FloatOps`).
+- **What the real solver reads as a number.** `RattleFloats.Solve.Real`'s `lin (facts) (reify atom)
+  unfold follows in tt` evaluates `rat q` when `q` is a closed *fraction*, `bit 24`, `unit_error
+  binary32`, `Q.nat (2 ^ 102)`, `131073 Q.// 2 ^ 40`: those become literals, and a closed inequality
+  such as `rat (bit 24) * (𝟙 + rat (bit 22)) + rat (bit 22) ≤ rat (bit 20)` is `lin tt`. But `rat` of a
+  closed *sum or product* of fractions, `rat (budget binary32 22)`, is one atom: either write the sum of
+  `rat`s (an `abbrev b22 : ℝ = rat (bit 22) + rat (unit_error binary32) + ...` unfolds in place) or pass
+  the equation `rat (Q.◌+◌ a b) ≡ rat a + rat b` (`rat-add`, `rat-mul`) as `of_≡`. An equation between
+  atoms is used linearly: to rewrite `abs σ` into `σ` under a product with `X`, pass `multiple X (of_≡
+  (abs_of_nonneg ...))`. A product of facts `h ✕ k` is `(b - a) * (d - c) ≥ 0`, so the facts must be
+  about the same monomials as the goal (when the goal has `|s| * |u|`, multiply `|s| ≤ 1` by `0 ≤ |u|`,
+  not `s ≤ 1`). The ℚ solver (`RattleFloats.Solve.Rat`) takes equations directly as facts and has
+  `multiple` too. The search has a budget (a 200,000-step refusal on a goal with nested constants):
+  split a long chain into stages whose bounds are literal fractions (`98 Q.// 2 ^ 28`), and let the
+  final step compare a handful of them. `let`-bound facts are fine; `let`-bound *claims* that are
+  products (`S0' ✕ S1`) are not, since `✕` makes a `Times`, so pass products inline.
+- **Small pitfalls, December 2026.** A local variable named `N` shadows a `use Prim.Native.Nat as N`
+  alias, so `N.◌^◌` becomes a record projection. `T (fits binary32 (fin false 1 (pos 0)))` is not `tt`
+  unless the declaration says `unfolding fits` (`fits` is `unfoldable`); for a converted literal,
+  `RattleSep.Proofs.Ieee.Fits.rounded-fits binary32 (of_bits binary32 1065353216)`. `exp-log` lives in
+  `reals.Analysis.Log`, `rat-neg` with the algebra argument in `reals.Solver.Ring`, `//_nonneg` in
+  `reals.Rational.RatLaws`. `exp (𝟙)` and `whole 3 ≤ ...` cannot find their field: write `exp (𝟙 {R =
+  ℝ})` and `◌≤◌ {R = ℝ} a b`. `(on_one op_neg (floats (plain_float binary32)) x).result`, the goal's
+  `-x`, is definitionally `RattleIeee.Float.neg x`: a lemma stated for `F.neg x` takes the goal's fact
+  as it is. `fits→Proper` (RattleSep) gives `m * up e < 2^128 * down e`, so a finite value of binary32
+  is below `2^128` in magnitude (`val_small`); no library lemma gives `≤ largest`, so bound products
+  with room to spare (`0.55 * 2^128`). The standalone checker needs `"native-extensions": ["nat",
+  "char", "string"]` once a file imports `RattleSep.Proofs.Floats` (for `rounded_same`), and cannot
+  mount the `Rattle.core.specs` library (no `antt-project.json` at its root): the `Near32` case lemmas
+  are checked only by the Bazel dev loop, which takes about 15 seconds when the crate is warm.
+- **The standalone checker.** The host's `rattle/build/cargo/release/antt` checks a scratch project
+  that mounts `std`, `native`, `reals` (and `RattleFloats`, `RattleIeee`, `RattleIntegers`, `RattleSep`
+  for float lemmas) in about two seconds a round, against a minute and more for the Bazel dev loop:
+  prove the mathematics there, then move the file under `specs/` or `proofs/` and fix its imports.

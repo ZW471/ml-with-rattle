@@ -1,0 +1,202 @@
+-- The forward formulas of `un_scalar` with a rounded operand or a library function other than exp, ln,
+-- sin and cos: `x.sqrt()` (within a part in 2 ^ 2000 of the real root), `1.0 / x.sqrt()` and
+-- `x * sigmoid(x)` (one rounding of a quotient or product whose operand is itself near its real value),
+-- and the library's `tanh` and `powf` (within a part in 2 ^ 52, like exp).
+from RattleGenerated.Prelude use ThisTarget
+mod ForwardCompound ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-un_scalar-returns-in-Sqrt-goal, cpu-un_scalar-returns-in-Rsqrt-goal, cpu-un_scalar-returns-in-Silu-goal,
+    cpu-un_scalar-returns-in-Tanh-goal, cpu-un_scalar-returns-in-Pow-goal
+from Rattle.rt_tensor.crate.proofs.Chains use Close_pos, sqrt_step
+from Rattle.rt_tensor.crate.proofs.Glue use Close-mul, Close-refl, budget, factor_close, inv_close
+from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
+from Rattle.rt_tensor.crate.proofs.Reals use sigmoid-pos, sigmoid_lower
+from Rattle.rt_tensor.crate.proofs.Steps use
+    div_no_nan, lit_one, lit_one_val, mul_no_nan, nonzero_of_pos, product_ne_zero, tanh_case
+from Rattle.rt_tensor.specs.Calculus use ForwardModel, SigmoidModel, Tame, rsqrt
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+from Rattle.rt_tensor.types use ops-UnOp as UnOp
+use Rattle.core.specs.Numbers.Elementary as E
+use Rattle.core.specs.Numbers.Elementary.Functions as Functions
+from Rattle.core.specs.Numbers.Elementary.Functions use ln-log
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, inf, nan, rounded
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Proofs.Real use rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Results use Close, RoundsWithin-of_Close, Within-of_Close, div_rounds, mul_rounds
+from RattleFloats.Proofs.RoundRat use round_rat-val
+from RattleFloats.Proofs.Rounds use RoundsWithin-of_Within
+from RattleFloats.Rounds use RoundsWithin, Within, bit, real, round_rat
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, least_normal, val
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from reals.Analysis.Exp use exp, exp-zero, exp_injective
+from reals.Analysis.Log use exp-log, log
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-zero, rat-lt, ≤_of_<
+from reals.Solver.Ring use rat-neg
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use //_nonneg
+from native.Rat use inv-pos, <_irrefl, <_of_<_of_≤, ≤_refl as ≤ℚ_refl
+from std.Bool use false, true
+from std.Logic use inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The forward model at an op: the fact that the op is this one turns `ForwardModel` into its case.
+at_op : {o : UnOp} {p0 p1 x r : Float} (c : UnOp) → o ≡ c → ForwardModel c p0 p1 x r → ForwardModel o p0 p1 x r
+at_op {o} {p0} {p1} {x} {r} c same holds = subst (λ u. ForwardModel u p0 p1 x r) (sym same) holds
+
+-- -64 ≤ x, over the reals
+pub tame_real : (x : Float) → Q.◌≤◌ (Q.neg (Q.nat 64)) (val x) → neg (whole 64) ≤ real x
+tame_real x L = subst (λ w. w ≤ real x) (rat-neg ℝ_algebra (Q.nat 64)) (rat_mono _ _ L)
+
+-- 2 ^ -24 + 2 ^ -40: the part of the inverse of a value that is the real root's rounding
+abbrev pub inv_part : ℚ
+inv_part = Q.◌+◌ (bit 24) (bit 40)
+
+-- ---- x.sqrt()
+
+pub cpu-un_scalar-returns-in-Sqrt {𝓁} : cpu-un_scalar-returns-in-Sqrt-goal {𝓁}
+cpu-un_scalar-returns-in-Sqrt known =
+    at_op UnOp.Sqrt known.in-Sqrt.is λ X h.
+      (sqrt_step known.args.x known.sqrt.result known.sqrt.ensures.value known.ranges.x.0 X
+        ((rat-lt ℝ Q.𝟘 (val known.args.x)).1 h)).0
+
+-- ---- 1.0 / s where s is x.sqrt(): the quotient's exact value is 1 / val s, within inv_part of 1 / sqrt x
+
+pub inv_sqrt_step : (x s r : Float)
+    → T (fits binary32 x) → T (fits binary32 s)
+    → canonicalize s ≡ F.sqrt binary32 x
+    → canonicalize r ≡ F.div binary32 lit_one (rounded binary32 s)
+    → IsFinite x → (h : 𝟘 < real x)
+    → (r ≡ round_rat binary32 (Q.inv (val s))) × Close inv_part (rsqrt (real x) h) (Q.inv (val s)) × Q.◌<◌ Q.𝟘 (val s)
+inv_sqrt_step x s r xh sh same_s same_r X h =
+    let positive = (rat-lt ℝ Q.𝟘 (val x)).1 h in
+    let (w, S, c) = sqrt_step x s same_s xh X positive in
+    let spos : Q.◌<◌ Q.𝟘 (val s) =
+      Close_pos (budget binary32 2000) _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (sqrt-pos (real x) h) c in
+    let snz = nonzero_of_pos (val s) spos in
+    let ci : Close inv_part (rsqrt (real x) h) (Q.inv (val s)) =
+      inv_close (budget binary32 2000) inv_part (sqrt (real x)) (inr (sqrt-pos (real x) h)) (val s) (sqrt_nonneg _) snz
+        (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin tt (reify SR.atom) unfold SR.follows in tt) c in
+    let q_is : Q.◌/◌ (val lit_one) (val s) ≡ Q.inv (val s) =
+      ap (λ a. Q.◌*◌ a (Q.inv (val s))) lit_one_val ∙ one_mul (Q.inv (val s)) in
+    let qnz : ¬ (Q.◌/◌ (val lit_one) (val s) ≡ Q.𝟘) =
+      nonzero_of_pos _ (subst (λ a. Q.◌<◌ Q.𝟘 a) (sym q_is) (inv-pos (val s) spos)) in
+    let is : r ≡ F.div binary32 lit_one s =
+      result_of_number r _ (same_r ∙ ap (F.div binary32 lit_one) (operand_of s sh S)) (div_no_nan lit_one s tt S snz) in
+    (is ∙ div_rounds binary32 lit_one s tt S snz qnz ∙ ap (round_rat binary32) q_is, ci, spos)
+
+pub cpu-un_scalar-returns-in-Rsqrt {𝓁} : cpu-un_scalar-returns-in-Rsqrt-goal {𝓁}
+cpu-un_scalar-returns-in-Rsqrt known =
+    at_op UnOp.Rsqrt known.in-Rsqrt.is λ X h.
+      let (rounding, ci, _) =
+        inv_sqrt_step known.args.x known.sqrt-in-Rsqrt.result known.div.result known.ranges.x.0
+          known.sqrt-in-Rsqrt.range.0 known.sqrt-in-Rsqrt.ensures.value known.div.ensures.value X h in
+      RoundsWithin-of_Close binary32 23 inv_part _ _ _ rounding ci (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+-- ---- x * sigmoid(x)
+
+silu_case : (x s r : Float) → T (fits binary32 x) → T (fits binary32 s) → SigmoidModel x s
+    → canonicalize r ≡ F.mul binary32 (rounded binary32 x) (rounded binary32 s)
+    → Tame x → ¬ (val x ≡ Q.𝟘) → RoundsWithin binary32 21 (real x * sigmoid (real x)) r
+silu_case x s r xh sh model same tame nz =
+    let (w, S, spos, _) = model tame in
+    let (X, L) = tame in
+    let σ = sigmoid (real x) in
+    let S0 : 𝟘 ≤ σ = ≤_of_< _ _ (sigmoid-pos (real x)) in
+    let aσ : abs σ ≡ σ = Ord.abs_of_nonneg ℝ_algebra σ S0 in
+    let c : Close (budget binary32 22) σ (val s) =
+      factor_close binary32 22 σ s S w
+        (lin (sigmoid_lower (real x) (tame_real x L) & of_≡ aσ) (reify atom) unfold follows in tt) in
+    let cm = Close-mul Q.𝟘 (budget binary32 22) (real x) σ (val x) (val s) (Close-refl Q.𝟘 (val x) (≤ℚ_refl _)) c in
+    let is : r ≡ F.mul binary32 x s =
+      result_of_number r _ (same ∙ ap₂ (F.mul binary32) (operand_of x xh X) (operand_of s sh S)) (mul_no_nan x s X S) in
+    let rounding : r ≡ round_rat binary32 (Q.◌*◌ (val x) (val s)) =
+      is ∙ mul_rounds binary32 x s X S (product_ne_zero (val x) (val s) nz (nonzero_of_pos (val s) spos)) in
+    RoundsWithin-of_Close binary32 21 _ (real x * σ) (Q.◌*◌ (val x) (val s)) r rounding cm
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+pub cpu-un_scalar-returns-in-Silu {𝓁} : cpu-un_scalar-returns-in-Silu-goal {𝓁}
+cpu-un_scalar-returns-in-Silu known =
+    at_op UnOp.Silu known.in-Silu.is
+      (silu_case known.args.x known.sigmoid.result known.mul-in-Silu.result known.ranges.x.0 known.sigmoid.range.0
+        known.sigmoid.ensures.value known.mul-in-Silu.ensures.value)
+
+-- ---- x.tanh()
+
+pub cpu-un_scalar-returns-in-Tanh {𝓁} : cpu-un_scalar-returns-in-Tanh-goal {𝓁}
+cpu-un_scalar-returns-in-Tanh known =
+    at_op UnOp.Tanh known.in-Tanh.is (tanh_case known.args.x known.tanh.result known.tanh.ensures.near)
+
+-- ---- x.powf(p0): for a positive x and an exponent other than 0, the library is within a part in 2 ^ 52
+-- of exp (p0 ln x), which is pow; at x = 1 it returns exactly 1, which is pow too
+
+-- a power of 1 is 1
+pow_one : (y : ℝ) (h : 𝟘 < y) (p : ℝ) → y ≡ 𝟙 → pow y h p ≡ 𝟙
+unfolding pow
+pow_one y h p e =
+    let log_zero : log y h ≡ 𝟘 = exp_injective (log y h) 𝟘 (exp-log y h ∙ e ∙ sym exp-zero) in
+    ap exp (ap (λ l. p * l) log_zero ∙ mul-zero p) ∙ exp-zero
+
+one_val : val (fin false 1 (pos 0)) ≡ Q.𝟙
+unfolding val
+one_val = refl
+
+-- the float 1.0 is within any part of the real 1
+one_rounds : RoundsWithin binary32 52 𝟙 (fin false 1 (pos 0))
+unfolding fits
+one_rounds =
+    subst (RoundsWithin binary32 52 𝟙)
+      (round_rat-val binary32 (fin false 1 (pos 0)) tt (SR.lin one_val (reify SR.atom) unfold SR.follows in tt))
+      (subst (λ q. RoundsWithin binary32 52 𝟙 (round_rat binary32 q)) (sym one_val)
+        (RoundsWithin-of_Within binary32 52 𝟙 Q.𝟙
+          (Within-of_Close 52 (bit 52) 𝟙 Q.𝟙 (Close-refl (bit 52) Q.𝟙 (//_nonneg _ _)) (≤ℚ_refl _))))
+
+-- a float with the sign - is at most 0
+val_minus_nonpos : (m : ℕ) (e : ℤ) → Q.◌≤◌ (val (fin true m e)) Q.𝟘
+unfolding val
+val_minus_nonpos m e = SR.lin (//_nonneg (N.◌*◌ m (F.up e)) (F.down e)) (reify SR.atom) unfold SR.follows in tt
+
+-- the general case: the library's `pow` of the value, which is ln, is `pow` of the real, which is log
+pow_general : (x p r : Float) (h : 𝟘 < real x)
+    → RoundsWithin binary32 52 (Functions.pow (val x) (real p)) r
+    → RoundsWithin binary32 52 (pow (real x) h (real p)) r
+unfolding pow
+pow_general x p r h near = subst (λ l. RoundsWithin binary32 52 (exp (real p * l)) r) (ln-log (val x) h) near
+
+pow_case : (x p r : Float) → E.Near32 (E.powf x p) r → IsFinite x → IsFinite p → (h : 𝟘 < real x) → ¬ (val p ≡ Q.𝟘)
+    → RoundsWithin binary32 52 (pow (real x) h (real p)) r
+pow_case _ (fin t zero d) _ _ _ _ _ nz = absurd (nz (val-zero t d))
+pow_case (fin false (suc zero) (pos zero)) (fin t (suc n) d) r near _ _ h _ =
+    subst (λ y. RoundsWithin binary32 52 y r) (sym (pow_one _ h _ (ap rat one_val)))
+      (subst (RoundsWithin binary32 52 𝟙) (sym near) one_rounds)
+pow_case (fin false (suc zero) (pos (suc k))) (fin t (suc n) d) r near _ _ h _ = pow_general _ _ r h near
+pow_case (fin false (suc zero) (negsuc k)) (fin t (suc n) d) r near _ _ h _ = pow_general _ _ r h near
+pow_case (fin false (suc (suc m)) e) (fin t (suc n) d) r near _ _ h _ = pow_general _ _ r h near
+pow_case (fin false zero e) _ _ _ _ _ h _ =
+    absurd (<_irrefl Q.𝟘 (subst (λ z. Q.◌<◌ Q.𝟘 z) (val-zero false e) ((rat-lt ℝ Q.𝟘 _).1 h)))
+pow_case (fin true m e) _ _ _ _ _ h _ =
+    absurd (<_irrefl Q.𝟘 (<_of_<_of_≤ Q.𝟘 _ Q.𝟘 ((rat-lt ℝ Q.𝟘 (val (fin true m e))).1 h) (val_minus_nonpos m e)))
+pow_case (inf _) _ _ _ never _ _ _ = absurd never
+pow_case (nan _ _ _) _ _ _ never _ _ _ = absurd never
+pow_case _ (inf _) _ _ _ never _ _ = absurd never
+pow_case _ (nan _ _ _) _ _ _ never _ _ = absurd never
+
+pub cpu-un_scalar-returns-in-Pow {𝓁} : cpu-un_scalar-returns-in-Pow-goal {𝓁}
+cpu-un_scalar-returns-in-Pow known =
+    at_op UnOp.Pow known.in-Pow.is (pow_case known.args.x known.args.p0 known.powf.result known.powf.ensures.near)

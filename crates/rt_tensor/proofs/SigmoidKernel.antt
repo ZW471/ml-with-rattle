@@ -1,0 +1,163 @@
+-- The sigmoid kernel 1.0 / (1.0 + (-x).exp()): for a finite x of at least -64 the result is the rounding
+-- of a rational within a part in 2 ^ 22 of the real sigmoid, finite, above 0 and at most 1. The
+-- exponential is within a part in 2 ^ 52 before its rounding, the sum and the quotient round once each,
+-- and the inverse keeps the relative error (`Close-inv`).
+from RattleGenerated.Prelude use ThisTarget
+mod SigmoidKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-sigmoid-returns-goal
+from Rattle.rt_tensor.crate.proofs.Chains use Close_pos
+from Rattle.rt_tensor.crate.proofs.Glue use Close-fl, finite_of_small, finite_round, fl_near, inv_close, value_close
+from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number
+from Rattle.rt_tensor.crate.proofs.Numerics use one_mul, operand_of
+from Rattle.rt_tensor.crate.proofs.Reals use exp_neg_le
+from Rattle.rt_tensor.crate.proofs.Steps use
+    div_no_nan, exp_case, inv_le_one, lit_one, lit_one_val, nonneg_of_RoundsWithin, nonzero_of_pos
+from Rattle.rt_tensor.specs.Calculus use SigmoidModel
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use denom-pos, sigmoid
+use Rattle.core.specs.Numbers.Elementary as E
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fits, rounded
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Results use Close, RoundsWithin-of_Close, add_rounds, div_rounds
+from RattleFloats.Proofs.RoundRat use fl-nat, val-round_rat
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Rounds use RoundsWithin, bit, real, round_rat
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, least_normal, underflow_error, unit_error, val
+use reals.Analysis.Exp as Exp
+from reals.Analysis.Exp use exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_of_<, <_of_gap
+from reals.Field.Strict use zero-lt-one
+from reals.Solver.Ring use rat-neg
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+from native.Rat use inv-pos, ≤_refl as ≤ℚ_refl
+from std.Logic use inr
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- 2 ^ -23 + 2 ^ -40: the part by which the sum 1 + e is off 1 + exp (-x), from the exponential's 2 ^ -23
+-- after its rounding, and its 2 ^ -150 of underflow taken against the 1
+abbrev part : ℚ
+part = 131073 Q.// 2 ^ 40
+
+-- the part after the sum's own rounding
+abbrev part2 : ℚ
+part2 = Q.◌+◌ (Q.◌+◌ part (unit_error binary32)) (Q.◌*◌ part (unit_error binary32))
+
+sigmoid_case : (x e d r : Float)
+    → T (fits binary32 x) → T (fits binary32 e) → T (fits binary32 d)
+    → E.Near32 (E.exp (F.neg x)) e
+    → canonicalize d ≡ F.add binary32 lit_one (rounded binary32 e)
+    → canonicalize r ≡ F.div binary32 lit_one (rounded binary32 d)
+    → SigmoidModel x r
+sigmoid_case x e d r xh eh dh near same_d same_r (X, L) =
+    let (Nf, nv) = neg_val x X in
+    let E = Exp.exp (neg (real x)) in
+    let realn : real (F.neg x) ≡ neg (real x) = ap rat nv ∙ rat-neg ℝ_algebra (val x) in
+    let nearE : RoundsWithin binary32 52 E e =
+      subst (λ y. RoundsWithin binary32 52 (Exp.exp y) e) realn (exp_case (F.neg x) e near Nf) in
+    let L' : neg (whole 64) ≤ real x = subst (λ w. w ≤ real x) (rat-neg ℝ_algebra (Q.nat 64)) (rat_mono _ _ L) in
+    let Eb : E ≤ rat (Q.nat (N.◌^◌ 2 102)) = exp_neg_le (real x) L' in
+    let E0 : 𝟘 ≤ E = exp_nonneg _ in
+    let Eabs : abs E ≡ E = Ord.abs_of_nonneg ℝ_algebra E E0 in
+    let Ef : IsFinite e =
+      finite_of_small binary32 52 E e nearE (lin (Eb & of_≡ Eabs) (reify atom) unfold follows in tt) in
+    let b52 : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32)))
+        ≡ rat (bit 52) + rat (unit_error binary32) + rat (bit 52) * rat (unit_error binary32) =
+      rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _) in
+    -- the exponential's value: within 2 ^ -23 of E relatively, plus the underflow error
+    let ve : abs (real e - E) ≤ rat (bit 23) * E + rat (underflow_error binary32) =
+      lin (value_close binary32 52 E e nearE Ef & of_≡ Eabs & multiple (abs E) (of_≡ b52) & E0) (reify atom)
+        unfold follows in tt in
+    let e_nonneg : Q.◌≤◌ Q.𝟘 (val e) = nonneg_of_RoundsWithin binary32 52 E e nearE Ef E0 in
+    let e_small : Q.◌≤◌ (val e) (Q.nat (N.◌^◌ 2 103)) =
+      rat_reflects _ _ (lin (ve & Eb & E0 & Ord.≤-abs ℝ_algebra (real e - E)) (reify atom) unfold follows in tt) in
+    -- the sum 1 + e: at least 1, so normal, and at most 2 ^ 104
+    let sum = Q.◌+◌ (val lit_one) (val e) in
+    let sum_one : Q.◌≤◌ Q.𝟙 sum = SR.lin (e_nonneg & lit_one_val) (reify SR.atom) unfold SR.follows in tt in
+    let sum_abs : Q.abs sum ≡ sum =
+      Ord.abs_of_nonneg ℚ_algebra sum (SR.lin sum_one (reify SR.atom) unfold SR.follows in tt) in
+    let sum_small : Q.◌≤◌ (Q.abs sum) (largest binary32) =
+      SR.lin (sum_abs & e_small & lit_one_val) (reify SR.atom) unfold SR.follows in tt in
+    let sum_normal : Q.◌≤◌ (least_normal binary32) (Q.abs sum) =
+      SR.lin (sum_abs & sum_one) (reify SR.atom) unfold SR.follows in tt in
+    let d_is : d ≡ F.add binary32 lit_one e =
+      result_of_number d _ (same_d ∙ ap (F.add binary32 lit_one) (operand_of e eh Ef))
+        (add_no_nan lit_one e (finite_no_nan lit_one tt) Ef) in
+    let d_round : d ≡ round_rat binary32 sum =
+      d_is ∙ add_rounds binary32 lit_one e tt Ef (nonzero_of_pos sum (SR.lin sum_one (reify SR.atom) unfold SR.follows in tt)) in
+    let Df : IsFinite d = subst IsFinite (sym d_round) (finite_round binary32 sum sum_small) in
+    let dv : val d ≡ fl binary32 sum = ap val d_round ∙ val-round_rat binary32 sum (subst IsFinite d_round Df) in
+    -- 1 + e is 1 + E to within the part, and d to within part2
+    let one_e : rat {R = ℝ} sum ≡ 𝟙 + real e = rat-add (val lit_one) (val e) ∙ ap (λ a. rat a + real e) lit_one_val in
+    let gap : rat {R = ℝ} sum - (𝟙 + E) ≡ real e - E = ap (λ w. w - (𝟙 + E)) one_e ∙ ring (reify atom) unfold alike in tt in
+    let a1 : abs (𝟙 + E) ≡ 𝟙 + E = Ord.abs_of_nonneg ℝ_algebra _ (lin E0 (reify atom) unfold follows in tt) in
+    let c1 : Close part (𝟙 + E) sum =
+      subst (λ w. abs w ≤ rat part * abs (𝟙 + E)) (sym gap) (lin (ve & of_≡ a1 & E0) (reify atom) unfold follows in tt) in
+    let cd : Close part2 (𝟙 + E) (val d) =
+      subst (Close part2 (𝟙 + E)) (sym dv) (Close-fl binary32 part (𝟙 + E) sum c1 sum_normal) in
+    let pos1E : 𝟘 < 𝟙 + E = <_of_gap 𝟘 (𝟙 + E) 𝟙 (zero-lt-one ℝ) (lin E0 (reify atom) unfold follows in tt) in
+    let dpos : Q.◌<◌ Q.𝟘 (val d) =
+      Close_pos part2 (𝟙 + E) (val d) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) pos1E cd in
+    let dnz = nonzero_of_pos (val d) dpos in
+    -- the inverse: within 2 ^ -22 of the sigmoid
+    let σ = sigmoid (real x) in
+    let ci : Close (bit 22) σ (Q.inv (val d)) =
+      inv_close part2 (bit 22) (𝟙 + E) (inr (denom-pos (real x))) (val d) (≤_of_< _ _ pos1E) dnz
+        (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cd in
+    let q = Q.◌/◌ (val lit_one) (val d) in
+    let q_is : q ≡ Q.inv (val d) = ap (λ a. Q.◌*◌ a (Q.inv (val d))) lit_one_val ∙ one_mul (Q.inv (val d)) in
+    let ipos : Q.◌<◌ Q.𝟘 (Q.inv (val d)) = inv-pos (val d) dpos in
+    let qnz : ¬ (q ≡ Q.𝟘) = nonzero_of_pos q (subst (λ a. Q.◌<◌ Q.𝟘 a) (sym q_is) ipos) in
+    let r_is : r ≡ F.div binary32 lit_one d =
+      result_of_number r _ (same_r ∙ ap (F.div binary32 lit_one) (operand_of d dh Df)) (div_no_nan lit_one d tt Df dnz) in
+    let r_round : r ≡ round_rat binary32 q = r_is ∙ div_rounds binary32 lit_one d tt Df dnz qnz in
+    let w : RoundsWithin binary32 22 σ r =
+      RoundsWithin-of_Close binary32 22 (bit 22) σ q r r_round (subst (Close (bit 22) σ) (sym q_is) ci) (≤ℚ_refl _) in
+    -- the value: d is at least 1 and at most 2 ^ 104, so the quotient lies between 2 ^ -104 and 1
+    let d_one : Q.◌≤◌ Q.𝟙 (val d) =
+      subst (λ v. Q.◌≤◌ Q.𝟙 v) (sym dv)
+        (subst (λ a. Q.◌≤◌ a (fl binary32 sum)) (fl-nat binary32 1 omega) (fl_mono binary32 (Q.nat 1) sum sum_one)) in
+    let near_sum = fl_near binary32 sum sum_normal in
+    let d_small : Q.◌≤◌ (val d) (Q.nat (N.◌^◌ 2 104)) =
+      subst (λ v. Q.◌≤◌ v (Q.nat (N.◌^◌ 2 104))) (sym dv)
+        (SR.lin (near_sum & sum_abs & Ord.≤-abs ℚ_algebra (Q.◌-◌ (fl binary32 sum) sum) & e_small & lit_one_val)
+          (reify SR.atom) unfold SR.follows in tt) in
+    let i_le : Q.◌≤◌ (Q.inv (val d)) Q.𝟙 = inv_le_one (val d) d_one in
+    let I0 : Q.◌≤◌ Q.𝟘 (Q.inv (val d)) = QL.total _ _ ipos in
+    let i_big : Q.◌≤◌ (bit 104) (Q.inv (val d)) =
+      SR.lin (QL.mul-inv (val d) dnz & d_small ✕ I0) (reify SR.atom) unfold SR.follows in tt in
+    let q_abs : Q.abs q ≡ q = Ord.abs_of_nonneg ℚ_algebra q (subst (λ a. Q.◌≤◌ Q.𝟘 a) (sym q_is) I0) in
+    let Rf : IsFinite r =
+      subst IsFinite (sym r_round)
+        (finite_round binary32 q (SR.lin (q_abs & q_is & i_le) (reify SR.atom) unfold SR.follows in tt)) in
+    let rv : val r ≡ fl binary32 q = ap val r_round ∙ val-round_rat binary32 q (subst IsFinite r_round Rf) in
+    let r_le : Q.◌≤◌ (val r) Q.𝟙 =
+      subst (λ v. Q.◌≤◌ v Q.𝟙) (sym rv)
+        (subst (λ a. Q.◌≤◌ (fl binary32 q) a) (fl-nat binary32 1 omega)
+          (fl_mono binary32 q (Q.nat 1) (subst (λ a. Q.◌≤◌ a Q.𝟙) (sym q_is) i_le))) in
+    let q_normal : Q.◌≤◌ (least_normal binary32) (Q.abs q) =
+      SR.lin (q_abs & q_is & i_big) (reify SR.atom) unfold SR.follows in tt in
+    let near_q = fl_near binary32 q q_normal in
+    let r_pos : Q.◌<◌ Q.𝟘 (val r) = λ nonpos.
+      SR.lin (nonpos & rv & near_q & q_abs & q_is & i_big & Ord.neg-≤-abs ℚ_algebra (Q.◌-◌ (fl binary32 q) q))
+        (reify SR.atom) unfold SR.follows in tt in
+    (w, Rf, r_pos, r_le)
+
+pub cpu-sigmoid-returns {𝓁} : cpu-sigmoid-returns-goal {𝓁}
+cpu-sigmoid-returns known =
+    sigmoid_case known.args.x known.exp.result known.add.result known.div.result known.ranges.x.0 known.exp.range.0
+      known.add.range.0 known.exp.ensures.near known.add.ensures.value known.div.ensures.value

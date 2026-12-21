@@ -1,0 +1,180 @@
+-- The steps of the kernels: the literals as the goals write them, a binary operation's value, the facts of
+-- the library's `exp` and `tanh` for a finite argument, and a few closing lemmas.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, nan, of_bits, rounded
+from RattleFloats.Proofs.Bounds use NotNan
+from RattleFloats.Proofs.FloatOps use InRange, add_val, div_val, mul_val, sub_val, val-zero
+from RattleFloats.Proofs.Real use of_abs_le, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Results use fl_doubled
+from RattleFloats.Proofs.RoundRat use bit_le_one, val-round_rat
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error, fl_nonneg
+from RattleFloats.Rounds use RoundsWithin, Within, bit, real, round_rat
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, least_normal, underflow_error, unit_error, val
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+use Rattle.core.specs.Numbers.Elementary as E
+use Rattle.core.specs.Numbers.Elementary.Functions as Functions
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+use reals.Analysis.Exp as Exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌≤◌
+use reals.Solver.Order as Ord
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use mul-one, mul_assoc, ℚ_algebra
+from reals.Rational.RatFacts use zero-lt-one
+from native.Rat use inv-pos, mul-zero, zero-mul, <_irrefl, <_of_<_of_≤
+from std.Bool use Bool, false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The literals of the kernels, as the goals write them: converted to a `MaybeNan`
+
+abbrev pub lit_one : Float
+lit_one = rounded binary32 (of_bits binary32 1065353216)
+
+abbrev pub lit_half : Float
+lit_half = rounded binary32 (of_bits binary32 1056964608)
+
+abbrev pub lit_minus_half : Float
+lit_minus_half = rounded binary32 (of_bits binary32 3204448256)
+
+abbrev pub lit_minus_one : Float
+lit_minus_one = rounded binary32 (of_bits binary32 3212836864)
+
+pub lit_one_val : val lit_one ≡ Q.𝟙
+unfolding val
+lit_one_val = refl
+
+pub lit_half_val : val lit_half ≡ 1 Q.// 2
+unfolding val
+lit_half_val = refl
+
+pub lit_minus_half_val : val lit_minus_half ≡ Q.neg (1 Q.// 2)
+unfolding val
+lit_minus_half_val = refl
+
+pub lit_minus_one_val : val lit_minus_one ≡ Q.neg Q.𝟙
+unfolding val
+lit_minus_one_val = refl
+
+-- ---- Operations that give no NaN
+
+pub mul_no_nan : (x y : Float) → IsFinite x → IsFinite y → NotNan (F.mul binary32 x y)
+mul_no_nan (fin _ _ _) (fin _ _ _) _ _ = rw is_nan-round refl
+mul_no_nan _ (fin _ _ _) never _ = absurd never
+mul_no_nan _ _ _ never = absurd never
+
+pub div_no_nan : (x y : Float) → IsFinite x → IsFinite y → ¬ (val y ≡ Q.𝟘) → NotNan (F.div binary32 x y)
+div_no_nan (fin _ _ _) (fin _ (suc n) _) _ _ _ = rw (eqb-suc-zero n, is_nan-round) refl
+div_no_nan (fin _ _ _) (fin t zero d) _ _ nonzero = absurd (nonzero (val-zero t d))
+div_no_nan _ (fin _ _ _) never _ _ = absurd never
+div_no_nan _ _ _ never _ = absurd never
+
+-- a result equal to a float with a value has that value
+pub has_of : {r v : Float} {q : ℚ} → r ≡ v → HasVal v q → HasVal r q
+has_of same (finite, value) = (subst IsFinite (sym same) finite, ap val same ∙ value)
+
+-- ---- A binary step whose operands are finite values of the format and whose exact result the format holds
+
+mod _ (r a b : Float) (ah : T (fits binary32 a)) (A : IsFinite a) (bh : T (fits binary32 b)) (B : IsFinite b) where
+  pub mul_step : canonicalize r ≡ F.mul binary32 (rounded binary32 a) (rounded binary32 b)
+      → InRange binary32 (Q.◌*◌ (val a) (val b)) → HasVal r (fl binary32 (Q.◌*◌ (val a) (val b)))
+  mul_step same range =
+      let h = mul_val binary32 a b A B range in
+      has_of (result_of r _ (same ∙ ap₂ (F.mul binary32) (operand_of a ah A) (operand_of b bh B)) h.0) h
+
+  pub add_step : canonicalize r ≡ F.add binary32 (rounded binary32 a) (rounded binary32 b)
+      → InRange binary32 (Q.◌+◌ (val a) (val b)) → HasVal r (fl binary32 (Q.◌+◌ (val a) (val b)))
+  add_step same range =
+      let h = add_val binary32 a b A B range in
+      has_of (result_of r _ (same ∙ ap₂ (F.add binary32) (operand_of a ah A) (operand_of b bh B)) h.0) h
+
+  pub sub_step : canonicalize r ≡ F.sub binary32 (rounded binary32 a) (rounded binary32 b)
+      → InRange binary32 (Q.◌-◌ (val a) (val b)) → HasVal r (fl binary32 (Q.◌-◌ (val a) (val b)))
+  sub_step same range =
+      let h = sub_val binary32 a b A B range in
+      has_of (result_of r _ (same ∙ ap₂ (F.sub binary32) (operand_of a ah A) (operand_of b bh B)) h.0) h
+
+  pub div_step : canonicalize r ≡ F.div binary32 (rounded binary32 a) (rounded binary32 b)
+      → ¬ (val b ≡ Q.𝟘) → InRange binary32 (Q.◌/◌ (val a) (val b)) → HasVal r (fl binary32 (Q.◌/◌ (val a) (val b)))
+  div_step same nonzero range =
+      let h = div_val binary32 a b A B nonzero range in
+      has_of (result_of r _ (same ∙ ap₂ (F.div binary32) (operand_of a ah A) (operand_of b bh B)) h.0) h
+
+-- ---- The library's elementary functions, for a finite argument
+
+pub exp_case : (n r : Float) → E.Near32 (E.exp n) r → IsFinite n → RoundsWithin binary32 52 (Exp.exp (real n)) r
+exp_case (fin _ _ _) _ near _ = near
+exp_case (inf _) _ _ never = absurd never
+exp_case (nan _ _ _) _ _ never = absurd never
+
+pub tanh_case : (x r : Float) → E.Near32 (E.tanh x) r → IsFinite x → ¬ (val x ≡ Q.𝟘)
+    → RoundsWithin binary32 52 (Functions.tanh (real x)) r
+tanh_case (fin _ (suc _) _) _ near _ _ = near
+tanh_case (fin s zero e) _ _ _ nonzero = absurd (nonzero (val-zero s e))
+tanh_case (inf _) _ _ never _ = absurd never
+tanh_case (nan _ _ _) _ _ never _ = absurd never
+
+-- ---- Closing lemmas
+
+-- the value of a finite float that rounds a rational near a non-negative real is not negative
+pub nonneg_of_RoundsWithin : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r → IsFinite r → 𝟘 ≤ y → Q.◌≤◌ Q.𝟘 (val r)
+unfolding RoundsWithin Within
+nonneg_of_RoundsWithin f e y r h R Y = QL.stable _ _ λ k. h λ (q, w, is).
+    let (lower, _) = of_abs_le _ _ w in
+    let ay : abs y ≡ y = Ord.abs_of_nonneg ℝ_algebra y Y in
+    let B : rat {R = ℝ} (bit e) ≤ 𝟙 = rat_mono _ _ (bit_le_one e) in
+    let qn : rat {R = ℝ} Q.𝟘 ≤ rat q =
+      lin (lower & multiple (rat (bit e)) (of_≡ ay) & Y ✕ B) (reify atom) unfold follows in tt in
+    let v : val r ≡ fl f q = ap val (sym is) ∙ val-round_rat f q (subst IsFinite (sym is) R) in
+    k (subst (λ z. Q.◌≤◌ Q.𝟘 z) (sym v) (fl_nonneg f q (rat_reflects _ _ qn)))
+
+-- what is positive is not 0
+pub nonzero_of_pos : (q : ℚ) → Q.◌<◌ Q.𝟘 q → ¬ (q ≡ Q.𝟘)
+nonzero_of_pos q positive vanishes = <_irrefl Q.𝟘 (subst (λ a. Q.◌<◌ Q.𝟘 a) vanishes positive)
+
+-- a product of two rationals other than 0 is not 0
+pub product_ne_zero : (a b : ℚ) → ¬ (a ≡ Q.𝟘) → ¬ (b ≡ Q.𝟘) → ¬ (Q.◌*◌ a b ≡ Q.𝟘)
+product_ne_zero a b na nb zero_product =
+    na (sym (mul-one a) ∙ ap (λ w. Q.◌*◌ a w) (sym (QL.mul-inv b nb)) ∙ sym (mul_assoc a b (Q.inv b))
+      ∙ ap (λ w. Q.◌*◌ w (Q.inv b)) zero_product ∙ zero-mul (Q.inv b))
+
+-- the inverse of a rational at least 1 is at most 1
+pub inv_le_one : (q : ℚ) → Q.◌≤◌ Q.𝟙 q → Q.◌≤◌ (Q.inv q) Q.𝟙
+inv_le_one q h =
+    let positive : Q.◌<◌ Q.𝟘 q = <_of_<_of_≤ Q.𝟘 Q.𝟙 q zero-lt-one h in
+    let I : Q.◌≤◌ Q.𝟘 (Q.inv q) = QL.total _ _ (inv-pos q positive) in
+    SR.lin (QL.mul-inv q (nonzero_of_pos q positive) & h ✕ I) (reify SR.atom) unfold SR.follows in tt
+
+-- -1/2 times a value of the format is exact where the half is normal
+pub half_exact : (v : ℚ)
+    → fl binary32 v ≡ v
+    → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌*◌ (1 Q.// 2) v))
+    → fl binary32 (Q.◌*◌ (Q.neg (1 Q.// 2)) v) ≡ Q.◌*◌ (Q.neg (1 Q.// 2)) v
+half_exact v exact normal =
+    let h = Q.◌*◌ (1 Q.// 2) v in
+    let doubled : fl binary32 (Q.◌*◌ (Q.nat (2 ^ 1)) h) ≡ Q.◌*◌ (Q.nat (2 ^ 1)) (fl binary32 h) = fl_doubled binary32 1 h normal in
+    let same : Q.◌*◌ (Q.nat (2 ^ 1)) h ≡ v = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let two_halves : Q.◌*◌ (Q.nat (2 ^ 1)) (fl binary32 h) ≡ Q.◌*◌ (Q.nat (2 ^ 1)) h =
+      sym doubled ∙ ap (fl binary32) same ∙ exact ∙ sym same in
+    let half_is : fl binary32 h ≡ h =
+      QL.≤_antisymm _ _ (SR.lin two_halves (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin two_halves (reify SR.atom) unfold SR.follows in tt) in
+    let turn : Q.◌*◌ (Q.neg (1 Q.// 2)) v ≡ Q.neg h = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    ap (fl binary32) turn ∙ fl-neg binary32 h ∙ ap Q.neg half_is ∙ sym turn
+
+-- the size of a rounded rational: the rational's, plus the unit error of it and the underflow error
+pub fl_size : (f : Format) (q : ℚ)
+    → Q.◌≤◌ (Q.abs (fl f q)) (Q.◌+◌ (Q.◌+◌ (Q.abs q) (Q.◌*◌ (unit_error f) (Q.abs q))) (underflow_error f))
+fl_size f q =
+    let (n1, n2) = fl_error f q in
+    Ord.abs-≤ ℚ_algebra _ _ (SR.lin (n1 & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+      (SR.lin (n2 & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)

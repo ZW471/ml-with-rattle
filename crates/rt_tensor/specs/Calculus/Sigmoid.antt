@@ -1,0 +1,100 @@
+-- The derivatives of the exponential family of unary kernels: exp (-x), the sigmoid, SiLU, and the
+-- reciprocal, over AnTT's reals; and the derivative of a finite sum, for the row kernels.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Analysis.Deriv use Deriv, DerivEverywhere, after, constant, identity, minus, plus, same, times
+from reals.Analysis.Exp use exp, exp_deriv, exp_nonneg
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use In, inv, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify, <_of_gap
+from reals.Field.Strict use inv_unique, square-pos, zero-lt-one
+from reals.Field.Sum use sum
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Logic use inr
+from std.Path use refl, ◌≡◌
+
+-- ---- exp (-x)
+
+-- exp (-x) has the derivative -exp (-x), on every interval
+pub exp_neg_deriv : DerivEverywhere {R = ℝ} (λ x. exp (neg x)) (λ x. neg (exp (neg x)))
+exp_neg_deriv a b =
+    same _ _ (λ x h. refl) (λ x h. flip (exp (neg x)))
+      (after (exp_deriv (neg b) (neg a)) (minus identity) (into a b))
+  where
+    flip : (e : ℝ) → e * neg 𝟙 ≡ neg e
+    flip = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    into : (a b x : ℝ) → In a b x → In (neg b) (neg a) (neg x)
+    into = over (algebra ℝ) 3 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h. let all = h.0 & h.1 in (lin all unfold follows in tt, lin all unfold follows in tt)
+
+-- ---- the sigmoid 1 / (1 + exp (-x))
+
+pub denom-pos : (x : ℝ) → 𝟘 < 𝟙 + exp (neg x)
+denom-pos x = <_of_gap 𝟘 (𝟙 + exp (neg x)) 𝟙 (zero-lt-one ℝ) (step (exp (neg x)) (exp_nonneg (neg x)))
+  where
+    step : (e : ℝ) → 𝟘 ≤ e → 𝟘 + 𝟙 ≤ 𝟙 + e
+    step = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+abbrev pub sigmoid : ℝ → ℝ
+sigmoid x = inv (𝟙 + exp (neg x)) (inr (denom-pos x))
+
+-- 1 + exp (-x) has the derivative -exp (-x)
+pub denom_deriv : DerivEverywhere {R = ℝ} (λ t. 𝟙 + exp (neg t)) (λ t. neg (exp (neg t)))
+denom_deriv a b =
+    same _ _ (λ x h. refl) (λ x h. zero_add (neg (exp (neg x)))) (plus (constant 𝟙) (exp_neg_deriv a b))
+  where
+    zero_add : (e : ℝ) → 𝟘 + e ≡ e
+    zero_add = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the sigmoid has the derivative s (1 - s): the kernel's `s * (1.0 - s)`
+pub sigmoid_deriv : (x : ℝ) → DerivAt (λ y (k : Unit {0}). sigmoid y) x tt (sigmoid x * (𝟙 - sigmoid x))
+sigmoid_deriv x =
+    DerivAt-same _ x tt _ _ (value (sigmoid x) (exp (neg x)) (mul-inv _ (inr (denom-pos x))))
+      (DerivAt-after inv (λ y k. 𝟙 + exp (neg y)) (λ y k. inr (denom-pos y)) x tt _ _
+        (inv_deriv _ (inr (denom-pos x)))
+        (DerivAt-of_DerivEverywhere _ _ denom_deriv x tt))
+  where
+    value : (i e : ℝ) → (𝟙 + e) * i ≡ 𝟙 → neg (i * i) * neg e ≡ i * (𝟙 - i)
+    value = over (algebra ℝ) 2 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (var 0) (of_≡ h)) unfold follows in tt)
+
+-- ---- SiLU x * sigmoid x, derivative s (1 + x (1 - s)): the kernel's `s * (1.0 + x * (1.0 - s))`
+pub silu_deriv : (x : ℝ)
+    → DerivAt (λ y (k : Unit {0}). y * sigmoid y) x tt (sigmoid x * (𝟙 + x * (𝟙 - sigmoid x)))
+silu_deriv x =
+    DerivAt-same _ x tt _ _ (value x (sigmoid x))
+      (DerivAt-mul (λ y k. y) (λ y k. sigmoid y) x tt 𝟙 _
+        (DerivAt-of_DerivEverywhere _ _ (λ a b. identity) x tt) (sigmoid_deriv x))
+  where
+    value : (x s : ℝ) → 𝟙 * s + x * (s * (𝟙 - s)) ≡ s * (𝟙 + x * (𝟙 - s))
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- 1 / x, derivative -1 / (x * x): the library's inv_deriv, with the kernel's formula
+pub recip_deriv : (x : ℝ) (h : x # 𝟘) → DerivAt inv x h (neg (inv (x * x) (inr (square-pos x h))))
+recip_deriv x h =
+    DerivAt-same _ x h _ _ (value (inv x h) (inv (x * x) (inr (square-pos x h))) (inv_unique (x * x) (inv x h * inv x h) (inr (square-pos x h)) (unit x (inv x h) (mul-inv x h))))
+      (inv_deriv x h)
+  where
+    -- the reciprocal of the square is the square of the reciprocal
+    unit : (x i : ℝ) → x * i ≡ 𝟙 → (x * x) * (i * i) ≡ 𝟙
+    unit = over (algebra ℝ) 2 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h. to_≡ (lin (multiple (var 0 ⊗ var 1) (of_≡ h) & of_≡ h) unfold follows in tt)
+
+    value : (i j : ℝ) → j ≡ i * i → neg (i * i) ≡ neg j
+    value = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+-- ---- a finite sum of differentiable functions, for the row kernels
+pub DerivAt-sum : (f : ℕ → ℝ → ℝ) (d : ℕ → ℝ) (x : ℝ) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → DerivAt (λ y (_ : Unit {0}). f k y) x tt (d k))
+    → DerivAt (λ y (_ : Unit {0}). sum (λ k. f k y) n) x tt (sum d n)
+unfolding sum
+DerivAt-sum f d x zero h = DerivAt-of_DerivEverywhere _ _ (λ a b. constant 𝟘) x tt
+DerivAt-sum f d x (suc n) h =
+    DerivAt-add (λ y k. sum (λ j. f j y) n) (λ y k. f n y) x tt (sum d n) (d n)
+      (DerivAt-sum f d x n λ k l. h k omega) (h n omega)

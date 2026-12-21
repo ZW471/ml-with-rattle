@@ -17,6 +17,8 @@ use crate::ops::{BinOp, ReduceOp, UnOp};
 ghost { from native.List use get_or as item_or };
 ghost { from native.List use get_elem? as item_at };
 ghost { from Rattle.rt_tensor.specs use Moderate, FromZeroTo, IsEpsilon, NonNegative, IsFinite, one, big, big_square, AllFinite, NotNan };
+ghost { from Rattle.rt_tensor.specs.Calculus use DerivModel, ForwardModel, BackwardElement, SigmoidModel };
+ghost { from RattleIeee.Float use Float };
 
 const LANES: usize = 8;
 type F8 = f32x8;
@@ -141,72 +143,92 @@ pub fn binary_bcast_mid(op: BinOp, out: &mut [f32], a: &[f32], b: &[f32], outer:
     }
 }
 
+/// 1 / (1 + exp(-x)). The clause (`SigmoidModel` in `specs/Calculus.antt`) says that for a finite x
+/// of at least -64 the result is the rounding of a rational within a part in 2^22 of the real sigmoid,
+/// finite, above 0 and at most 1; the arms of `un_scalar` and `un_deriv` that call it see only this.
 #[inline(always)]
 #[never_panics]
-fn sigmoid(x: f32) -> f32 {
+fn sigmoid(x: f32) -> f32
+    ensures { SigmoidModel x result }
+{
     1.0 / (1.0 + (-x).exp())
 }
 
+/// `f(x)` for each op. The clause relates the result to the real formula of the op, case by case
+/// (`ForwardModel` in `specs/Calculus.antt`): exactly for `-x`, relu, clamp and `abs`, as the correctly
+/// rounded value for one rounding, to within a part in 2^52 for the library's `exp`, `ln`, `sin`, `cos`,
+/// `tanh` and `powf`, in 2^2000 for `sqrt`, and in 2^23 to 2^21 for the formulas with a rounded operand
+/// (`1 / sqrt x`, the sigmoid, `x * sigmoid x`). The arms that need a hand proof return explicitly, so
+/// that each is its own goal.
 #[inline(always)]
 #[never_panics]
-fn un_scalar(op: UnOp, x: f32, p0: f32, p1: f32) -> f32 {
+fn un_scalar(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
+    ensures { ForwardModel op p0 p1 x result }
+{
     match op {
-        UnOp::Neg => -x,
-        UnOp::Exp => x.exp(),
-        UnOp::Log => x.ln(),
-        UnOp::Sqrt => x.sqrt(),
-        UnOp::Rsqrt => 1.0 / x.sqrt(),
-        UnOp::Square => x * x,
-        UnOp::Relu => if x > 0.0 { x } else { 0.0 },
-        UnOp::Silu => x * sigmoid(x),
-        UnOp::Tanh => x.tanh(),
-        UnOp::Sin => x.sin(),
-        UnOp::Cos => x.cos(),
-        UnOp::Scale => x * p0,
-        UnOp::AddScalar => x + p0,
-        UnOp::Pow => x.powf(p0),
-        UnOp::Clamp => x.max(p0).min(p1),
-        UnOp::Abs => x.abs(),
-        UnOp::Sigmoid => sigmoid(x),
-        UnOp::Recip => 1.0 / x,
+        UnOp::Neg => return -x,
+        UnOp::Exp => return x.exp(),
+        UnOp::Log => return x.ln(),
+        UnOp::Sqrt => return x.sqrt(),
+        UnOp::Rsqrt => return 1.0 / x.sqrt(),
+        UnOp::Square => return x * x,
+        UnOp::Relu => return if x > 0.0 { x } else { 0.0 },
+        UnOp::Silu => return x * sigmoid(x),
+        UnOp::Tanh => return x.tanh(),
+        UnOp::Sin => return x.sin(),
+        UnOp::Cos => return x.cos(),
+        UnOp::Scale => return x * p0,
+        UnOp::AddScalar => return x + p0,
+        UnOp::Pow => return x.powf(p0),
+        UnOp::Clamp => return x.max(p0).min(p1),
+        UnOp::Abs => return x.abs(),
+        UnOp::Sigmoid => return sigmoid(x),
+        UnOp::Recip => return 1.0 / x,
     }
 }
 
-/// The derivative of `op` at `x`.
+/// The derivative of `op` at `x`. The clause relates the result to the derivative of the op's real
+/// formula (`DerivModel` in `specs/Calculus.antt`, whose `Calculus/` modules prove that these formulas
+/// are the derivatives), in the same ways as `un_scalar`'s, and for the three formulas with a
+/// cancellation (`1.0 - t * t`, `s * (1.0 - s)`, `s * (1.0 + x * (1.0 - s))`) as a mixed
+/// absolute-and-relative bound (`Nearly`). Pow's `p0 * x.powf(p0 - 1.0)` is the one arm without a
+/// clause: its exponent is rounded before `powf` sees it.
 #[inline(always)]
 #[never_panics]
-fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32 {
+fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
+    ensures { DerivModel op p0 p1 x result }
+{
     match op {
         UnOp::Neg => -1.0,
-        UnOp::Exp => x.exp(),
-        UnOp::Log => 1.0 / x,
-        UnOp::Sqrt => 0.5 / x.sqrt(),
+        UnOp::Exp => return x.exp(),
+        UnOp::Log => return 1.0 / x,
+        UnOp::Sqrt => return 0.5 / x.sqrt(),
         UnOp::Rsqrt => {
             let r = 1.0 / x.sqrt();
-            -0.5 * r * r * r
+            return -0.5 * r * r * r;
         }
-        UnOp::Square => 2.0 * x,
-        UnOp::Relu => if x > 0.0 { 1.0 } else { 0.0 },
+        UnOp::Square => return 2.0 * x,
+        UnOp::Relu => return if x > 0.0 { 1.0 } else { 0.0 },
         UnOp::Silu => {
             let s = sigmoid(x);
-            s * (1.0 + x * (1.0 - s))
+            return s * (1.0 + x * (1.0 - s));
         }
         UnOp::Tanh => {
             let t = x.tanh();
-            1.0 - t * t
+            return 1.0 - t * t;
         }
-        UnOp::Sin => x.cos(),
-        UnOp::Cos => -x.sin(),
+        UnOp::Sin => return x.cos(),
+        UnOp::Cos => return -x.sin(),
         UnOp::Scale => p0,
         UnOp::AddScalar => 1.0,
         UnOp::Pow => p0 * x.powf(p0 - 1.0),
-        UnOp::Clamp => if x >= p0 && x <= p1 { 1.0 } else { 0.0 },
-        UnOp::Abs => if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 },
+        UnOp::Clamp => return if x >= p0 && x <= p1 { 1.0 } else { 0.0 },
+        UnOp::Abs => return if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 },
         UnOp::Sigmoid => {
             let s = sigmoid(x);
-            s * (1.0 - s)
+            return s * (1.0 - s);
         }
-        UnOp::Recip => -1.0 / (x * x),
+        UnOp::Recip => return -1.0 / (x * x),
     }
 }
 
@@ -253,10 +275,12 @@ pub fn unary(op: UnOp, out: &mut [f32], x: &[f32], p0: f32, p1: f32)
     }
 }
 
-/// dx[i] = dout[i] * f'(x[i])
+/// dx[i] = dout[i] * f'(x[i]). The clause: every element of `dx` is the IEEE product of the upstream
+/// gradient and a value that `DerivModel` describes (`BackwardElement` in `specs/Calculus.antt`).
 #[never_panics]
 pub fn unary_bwd(op: UnOp, dx: &mut [f32], dout: &[f32], x: &[f32], p0: f32, p1: f32)
     requires { (length x.now ≡ length dx.old) × (length dout.now ≡ length dx.old) }
+    ensures { (i : ℕ) (g v r : Float) → item_at dout.now i ≡ Some g → item_at x.now i ≡ Some v → item_at dx.new i ≡ Some r → BackwardElement op p0 p1 g v r }
 {
     let n = dx.len();
     for i in 0..n {

@@ -1,0 +1,99 @@
+-- The forward formulas of `un_scalar` that involve no rounding: -x, relu, clamp and abs of finite
+-- floats are finite, and their values are the negation, the maximum with zero, the clamp and the
+-- magnitude of the value of x, over ℚ.
+from RattleGenerated.Prelude use ThisTarget
+mod ForwardExact ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-un_scalar-returns-in-Abs-goal, cpu-un_scalar-returns-in-Clamp-goal, cpu-un_scalar-returns-in-Neg-goal,
+    cpu-un_scalar-returns-in-Relu-goal
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, inf, is_nan, nan, of_bits
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use abs_val, lt_iff, neg_val
+from RattleFloats.Value use HasVal, IsFinite, val
+from reals.Rational.Rat use max, min, 𝟘, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use max-eq_left, max-eq_right, min-eq_left, min-eq_right, stable, total
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The literal 0.0 of the kernel
+
+zero_finite : IsFinite (of_bits binary32 0)
+zero_finite = tt
+
+zero_val : val (of_bits binary32 0) ≡ 𝟘
+unfolding val
+zero_val = refl
+
+-- ---- `greatest` and `least` of finite floats are the ℚ maximum and minimum of their values
+
+greatest_has_at : (x y : Float) (b : Bool) → F.lt y x ≡ b → IsFinite x → IsFinite y
+    → HasVal (cond (b || is_nan y) x y) (max (val x) (val y))
+greatest_has_at x y true less x_fin y_fin =
+    (x_fin, sym (max-eq_left (val x) (val y) (total (val x) (val y) (val_strict y x y_fin x_fin less))))
+greatest_has_at x (fin s m e) false not_less x_fin y_fin =
+    let order : val x ≤ val (fin s m e) =
+      stable _ _ (λ n. false≢true (sym not_less ∙ true_of_T _ ((lt_iff (fin s m e) x y_fin x_fin).1 n))) in
+    (y_fin, sym (max-eq_right (val x) (val (fin s m e)) order))
+greatest_has_at _ (inf _) false _ _ never = absurd never
+greatest_has_at _ (nan _ _ _) false _ _ never = absurd never
+
+least_has_at : (x y : Float) (b : Bool) → F.lt x y ≡ b → IsFinite x → IsFinite y
+    → HasVal (cond (b || is_nan y) x y) (min (val x) (val y))
+least_has_at x y true less x_fin y_fin =
+    (x_fin, sym (min-eq_left (val x) (val y) (total (val y) (val x) (val_strict x y x_fin y_fin less))))
+least_has_at x (fin s m e) false not_less x_fin y_fin =
+    let order : val (fin s m e) ≤ val x =
+      stable _ _ (λ n. false≢true (sym not_less ∙ true_of_T _ ((lt_iff x (fin s m e) x_fin y_fin).1 n))) in
+    (y_fin, sym (min-eq_right (val x) (val (fin s m e)) order))
+least_has_at _ (inf _) false _ _ never = absurd never
+least_has_at _ (nan _ _ _) false _ _ never = absurd never
+
+greatest_has : (x y : Float) → IsFinite x → IsFinite y
+    → HasVal (cond (F.lt y x || is_nan y) x y) (max (val x) (val y))
+greatest_has x y = greatest_has_at x y (F.lt y x) refl
+
+least_has : (x y : Float) → IsFinite x → IsFinite y
+    → HasVal (cond (F.lt x y || is_nan y) x y) (min (val x) (val y))
+least_has x y = least_has_at x y (F.lt x y) refl
+
+-- A result equal to a float with a value has that value.
+has_of : {r v : Float} {q : _} → r ≡ v → HasVal v q → HasVal r q
+has_of same (finite, value) = (subst IsFinite (sym same) finite, ap val same ∙ value)
+
+-- ---- The goals
+
+-- -x: a plain f32 keeps the bits of the negation, whose value is the negated value.
+pub cpu-un_scalar-returns-in-Neg {𝓁} : cpu-un_scalar-returns-in-Neg-goal {𝓁}
+cpu-un_scalar-returns-in-Neg known = rw known.in-Neg.is (λ x_fin. neg_val known.args.x x_fin)
+
+-- if x > 0.0 { x } else { 0.0 }
+pub cpu-un_scalar-returns-in-Relu {𝓁} : cpu-un_scalar-returns-in-Relu-goal {𝓁}
+cpu-un_scalar-returns-in-Relu known = rw known.in-Relu.is (λ x_fin.
+    elim known.if-x-gt0.branch [
+      | inl way ↦
+          let positive : 𝟘 < val known.args.x =
+            subst (λ q. q < val known.args.x) zero_val
+              (val_strict (of_bits binary32 0) known.args.x zero_finite x_fin way.if-x-gt0.is) in
+          has_of way.value-is (x_fin, sym (max-eq_left (val known.args.x) 𝟘 (total _ _ positive)))
+      | inr way ↦
+          let order : val known.args.x ≤ 𝟘 =
+            stable _ _ (λ positive. false≢true (sym way.if-x-gt0.is ∙ true_of_T _
+              ((lt_iff (of_bits binary32 0) known.args.x zero_finite x_fin).1
+                (subst (λ q. q < val known.args.x) (sym zero_val) positive)))) in
+          has_of way.value-is (zero_finite, zero_val ∙ sym (max-eq_right (val known.args.x) 𝟘 order))
+    ])
+
+-- x.max(p0).min(p1)
+pub cpu-un_scalar-returns-in-Clamp {𝓁} : cpu-un_scalar-returns-in-Clamp-goal {𝓁}
+cpu-un_scalar-returns-in-Clamp known = rw known.in-Clamp.is (λ x_fin p0_fin p1_fin.
+    let (m_fin, m_val) = has_of known.max.ensures.value (greatest_has known.args.x known.args.p0 x_fin p0_fin) in
+    let (r_fin, r_val) = has_of known.min.ensures.value (least_has known.max.result known.args.p1 m_fin p1_fin) in
+    (r_fin, r_val ∙ ap (λ q. min q (val known.args.p1)) m_val))
+
+-- x.abs(): the float with the sign cleared, whose value is the magnitude.
+pub cpu-un_scalar-returns-in-Abs {𝓁} : cpu-un_scalar-returns-in-Abs-goal {𝓁}
+cpu-un_scalar-returns-in-Abs known = rw known.in-Abs.is (λ x_fin.
+    has_of known.abs.ensures.value (abs_val known.args.x x_fin))
