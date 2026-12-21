@@ -210,6 +210,31 @@ modulate_near xs cond os B T D C a sa base ker lx lc lo ha hs R wx wc h20 fx fc 
     subst (λ u. abs (real (at os k) - (real x * (real base + real cs) + u)) ≤ mod_kappa (real base) R)
       (sym (shift_real cond T D C sa k)) fin
 
+-- and every output of the kernel finite (the next nodes' inputs), under the same hypotheses
+pub modulate_fin : (xs cond os : List Float) (B T D C a : ℕ) (sa : Option ℕ) (base : Float)
+    → ModKernel xs cond os B T D C a sa base
+    → length xs ≡ B *ℕ (T *ℕ D) → length cond ≡ B *ℕ C → length os ≡ B *ℕ (T *ℕ D)
+    → a +ℕ D ≤ℕ C → ((s : ℕ) → sa ≡ some s → s +ℕ D ≤ℕ C)
+    → (R : ℝ) → Within (vals xs) (B *ℕ (T *ℕ D)) R → Within (vals cond) (B *ℕ C) R
+    → R ≤ rat (Q.nat (2 ^ 20)) → AllFinite xs → AllFinite cond → Fine base
+    → (k : ℕ) → k <ℕ B *ℕ (T *ℕ D) → IsFinite (at os k)
+modulate_fin xs cond os B T D C a sa base ker lx lc lo ha hs R wx wc h20 fx fc fb k lk =
+    let fl = flat3 B T D k lk in
+    let bi = blk T D k in
+    let di = lane T D k in
+    let ti = (k %ℕ (T *ℕ D)) /ℕ D in
+    let R0 = bound_nonneg (vals xs k) R (wx k lk) in
+    let cl : (v : Float) → get_elem? os k ≡ some v → ModOut xs k base cond (bi *ℕ C) a sa di v =
+      subst (λ j. (v : Float) → get_elem? os j ≡ some v → ModOut xs j base cond (bi *ℕ C) a sa di v) fl.1.1.1
+        (λ v. ker bi ti di v fl.0 fl.1.0 fl.1.1.0) in
+    let lko : k <ℕ length os = (let e = lo in omega) in
+    let mo = cl (at os k) (elem_at os k lko) in
+    let ci : bi *ℕ C +ℕ (a +ℕ di) <ℕ B *ℕ C = dm-lt bi B C (a +ℕ di) fl.0 (let q = fl.1.1.0 in omega) in
+    let fxk = fine_at xs (B *ℕ (T *ℕ D)) k R lx lk wx h20 fx in
+    let fcs = fine_at cond (B *ℕ C) (bi *ℕ C +ℕ (a +ℕ di)) R lc ci wc h20 fc in
+    let sf = shift_fine cond B T D C sa k R hs lk lc wc R0 h20 fc in
+    (mo.1 (fxk, fb, fcs, sf.0)).0
+
 -- the domain's shift condition, in the form of the kernel's requires
 pub shift_cond : (D C : ℕ) (sa : Option ℕ) → shift_ok D C sa → (s : ℕ) → sa ≡ some s → s +ℕ D ≤ℕ C
 shift_cond D C none h s e = absurd (none-ne-some s e)
@@ -550,6 +575,28 @@ attention_near qkv ws os B T D H scale causal tp ker hd lq lo R w h15 hT hD fq f
     let bound = att_bound _ (rat (epsO L dh)) (rat (epsO T dh)) (rat (epsG dh)) (rat M) (att_size (real scale) dh R) R SP SV (whole T * R)
         b2' eo.0 eo.1 (epsG_nonneg dh) (rat_nonneg _ (qmax_nonneg (size_r q kk dh scale) L)) MK wv.0 wv.1 sv.0 sv.1 in
     subst (λ y. abs (real (at os k) - y) ≤ att_kappa T dh (real scale) R) (att_out_eq qkv T D H dh bb hh ii ee scale causal tp ps hd li lh le) bound
+
+-- and every output finite (the next nodes' inputs), under the same hypotheses
+pub attention_fin : (qkv ws os : List Float) (B T D H : ℕ) (scale : Float) (causal : Bool) (tp : 0 <ℕ T)
+    → AttnKernel B T D H causal qkv scale ws os
+    → H *ℕ (D /ℕ H) ≡ D → length qkv ≡ B *ℕ (T *ℕ (3 *ℕ D)) → length os ≡ B *ℕ (T *ℕ D)
+    → (R : ℝ) → Within (vals qkv) (B *ℕ (T *ℕ (3 *ℕ D))) R → R ≤ rat (Q.nat (2 ^ 15))
+    → T ≤ℕ 2 ^ 20 → D ≤ℕ 2 ^ 20 → AllFinite qkv → IsFinite scale → Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+    → (k : ℕ) → k <ℕ B *ℕ (T *ℕ D) → IsFinite (at os k)
+attention_fin qkv ws os B T D H scale causal tp ker hd lq lo R w h15 hT hD fq fs hs k lk =
+    let dh = D /ℕ H in
+    let ix = idx-btf B T D k tp lk in
+    let ih = idx-head D H dh (k %ℕ D) hd ix.1.1 in
+    let bb = (k /ℕ D) /ℕ T in
+    let ii = (k /ℕ D) %ℕ T in
+    let hh = (k %ℕ D) /ℕ dh in
+    let ee = (k %ℕ D) %ℕ dh in
+    let hyp : AttnFwdHyp T D qkv scale = (hT, hD, bounded_of qkv _ R lq w h15 fq, fs, hs) in
+    let lko : k <ℕ length os = (let e = lo in omega) in
+    let ge = subst (λ j. get_elem? os j ≡ some (at os k)) (sym (flat4 k D T dh)) (elem_at os k lko) in
+    let ro = (ker hyp).1 bb hh ii ee (at os k) ix.0 ih.0 ix.1.0 ih.1 ge in
+    let sp : 0 <ℕ seen causal T ii = subst (λ n. 0 <ℕ n) (sym (seen_lim causal T ii)) (lim-pos causal T ii tp) in
+    (ro sp).0
 
 -- Attention's forward residual, for a semantics with Attention's output count, domain and formula (the
 -- equations are `refl` for `attention_sem`, where it unfolds: NodesFlow/ResidualFlow.antt applies this there)

@@ -1,0 +1,147 @@
+-- Every value list has its shape's element count. `Tensor`'s ghost invariant `sized` says so of every tensor, but a
+-- spec cannot name a ghost field (the record `Tensor` has the fields `shape` and `storage` only), so the concrete
+-- theorem asks it of the leaves (parameters and inputs), and the op layer's clauses carry it to every other node:
+-- each forward clause states its output list's length, from its first input's or from the sizes it reads
+-- (`len_of_op`; a transpose's from the node's size rule), and on a graph whose nodes are on the CPU, whose clauses
+-- hold and none of whose nodes is freed, an induction over the ordered node list gives every node's
+-- (`lengths_of_leaves`, the pattern of `cpu_of_leaves` in `Values.antt`).
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], eqb, false, length, true, ℕ, ◌*◌ as ◌*ℕ◌, ◌<◌, ◌≡◌
+from native.List use get_elem?
+from native.Nat use mul_assoc, mul_comm, not-suc-le-zero, lt_of_lt_of_le, le_of_lt
+from RattleIeee.Float use Float
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
+from Rattle.rt_tensor.types use Storage, Tensor, shape-Shape as Shape
+from Rattle.rt_tensor.specs use cpu_values, on_cpu
+from Rattle.rt_nn.specs use freed_at, op_at, op_of?, ordered
+from Rattle.rt_nn.specs.Chain use Dims, dims_at, dims_of, dims_of?, get_elem?-some, size_rule, sizes_at_node, sizes_ok, trule
+from Rattle.rt_nn.specs.Values use NodeRel, OpRel, freed_at-at, in0, in1, inputs_at, lt-of-get, values_ok
+from Rattle.rt_nn.specs.FloatRun use cpu_list, cpu_of_on, list_of, on_of_cpu
+from Rattle.rt_nn.specs.FloatBound use shapes_kept-at
+
+-- ---- 1. one operation
+
+-- a list read twice
+some-inj : (a b : List Float) → Some a ≡ Some b → a ≡ b
+some-inj a b e = ap list_of e
+
+-- a transpose's size rule: the node has its input's element count
+pub trule_numel : (b : Bool) (X d : Dims) → trule b X d → d.numel ≡ X.numel
+trule_numel true X d h = sym h.0 ∙ ap (λ z. 1 *ℕ z) (mul_comm X.d1 X.d0) ∙ h.1
+trule_numel false X d h = sym h.0 ∙ ap (λ z. X.d0 *ℕ z) (mul_comm X.d2 X.d1) ∙ h.1
+
+-- a tensor on its first input's device, when that input's storage holds a list, holds one too
+cpu_with : (s : Storage) (x : Tensor) (xs : List Float) → on_cpu s ≡ on_cpu x.storage
+    → cpu_values x.storage ≡ Some xs → cpu_values s ≡ Some (list_of (cpu_values s))
+cpu_with s x xs e cx = cpu_of_on s (e ∙ on_of_cpu x.storage xs cx)
+
+-- The output list of an operation has its shape's element count when its first input's list has: the forward
+-- clause states the output's length, either the first input's (with the output's shape the input's, or, for a
+-- transpose, the same count by the node's size rule) or the count its sizes give, which the clause also states as
+-- the output shape's. A leaf has no clause.
+pub len_of_op : (A : ℕ) (op : Op) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (ts xs ys : List Float)
+    → OpRel A op t x y → size_rule op d at → d ≡ dims_of t.shape → at (in0 op) ≡ dims_of x.shape
+    → cpu_values t.storage ≡ Some ts → cpu_values x.storage ≡ Some xs → cpu_values y.storage ≡ Some ys
+    → length xs ≡ x.shape.numel
+    → (op ≡ Op.Leaf) ⊎ (length ts ≡ t.shape.numel)
+len_of_op A Op.Leaf d at t x y ts xs ys h sr ed ex ct cx cy lx = inl refl
+len_of_op A (Op.Binary op a b) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ys ts cx cy ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.BcastRow op a b) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ys ts cx cy ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.BcastCol op a b) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ys ts cx cy ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.BcastMid op a b) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ys ts cx cy ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.Unary op v p0 p1) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.2 xs ts cx ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.Glu v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.4 xs ts cx ct).1 ∙ sym h.2)
+len_of_op A (Op.MatMul a b ta tb) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.5 xs ys ts [] cx cy ct).0 ∙ sym h.2)
+len_of_op A (Op.MatMulBatched a b ta tb) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    let l = h.6 xs ys ts [] cx cy ct in
+    elim h.8 [
+    | inl e2 ↦ inr ((l.2 e2).0 ∙ sym (mul_assoc _ _ _) ∙ sym (h.3 e2))
+    | inr e3 ↦ inr ((l.1 e3).0 ∙ sym (mul_assoc _ _ _) ∙ sym (h.2 e3))
+    ]
+len_of_op A (Op.SumAll v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.2 xs ts cx ct).0 ∙ sym h.0)
+len_of_op A (Op.MeanAll v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.2.2 xs ts cx ct).0 ∙ sym h.2.0)
+len_of_op A (Op.SumRows v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.2 xs ts cx ct).0 ∙ sym h.0)
+len_of_op A (Op.SumCols v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.4 xs ts cx ct).0 ∙ sym h.1)
+len_of_op A (Op.SumMid v) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.5 xs ts cx ct).0 ∙ sym h.3)
+len_of_op A (Op.Softmax v scale false) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.2 xs ts cx ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.Softmax v scale true) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.2 xs ts cx ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.CrossEntropy logits labels probs) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.6 xs ts (list_of (cpu_values probs.storage)) cx ct (cpu_with probs.storage x xs h.5 cx)).0 ∙ sym h.1)
+len_of_op A (Op.Attention qkv heads scale weights causal) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.8 xs ts (list_of (cpu_values weights.storage)) cx ct (cpu_with weights.storage x xs h.7 cx)).1
+         ∙ sym (mul_assoc _ _ _) ∙ sym h.1)
+len_of_op A (Op.Modulate v cond scale_at shift_at base) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ys ts cx cy ct).0 ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.LayerNorm v mean rstd eps) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.10 xs ts (list_of (cpu_values mean.storage)) (list_of (cpu_values rstd.storage)) cx ct
+            (cpu_with mean.storage x xs h.8 cx) (cpu_with rstd.storage x xs h.9 cx)).0
+         ∙ lx ∙ ap (λ (s : Shape). s.numel) (sym h.0))
+len_of_op A (Op.Transpose v) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr ((h.3 xs ts cx ct).0 ∙ lx ∙ sym (ap (λ (D : Dims). D.numel) ex)
+         ∙ sym (trule_numel (eqb (at v.field-0).nd 2) (at v.field-0) d sr) ∙ ap (λ (D : Dims). D.numel) ed)
+len_of_op A (Op.Permute4 v perm) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.6 xs ts cx ct).1 ∙ sym h.4)
+len_of_op A (Op.Reshape v) d at t x y ts xs ys h sr ed ex ct cx cy lx =
+    inr (ap length (some-inj ts xs (sym ct ∙ h.1.3 ∙ cx)) ∙ lx ∙ sym h.1.1 ∙ ap (λ (s : Shape). s.numel) (sym h.1.0))
+len_of_op A (Op.Gather table idx) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.6 xs ts cx ct).0 ∙ sym h.3)
+len_of_op A (Op.ScatterAdd src idx) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.1.7 xs ts cx ct).0 ∙ sym h.1.4)
+len_of_op A (Op.Patchify v p) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.8 xs ts cx ct).1 ∙ sym h.6)
+len_of_op A (Op.Unpatchify v p) d at t x y ts xs ys h sr ed ex ct cx cy lx = inr ((h.3.10 xs ts cx ct).1 ∙ sym h.3.8)
+
+-- ---- 2. the graph
+
+-- On a graph with no node freed, whose clauses and size rules hold and whose nodes are on the CPU, every node's list has
+-- its shape's element count when every leaf's has.
+pub lengths_of_leaves : (A : ℕ) (nodes : List Node) → ordered nodes → values_ok A nodes → sizes_ok nodes
+    → ((k : ℕ) → freed_at nodes k ≡ false)
+    → ((k : ℕ) (n : Node) → get_elem? nodes k ≡ Some n → on_cpu n.value.storage ≡ true)
+    → ((k : ℕ) (n : Node) → get_elem? nodes k ≡ Some n → n.op ≡ Op.Leaf → length (cpu_list n.value) ≡ n.value.shape.numel)
+    → (m : ℕ) (n : Node) → get_elem? nodes m ≡ Some n → length (cpu_list n.value) ≡ n.value.shape.numel
+lengths_of_leaves A nodes ord ok sz fr cpu leaves m n e = go (suc m) m (lt-suc m) n e
+  where
+    lt-suc : (k : ℕ) → k < suc k
+    lt-suc k = omega
+
+    unfreed : (k : ℕ) (w : Node) → get_elem? nodes k ≡ Some w → w.freed ≡ false
+    unfreed k w ek = sym (freed_at-at nodes k w ek) ∙ fr k
+
+    cv : (k : ℕ) (w : Node) → get_elem? nodes k ≡ Some w → cpu_values w.value.storage ≡ Some (cpu_list w.value)
+    cv k w ek = cpu_of_on w.value.storage (cpu k w ek)
+
+    dm : (k : ℕ) (w : Node) → get_elem? nodes k ≡ Some w → dims_at nodes k ≡ dims_of w.value.shape
+    dm k w ek = ap dims_of? ek ∙ ap dims_of (sym (shapes_kept-at nodes k w ok.1 ek (unfreed k w ek)))
+
+    go : (b : ℕ) (k : ℕ) → k < b → (w : Node) → get_elem? nodes k ≡ Some w → length (cpu_list w.value) ≡ w.value.shape.numel
+    go zero k lt w ek = absurd (not-suc-le-zero lt)
+    go (suc b) k lt w ek =
+      let op_is : op_at nodes k ≡ w.op = ap op_of? ek in
+      elim (inputs_at nodes k ord) [
+      | inl leaf ↦ leaves k w ek (sym op_is ∙ leaf)
+      | inr lts ↦
+          let lk : k < length nodes = lt-of-get nodes k w ek in
+          let gx = get_elem?-some nodes (in0 (op_at nodes k)) (lt_of_lt_of_le lts.0 (le_of_lt lk)) in
+          let gy = get_elem?-some nodes (in1 (op_at nodes k)) (lt_of_lt_of_le lts.1 (le_of_lt lk)) in
+          let rel : NodeRel A (op_at nodes k) (Some w) (Some gx.0) (Some gy.0) =
+            subst (λ o. NodeRel A (op_at nodes k) o (Some gx.0) (Some gy.0)) ek
+              (subst (λ o. NodeRel A (op_at nodes k) (get_elem? nodes k) o (Some gy.0)) gx.1
+                (subst (λ o. NodeRel A (op_at nodes k) (get_elem? nodes k) (get_elem? nodes (in0 (op_at nodes k))) o) gy.1 (ok.0 k))) in
+          let h : OpRel A (op_at nodes k) w.value gx.0.value gy.0.value =
+            rel (unfreed k w ek) (unfreed _ gx.0 gx.1) (unfreed _ gy.0 gy.1) in
+          let sr : size_rule (op_at nodes k) (dims_at nodes k) (dims_at nodes) =
+            subst (λ o. size_rule (op_of? o) (dims_of? o) (dims_at nodes)) (sym ek) (sizes_at_node (dims_at nodes) 0 nodes k w sz ek) in
+          elim (len_of_op A (op_at nodes k) (dims_at nodes k) (dims_at nodes) w.value gx.0.value gy.0.value
+                  (cpu_list w.value) (cpu_list gx.0.value) (cpu_list gy.0.value) h sr (dm k w ek) (dm _ gx.0 gx.1)
+                  (cv k w ek) (cv _ gx.0 gx.1) (cv _ gy.0 gy.1)
+                  (go b (in0 (op_at nodes k)) (omega only (lts.0, lt)) gx.0 gx.1)) [
+          | inl leaf ↦ leaves k w ek (sym op_is ∙ leaf)
+          | inr l ↦ l
+          ]
+      ]

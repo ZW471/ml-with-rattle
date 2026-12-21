@@ -1088,9 +1088,13 @@ relation between each kernel's f32 result and its real formula. Both are checked
     clauses (`values_ok`), which every method keeps;
   - on entry: the loss a node of one element, no node with a gradient, no node freed, the graph's device the CPU;
   - every leaf's value on the CPU (`push` asserts the graph's device but no clause records it; the clauses carry it
-    from the leaves to every node, `cpu_of_leaves`), every value finite (a run-time fact: a kernel may overflow), and
-    every value's CPU list of its shape's element count (Tensor's ghost invariant `sized` says so, but a spec cannot
-    name a ghost field);
+    from the leaves to every node, `cpu_of_leaves`);
+  - the leaves' lists, the parameters' and the nodes' without inputs: finite (a fact of the data) and of their
+    shapes' element counts (Tensor's ghost invariant `sized` says so, but a spec cannot name a ghost field). Every
+    other node's are derived: the counts from the lengths the forward clauses state (`FloatLengths.antt`), the
+    finiteness by an induction over the nodes that runs the forward bounds alongside (`finite_c`: a node's inputs
+    are in range by the forward bounds below it, `run_range_to`, and its kernel's clause under its forward condition
+    makes its output finite, `fin_of` and the families' `fin_<op>`);
   - the exact model at C.t0: every node with inputs its formula there, its inputs in the range `(B m, M m)` of its
     perturbation data with `0 < M m` and `Din m + Din m ≤ M m` (`Din` for these constants), and the leaves' values
     the stored ones;
@@ -1098,9 +1102,12 @@ relation between each kernel's f32 result and its real formula. Both are checked
     `(B m + Din m, M m - Din m)`, backward at every node from the parameters up to the loss that needs a gradient at
     that range and the walk's gradient bound there (`Gat`), each where that range's margin is positive (so the
     families' `0 < M` comes free). They are caps on the bounds, sizes and parameters (the bullets below give each
-    operation's), the signs `0 ≤ B` and `0 ≤ G` of the products and the gather (which a gradient with no coordinates
-    does not give), and one condition that is not a cap: a cross-entropy's labels are natural numbers, which holds
-    whenever `ops::cross_entropy`'s asserts passed but which its clause does not state;
+    operation's). A cross-entropy's labels come from its clause (`ops::cross_entropy` checks each label against the
+    columns and now says so), and the signs `0 ≤ B` and `0 ≤ G` of the products and the gather from the range of the
+    operands and the bound on the upstream gradient wherever the node has an operand or an output coordinate; where
+    it has none, the residual at the bound 0 serves (its gradients have no coordinate either, or, for a gather with
+    no index, the same constant). One sign stays: `0 ≤ G`, the walk's bound, at a batched product with an empty
+    output, whose operands' gradients, sums of no terms, still carry an underflow term;
   - room for the accumulations: every size an accumulation adds at most `2^125` (`Sat`).
 
   The families' shape conditions are not hypotheses: `Shape::d2`, `d3` and `d4` state their dimensions, and

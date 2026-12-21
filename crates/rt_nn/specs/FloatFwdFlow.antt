@@ -28,14 +28,14 @@ from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
 from Rattle.rt_tensor.types use Tensor, shape-Shape as Shape
 from Rattle.rt_tensor.specs use AllFinite, cpu_values
 from Rattle.rt_nn.specs.Chain use Dims, dims_of, shift_of
-from Rattle.rt_nn.specs.FloatIface use FwdOp
+from Rattle.rt_nn.specs.FloatIface use FinOp, FwdOp
 from Rattle.rt_nn.specs.FloatRun use cpu_of_on, list_of, on_of_cpu
 from Rattle.rt_tensor.specs.Calculus.Modulate use cpu_shift, cpu_shift-pos
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine
 from Rattle.rt_tensor.specs.Calculus.Residual use ins_of
 from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, ModKernel, att_kappa, mod_kappa
-from Rattle.rt_tensor.specs.Calculus.NodesFlow.ResidualFlow use attention_fwd_res, modulate_fwd_res
-from Rattle.rt_tensor.specs.Calculus.NodesFlow.Perturb use attention_perturbsem-range, modulate_perturbsem-range
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.ResidualFlow use attention_fwd_fin, attention_fwd_res, modulate_fwd_fin, modulate_fwd_res
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.Perturb use attention_perturbsem, attention_perturbsem-range, modulate_perturbsem, modulate_perturbsem-range
 from Rattle.rt_tensor.specs.Calculus.FloatFlow use attk_empty, dims_third
 
 -- ---- 1. the shift window, and the kernels' clauses at the node's sizes
@@ -121,3 +121,46 @@ fwd_attention A0 q heads scale weights causal d at t xt yt B M cnd ls ts nf rng 
     let lo : length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.8 ∙ sym (ap (λ (e : Dims). e.numel) nf.11) ∙ sym nf.1.0 in
     attention_fwd_res q.field-0 d.d0 d.d1 d.d2 heads scale causal ls wl ts ker lq lo B ar.0
       cnd.0 cnd.1 cnd.2 nf.6 cnd.3 cnd.4
+
+-- ---- 4. the outputs finite (`FinOp`): the same clauses under the same conditions, with the domain the range gives
+-- for a positive margin (the windows fit; a token, and heads that split the channels)
+
+pub fin_modulate : (A0 : ℕ) (x cond : Var) (scale_at : ℕ) (shift_at : ℤ) (base : Float) (d : Dims) (at : ℕ → Dims)
+    (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_modulate A0 x cond scale_at shift_at base d at B M
+    → FinOp A0 (Op.Modulate x cond scale_at shift_at base) d at t xt yt B M
+fin_modulate A0 x cond a sh base d at t xt yt B M cnd ls ts nf pm rng =
+    let P = modulate_perturbsem x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 a (shift_of sh) (real base) in
+    let mr = modulate_perturbsem-range x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 a (shift_of sh) (real base) B M (ins_of ls) rng in
+    let vl = nf.0.3 (ls 0) (ls 1) ts nf.3 nf.4 nf.2 in
+    let ed : d ≡ dims_of xt.shape = nf.11 ∙ ap dims_of nf.0.0 in
+    let ker = modk_of (ls 0) (ls 1) ts _ _ _ _ d.d0 d.d1 d.d2 (at cond.field-0).d1 a _ (shift_of sh) base
+        (sym (ap (λ (e : Dims). e.d0) ed)) (sym (ap (λ (e : Dims). e.d1) ed)) (sym (ap (λ (e : Dims). e.d2) ed))
+        (sym (ap (λ (e : Dims). e.d1) nf.13)) (shift_eq A0 sh cnd.2) vl.3 in
+    let l0 : length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.9 ∙ sym (ap (λ (e : Dims). e.numel) nf.12) ∙ sym nf.1.1.0 in
+    let l1 : length (ls 1) ≡ d.d0 *ℕ (at cond.field-0).d1 = nf.10 ∙ sym (ap (λ (e : Dims). e.numel) nf.13) ∙ sym nf.1.1.1 in
+    let lo : length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.8 ∙ sym (ap (λ (e : Dims). e.numel) nf.11) ∙ sym nf.1.0 in
+    modulate_fwd_fin x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 a (shift_of sh) base ls ts ker l0 l1 lo B mr.0 mr.1.0
+      cnd.0 nf.6 nf.7 cnd.1 (P.dom B M (ins_of ls) pm rng)
+
+pub fin_attention : (A0 : ℕ) (qkv : Var) (heads : ℕ) (scale : Float) (weights : Tensor) (causal : Bool) (d : Dims) (at : ℕ → Dims)
+    (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_attention qkv heads scale weights causal d at B M
+    → FinOp A0 (Op.Attention qkv heads scale weights causal) d at t xt yt B M
+fin_attention A0 q heads scale weights causal d at t xt yt B M cnd ls ts nf pm rng =
+    let P = attention_perturbsem q.field-0 d.d0 d.d1 d.d2 heads (real scale) causal in
+    let ar = attention_perturbsem-range q.field-0 d.d0 d.d1 d.d2 heads (real scale) causal B M (ins_of ls) rng in
+    let wl = list_of (cpu_values weights.storage) in
+    let ew : cpu_values weights.storage ≡ Some wl = cpu_of_on weights.storage (nf.0.7 ∙ on_of_cpu xt.storage (ls 0) nf.3) in
+    let vl = nf.0.8 (ls 0) ts wl nf.3 nf.2 ew in
+    let e0 : get_or xt.shape.dims 0 0 ≡ d.d0 = sym (cnd.5 ∙ ap (λ (e : Dims). e.d0) nf.12) in
+    let e1 : get_or xt.shape.dims 1 0 ≡ d.d1 = sym (cnd.6 ∙ ap (λ (e : Dims). e.d1) nf.12) in
+    let lq : length (ls 0) ≡ d.d0 *ℕ (d.d1 *ℕ (3 *ℕ d.d2)) = nf.9 ∙ sym (ap (λ (e : Dims). e.numel) nf.12) ∙ sym nf.1.1 in
+    let ker : AttnKernel d.d0 d.d1 d.d2 heads causal (ls 0) scale wl ts = elim (eq-zero-or-pos d.d0) [
+      | inl z ↦ subst (λ b. AttnKernel b d.d1 d.d2 heads causal (ls 0) scale wl ts) (sym z) (attk_empty d.d1 d.d2 heads causal (ls 0) scale wl ts)
+      | inr p0 ↦ attk_of _ _ _ d.d0 d.d1 d.d2 heads causal (ls 0) scale wl ts e0 e1
+          (dims_third d.d0 d.d1 d.d2 _ _ _ e0 e1 p0 ar.1.1.1.0 (sym lq ∙ vl.0)) vl.3
+      ] in
+    let lo : length ts ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = nf.8 ∙ sym (ap (λ (e : Dims). e.numel) nf.11) ∙ sym nf.1.0 in
+    attention_fwd_fin q.field-0 d.d0 d.d1 d.d2 heads scale causal ls wl ts ker lq lo B ar.0
+      cnd.0 cnd.1 cnd.2 nf.6 cnd.3 cnd.4 (P.dom B M (ins_of ls) pm rng)

@@ -6,9 +6,9 @@
 -- NodesPermute/Glue); Gather adds into zeros with one rounding per addition (`kappa_gather`); MeanAll multiplies by
 -- 1.0 / n as f32 (`kappa_mean`). SumAll's `s * 1.0` and the reductions' `0 + g` are exact on values of binary32,
 -- but nothing says the upstream gradient's floats are (`BwdOp` gives them finite, not of the format), so here they
--- are one rounding of g: within 2^-24 G + 2^-150. A condition names an output dimension where the clause of the
--- forward function does not state it and the backward kernel reads it (a transpose's, a permutation's, a patchify's
--- leading dimension, a scatter's columns); every other condition is a cap of a kernel's clause.
+-- are one rounding of g: within 2^-24 G + 2^-150. A condition names an output dimension the backward kernel reads (a
+-- transpose's, a permutation's, a patchify's leading dimension, a scatter's columns), which the forward function's
+-- clause states and `FloatFinal.antt` reads off the node's clause; every other condition is a cap of a kernel's clause.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
 from RattleGenerated.Prelude use Bool, List, Option, Some, eqb, false, length, true, ⊤
 from native.List use get_elem?, get_or, replicate, length-replicate
@@ -419,8 +419,8 @@ bwd_sum_mid A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc 
     (cs, cc, fin-list cs n lc (λ k r kn hr. (el k r kn hr).0), lc ∙ sym (sum_mid_sem-nin v.field-0 O Mm I p),
       sum_mid-gen v.field-0 O Mm I ls gs cs _ p (len-lt cs n lc) (λ k r kn hr. (el k r kn hr).1))
 
--- ---- 7. Transpose: `transpose(dout)`, the last two dimensions swapped back (exact). The clause of the forward
--- `transpose` gives the result's rank and count but not its dimensions, which the backward call reads off dout
+-- ---- 7. Transpose: `transpose(dout)`, the last two dimensions swapped back (exact). The backward call reads the
+-- result's dimensions off dout; the clause of the forward `transpose` states them (`FloatFinal.antt`'s `transpose_dims`)
 
 abbrev pub BwdCond_transpose : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
 BwdCond_transpose v d at B M G =
@@ -501,8 +501,8 @@ bwd_reshape A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc 
     (gs, rel.3 ∙ cg, fg, lgs ∙ sym (reshape_sem-nin v.field-0 d.numel p),
       at-zero (reshape_sem v.field-0 d.numel) ls gs gs 𝟘 p (reshape_sem-ar v.field-0 d.numel) lp (reshape_bwd v.field-0 d.numel ls gs))
 
--- ---- 9. Permute4: `permute4(dout, inverse_perm(perm))` (exact). The forward clause gives the result's count but not
--- its dimensions, which the backward call reads off dout: they are the input's in the permuted order
+-- ---- 9. Permute4: `permute4(dout, inverse_perm(perm))` (exact). The backward call reads the result's dimensions off
+-- dout: they are the input's in the permuted order, as the forward clause states (`FloatFinal.antt`'s `permute4_dims`)
 
 abbrev pub BwdCond_permute4 : Var → List ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
 BwdCond_permute4 v perm d at B M G = (j : ℕ) → j <ℕ 4 → get_or (at v.field-0).dl (get_or perm j 0) 0 ≡ get_or d.dl j 0
@@ -571,8 +571,8 @@ bwd_gather A0 dev tb idx d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg
       at-zero (gather_sem tb.field-0 V D cnt (index_of idx)) ls gs cs (kappa_scatter cnt G) p (gather_sem-ar tb.field-0 V D cnt (index_of idx)) lp
         (gather_bwd tb.field-0 V D cnt (index_of idx) idx.values ls zs gs cs G refl hi cnd.0 lz lc hz cd wn cnd.2 f3.2))
 
--- ---- 11. ScatterAdd: `gather_rows(dout, idx)` (exact). The forward clause gives the result's rows and count but not its
--- columns, which the backward call reads off dout
+-- ---- 11. ScatterAdd: `gather_rows(dout, idx)` (exact). The backward call reads the result's columns off dout; the
+-- forward clause states them (`FloatFinal.antt`'s `scatter_cols`)
 
 abbrev pub BwdCond_scatter_add : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
 BwdCond_scatter_add src idx d at B M G = d.cols ≡ (at src.field-0).cols
@@ -599,8 +599,8 @@ bwd_scatter_add A0 dev src idx d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg
       at-zero (scatter_add_sem src.field-0 cnt D d.rows (index_of idx)) ls gs cs 𝟘 p (scatter_add_sem-ar src.field-0 cnt D d.rows (index_of idx)) lp
         (scatter_add_bwd src.field-0 cnt D d.rows (index_of idx) idx.values ls gs cs hi ld c3.0 c3.2))
 
--- ---- 12. Patchify and Unpatchify: each the other's inverse on dout (exact). The forward clause of `patchify` gives
--- the result's rows and count but not its leading dimension, which the backward call reads off dout
+-- ---- 12. Patchify and Unpatchify: each the other's inverse on dout (exact). The backward call reads the result's
+-- leading dimension off dout; the forward clause of `patchify` states it (`FloatFinal.antt`'s `patchify_batch`)
 
 abbrev pub BwdCond_patchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
 BwdCond_patchify v p d at B M G = d.d0 ≡ (at v.field-0).d0

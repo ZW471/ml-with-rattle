@@ -34,7 +34,7 @@ from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
 from Rattle.rt_tensor.types use Indices, Storage, Cpu, Cuda, Tensor
 from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
 from Rattle.rt_nn.specs.Chain use Dims, dims_of, index_of
-from Rattle.rt_nn.specs.FloatIface use FwdOp, NodeFacts, ln_perturb_pick, perturb_of
+from Rattle.rt_nn.specs.FloatIface use FinOp, FwdOp, NodeFacts, NodeFactsP, ln_perturb_pick, perturb_of
 from Rattle.rt_nn.specs.FloatRun use cpu_of_on, list_of
 from Rattle.rt_tensor.specs.Calculus.Arena use RT
 from Rattle.rt_tensor.specs.Calculus.Perturb use Within
@@ -45,7 +45,8 @@ from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use EpsHyp, MeanClose, OutClos
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
 from reals.Rational.RatLaws use ≤_dec
 from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use cross_entropy_perturb-range, layernorm_perturb-range, softmax_perturb-range
-from Rattle.rt_tensor.specs.Calculus.ResidualRows use ce_kappa, cross_entropy_res, layernorm_res, ln_kappa, read_some, softmax_causal_res, softmax_kappa, softmax_res
+from Rattle.rt_tensor.specs.Calculus.ResidualRows use ce_kappa, cross_entropy_res, layernorm_res, ln_kappa, read_some, softmax_causal_res, softmax_kappa, softmax_res,
+    cross_entropy_fin, fin_of_elems, layernorm_fin, softmax_causal_fin, softmax_fin
 
 -- ---- 0. reading a node's facts
 
@@ -81,8 +82,8 @@ abbrev pub kappa_softmax : Float → Dims → ℝ → ℝ
 kappa_softmax scale d B = softmax_kappa d.cols B (real scale)
 
 -- the clause of `softmax_rows` on the node's lists, at its own sizes
-pub softmax_clause_of : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
-    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.Softmax v scale false) d at t x y ls ts
+pub softmax_clause_of : {P : Type 0} (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFactsP P A0 (Op.Softmax v scale false) d at t x y ls ts
     → SoftmaxRowsFwd d.rows d.cols (ls 0) scale ts × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols)
 softmax_clause_of A0 v scale d at t x y ls ts nf =
     let (tsh, _, cl) = nf.0 in
@@ -100,8 +101,8 @@ fwd_softmax A0 v scale d at t x y B M cnd ls ts nf rng =
 -- ---- 2. Op.Softmax, causal: the same condition and constant
 
 -- the clause of `softmax_causal` on the node's lists, at its own sizes
-pub causal_clause_of : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
-    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.Softmax v scale true) d at t x y ls ts
+pub causal_clause_of : {P : Type 0} (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFactsP P A0 (Op.Softmax v scale true) d at t x y ls ts
     → SoftmaxCausalFwd d.rows d.cols (ls 0) scale ts × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols)
 causal_clause_of A0 v scale d at t x y ls ts nf =
     let (tsh, _, cl) = nf.0 in
@@ -129,15 +130,15 @@ abbrev pub kappa_ce : Dims → ℝ → ℝ
 kappa_ce e B = ce_kappa e.rows e.cols B
 
 -- the clause of `cross_entropy` on the node's lists, at the logits' sizes: the probabilities' list, the loss's clause
-pub ce_clause_of : (A0 : ℕ) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
-    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.CrossEntropy lg labels probs) d at t x y ls ts
+pub ce_clause_of : {P : Type 0} (A0 : ℕ) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFactsP P A0 (Op.CrossEntropy lg labels probs) d at t x y ls ts
     → (ps : List Float) × (cpu_values probs.storage ≡ Some ps) × (probs.shape ≡ x.shape) × (dims_of x.shape ≡ at lg.field-0)
       × (length (ls 0) ≡ (at lg.field-0).rows *ℕ (at lg.field-0).cols) × (length ts ≡ 1)
       × (length ps ≡ (at lg.field-0).rows *ℕ (at lg.field-0).cols)
       × SoftmaxRowsFwd (at lg.field-0).rows (at lg.field-0).cols (ls 0) (fin false 1 (pos 0)) ps
       × ((v : Float) → get_elem? ts 0 ≡ Some v → CrossEntropyMean (at lg.field-0).rows (at lg.field-0).cols (ls 0) labels.values v)
 ce_clause_of A0 lg labels probs d at t x y ls ts nf =
-    let (_, _, _, psh, _, pcpu, cl) = nf.0 in
+    let (_, _, _, psh, _, pcpu, cl, _, _) = nf.0 in
     let ps = list_of (cpu_values probs.storage) in
     let pc : cpu_values probs.storage ≡ Some ps = cpu_with probs.storage x.storage (ls 0) pcpu nf.3 in
     let (l1, lp, sm, mean) = cl (ls 0) ts ps nf.3 nf.2 pc in
@@ -181,8 +182,8 @@ ln_pick_range xi rows cols q (inr lt) qp B M ins r = layernorm_perturb-range xi 
 
 -- the clause of `layernorm_rows` on the node's lists, at its own sizes: the saved means' and reciprocal deviations' lists
 -- and their clauses, and the outputs' clause
-pub ln_clause_of : (A0 : ℕ) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
-    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.LayerNorm v mean rstd eps) d at t x y ls ts
+pub ln_clause_of : {P : Type 0} (A0 : ℕ) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFactsP P A0 (Op.LayerNorm v mean rstd eps) d at t x y ls ts
     → (ms : List Float) × (rss : List Float) × (cpu_values mean.storage ≡ Some ms) × (cpu_values rstd.storage ≡ Some rss)
       × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols) × (length ms ≡ d.rows) × (length rss ≡ d.rows)
       × ((r : ℕ) (mu : Float) → get_elem? ms r ≡ Some mu
@@ -213,3 +214,40 @@ fwd_layernorm A0 v mean rstd eps d at t x y B M cnd ls ts nf rng =
     let (ms, rss, mc, rc, lx, lt, lm, lr, mclose, rclose, oclose) = ln_clause_of A0 v mean rstd eps d at t x y ls ts nf in
     let rg = ln_pick_range v.field-0 d.rows d.cols (val eps) (≤_dec (val eps) Q.𝟘) (eps_pos eps cnd.1) B M (ins_of ls) rng in
     layernorm_res v.field-0 d.rows d.cols eps ls ts oclose lx lt cnd.0 cnd.1 nf.6 B rg.1 cnd.2
+
+-- ---- 5. the outputs finite (`FinOp`): the finite halves of the same lemmas (`*_fin` of ResidualRows.antt), under the
+-- same conditions; the loss is finite for a nonempty batch of rows with their labels in range, which the range gives
+
+pub fin_softmax : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_softmax scale d B → FinOp A0 (Op.Softmax v scale false) d at t x y B M
+fin_softmax A0 v scale d at t x y B M cnd ls ts nf pm rng =
+    let (sm, lx, lt) = softmax_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_perturb-range v.field-0 d.rows d.cols (real scale) B M (ins_of ls) rng in
+    softmax_fin d.rows d.cols (ls 0) ts scale B sm lx lt cnd.0 cnd.1 nf.6 rg.1 cnd.2
+
+pub fin_softmax_causal : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_softmax scale d B → FinOp A0 (Op.Softmax v scale true) d at t x y B M
+fin_softmax_causal A0 v scale d at t x y B M cnd ls ts nf pm rng =
+    let (sm, lx, lt) = causal_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_causal_perturb-range v.field-0 d.rows d.cols (real scale) B M (ins_of ls) rng in
+    softmax_causal_fin d.rows d.cols (ls 0) ts scale B sm lx lt cnd.0 cnd.1 nf.6 rg.1 cnd.2
+
+pub fin_ce : (A0 : ℕ) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_ce labels (at lg.field-0) B → FinOp A0 (Op.CrossEntropy lg labels probs) d at t x y B M
+fin_ce A0 lg labels probs d at t x y B M cnd ls ts nf pm rng =
+    let (ps, pc, psh, ex, lx, l1, lp, sm, mean) = ce_clause_of A0 lg labels probs d at t x y ls ts nf in
+    let L = get_or ts 0 (fin false 0 (pos 0)) in
+    let gl : get_elem? ts 0 ≡ Some L = read_some ts 0 (subst (λ m. 0 <ℕ m) (sym l1) (omega)) in
+    let rg = cross_entropy_perturb-range lg.field-0 (at lg.field-0).rows (at lg.field-0).cols (index_of labels) B M (ins_of ls) rng in
+    let fl : IsFinite L = cross_entropy_fin (at lg.field-0).rows (at lg.field-0).cols (index_of labels) (ls 0) labels.values L B
+      rg.0 rg.1 (mean L gl) lx cnd.0 cnd.1 cnd.2 rg.2 nf.6 rg.3 cnd.3 in
+    fin_of_elems ts 1 l1 (λ k lk.
+      let k0 : k ≡ 0 = omega only (lk) in
+      subst (λ j. IsFinite (get_or ts j (fin false 0 (pos 0)))) (sym k0) fl)
+
+pub fin_layernorm : (A0 : ℕ) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_layernorm eps d B → FinOp A0 (Op.LayerNorm v mean rstd eps) d at t x y B M
+fin_layernorm A0 v mean rstd eps d at t x y B M cnd ls ts nf pm rng =
+    let (ms, rss, mc, rc, lx, lt, lm, lr, mclose, rclose, oclose) = ln_clause_of A0 v mean rstd eps d at t x y ls ts nf in
+    let rg = ln_pick_range v.field-0 d.rows d.cols (val eps) (≤_dec (val eps) Q.𝟘) (eps_pos eps cnd.1) B M (ins_of ls) rng in
+    layernorm_fin d.rows d.cols (ls 0) ts eps B oclose lx lt cnd.0 cnd.1 nf.6 rg.1 cnd.2

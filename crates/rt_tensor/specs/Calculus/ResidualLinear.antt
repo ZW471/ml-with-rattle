@@ -702,3 +702,158 @@ transposed-batched R C x out t b i j lb li lj =
 pub transpose2d_res : (x R C : ℕ) (ls : ℕ → List Float) (os : List Float)
     → Transposed (ls 0) os R C → FwdRes (transpose_sem x 1 R C) ls os 𝟘
 transpose2d_res x R C ls os t = transpose_res x 1 R C ls os (transposed-batched R C (ls 0) os t)
+
+-- ---- 10. the outputs finite (the next nodes' inputs): every output position below the output's count holds a
+-- finite float. An index map copies a finite input's floats; a sum's clause gives its result finite (`SumNear`),
+-- under the hypotheses its residual lemma builds from the same premises.
+
+-- every output position below n holds an element of a finite input
+pub moved-fin : (xs os : List Float) (n : ℕ) → length os ≡ n → AllFinite xs
+    → ((k : ℕ) → k <ℕ n → (j : ℕ) × (get_elem? os k ≡ get_elem? xs j))
+    → (k : ℕ) → k <ℕ n → IsFinite (get_or os k (fin false 0 (pos 0)))
+moved-fin xs os n lo af mv k lk =
+    let m = mv k lk in
+    af m.0 _ (sym m.1 ∙ elem-of os k (subst (λ z. k <ℕ z) (sym lo) lk))
+
+-- transpose (`TransposedBatched`)
+pub transpose_fin : (Bt R C : ℕ) (xs os : List Float) → TransposedBatched Bt R C xs os → length os ≡ Bt *ℕ (C *ℕ R)
+    → AllFinite xs → (k : ℕ) → k <ℕ Bt *ℕ (C *ℕ R) → IsFinite (get_or os k (fin false 0 (pos 0)))
+transpose_fin Bt R C xs os tb lo af =
+    moved-fin xs os (Bt *ℕ (C *ℕ R)) lo af λ k l.
+      let s = tr-split k Bt R C l in
+      let b = k /ℕ (C *ℕ R) in
+      let j = (k %ℕ (C *ℕ R)) /ℕ R in
+      let i = (k %ℕ (C *ℕ R)) %ℕ R in
+      (b *ℕ (R *ℕ C) +ℕ (i *ℕ C +ℕ j), ap (get_elem? os) s.3 ∙ tb b i j s.0 s.2 s.1)
+
+-- gather (`Gathered`), with the index list holding ix i at i
+pub gather_fin : (D count : ℕ) (ix : ℕ → ℕ) (idxs : List ℤ) (xs os : List Float) → Gathered D idxs xs os
+    → ((i : ℕ) → i <ℕ count → get_elem? idxs i ≡ Some (pos (ix i))) → length os ≡ count *ℕ D → AllFinite xs
+    → (k : ℕ) → k <ℕ count *ℕ D → IsFinite (get_or os k (fin false 0 (pos 0)))
+gather_fin D count ix idxs xs os g at lo af =
+    moved-fin xs os (count *ℕ D) lo af λ k l.
+      let i = k /ℕ D in
+      let c = k %ℕ D in
+      (ix i *ℕ D +ℕ c, ap (get_elem? os) (sym (dm-split k D)) ∙ g i c (ix i) (at i (dec2-row k count D l)) (dec2-col k count D l))
+
+-- sum_cols (`ColsSum`)
+pub sum_cols_fin : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → (TermsHyp rows (ls 0) → ColsSum rows cols (ls 0) os)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ cols → rows ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_cols_sem x rows cols).ar → Within (ins_of ls p) ((sum_cols_sem x rows cols).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → (c : ℕ) → c <ℕ cols → IsFinite (get_or os c (fin false 0 (pos 0)))
+unfolding linear_sems
+sum_cols_fin x rows cols ls os cl len lo small af B W Bb c lc =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (rows *ℕ cols) B = W 0 omega in
+    let th : TermsHyp rows xs = (small, terms-small xs (rows *ℕ cols) 50 B len W0 Bb af) in
+    let lc' : c <ℕ length os = subst (λ z. c <ℕ z) (sym lo) lc in
+    (cl th c (get_or os c (fin false 0 (pos 0))) lc (elem-of os c lc')).0
+
+-- sum_mid (`MidSum`)
+pub sum_mid_fin : (x O M I : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → (TermsHyp M (ls 0) → MidSum O M I (ls 0) os)
+    → length (ls 0) ≡ O *ℕ (M *ℕ I) → length os ≡ O *ℕ I → M ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_mid_sem x O M I).ar → Within (ins_of ls p) ((sum_mid_sem x O M I).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → (k : ℕ) → k <ℕ O *ℕ I → IsFinite (get_or os k (fin false 0 (pos 0)))
+unfolding linear_sems
+sum_mid_fin x O M I ls os cl len lo small af B W Bb k lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (O *ℕ (M *ℕ I)) B = W 0 omega in
+    let th : TermsHyp M xs = (small, terms-small xs (O *ℕ (M *ℕ I)) 50 B len W0 Bb af) in
+    let o = k /ℕ I in
+    let i = k %ℕ I in
+    let lk' : k <ℕ length os = subst (λ z. k <ℕ z) (sym lo) lk in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let g : get_elem? os (o *ℕ I +ℕ i) ≡ Some v = subst (λ j. get_elem? os j ≡ Some v) (sym (dm-split k I)) (elem-of os k lk') in
+    (cl th o i v (dec2-row k O I lk) (dec2-col k O I lk) g).0
+
+-- sum_rows (`reduce_rows`' clause for `ReduceOp::Sum`)
+pub sum_rows_fin : (x rows cols : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → ((r : ℕ) (v : Float) → r <ℕ rows → get_elem? os r ≡ Some v → ReduceModel ReduceOp.Sum (row_at cols (ls 0) r) v)
+    → length (ls 0) ≡ rows *ℕ cols → length os ≡ rows → cols ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_rows_sem x rows cols).ar → Within (ins_of ls p) ((sum_rows_sem x rows cols).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → (r : ℕ) → r <ℕ rows → IsFinite (get_or os r (fin false 0 (pos 0)))
+unfolding linear_sems
+sum_rows_fin x rows cols ls os cl len lo small af B W Bb r lr =
+    let xs = ls 0 in
+    let z = fin false 0 (pos 0) in
+    let row = row_at cols xs r in
+    let W0 : Within (vals xs) (rows *ℕ cols) B = W 0 omega in
+    let rl : length row ≡ cols = row_at-len xs rows cols r len lr in
+    let Wr : Within (vals row) cols B =
+      λ c lc. subst (λ w. abs (real w) ≤ B) (sym (row_at-get xs cols r c z lc)) (W0 (r *ℕ cols +ℕ c) (lt-rect r c rows cols lr lc)) in
+    let sh : SumHyp row =
+      (subst (λ L. L ≤ℕ 2 ^ 20) (sym rl) small, terms-small row cols 50 B rl Wr Bb (row_at-finite xs rows cols r len lr af)) in
+    let lr' : r <ℕ length os = subst (λ L. r <ℕ L) (sym lo) lr in
+    (cl r (get_or os r z) lr (elem-of os r lr') sh).1.0
+
+-- sum_all and mean_all: the one output, the kernel's finite sum times the factor (1.0, or 1.0 / n as f32 for n ≥ 1)
+pub sum_all_fin : (x n : ℕ) (ls : ℕ → List Float) (os : List Float) (r f o : Float)
+    → (SumHyp (ls 0) → SumAllValue (ls 0) r × SumAllNear (ls 0) r)
+    → get_elem? os 0 ≡ Some o → MulTo r f o → HasVal f Q.𝟙
+    → length (ls 0) ≡ n → n ≤ℕ 2 ^ 20 → AllFinite (ls 0)
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (sum_all_sem x n).ar → Within (ins_of ls p) ((sum_all_sem x n).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → (k : ℕ) → k <ℕ 1 → IsFinite (get_or os k (fin false 0 (pos 0)))
+unfolding linear_sems
+sum_all_fin x n ls os r f o cl g mt one len small af B W Bb zero lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) n B = W 0 omega in
+    let sh : SumHyp xs = (subst (λ L. L ≤ℕ 2 ^ 20) (sym len) small, terms-small xs n 50 B len W0 Bb af) in
+    let sn : SumNear (entry xs) n (eps_all n) (tau_all n) r = subst (λ L. SumNear (entry xs) L (eps_all L) (tau_all L) r) len (cl sh).1 in
+    let r72 : Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72)) = sum-small (entry xs) n r sn small (λ k lk. ≤_trans _ _ _ (W0 k lk) Bb) in
+    let e1 : Q.◌*◌ (val r) (val f) ≡ val r = ap (Q.◌*◌ (val r)) one.1 ∙ mul-one (val r) in
+    let rng : Q.◌≤◌ (Q.abs (Q.◌*◌ (val r) (val f))) (Q.nat (2 ^ 127)) =
+      subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 127))) (sym e1) (le-72-127 (val r) r72) in
+    subst IsFinite (sym (elem-at os 0 o g).1) (mt sn.0 one.0 rng).0
+sum_all_fin x n ls os r f o cl g mt one len small af B W Bb (suc k) lk = absurd omega
+
+-- sum_all's result times the factor 1.0 / n stays below 2 ^ 127 (outside the declarations that unfold `linear_sems`)
+pub mean-rng : (n : ℕ) (r f : Float) → 0 <ℕ n → n ≤ℕ 2 ^ 20 → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))
+    → Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72)) → Q.◌≤◌ (Q.abs (Q.◌*◌ (val r) (val f))) (Q.nat (2 ^ 127))
+mean-rng n r f pn small hf r72 =
+    let rc = recip-close n f pn small hf in
+    SR.lin (Ord.abs-mul ℚ_algebra (val r) (val f) & r72 ✕ Ord.abs_nonneg ℚ_algebra (val f) & rc.4) (reify SR.atom) unfold SR.follows in tt
+
+pub mean_all_fin : (x n : ℕ) (ls : ℕ → List Float) (os : List Float) (r f o : Float)
+    → (SumHyp (ls 0) → SumAllValue (ls 0) r × SumAllNear (ls 0) r)
+    → get_elem? os 0 ≡ Some o → MulTo r f o → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))
+    → length (ls 0) ≡ n → n ≤ℕ 2 ^ 20 → AllFinite (ls 0) → 0 <ℕ n
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (mean_all_sem x n).ar → Within (ins_of ls p) ((mean_all_sem x n).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 50))
+    → (k : ℕ) → k <ℕ 1 → IsFinite (get_or os k (fin false 0 (pos 0)))
+unfolding linear_sems
+mean_all_fin x n ls os r f o cl g mt hf len small af pn B W Bb zero lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) n B = W 0 omega in
+    let sh : SumHyp xs = (subst (λ L. L ≤ℕ 2 ^ 20) (sym len) small, terms-small xs n 50 B len W0 Bb af) in
+    let sn : SumNear (entry xs) n (eps_all n) (tau_all n) r = subst (λ L. SumNear (entry xs) L (eps_all L) (tau_all L) r) len (cl sh).1 in
+    let r72 : Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ 72)) = sum-small (entry xs) n r sn small (λ k lk. ≤_trans _ _ _ (W0 k lk) Bb) in
+    subst IsFinite (sym (elem-at os 0 o g).1) (mt sn.0 hf.0 (mean-rng n r f pn small hf r72)).0
+mean_all_fin x n ls os r f o cl g mt hf len small af pn B W Bb (suc k) lk = absurd omega
+
+-- scatter_add (`ScatterAdded` into a table of zeros)
+pub scatter_add_fin : (src count D rows : ℕ) (ix : ℕ → ℕ) (idxs : List ℤ) (ls : ℕ → List Float) (old os : List Float)
+    → ScatterAdded rows D idxs (ls 0) old os
+    → length idxs ≡ count → count ≤ℕ 2 ^ 20 → Zeros old → length os ≡ rows *ℕ D
+    → length (ls 0) ≡ count *ℕ D → AllFinite (ls 0)
+    → (B : ℝ)
+    → ((p : ℕ) → p <ℕ (scatter_add_sem src count D rows ix).ar → Within (ins_of ls p) ((scatter_add_sem src count D rows ix).nin p) B)
+    → B ≤ rat (Q.nat (2 ^ 64))
+    → (k : ℕ) → k <ℕ rows *ℕ D → IsFinite (get_or os k (fin false 0 (pos 0)))
+unfolding linear_sems
+scatter_add_fin src count D rows ix idxs ls old os sa lidx small zs lo len af B W Bb k lk =
+    let xs = ls 0 in
+    let W0 : Within (vals xs) (count *ℕ D) B = W 0 omega in
+    let r = k /ℕ D in
+    let c = k %ℕ D in
+    let lk' : k <ℕ length os = subst (λ L. k <ℕ L) (sym lo) lk in
+    let v = get_or os k (fin false 0 (pos 0)) in
+    let g : get_elem? os (r *ℕ D +ℕ c) ≡ Some v = subst (λ j. get_elem? os j ≡ Some v) (sym (dm-split k D)) (elem-of os k lk') in
+    let sh : ScatterHyp idxs xs old =
+      (subst (λ L. L ≤ℕ 2 ^ 20) (sym lidx) small, terms-small xs (count *ℕ D) 64 B len W0 Bb af, zeros-small old zs) in
+    (sa sh r c v (dec2-row k rows D lk) (dec2-col k rows D lk) g).0.0

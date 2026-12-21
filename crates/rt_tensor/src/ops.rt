@@ -1161,7 +1161,8 @@ pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor
 /// together with the softmax probabilities that `cross_entropy_bwd` needs. The clause: the loss is 1-d with one
 /// value and the probabilities have the logits' shape, both on the logits' device, and when the three tensors are
 /// on the CPU the probabilities are the softmax of the logits' rows at scale 1 (`SoftmaxRowsFwd` with `one`) and the
-/// loss is close to the mean of the rows' cross-entropies (`CrossEntropyMean`), as `cpu::cross_entropy`'s clause says.
+/// loss is close to the mean of the rows' cross-entropies (`CrossEntropyMean`), as `cpu::cross_entropy`'s clause says;
+/// there is one label per row and every label names a column, as the checks before the kernel assert.
 pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor)
     ensures {
         (result.0.shape.ndim ≡ 1) × (result.0.shape.numel ≡ 1) × (result.0.shape.rows ≡ 1) × (result.1.shape ≡ logits.now.shape)
@@ -1172,6 +1173,9 @@ pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor)
              × SoftmaxRowsFwd logits.now.shape.rows (item_or logits.now.shape.dims (logits.now.shape.ndim - 1) 0) xs one ps
              × ((v : Float) → item_at ls 0 ≡ Some v
                 → CrossEntropyMean logits.now.shape.rows (item_or logits.now.shape.dims (logits.now.shape.ndim - 1) 0) xs labels.now.values v))
+        × (length labels.now.values ≡ logits.now.shape.rows)
+        × ((i : ℕ) (v : ℤ) → i < length labels.now.values → item_at labels.now.values i ≡ Some v
+           → (pos 0 ≤ℤ v) × (v <ℤ pos (item_or logits.now.shape.dims (logits.now.shape.ndim - 1) 0)))
     }
 {
     assert!(logits.shape.ndim() == 2, "cross_entropy: logits must be [rows, classes]");

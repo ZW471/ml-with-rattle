@@ -6,9 +6,13 @@
 -- (`patch-π-at`), so every output element is the input element the formula names; unpatchify goes back through
 -- `patch_σ`, the inverse. The constructors unfold only in NodesFlow.antt and the modules below it.
 from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
-from RattleGenerated.Prelude use List
+from RattleGenerated.Prelude use List, length
+from native.List use get_elem?, get_or
+from RattleIntegers.Integer use pos
 from native.Nat use add-mul, div-lt_iff_lt-mul, mod-lt, mul_assoc
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Value use IsFinite
+from std.Bool use false
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
 from reals.Field.CompleteField use 𝟘
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
@@ -16,7 +20,7 @@ from Rattle.rt_tensor.specs.Calculus.Movement use Patchified, Unpatchified, patc
 from Rattle.rt_tensor.specs.Calculus.NodesFlow use
     dm-lt, dm-split, index_map_sem, patch-pos, patch-πσ, patch-σ-lt, patch_π, patch_σ, patchify_sem, swp, swp-enc, unpatchify_sem
 from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, vals
-from Rattle.rt_tensor.specs.Calculus.ResidualLinear use near-exact, vals-move
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use AllFinite, moved-fin, near-exact, vals-move
 
 -- ---- 1. a patch index and its digits
 
@@ -157,3 +161,35 @@ unpatchify_res x B C hp wp p ls os uf d =
       let at : k ≡ pixel_at C hp wp p b c py oy px ox =
         sym (patch-πσ B C hp wp p k l) ∙ ap (patch_π C hp wp p) t.6 ∙ patch-π-at C hp wp p b py px c oy ox t.1 t.2 t.3 t.4 t.5 in
       vals-move os (ls 0) k _ _ _ at t.6 (uf b c py oy px ox t.0 t.3 t.1 t.4 t.2 t.5)
+
+-- the outputs finite: every position below the count holds one of the finite input's floats
+pub patchify_fin : (B C hp wp p : ℕ) (xs os : List Float) → Patchified B C hp wp p xs os
+    → length os ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → AllFinite xs
+    → (k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → IsFinite (get_or os k (fin false 0 (pos 0)))
+patchify_fin B C hp wp p xs os pf lo af =
+    moved-fin xs os (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) lo af λ k l.
+      let t = patch-dec B C hp wp p k l in
+      let b = k /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp in
+      let py = (k /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp in
+      let px = (k /ℕ p /ℕ p /ℕ C) %ℕ wp in
+      let c = (k /ℕ p /ℕ p) %ℕ C in
+      let oy = (k /ℕ p) %ℕ p in
+      let ox = k %ℕ p in
+      (pixel_at C hp wp p b c py oy px ox, ap (get_elem? os) t.6 ∙ pf b c py oy px ox t.0 t.3 t.1 t.4 t.2 t.5)
+
+pub unpatchify_fin : (B C hp wp p : ℕ) (xs os : List Float) → Unpatchified B C hp wp p xs os
+    → length os ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → AllFinite xs
+    → (k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → IsFinite (get_or os k (fin false 0 (pos 0)))
+unpatchify_fin B C hp wp p xs os uf lo af =
+    moved-fin xs os (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) lo af λ k l.
+      let k' = patch_σ C hp wp p k in
+      let t = patch-dec B C hp wp p k' (patch-σ-lt B C hp wp p k l) in
+      let b = k' /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp in
+      let py = (k' /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp in
+      let px = (k' /ℕ p /ℕ p /ℕ C) %ℕ wp in
+      let c = (k' /ℕ p /ℕ p) %ℕ C in
+      let oy = (k' /ℕ p) %ℕ p in
+      let ox = k' %ℕ p in
+      let at : k ≡ pixel_at C hp wp p b c py oy px ox =
+        sym (patch-πσ B C hp wp p k l) ∙ ap (patch_π C hp wp p) t.6 ∙ patch-π-at C hp wp p b py px c oy ox t.1 t.2 t.3 t.4 t.5 in
+      (patch_at C hp wp p b py px c oy ox, ap (get_elem? os) at ∙ uf b c py oy px ox t.0 t.3 t.1 t.4 t.2 t.5)
