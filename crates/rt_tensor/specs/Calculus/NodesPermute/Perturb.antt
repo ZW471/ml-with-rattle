@@ -1,0 +1,39 @@
+-- The perturbation data (`PerturbSem`, Perturb.antt) of `permute4_sem` for any permutation p of the four axes:
+-- out k is x at pπ d p k and the local gradient at c is dout at pσ d p c, so every output coordinate is one input
+-- coordinate and every gradient coordinate one upstream coordinate. The range is the input at most B in size and p
+-- a permutation (the node's domain, a condition on p and not on the inputs, kept in the range so that a point in
+-- range is in the domain); the margin plays no part. FB = B, LF = 1, JB = 1, LJ = 0, as for every index map. The
+-- constructor unfolds only in NodesPermute.antt and the modules below it, so this is one of them.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, 𝟙
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, pdims, permute4_sem, pπ, pπ-lt, pσ, pσ-lt, vol
+from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use abs-near, le-lip0, le-one-mul
+
+-- permute4 by p: Range B m is the input at most B in size and p a permutation; FB = B, LF = 1, JB = 1, LJ = 0
+pub permute4_perturb : (x : ℕ) (d p : ℕ → ℕ) → PerturbSem (permute4_sem x d p)
+unfolding permute4_sem
+permute4_perturb x d p = record {
+  Range = λ B m ins. Within (ins 0) (vol d) B × PermOk p × Unit {1};
+  dom = λ B m ins pm r. (r.1, tt);
+  sm = λ B m ins pm r. tt;
+  range_near = λ B m dd ins ins' r d0 dm near.
+    (λ c l. abs-near (ins 0 c) (ins' 0 c) B dd (r.0 c l) (near 0 omega c l), r.1, tt);
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm r k l. r.0 (pπ d p k) (pπ-lt d p r.1 k l);
+  fwd_lip = λ B m dd ins ins' pm r d' d0 hm near k l. le-one-mul _ _ (near 0 omega (pπ d p k) (pπ-lt d p r.1 k l));
+  vjp_bound = λ B m g ins pm r dout hg q ql c l. le-one-mul _ _ (hg (pσ d p c) (pσ-lt d p r.1 c l));
+  vjp_lip = λ B m dd g e ins ins' pm r d' s' dout dout' d0 hm near hg he q ql c l.
+    le-lip0 _ 𝟙 g dd e (le-one-mul _ _ (he (pσ d p c) (pσ-lt d p r.1 c l))); }
+
+-- what a point in range of the data is, for the modules that cannot unfold the instance
+pub permute4_perturb-range : (x : ℕ) (d p : ℕ → ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → (permute4_perturb x d p).Range B m ins → Within (ins 0) (vol d) B × PermOk p
+unfolding permute4_perturb
+permute4_perturb-range x d p B m ins r = (r.0, r.1)

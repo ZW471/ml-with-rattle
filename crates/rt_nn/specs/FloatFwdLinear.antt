@@ -1,0 +1,444 @@
+-- The forward residuals of the linear family at the op level (`FwdOp`, FloatIface.antt): for SumAll, MeanAll,
+-- SumRows, SumCols, SumMid, Transpose, Reshape, Permute4, Gather, ScatterAdd, Patchify and Unpatchify, from the
+-- clause the forward method proved (`OpRel`, Values.antt), the node's facts (`NodeFacts`: its lists, their sizes,
+-- finiteness and the node's size rule) and the range of its perturbation data (`perturb_of`), the output list is
+-- within `kappa_<op>` of the node's real formula (`FwdRes`), under `FwdCond_<op>`: the caps of the kernels' clauses
+-- (at most 2 ^ 20 terms in a sum, the inputs at most 2 ^ 50 in size, 2 ^ 64 for the scatter) and, where a
+-- clause does not state an output's dimensions, that they are the ones the semantics reads. The index maps copy
+-- floats (kappa = 0, ResidualLinear §2, NodesPermute/ResidualPermute, NodesFlow/ResidualMove); a sum is within its
+-- kernel's bound (ResidualLinear §4 to §7). Section 1 is the glue the backward file shares.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from RattleGenerated.Prelude use Bool, List, Option, Some, eqb, false, length, true, ⊤
+from native.List use get_elem?, get_or, replicate, length-replicate, get_or-replicate
+from native.Nat use eq-zero-or-pos, mul-div_cancel, mul-div_cancel_left, mul-pos, mul_assoc, zero-mul
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, inf, nan, of_int, rounded
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+from RattleFloats.Rounds use real
+from RattleFloats.Proofs.FloatOps use InRange, div_val, round_gives, val-zero
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Fits use of_int-fits
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos, ℤ
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+from native.Rat use <_irrefl, inv-pos, mul-inv_of_pos, mul-one, mul_comm as qmul_comm, nat_mono
+use reals.Solver.Order as Ord
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌≤◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Indices, Tensor, ops-ReduceOp as ReduceOp
+from Rattle.rt_tensor.specs use AllFinite, plus_zero
+from Rattle.rt_nn.specs.Chain use Dims, dims_of, dim4, index_of, perm_at, to_nat, transpose_of
+from Rattle.rt_nn.specs.Values use MeanFactor
+from Rattle.rt_nn.specs.FloatIface use FwdOp
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Gemm use one32
+from Rattle.rt_tensor.specs.Calculus.Accumulate use canon_fin
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, MidSum, ReduceModel, TermsHyp, eps_all, eps_fold, row_at, tau_all, tau_fold
+from Rattle.rt_tensor.specs.Calculus.Movement use Gathered, ScatterAdded, TransposedBatched
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use linear_sems, mean_all_sem, reshape_sem, scatter_add_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem, transpose_sem, gather_sem
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use patchify_sem, unpatchify_sem, unpatchify_sem-n
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use
+    InsRange, gather_perturb, mean_all_perturb, reshape_perturb, scatter_add_perturb, sum_all_perturb, sum_cols_perturb, sum_mid_perturb,
+    sum_rows_perturb, transpose_perturb
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use
+    MulTo, MulTo-mul, Zeros, elem-of, gather_res, index-at, mean_all_res, mean_kappa, opt_or, reshape_res-eq, scatter_add_res, sum_all_res,
+    sum_cols_res, sum_mid_res, sum_rows_res-model, transpose_res
+from Rattle.rt_tensor.specs.Calculus.NodesPermute.ResidualPermute use permute4_res
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.ResidualMove use patchify_res, unpatchify_res
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Finite, get_or-of-some, inrange, lt-of-some, one32_finite, one32_val
+
+-- ---- 1. glue
+
+-- the finiteness of specs/Lib.antt (with a length premise), as the residual lemmas state it
+pub fin-of : (xs : List Float) → AllFinite xs → Finite xs
+fin-of xs h k v e = h k v (lt-of-some xs k v e) e
+
+-- the same list, read twice
+pub some-inj : (a b : List Float) → Some a ≡ Some b → a ≡ b
+some-inj a b e = ap (λ o. opt_or o a) e
+
+-- an element of a list of +0s is +0, of value 0
+pub zeros-val : (n k : ℕ) (v : Float) → get_elem? (replicate n plus_zero) k ≡ Some v → HasVal v Q.𝟘
+zeros-val n k v e =
+    let lk : k <ℕ length (replicate n plus_zero) = lt-of-some _ k v e in
+    let ln : k <ℕ n = subst (λ L. k <ℕ L) (length-replicate n plus_zero) lk in
+    let ev : v ≡ plus_zero = sym (get_or-of-some _ k plus_zero v e) ∙ get_or-replicate plus_zero plus_zero n ln in
+    subst (λ w. HasVal w Q.𝟘) (sym ev) (tt, val-zero false (pos 0))
+
+-- cancelling a positive factor
+pub mul-cancel-r : (a b k : ℕ) → 0 <ℕ k → a *ℕ k ≡ b *ℕ k → a ≡ b
+mul-cancel-r a b k pk e = sym (mul-div_cancel a pk) ∙ ap (λ z. z /ℕ k) e ∙ mul-div_cancel b pk
+
+pub mul-cancel-l : (k a b : ℕ) → 0 <ℕ k → k *ℕ a ≡ k *ℕ b → a ≡ b
+mul-cancel-l k a b pk e = sym (mul-div_cancel_left a pk) ∙ ap (λ z. z /ℕ k) e ∙ mul-div_cancel_left b pk
+
+-- a positive product has a positive left factor
+pub pos-left : (a b : ℕ) → 0 <ℕ a *ℕ b → 0 <ℕ a
+pos-left zero b h = let z : zero *ℕ b ≡ 0 = zero-mul b in absurd (omega only (h, z))
+pos-left (suc a) b h = omega
+
+-- a formula of no coordinates is matched by any list
+pub empty-fwd : (S : NodeSem) (ls : ℕ → List Float) (ts : List Float) (k : ℝ) → S.n ≡ 0 → FwdRes S ls ts k
+empty-fwd S ls ts k e dm c lc = absurd (omega only (e, lc))
+
+-- ---- 2. the ranges of the linear instances, read (the instances are unfoldable), and the mean's domain
+
+pub sum_all-in : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sum_all_perturb x n).Range B m ins → InsRange (sum_all_sem x n) B ins
+unfolding sum_all_perturb
+sum_all-in x n B m ins r = r
+
+pub mean_all-in : (x n : ℕ) (B m : ℝ) (ins : ℕ → RT) → (mean_all_perturb x n).Range B m ins → InsRange (mean_all_sem x n) B ins
+unfolding mean_all_perturb
+mean_all-in x n B m ins r = r
+
+pub sum_rows-in : (x rows cols : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sum_rows_perturb x rows cols).Range B m ins
+    → InsRange (sum_rows_sem x rows cols) B ins
+unfolding sum_rows_perturb
+sum_rows-in x rows cols B m ins r = r
+
+pub sum_cols-in : (x rows cols : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sum_cols_perturb x rows cols).Range B m ins
+    → InsRange (sum_cols_sem x rows cols) B ins
+unfolding sum_cols_perturb
+sum_cols-in x rows cols B m ins r = r
+
+pub sum_mid-in : (x O M I : ℕ) (B m : ℝ) (ins : ℕ → RT) → (sum_mid_perturb x O M I).Range B m ins
+    → InsRange (sum_mid_sem x O M I) B ins
+unfolding sum_mid_perturb
+sum_mid-in x O M I B m ins r = r
+
+pub scatter_add-in : (src count D rows : ℕ) (idx : ℕ → ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → (scatter_add_perturb src count D rows idx).Range B m ins → InsRange (scatter_add_sem src count D rows idx) B ins
+unfolding scatter_add_perturb
+scatter_add-in src count D rows idx B m ins r = r
+
+pub mean-pos : (x n : ℕ) (ins : ℕ → RT) → (mean_all_sem x n).Dom ins → 0 <ℕ n
+unfolding linear_sems
+mean-pos x n ins d = d.down
+
+-- ---- 3. the factor 1.0 / n as f32 of `mean_all` (`MeanFactor`): the rounding of 1 / n, for 0 < n ≤ 2 ^ 20
+
+one-rounded : HasVal (rounded binary32 one32) Q.𝟙
+unfolding val
+one-rounded = (tt, refl)
+
+canon-same : (x : Float) → IsFinite x → canonicalize x ≡ x
+canon-same (fin s m e) h = refl
+canon-same (inf s) h = absurd h
+canon-same (nan a b c) h = absurd h
+
+-- n cast to binary32, for n ≤ 2 ^ 24: finite, of value n (the cast and then the operation's rounding of its operand)
+pub of_int-val : (n : ℕ) → n ≤ℕ 2 ^ 24 → HasVal (of_int binary32 (pos n)) (Q.nat n)
+of_int-val n h =
+    let upper = QL.nat_mono n _ (omega only h) in
+    let lower = SR.lin (upper & QL.//_nonneg n 1) (reify SR.atom) unfold SR.follows in tt in
+    let (fine, v) = round_gives binary32 false n 1 omega (inl (lower, upper)) in
+    (fine, v ∙ fl-nat binary32 n h)
+
+pub nf-val : (n : ℕ) → n ≤ℕ 2 ^ 24 → HasVal (rounded binary32 (of_int binary32 (pos n))) (Q.nat n)
+nf-val n h =
+    let hv = of_int-val n h in
+    let same : rounded binary32 (of_int binary32 (pos n)) ≡ of_int binary32 (pos n) =
+      rounded_same binary32 _ (of_int-fits binary32 (pos n)) ∙ canon-same _ hv.0 in
+    subst (λ z. HasVal z (Q.nat n)) (sym same) hv
+
+-- 1 / n for n ≥ 1: positive, at most 1, so in range
+pub recip-small : (n : ℕ) → 0 <ℕ n → Q.◌≤◌ (Q.abs (Q.◌/◌ Q.𝟙 (Q.nat n))) (Q.nat (2 ^ 127))
+recip-small n pn =
+    let iq = Q.◌/◌ Q.𝟙 (Q.nat n) in
+    let n1 : Q.◌≤◌ (Q.nat 1) (Q.nat n) = nat_mono 1 n pn in
+    let npos : Q.◌<◌ Q.𝟘 (Q.nat n) = SR.lin n1 (reify SR.atom) unfold SR.follows in tt in
+    let iqe : iq ≡ Q.inv (Q.nat n) = qmul_comm Q.𝟙 (Q.inv (Q.nat n)) ∙ mul-one (Q.inv (Q.nat n)) in
+    let nq : Q.◌*◌ (Q.nat n) iq ≡ Q.𝟙 = ap (Q.◌*◌ (Q.nat n)) iqe ∙ mul-inv_of_pos (Q.nat n) npos in
+    let ip : Q.◌<◌ Q.𝟘 (Q.inv (Q.nat n)) = inv-pos (Q.nat n) npos in
+    let iq0 : Q.◌≤◌ Q.𝟘 iq = SR.lin (ip & iqe) (reify SR.atom) unfold SR.follows in tt in
+    let iq1 : Q.◌≤◌ iq Q.𝟙 = SR.lin (n1 ✕ iq0 & nq) (reify SR.atom) unfold SR.follows in tt in
+    let big : Q.◌≤◌ Q.𝟙 (Q.nat (2 ^ 127)) = nat_mono 1 (2 ^ 127) omega in
+    let aiq : Q.abs iq ≡ iq = Ord.abs_of_nonneg ℚ_algebra iq iq0 in
+    SR.lin (iq1 & aiq & big) (reify SR.atom) unfold SR.follows in tt
+
+-- the factor itself: finite, the rounding of 1 / n
+pub mean-factor : (n : ℕ) (f : Float) → 0 <ℕ n → n ≤ℕ 2 ^ 20 → MeanFactor n f → HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))
+mean-factor n f pn small mf =
+    let a = rounded binary32 one32 in
+    let b = rounded binary32 (of_int binary32 (pos n)) in
+    let ha = one-rounded in
+    let hb = nf-val n (omega only (small)) in
+    let eq : Q.◌/◌ (val a) (val b) ≡ Q.◌/◌ Q.𝟙 (Q.nat n) = ap (λ w. Q.◌/◌ w (val b)) ha.1 ∙ ap (λ w. Q.◌/◌ Q.𝟙 w) hb.1 in
+    let n1 : Q.◌≤◌ (Q.nat 1) (Q.nat n) = nat_mono 1 n pn in
+    let npos : Q.◌<◌ Q.𝟘 (Q.nat n) = SR.lin n1 (reify SR.atom) unfold SR.follows in tt in
+    let nz : ¬ (val b ≡ Q.𝟘) = λ e. <_irrefl Q.𝟘 (subst (λ w. Q.◌<◌ Q.𝟘 w) (sym hb.1 ∙ e) npos) in
+    let rng : InRange binary32 (Q.◌/◌ (val a) (val b)) = subst (InRange binary32) (sym eq) (inrange _ (recip-small n pn)) in
+    let hd : HasVal (F.div binary32 a b) (fl binary32 (Q.◌/◌ (val a) (val b))) = div_val binary32 a b ha.0 hb.0 nz rng in
+    let fe : f ≡ F.div binary32 a b = canon_fin f (F.div binary32 a b) mf hd.0 in
+    subst (λ w. HasVal w (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n)))) (sym fe) (hd.0, hd.1 ∙ ap (fl binary32) eq)
+
+-- ---- 4. SumAll and MeanAll: `sum_all_dev(x, factor)`, the kernel's sum times 1.0 (exact) or 1.0 / n (rounded)
+
+abbrev pub FwdCond_sum_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_sum_all v d at B M = ((at v.field-0).numel ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 50)))
+
+abbrev pub kappa_sum_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_sum_all v d at B M = rat (eps_all (at v.field-0).numel) * (whole (at v.field-0).numel * B) + rat (tau_all (at v.field-0).numel)
+
+pub fwd_sum_all : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_sum_all v d at B M → FwdOp A0 (Op.SumAll v) d at t xt yt B M (kappa_sum_all v d at B M)
+fwd_sum_all A0 v d at t xt yt B M cnd ls ts nf rg =
+    let n = (at v.field-0).numel in
+    let c3 = nf.0.2 (ls 0) ts nf.3 nf.2 in
+    let lt1 : 0 <ℕ length ts = subst (λ L. 0 <ℕ L) (sym c3.0) omega in
+    let o = get_or ts 0 (fin false 0 (pos 0)) in
+    let g : get_elem? ts 0 ≡ Some o = elem-of ts 0 lt1 in
+    let s = c3.1.0 in
+    let be = c3.1.2 o g in
+    let mt : MulTo s one32 o = λ fs fo q.
+      subst (λ w. HasVal w (fl binary32 (Q.◌*◌ (val s) (val one32)))) (sym (be fs fo)) (MulTo-mul s one32 fs fo q) in
+    let len : length (ls 0) ≡ n = nf.9 ∙ sym (ap (λ (D : Dims). D.numel) nf.12) in
+    sum_all_res v.field-0 n ls ts s one32 o c3.1.1 g mt (one32_finite, one32_val) len cnd.0 (fin-of (ls 0) nf.6) B
+      (sum_all-in _ _ B M _ rg).bound cnd.1
+
+abbrev pub FwdCond_mean_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_mean_all v d at B M = ((at v.field-0).numel ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 50)))
+
+abbrev pub kappa_mean_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_mean_all v d at B M = mean_kappa (at v.field-0).numel B
+
+pub fwd_mean_all : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_mean_all v d at B M → FwdOp A0 (Op.MeanAll v) d at t xt yt B M (kappa_mean_all v d at B M)
+fwd_mean_all A0 v d at t xt yt B M cnd ls ts nf rg dm =
+    let n = (at v.field-0).numel in
+    let f = nf.0.0 in
+    let en : n ≡ xt.shape.numel = ap (λ (D : Dims). D.numel) nf.12 in
+    let mf : MeanFactor n f = subst (λ k. MeanFactor k f) (sym en) nf.0.1 in
+    let c3 = nf.0.2.2 (ls 0) ts nf.3 nf.2 in
+    let lt1 : 0 <ℕ length ts = subst (λ L. 0 <ℕ L) (sym c3.0) omega in
+    let o = get_or ts 0 (fin false 0 (pos 0)) in
+    let g : get_elem? ts 0 ≡ Some o = elem-of ts 0 lt1 in
+    let s = c3.1.0 in
+    let be = c3.1.2 o g in
+    let mt : MulTo s f o = λ fs ff q.
+      subst (λ w. HasVal w (fl binary32 (Q.◌*◌ (val s) (val f)))) (sym (be fs ff)) (MulTo-mul s f fs ff q) in
+    let len : length (ls 0) ≡ n = nf.9 ∙ sym en in
+    mean_all_res v.field-0 n ls ts s f o c3.1.1 g mt (mean-factor n f (mean-pos _ _ _ dm) cnd.0 mf) len cnd.0 (fin-of (ls 0) nf.6) B
+      (mean_all-in _ _ B M _ rg).bound cnd.1 dm
+
+-- ---- 5. SumRows, SumCols, SumMid: the reductions along one axis
+
+abbrev pub FwdCond_sum_rows : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_sum_rows v d at B M = ((at v.field-0).cols ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 50)))
+
+abbrev pub kappa_sum_rows : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_sum_rows v d at B M = rat (eps_all (at v.field-0).cols) * (whole (at v.field-0).cols * B) + rat (tau_all (at v.field-0).cols)
+
+pub fwd_sum_rows : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_sum_rows v d at B M → FwdOp A0 (Op.SumRows v) d at t xt yt B M (kappa_sum_rows v d at B M)
+fwd_sum_rows A0 v d at t xt yt B M cnd ls ts nf rg =
+    let e = nf.12 in
+    let c3 = nf.0.2 (ls 0) ts nf.3 nf.2 in
+    let cl = subst (λ (D : Dims). (r : ℕ) (w : Float) → r <ℕ D.rows → get_elem? ts r ≡ Some w → ReduceModel ReduceOp.Sum (row_at D.cols (ls 0) r) w)
+      (sym e) c3.2 in
+    let len = subst (λ (D : Dims). length (ls 0) ≡ D.rows *ℕ D.cols) (sym e) c3.1 in
+    let lo = subst (λ (D : Dims). length ts ≡ D.rows) (sym e) c3.0 in
+    sum_rows_res-model v.field-0 (at v.field-0).rows (at v.field-0).cols ls ts cl len lo cnd.0 (fin-of (ls 0) nf.6) B
+      (sum_rows-in _ _ _ B M _ rg).bound cnd.1
+
+abbrev pub FwdCond_sum_cols : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_sum_cols v d at B M = ((at v.field-0).rows ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 50)))
+
+abbrev pub kappa_sum_cols : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_sum_cols v d at B M = rat (eps_fold (at v.field-0).rows) * (whole (at v.field-0).rows * B) + rat (tau_fold (at v.field-0).rows)
+
+pub fwd_sum_cols : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_sum_cols v d at B M → FwdOp A0 (Op.SumCols v) d at t xt yt B M (kappa_sum_cols v d at B M)
+fwd_sum_cols A0 v d at t xt yt B M cnd ls ts nf rg =
+    let e = nf.12 in
+    let c3 = nf.0.4 (ls 0) ts nf.3 nf.2 in
+    let c3' = subst (λ (D : Dims). (length ts ≡ D.cols) × (length (ls 0) ≡ D.rows *ℕ D.cols) × (TermsHyp D.rows (ls 0) → ColsSum D.rows D.cols (ls 0) ts))
+      (sym e) c3 in
+    sum_cols_res v.field-0 (at v.field-0).rows (at v.field-0).cols ls ts c3'.2 c3'.1 c3'.0 cnd.0 (fin-of (ls 0) nf.6) B
+      (sum_cols-in _ _ _ B M _ rg).bound cnd.1
+
+abbrev pub FwdCond_sum_mid : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_sum_mid v d at B M = ((at v.field-0).d1 ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 50)))
+
+abbrev pub kappa_sum_mid : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_sum_mid v d at B M = rat (eps_fold (at v.field-0).d1) * (whole (at v.field-0).d1 * B) + rat (tau_fold (at v.field-0).d1)
+
+pub fwd_sum_mid : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_sum_mid v d at B M → FwdOp A0 (Op.SumMid v) d at t xt yt B M (kappa_sum_mid v d at B M)
+fwd_sum_mid A0 v d at t xt yt B M cnd ls ts nf rg =
+    let e = nf.12 in
+    let c3 = nf.0.5 (ls 0) ts nf.3 nf.2 in
+    let c3' = subst (λ (D : Dims). (length ts ≡ D.d0 *ℕ D.d2) × (length (ls 0) ≡ D.d0 *ℕ D.d1 *ℕ D.d2)
+          × (TermsHyp D.d1 (ls 0) → MidSum D.d0 D.d1 D.d2 (ls 0) ts))
+      (sym e) c3 in
+    let D = at v.field-0 in
+    sum_mid_res v.field-0 D.d0 D.d1 D.d2 ls ts c3'.2 (c3'.1 ∙ mul_assoc D.d0 D.d1 D.d2) c3'.0 cnd.0 (fin-of (ls 0) nf.6) B
+      (sum_mid-in _ _ _ _ B M _ rg).bound cnd.1
+
+-- ---- 6. the index maps: Transpose, Reshape, Permute4, Gather, Patchify, Unpatchify (kappa = 0)
+
+-- a transpose of a 2-d or a 3-d tensor (what `ops::transpose` accepts; its clause says nothing of other ranks)
+abbrev pub FwdCond_transpose : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_transpose v d at B M = ((at v.field-0).nd ≡ 2) ⊎ ((at v.field-0).nd ≡ 3)
+
+abbrev pub kappa_transpose : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_transpose v d at B M = 𝟘
+
+tr-fwd-case : (v : Var) (at : ℕ → Dims) (xt : Tensor) (ls : ℕ → List Float) (ts : List Float) (b : Bool)
+    → eqb (at v.field-0).nd 2 ≡ b → at v.field-0 ≡ dims_of xt.shape
+    → ((at v.field-0).nd ≡ 2) ⊎ ((at v.field-0).nd ≡ 3)
+    → (xt.shape.ndim ≡ 2 → TransposedBatched 1 (get_or xt.shape.dims 0 0) (get_or xt.shape.dims 1 0) (ls 0) ts)
+    → (xt.shape.ndim ≡ 3 → TransposedBatched (get_or xt.shape.dims 0 0) (get_or xt.shape.dims 1 0) (get_or xt.shape.dims 2 0) (ls 0) ts)
+    → FwdRes (transpose_of b v.field-0 (at v.field-0)) ls ts 𝟘
+tr-fwd-case v at xt ls ts true eb e cnd t2 t3 =
+    let nd2 : xt.shape.ndim ≡ 2 = sym (ap (λ (D : Dims). D.nd) e) ∙ (eqb-eq-true_iff _ _).0 eb in
+    subst (λ (D : Dims). FwdRes (transpose_sem v.field-0 1 D.d0 D.d1) ls ts 𝟘) (sym e) (transpose_res v.field-0 1 _ _ ls ts (t2 nd2))
+tr-fwd-case v at xt ls ts false eb e (inl n2) t2 t3 = absurd ((eqb-eq-false_iff _ _).0 eb n2)
+tr-fwd-case v at xt ls ts false eb e (inr n3) t2 t3 =
+    let nd3 : xt.shape.ndim ≡ 3 = sym (ap (λ (D : Dims). D.nd) e) ∙ n3 in
+    subst (λ (D : Dims). FwdRes (transpose_sem v.field-0 D.d0 D.d1 D.d2) ls ts 𝟘) (sym e) (transpose_res v.field-0 _ _ _ ls ts (t3 nd3))
+
+pub fwd_transpose : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_transpose v d at B M → FwdOp A0 (Op.Transpose v) d at t xt yt B M (kappa_transpose v d at B M)
+fwd_transpose A0 v d at t xt yt B M cnd ls ts nf rg =
+    let c = nf.0.3 (ls 0) ts nf.3 nf.2 in
+    tr-fwd-case v at xt ls ts (eqb (at v.field-0).nd 2) refl nf.12 cnd c.1 c.2
+
+abbrev pub FwdCond_reshape : Var → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_reshape v d at B M = ⊤
+
+abbrev pub kappa_reshape : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_reshape v d at B M = 𝟘
+
+pub fwd_reshape : (A0 : ℕ) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_reshape v d at B M → FwdOp A0 (Op.Reshape v) d at t xt yt B M (kappa_reshape v d at B M)
+fwd_reshape A0 v d at t xt yt B M cnd ls ts nf rg =
+    reshape_res-eq v.field-0 d.numel ls ts (some-inj ts (ls 0) (sym nf.2 ∙ nf.0.1.3 ∙ nf.3))
+
+abbrev pub FwdCond_permute4 : Var → List ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_permute4 v perm d at B M = ⊤
+
+abbrev pub kappa_permute4 : Var → List ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_permute4 v perm d at B M = 𝟘
+
+pub fwd_permute4 : (A0 : ℕ) (v : Var) (perm : List ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_permute4 v perm d at B M → FwdOp A0 (Op.Permute4 v perm) d at t xt yt B M (kappa_permute4 v perm d at B M)
+fwd_permute4 A0 v perm d at t xt yt B M cnd ls ts nf rg =
+    let c = nf.0.6 (ls 0) ts nf.3 nf.2 in
+    let edl : (at v.field-0).dl ≡ xt.shape.dims = ap (λ (D : Dims). D.dl) nf.12 in
+    permute4_res v.field-0 (dim4 (at v.field-0)) (perm_at perm) xt.shape.dims perm ls ts (λ a la. ap (λ l. get_or l a 0) edl)
+      (λ j lj. refl) c.2
+
+abbrev pub FwdCond_gather : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_gather tb idx d at B M = ⊤
+
+abbrev pub kappa_gather : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_gather tb idx d at B M = 𝟘
+
+pub fwd_gather : (A0 : ℕ) (tb : Var) (idx : Indices) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_gather tb idx d at B M → FwdOp A0 (Op.Gather tb idx) d at t xt yt B M (kappa_gather tb idx d at B M)
+fwd_gather A0 tb idx d at t xt yt B M cnd ls ts nf rg =
+    let c = nf.0.6 (ls 0) ts nf.3 nf.2 in
+    let ga : Gathered (at tb.field-0).cols idx.values (ls 0) ts =
+      subst (λ (D : Dims). Gathered D.cols idx.values (ls 0) ts) (sym nf.12) c.2 in
+    gather_res tb.field-0 (at tb.field-0).rows (at tb.field-0).cols (length idx.values) (index_of idx) idx.values ls ts ga
+      (λ i li. (index-at to_nat (λ k. refl) idx.values xt.shape.rows nf.0.4 i li).0)
+
+abbrev pub FwdCond_patchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_patchify v p d at B M = ⊤
+
+abbrev pub kappa_patchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_patchify v p d at B M = 𝟘
+
+pub fwd_patchify : (A0 : ℕ) (v : Var) (p : ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_patchify v p d at B M → FwdOp A0 (Op.Patchify v p) d at t xt yt B M (kappa_patchify v p d at B M)
+fwd_patchify A0 v p d at t xt yt B M cnd ls ts nf rg =
+    let c = nf.0.8 (ls 0) ts nf.3 nf.2 in
+    subst (λ (D : Dims). FwdRes (patchify_sem v.field-0 D.d0 D.d1 (D.d2 /ℕ p) (D.d3 /ℕ p) p) ls ts 𝟘) (sym nf.12)
+      (patchify_res v.field-0 _ _ _ _ p ls ts c.2)
+
+-- Unpatchify: `ops::unpatchify`'s clause states the result's rank, rows and count but not its dimensions, which the
+-- semantics reads; the condition gives them through the input's dims and the counts a 4-d shape has
+abbrev pub FwdCond_unpatchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_unpatchify v p d at B M =
+    (d.d0 ≡ (at v.field-0).d0) × (d.d1 *ℕ (p *ℕ p) ≡ (at v.field-0).d2)
+    × (d.rows ≡ d.d0 *ℕ d.d1 *ℕ d.d2) × (d.numel ≡ d.d0 *ℕ d.d1 *ℕ d.d2 *ℕ d.d3)
+
+abbrev pub kappa_unpatchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_unpatchify v p d at B M = 𝟘
+
+unp-move : (x B C h w B' C' h' w' p : ℕ) (ls : ℕ → List Float) (ts : List Float) → B ≡ B' → C ≡ C' → h ≡ h' → w ≡ w'
+    → FwdRes (unpatchify_sem x B' C' (h' /ℕ p) (w' /ℕ p) p) ls ts 𝟘 → FwdRes (unpatchify_sem x B C (h /ℕ p) (w /ℕ p) p) ls ts 𝟘
+unp-move x B C h w B' C' h' w' p ls ts eB eC eh ew r =
+    subst (λ z. FwdRes (unpatchify_sem x B C (h /ℕ p) (z /ℕ p) p) ls ts 𝟘) (sym ew)
+      (subst (λ z. FwdRes (unpatchify_sem x B C (z /ℕ p) (w' /ℕ p) p) ls ts 𝟘) (sym eh)
+        (subst (λ z. FwdRes (unpatchify_sem x B z (h' /ℕ p) (w' /ℕ p) p) ls ts 𝟘) (sym eC)
+          (subst (λ z. FwdRes (unpatchify_sem x z C' (h' /ℕ p) (w' /ℕ p) p) ls ts 𝟘) (sym eB) r)))
+
+pub fwd_unpatchify : (A0 : ℕ) (v : Var) (p : ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_unpatchify v p d at B M → FwdOp A0 (Op.Unpatchify v p) d at t xt yt B M (kappa_unpatchify v p d at B M)
+fwd_unpatchify A0 v p d at t xt yt B M cnd ls ts nf rg =
+    let ch = nf.0.0 in
+    let h = nf.0.1 in
+    let w = nf.0.2 in
+    let rel = nf.0.3 in
+    let P0 = get_or xt.shape.dims 0 0 in
+    let c = rel.10 (ls 0) ts nf.3 nf.2 in
+    let e0 : d.d0 ≡ P0 = cnd.0 ∙ ap (λ (D : Dims). D.d0) nf.12 in
+    let e1' : d.d1 *ℕ (p *ℕ p) ≡ ch *ℕ (p *ℕ p) = cnd.1 ∙ ap (λ (D : Dims). D.d2) nf.12 ∙ rel.5 ∙ mul_assoc ch p p in
+    let e1 : d.d1 ≡ ch = mul-cancel-r _ _ _ (mul-pos rel.1 rel.1) e1' in
+    let rw0 : d.rows ≡ P0 *ℕ ch *ℕ h = ap (λ (D : Dims). D.rows) nf.11 ∙ rel.7 in
+    let nm0 : d.numel ≡ P0 *ℕ ch *ℕ h *ℕ w = ap (λ (D : Dims). D.numel) nf.11 ∙ rel.8 in
+    let n0 : (unpatchify_sem v.field-0 d.d0 d.d1 (d.d2 /ℕ p) (d.d3 /ℕ p) p).n ≡ d.numel =
+      unpatchify_sem-n v.field-0 d.d0 d.d1 (d.d2 /ℕ p) (d.d3 /ℕ p) p ∙ nf.1.0 in
+    elim (eq-zero-or-pos (P0 *ℕ ch *ℕ h *ℕ w)) [
+      | inl z ↦ empty-fwd (unpatchify_sem v.field-0 d.d0 d.d1 (d.d2 /ℕ p) (d.d3 /ℕ p) p) ls ts 𝟘 (n0 ∙ nm0 ∙ z)
+      | inr pz ↦
+          let p3 : 0 <ℕ P0 *ℕ ch *ℕ h = pos-left _ w pz in
+          let p2 : 0 <ℕ P0 *ℕ ch = pos-left _ h p3 in
+          let E2 : d.d0 *ℕ d.d1 *ℕ d.d2 ≡ P0 *ℕ ch *ℕ d.d2 = ap (λ a. a *ℕ d.d1 *ℕ d.d2) e0 ∙ ap (λ b. P0 *ℕ b *ℕ d.d2) e1 in
+          let e2 : d.d2 ≡ h = mul-cancel-l (P0 *ℕ ch) d.d2 h p2 (sym E2 ∙ sym cnd.2 ∙ rw0) in
+          let E3 : d.d0 *ℕ d.d1 *ℕ d.d2 *ℕ d.d3 ≡ P0 *ℕ ch *ℕ h *ℕ d.d3 = ap (λ a. a *ℕ d.d3) (E2 ∙ ap (λ z. P0 *ℕ ch *ℕ z) e2) in
+          let e3 : d.d3 ≡ w = mul-cancel-l (P0 *ℕ ch *ℕ h) d.d3 w p3 (sym E3 ∙ sym cnd.3 ∙ nm0) in
+          unp-move v.field-0 d.d0 d.d1 d.d2 d.d3 P0 ch h w p ls ts e0 e1 e2 e3 (unpatchify_res v.field-0 P0 ch (h /ℕ p) (w /ℕ p) p ls ts c.2)
+    ]
+
+-- ---- 7. ScatterAdd: `scatter_add_rows`, rounded additions into a table of zeros
+
+abbrev pub FwdCond_scatter_add : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → Type 0
+FwdCond_scatter_add src idx d at B M = (length idx.values ≤ℕ 2 ^ 20) × (B ≤ rat (Q.nat (2 ^ 64)))
+
+abbrev pub kappa_scatter_add : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ
+kappa_scatter_add src idx d at B M =
+    rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat (length idx.values))) (unit_error binary32)) * (whole (length idx.values) * B)
+      + rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat (length idx.values))) (underflow_error binary32))
+
+pub fwd_scatter_add : (A0 : ℕ) (src : Var) (idx : Indices) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M : ℝ)
+    → FwdCond_scatter_add src idx d at B M → FwdOp A0 (Op.ScatterAdd src idx) d at t xt yt B M (kappa_scatter_add src idx d at B M)
+fwd_scatter_add A0 src idx d at t xt yt B M cnd ls ts nf rg =
+    let r0 = nf.0.0 in
+    let rel = nf.0.1 in
+    let er : d.rows ≡ r0 = ap (λ (D : Dims). D.rows) nf.11 ∙ rel.3 in
+    let C0 = get_or xt.shape.dims (xt.shape.ndim -ℕ 1) 0 in
+    let old = replicate (r0 *ℕ C0) plus_zero in
+    let c = rel.7 (ls 0) ts nf.3 nf.2 in
+    let c' = subst (λ (D : Dims). (length ts ≡ r0 *ℕ D.cols) × (length (ls 0) ≡ length idx.values *ℕ D.cols)
+          × ScatterAdded r0 D.cols idx.values (ls 0) old ts)
+      (sym nf.12) c in
+    let c'' = subst (λ r. (length ts ≡ r *ℕ (at src.field-0).cols) × (length (ls 0) ≡ length idx.values *ℕ (at src.field-0).cols)
+          × ScatterAdded r (at src.field-0).cols idx.values (ls 0) old ts)
+      (sym er) c' in
+    scatter_add_res src.field-0 (length idx.values) (at src.field-0).cols d.rows (index_of idx) idx.values ls old ts c''.2
+      (λ i li. (index-at to_nat (λ k. refl) idx.values r0 rel.5 i li).0) refl cnd.0 (zeros-val (r0 *ℕ C0)) c''.0 c''.1
+      (fin-of (ls 0) nf.6) B (scatter_add-in _ _ _ _ _ B M _ rg).bound cnd.1

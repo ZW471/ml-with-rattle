@@ -1,0 +1,663 @@
+-- The backward residuals of the linear family at the op level (`BwdOp`, FloatIface.antt): for SumAll, MeanAll,
+-- SumRows, SumCols, SumMid, Transpose, Reshape, Permute4, Gather, ScatterAdd, Patchify and Unpatchify, the gradient
+-- that `local_gradients` hands the input (`GradRel`, Values.antt) is a finite CPU list of the input's size, within
+-- `kappa'_<op>` of the node's local gradient (`BwdRes`), for any finite upstream gradient of the node's size at most
+-- G, under `BwdCond_<op>`. The index maps copy floats (kappa' = 0: ResidualBwdLinearMove, NodesFlow/Glue,
+-- NodesPermute/Glue); Gather adds into zeros with one rounding per addition (`kappa_gather`); MeanAll multiplies by
+-- 1.0 / n as f32 (`kappa_mean`). SumAll's `s * 1.0` and the reductions' `0 + g` are exact on values of binary32,
+-- but nothing says the upstream gradient's floats are (`BwdOp` gives them finite, not of the format), so here they
+-- are one rounding of g: within 2^-24 G + 2^-150. A condition names an output dimension where the clause of the
+-- forward function does not state it and the backward kernel reads it (a transpose's, a permutation's, a patchify's
+-- leading dimension, a scatter's columns); every other condition is a cap of a kernel's clause.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from RattleGenerated.Prelude use Bool, List, Option, Some, eqb, false, length, true, ⊤
+from native.List use get_elem?, get_or, replicate, length-replicate
+from native.Nat use div-add-mod', mul_assoc, mul_comm, one-mul
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+from RattleFloats.Rounds use real
+from RattleFloats.Proofs.FloatOps use InRange, add_val, mul_val
+from RattleFloats.Proofs.Real use rat_nonneg
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleIntegers.Integer use pos, ℤ
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use //_nonneg
+from native.Rat use mul-one, mul_comm as qmul_comm, nat_mono
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_trans
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Indices, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu, plus_zero
+from Rattle.rt_nn.specs.Chain use Dims, dims_of, dim4, index_of, perm_at, to_nat, transpose_of, trule
+from Rattle.rt_nn.specs.Values use MeanFactor, Rel_transpose
+from Rattle.rt_nn.specs.FloatIface use BwdOp
+from Rattle.rt_nn.specs.FloatRun use cpu_list, cpu_of_on, on_of_cpu
+from Rattle.rt_nn.specs.FloatFwdLinear use fin-of, mean-factor, mean-pos, mean_all-in, zeros-val
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Gemm use one32
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Movement use Gathered, Patchified, ScatterAdded, ScatterHyp, TransposedBatched, Unpatchified, odim, pixel_at
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, mid_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use
+    gather_sem, gather_sem-ar, gather_sem-n, gather_sem-nin, linear_sems, mean_all_sem, mean_all_sem-ar, mean_all_sem-n, mean_all_sem-nin,
+    reshape_sem, reshape_sem-ar, reshape_sem-nin, scatter_add_sem, scatter_add_sem-ar, scatter_add_sem-nin, sum_all_sem, sum_all_sem-n,
+    sum_all_sem-nin, sum_cols_sem, sum_cols_sem-n, sum_cols_sem-nin, sum_mid_sem, sum_mid_sem-n, sum_mid_sem-nin, sum_rows_sem,
+    sum_rows_sem-n, sum_rows_sem-nin, transpose_sem, transpose_sem-ar, transpose_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use
+    patch-πσ, patch-σ-lt, patch_π, patch_σ, patchify_sem, patchify_sem-ar, patchify_sem-nin, unpatchify_sem, unpatchify_sem-ar, unpatchify_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.Glue use patchify_bwd_res, unpatchify_bwd_res
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, pdims, permute4_sem, permute4_sem-ar, permute4_sem-nin, pσ, vol
+from Rattle.rt_tensor.specs.Calculus.NodesPermute.Glue use inv-perm-pinv, odim-inv, permute4_bwd-elems, permute4_bwd_res
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinear use mean_all_bwd, reshape_bwd
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearMove use gather_bwd, patch-digits, patch_π-at, scatter_add_bwd, transpose_bwd
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearMove use kappa_gather as kappa_scatter
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearDiv use kappa_mean
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use AddEl, ColClause, FlatClause, MidClause, MulEl, RowClause, col_flat, mid_flat, row_flat
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use
+    Capped, Finite, cap-of-real, entry-of, fl_close, get_or-of-some, inrange, len-lt, lt-of-some, mul_fin, near-of-elems, one32_finite, one32_val,
+    some-entry
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use index-at, recip-close, zero-small
+
+-- ---- 1. lists: the gradient's list, its finiteness and its sizes
+
+-- a tensor on the CPU device of one that is: its list
+pub cpu-same : (c g : Tensor) (gs : List Float) → on_cpu c.storage ≡ on_cpu g.storage → cpu_values g.storage ≡ Some gs
+    → cpu_values c.storage ≡ Some (cpu_list c)
+cpu-same c g gs e cg = cpu_of_on c.storage (e ∙ on_of_cpu g.storage gs cg)
+
+-- a list of n elements, each finite
+pub fin-list : (cs : List Float) (n : ℕ) → length cs ≡ n → ((k : ℕ) (r : Float) → k <ℕ n → get_elem? cs k ≡ Some r → IsFinite r)
+    → AllFinite cs
+fin-list cs n lc h i v li e = h i v (subst (λ L. i <ℕ L) lc li) e
+
+-- a copy of a finite list is finite
+pub copy-finite : (n : ℕ) (σ : ℕ → ℕ) (ds cs : List Float) → length cs ≡ n
+    → ((c : ℕ) → c <ℕ n → get_elem? cs c ≡ get_elem? ds (σ c)) → AllFinite ds → AllFinite cs
+copy-finite n σ ds cs lc cp fd i v li e =
+    let li' : i <ℕ n = subst (λ L. i <ℕ L) lc li in
+    let e' : get_elem? ds (σ i) ≡ Some v = sym (cp i li') ∙ e in
+    fd (σ i) v (lt-of-some ds (σ i) v e') e'
+
+-- every element of a finite list of n values at most G ≤ 2 ^ e in size is finite and at most 2 ^ e in magnitude
+pub capped-of : (gs : List Float) (n e : ℕ) (G : ℝ) → length gs ≡ n → AllFinite gs → Within (vals gs) n G → G ≤ rat (Q.nat (2 ^ e))
+    → Capped gs e
+capped-of gs n e G lg fg W Gb k v hv =
+    let lk : k <ℕ length gs = lt-of-some gs k v hv in
+    let kn : k <ℕ n = subst (λ L. k <ℕ L) lg lk in
+    let ev : entry gs k ≡ v = entry-of gs k v lk hv in
+    let w : abs (real v) ≤ G = subst (λ u. abs (real u) ≤ G) ev (W k kn) in
+    (fg k v lk hv, cap-of-real v e (≤_trans _ _ _ w Gb))
+
+-- the elements of `Tensor::zeros`' list, of value 0, finite and small
+pub zeros-of : (zs : List Float) (n : ℕ) → zs ≡ replicate n plus_zero → (k : ℕ) (v : Float) → get_elem? zs k ≡ Some v → HasVal v Q.𝟘
+zeros-of zs n e k v h = zeros-val n k v (subst (λ l. get_elem? l k ≡ Some v) e h)
+
+pub zeros-capped : (zs : List Float) → ((k : ℕ) (v : Float) → get_elem? zs k ≡ Some v → HasVal v Q.𝟘)
+    → (k : ℕ) (v : Float) → get_elem? zs k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 64))
+zeros-capped zs hz k v h =
+    let zv = hz k v h in
+    (zv.0, subst (λ w. Q.◌≤◌ (Q.abs w) (Q.nat (2 ^ 64))) (sym zv.1) (zero-small 64))
+
+-- a residual at the only input position
+pub at-zero : (S : NodeSem) (ls : ℕ → List Float) (dout gs : List Float) (k : ℝ) (p : ℕ) → S.ar ≡ 1 → p <ℕ S.ar
+    → BwdRes S ls dout 0 gs k → BwdRes S ls dout p gs k
+at-zero S ls dout gs k p ea lp r = let e : 0 ≡ p = omega only (ea, lp) in subst (λ q. BwdRes S ls dout q gs k) e r
+
+-- four factors, each replaced by an equal one
+pub prod4-eq : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3 → a0 *ℕ a1 *ℕ a2 *ℕ a3 ≡ b0 *ℕ b1 *ℕ b2 *ℕ b3
+prod4-eq a0 a1 a2 a3 b0 b1 b2 b3 e0 e1 e2 e3 = rw (e0, e1, e2, e3) refl
+
+-- the patch count of `patchify`'s clause in the order of the semantics
+pub prod-shuffle : (a b c e p : ℕ) → a *ℕ (b *ℕ c) *ℕ (e *ℕ p *ℕ p) ≡ a *ℕ (b *ℕ (c *ℕ (e *ℕ (p *ℕ p))))
+prod-shuffle a b c e p =
+    ap (λ X. a *ℕ (b *ℕ c) *ℕ X) (mul_assoc e p p) ∙ mul_assoc a (b *ℕ c) (e *ℕ (p *ℕ p)) ∙ ap (λ Y. a *ℕ Y) (mul_assoc b c (e *ℕ (p *ℕ p)))
+
+-- 1 / n is the inverse of n
+pub div-one : (n : ℕ) → Q.◌/◌ Q.𝟙 (Q.nat n) ≡ Q.inv (Q.nat n)
+div-one n = qmul_comm Q.𝟙 (Q.inv (Q.nat n)) ∙ mul-one (Q.inv (Q.nat n))
+
+-- ---- 2. the copies, element by element: every element of the result is an element of dout
+
+-- `transpose_batched` on dout [B, C, R]: element k of the result [B, R, C] is dout's at the transposed index
+pub tb-elems : (B R C : ℕ) (dout gs : List Float) → TransposedBatched B C R dout gs
+    → (k : ℕ) → k <ℕ B *ℕ (R *ℕ C)
+    → get_elem? gs k ≡ get_elem? dout ((k /ℕ (R *ℕ C) *ℕ C +ℕ (k %ℕ (R *ℕ C)) %ℕ C) *ℕ R +ℕ (k %ℕ (R *ℕ C)) /ℕ C)
+tb-elems B R C dout gs tr k lk =
+    let bb = k /ℕ (R *ℕ C) in
+    let rm = k %ℕ (R *ℕ C) in
+    let lb : bb <ℕ B = col_lt B (R *ℕ C) k lk in
+    let lr : rm <ℕ R *ℕ C = row_lt B (R *ℕ C) k lk in
+    let rr = rm /ℕ C in
+    let cc = rm %ℕ C in
+    let lrr : rr <ℕ R = col_lt R C rm lr in
+    let lcc : cc <ℕ C = row_lt R C rm lr in
+    let e1 : bb *ℕ (C *ℕ R) +ℕ (rr *ℕ C +ℕ cc) ≡ k =
+      ap (λ w. bb *ℕ w +ℕ (rr *ℕ C +ℕ cc)) (mul_comm C R) ∙ ap (λ w. bb *ℕ (R *ℕ C) +ℕ w) (div-add-mod' rm C) ∙ div-add-mod' k (R *ℕ C) in
+    let e2 : bb *ℕ (C *ℕ R) +ℕ (cc *ℕ R +ℕ rr) ≡ (bb *ℕ C +ℕ cc) *ℕ R +ℕ rr = idx3 bb C R cc rr in
+    subst (λ w. get_elem? gs w ≡ get_elem? dout ((bb *ℕ C +ℕ cc) *ℕ R +ℕ rr)) e1 (tr bb cc rr lb lcc lrr ∙ ap (get_elem? dout) e2)
+
+-- `gather_rows` on dout: element k of the result is dout's element at row ix (k / D), column k % D
+pub gather-elems : (D count : ℕ) (ix : ℕ → ℕ) (il : List ℤ) (dout gs : List Float)
+    → ((i : ℕ) → i <ℕ count → get_elem? il i ≡ Some (pos (ix i))) → Gathered D il dout gs
+    → (k : ℕ) → k <ℕ count *ℕ D → get_elem? gs k ≡ get_elem? dout (ix (k /ℕ D) *ℕ D +ℕ k %ℕ D)
+gather-elems D count ix il dout gs hi ga k lk =
+    let i = k /ℕ D in
+    let c = k %ℕ D in
+    let e : i *ℕ D +ℕ c ≡ k = div-add-mod' k D in
+    subst (λ w. get_elem? gs w ≡ get_elem? dout (ix i *ℕ D +ℕ c)) e (ga i c (ix i) (hi i (col_lt count D k lk)) (row_lt count D k lk))
+
+-- `unpatchify` on dout: pixel c of the result is dout's element at patch_σ c
+pub unpatch-elems : (B C hp wp p : ℕ) (dout gs : List Float) → Unpatchified B C hp wp p dout gs
+    → (c : ℕ) → c <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → get_elem? gs c ≡ get_elem? dout (patch_σ C hp wp p c)
+unpatch-elems B C hp wp p dout gs up c lc =
+    let k = patch_σ C hp wp p c in
+    let dg = patch-digits B C hp wp p k (patch-σ-lt B C hp wp p c lc) in
+    let ec : pixel_at C hp wp p dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 ≡ c =
+      sym (patch_π-at C hp wp p dg.0 dg.1 dg.2 dg.3 dg.4 dg.5 dg.7 dg.8 dg.9 dg.10 dg.11)
+        ∙ ap (patch_π C hp wp p) dg.12 ∙ patch-πσ B C hp wp p c lc in
+    subst (λ w. get_elem? gs w ≡ get_elem? dout k) ec
+      (up dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 dg.6 dg.9 dg.7 dg.10 dg.8 dg.11 ∙ ap (get_elem? dout) dg.12)
+
+-- `patchify` on dout: element k of the result is dout's pixel at patch_π k
+pub patch-elems : (B C hp wp p : ℕ) (dout gs : List Float) → Patchified B C hp wp p dout gs
+    → (k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → get_elem? gs k ≡ get_elem? dout (patch_π C hp wp p k)
+patch-elems B C hp wp p dout gs pa k lk =
+    let dg = patch-digits B C hp wp p k lk in
+    let ep : pixel_at C hp wp p dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 ≡ patch_π C hp wp p k =
+      sym (patch_π-at C hp wp p dg.0 dg.1 dg.2 dg.3 dg.4 dg.5 dg.7 dg.8 dg.9 dg.10 dg.11) ∙ ap (patch_π C hp wp p) dg.12 in
+    subst (λ w. get_elem? gs w ≡ get_elem? dout (patch_π C hp wp p k)) dg.12
+      (pa dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 dg.6 dg.9 dg.7 dg.10 dg.8 dg.11 ∙ ap (get_elem? dout) ep)
+
+-- `scatter_add_rows_` into zeros: every element of the [V, D] result is finite
+pub scatter-finite : (V D : ℕ) (il : List ℤ) (ds zs out : List Float) → ScatterAdded V D il ds zs out → ScatterHyp il ds zs
+    → length out ≡ V *ℕ D → AllFinite out
+scatter-finite V D il ds zs out sa hyp lo i v li e =
+    let lk : i <ℕ V *ℕ D = subst (λ L. i <ℕ L) lo li in
+    let ei : i /ℕ D *ℕ D +ℕ i %ℕ D ≡ i = div-add-mod' i D in
+    let e' : get_elem? out (i /ℕ D *ℕ D +ℕ i %ℕ D) ≡ Some v = subst (λ w. get_elem? out w ≡ Some v) (sym ei) e in
+    (sa hyp (i /ℕ D) (i %ℕ D) v (col_lt V D i lk) (row_lt V D i lk) e').0.0
+
+-- ---- 3. one rounding of the upstream gradient: 0 + g and s 1.0, for g and s finite but not known to be of the format
+
+pub u-nonneg : 𝟘 ≤ rat {R = ℝ} (unit_error binary32)
+u-nonneg = rat_nonneg _ (//_nonneg 1 (2 ^ 24))
+
+pub ue-step : (a X G : ℝ) → a ≤ rat (unit_error binary32) * X + rat (underflow_error binary32) → X ≤ G
+    → a ≤ rat (unit_error binary32) * G + rat (underflow_error binary32)
+ue-step a X G h hx = lin (h & u-nonneg ✕ hx) (reify atom) unfold follows in tt
+
+pub add0_close : (z g r : Float) → HasVal z Q.𝟘 → IsFinite g → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 127)) → r ≡ F.add binary32 z g
+    → IsFinite r × (abs (real r - real g) ≤ rat (unit_error binary32) * abs (real g) + rat (underflow_error binary32))
+add0_close z g r hz fg cap e =
+    let v2 : Q.◌+◌ (val z) (val g) ≡ val g = ap (λ w. Q.◌+◌ w (val g)) hz.1 ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let range : InRange binary32 (Q.◌+◌ (val z) (val g)) = subst (InRange binary32) (sym v2) (inrange (val g) cap) in
+    let hv = add_val binary32 z g hz.0 fg range in
+    let vr : val r ≡ fl binary32 (val g) = ap val e ∙ hv.1 ∙ ap (fl binary32) v2 in
+    (subst IsFinite (sym e) hv.0,
+      subst (λ q. abs (rat q - real g) ≤ rat (unit_error binary32) * abs (real g) + rat (underflow_error binary32)) (sym vr) (fl_close (val g)))
+
+pub mul1_close : (s r : Float) → IsFinite s → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 127)) → r ≡ F.mul binary32 s one32
+    → IsFinite r × (abs (real r - real s) ≤ rat (unit_error binary32) * abs (real s) + rat (underflow_error binary32))
+mul1_close s r fs cap e =
+    let v2 : Q.◌*◌ (val s) (val one32) ≡ val s = ap (λ w. Q.◌*◌ (val s) w) one32_val ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let range : InRange binary32 (Q.◌*◌ (val s) (val one32)) = subst (InRange binary32) (sym v2) (inrange (val s) cap) in
+    let hv = mul_val binary32 s one32 fs one32_finite range in
+    let vr : val r ≡ fl binary32 (val s) = ap val e ∙ hv.1 ∙ ap (fl binary32) v2 in
+    (subst IsFinite (sym e) hv.0,
+      subst (λ q. abs (rat q - real s) ≤ rat (unit_error binary32) * abs (real s) + rat (underflow_error binary32)) (sym vr) (fl_close (val s)))
+
+-- every element k < n of out is 0 + ds[bi k], with ds[bi k] at most G ≤ 2 ^ 127: finite, within 2^-24 G + 2^-150 of it
+pub add0_el : (n : ℕ) (bi : ℕ → ℕ) (zs ds out : List Float) (G : ℝ) → FlatClause AddEl n bi zs ds out
+    → ((k : ℕ) → k <ℕ n → k <ℕ length zs) → ((k : ℕ) → k <ℕ n → bi k <ℕ length ds)
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ Some v → HasVal v Q.𝟘) → Finite ds
+    → ((k : ℕ) → k <ℕ n → abs (vals ds (bi k)) ≤ G) → G ≤ rat (Q.nat (2 ^ 127))
+    → (k : ℕ) (r : Float) → k <ℕ n → get_elem? out k ≡ Some r
+    → IsFinite r × (abs (real r - vals ds (bi k)) ≤ rat (unit_error binary32) * G + rat (underflow_error binary32))
+add0_el n bi zs ds out G cl lz ld hz fd hG Gb k r kn hr =
+    let z = entry zs k in
+    let g = entry ds (bi k) in
+    let hzk : get_elem? zs k ≡ Some z = some-entry zs k (lz k kn) in
+    let hgk : get_elem? ds (bi k) ≡ Some g = some-entry ds (bi k) (ld k kn) in
+    let zv = hz k z hzk in
+    let fgk = fd (bi k) g hgk in
+    let cap = cap-of-real g 127 (≤_trans _ _ _ (hG k kn) Gb) in
+    let ac = add0_close z g r zv fgk cap (cl k z g r kn hzk hgk hr zv.0 fgk) in
+    (ac.0, ue-step _ _ G ac.1 (hG k kn))
+
+-- ---- 4. the reductions' local gradients, read where the semantics unfolds (no solver here: `linear_sems` opens its
+-- internals)
+
+sum_all-gen : (x n : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (k : ℝ) (p : ℕ)
+    → ((c : ℕ) → c <ℕ n → c <ℕ length gs)
+    → ((c : ℕ) (r : Float) → c <ℕ n → get_elem? gs c ≡ Some r → abs (real r - vals dout 0) ≤ k)
+    → BwdRes (sum_all_sem x n) ls dout p gs k
+unfolding linear_sems
+sum_all-gen x n ls dout gs k p lt el dm sm = near-of-elems gs (λ c. vals dout 0) n k lt el
+
+sum_rows-gen : (x R C : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (k : ℝ) (p : ℕ)
+    → ((c : ℕ) → c <ℕ R *ℕ C → c <ℕ length gs)
+    → ((c : ℕ) (r : Float) → c <ℕ R *ℕ C → get_elem? gs c ≡ Some r → abs (real r - vals dout (c /ℕ C)) ≤ k)
+    → BwdRes (sum_rows_sem x R C) ls dout p gs k
+unfolding linear_sems
+sum_rows-gen x R C ls dout gs k p lt el dm sm = near-of-elems gs (λ c. vals dout (c /ℕ C)) (R *ℕ C) k lt el
+
+sum_cols-gen : (x R C : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (k : ℝ) (p : ℕ)
+    → ((c : ℕ) → c <ℕ R *ℕ C → c <ℕ length gs)
+    → ((c : ℕ) (r : Float) → c <ℕ R *ℕ C → get_elem? gs c ≡ Some r → abs (real r - vals dout (c %ℕ C)) ≤ k)
+    → BwdRes (sum_cols_sem x R C) ls dout p gs k
+unfolding linear_sems
+sum_cols-gen x R C ls dout gs k p lt el dm sm = near-of-elems gs (λ c. vals dout (c %ℕ C)) (R *ℕ C) k lt el
+
+sum_mid-gen : (x O M I : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (k : ℝ) (p : ℕ)
+    → ((c : ℕ) → c <ℕ O *ℕ (M *ℕ I) → c <ℕ length gs)
+    → ((c : ℕ) (r : Float) → c <ℕ O *ℕ (M *ℕ I) → get_elem? gs c ≡ Some r
+        → abs (real r - vals dout (c /ℕ (M *ℕ I) *ℕ I +ℕ c %ℕ I)) ≤ k)
+    → BwdRes (sum_mid_sem x O M I) ls dout p gs k
+unfolding linear_sems
+sum_mid-gen x O M I ls dout gs k p lt el dm sm = near-of-elems gs (λ c. vals dout (c /ℕ (M *ℕ I) *ℕ I +ℕ c %ℕ I)) (O *ℕ (M *ℕ I)) k lt el
+
+-- ---- 5. SumAll and MeanAll: `fill_from_scalar(x.shape, dout, factor)`, every element dout[0] times the factor
+
+abbrev pub BwdCond_sum_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_sum_all v d at B M G = G ≤ rat (Q.nat (2 ^ 127))
+
+abbrev pub kappa'_sum_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_sum_all v d at B M G = rat (unit_error binary32) * G + rat (underflow_error binary32)
+
+pub bwd_sum_all : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_sum_all v d at B M G → BwdOp A0 dev (Op.SumAll v) d at t xt yt B M G (kappa'_sum_all v d at B M G)
+bwd_sum_all A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let n = (at v.field-0).numel in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.1 cg in
+    let f3 = rel.2 gs cs cg cc in
+    let lc : length cs ≡ n = f3.0 ∙ sym (ap (λ (D : Dims). D.numel) nf.12) in
+    let l01 : 0 <ℕ length gs = subst (λ L. 0 <ℕ L) (sym f3.1) omega in
+    let s = entry gs 0 in
+    let h0 : get_elem? gs 0 ≡ Some s = some-entry gs 0 l01 in
+    let fs : IsFinite s = fg 0 s l01 h0 in
+    let ws : abs (real s) ≤ G = wg 0 (subst (λ N. 0 <ℕ N) (sym (sum_all_sem-n v.field-0 n)) omega) in
+    let cap = cap-of-real s 127 (≤_trans _ _ _ ws cnd) in
+    let el : (k : ℕ) (r : Float) → k <ℕ n → get_elem? cs k ≡ Some r
+          → IsFinite r × (abs (real r - vals gs 0) ≤ rat (unit_error binary32) * G + rat (underflow_error binary32)) =
+      λ k r kn hr. let mc = mul1_close s r fs cap (f3.2 k s r h0 hr fs one32_finite) in (mc.0, ue-step _ _ G mc.1 ws) in
+    (cs, cc, fin-list cs n lc (λ k r kn hr. (el k r kn hr).0), lc ∙ sym (sum_all_sem-nin v.field-0 n p),
+      sum_all-gen v.field-0 n ls gs cs _ p (len-lt cs n lc) (λ k r kn hr. (el k r kn hr).1))
+
+abbrev pub BwdCond_mean_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_mean_all v d at B M G = ((at v.field-0).numel ≤ℕ 2 ^ 20) × (G ≤ rat (Q.nat (2 ^ 60)))
+
+abbrev pub kappa'_mean_all : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_mean_all v d at B M G = kappa_mean (at v.field-0).numel G
+
+pub bwd_mean_all : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_mean_all v d at B M G → BwdOp A0 dev (Op.MeanAll v) d at t xt yt B M G (kappa'_mean_all v d at B M G)
+bwd_mean_all A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let n = (at v.field-0).numel in
+    let f = rel.0 in
+    let fill = rel.2 in
+    let en : n ≡ xt.shape.numel = ap (λ (D : Dims). D.numel) nf.12 in
+    let mf : MeanFactor n f = subst (λ k. MeanFactor k f) (sym en) rel.1 in
+    let pn : 0 <ℕ n = mean-pos _ _ _ (mean_all-in _ _ B M _ rg).dom in
+    let hf' : HasVal f (fl binary32 (Q.◌/◌ Q.𝟙 (Q.nat n))) = mean-factor n f pn cnd.0 mf in
+    let hf : HasVal f (fl binary32 (Q.inv (Q.nat n))) = (hf'.0, hf'.1 ∙ ap (fl binary32) (div-one n)) in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs fill.1 cg in
+    let f3 = fill.2 gs cs cg cc in
+    let lc : length cs ≡ n = f3.0 ∙ sym en in
+    let w1 : Within (vals gs) 1 G = subst (λ N. Within (vals gs) N G) (mean_all_sem-n v.field-0 n) wg in
+    let cd : Capped gs 60 = capped-of gs 1 60 G f3.1 fg w1 cnd.1 in
+    let l01 : 0 <ℕ length gs = subst (λ L. 0 <ℕ L) (sym f3.1) omega in
+    let s = entry gs 0 in
+    let h0 : get_elem? gs 0 ≡ Some s = some-entry gs 0 l01 in
+    let cl : (i : ℕ) (w : Float) → get_elem? cs i ≡ Some w → MulEl (entry gs 0) f w = λ i w hw. f3.2 i s w h0 hw in
+    let rc = recip-close n f pn cnd.0 hf' in
+    let fcap : Q.◌≤◌ (Q.abs (val f)) (Q.nat (2 ^ 60)) =
+      SR.lin (rc.4 & nat_mono 2 (2 ^ 60) omega) (reify SR.atom) unfold SR.follows in tt in
+    let sc = cd 0 s h0 in
+    (cs, cc, λ i w li hw. mul_fin s f w sc.0 hf.0 sc.1 fcap (cl i w hw sc.0 hf.0), lc ∙ sym (mean_all_sem-nin v.field-0 n p),
+      at-zero (mean_all_sem v.field-0 n) ls gs cs (kappa_mean n G) p (mean_all_sem-ar v.field-0 n) lp
+        (mean_all_bwd v.field-0 n ls gs cs f G f3.1 lc cd w1 hf cl))
+
+-- ---- 6. SumRows, SumCols, SumMid: dout broadcast into zeros (`binary_bcast_col`, `_row`, `_mid` with `Add`)
+
+abbrev pub BwdCond_sum_rows : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_sum_rows v d at B M G = G ≤ rat (Q.nat (2 ^ 127))
+
+abbrev pub kappa'_sum_rows : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_sum_rows v d at B M G = rat (unit_error binary32) * G + rat (underflow_error binary32)
+
+pub bwd_sum_rows : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_sum_rows v d at B M G → BwdOp A0 dev (Op.SumRows v) d at t xt yt B M G (kappa'_sum_rows v d at B M G)
+bwd_sum_rows A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let R = (at v.field-0).rows in
+    let C = (at v.field-0).cols in
+    let z = rel.0 in
+    let zon : on_cpu z.storage ≡ true = rel.1.1 dc in
+    let zs = cpu_list z in
+    let cz : cpu_values z.storage ≡ Some zs = cpu_of_on z.storage zon in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (rel.2.1 ∙ zon) in
+    let E : at v.field-0 ≡ dims_of z.shape = nf.12 ∙ ap dims_of (sym rel.1.0) in
+    let f4 = subst (λ (D : Dims). (length cs ≡ length zs) × (length zs ≡ D.rows *ℕ D.cols) × (length gs ≡ D.rows)
+          × ColClause AddEl D.rows D.cols zs gs cs) (sym E) (rel.2.3 zs gs cs cz cg cc) in
+    let n = R *ℕ C in
+    let lc : length cs ≡ n = f4.0 ∙ f4.1 in
+    let wR : Within (vals gs) R G = subst (λ N. Within (vals gs) N G) (sum_rows_sem-n v.field-0 R C) wg in
+    let el = add0_el n (λ k. k /ℕ C) zs gs cs G (col_flat AddEl R C zs gs cs f4.3) (len-lt zs n f4.1)
+      (λ k kn. len-lt gs R f4.2 (k /ℕ C) (col_lt R C k kn)) (zeros-of zs xt.shape.numel (rel.1.2 zs cz)) (fin-of gs fg)
+      (λ k kn. wR (k /ℕ C) (col_lt R C k kn)) cnd in
+    (cs, cc, fin-list cs n lc (λ k r kn hr. (el k r kn hr).0), lc ∙ sym (sum_rows_sem-nin v.field-0 R C p),
+      sum_rows-gen v.field-0 R C ls gs cs _ p (len-lt cs n lc) (λ k r kn hr. (el k r kn hr).1))
+
+abbrev pub BwdCond_sum_cols : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_sum_cols v d at B M G = G ≤ rat (Q.nat (2 ^ 127))
+
+abbrev pub kappa'_sum_cols : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_sum_cols v d at B M G = rat (unit_error binary32) * G + rat (underflow_error binary32)
+
+pub bwd_sum_cols : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_sum_cols v d at B M G → BwdOp A0 dev (Op.SumCols v) d at t xt yt B M G (kappa'_sum_cols v d at B M G)
+bwd_sum_cols A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let R = (at v.field-0).rows in
+    let C = (at v.field-0).cols in
+    let z = rel.0 in
+    let zon : on_cpu z.storage ≡ true = rel.1.1 dc in
+    let zs = cpu_list z in
+    let cz : cpu_values z.storage ≡ Some zs = cpu_of_on z.storage zon in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (rel.2.1 ∙ zon) in
+    let E : at v.field-0 ≡ dims_of z.shape = nf.12 ∙ ap dims_of (sym rel.1.0) in
+    let f4 = subst (λ (D : Dims). (length cs ≡ length zs) × (length zs ≡ D.rows *ℕ D.cols) × (length gs ≡ D.cols)
+          × RowClause AddEl D.rows D.cols zs gs cs) (sym E) (rel.2.3 zs gs cs cz cg cc) in
+    let n = R *ℕ C in
+    let lc : length cs ≡ n = f4.0 ∙ f4.1 in
+    let wC : Within (vals gs) C G = subst (λ N. Within (vals gs) N G) (sum_cols_sem-n v.field-0 R C) wg in
+    let el = add0_el n (λ k. k %ℕ C) zs gs cs G (row_flat AddEl R C zs gs cs f4.3) (len-lt zs n f4.1)
+      (λ k kn. len-lt gs C f4.2 (k %ℕ C) (row_lt R C k kn)) (zeros-of zs xt.shape.numel (rel.1.2 zs cz)) (fin-of gs fg)
+      (λ k kn. wC (k %ℕ C) (row_lt R C k kn)) cnd in
+    (cs, cc, fin-list cs n lc (λ k r kn hr. (el k r kn hr).0), lc ∙ sym (sum_cols_sem-nin v.field-0 R C p),
+      sum_cols-gen v.field-0 R C ls gs cs _ p (len-lt cs n lc) (λ k r kn hr. (el k r kn hr).1))
+
+abbrev pub BwdCond_sum_mid : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_sum_mid v d at B M G = G ≤ rat (Q.nat (2 ^ 127))
+
+abbrev pub kappa'_sum_mid : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_sum_mid v d at B M G = rat (unit_error binary32) * G + rat (underflow_error binary32)
+
+pub bwd_sum_mid : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_sum_mid v d at B M G → BwdOp A0 dev (Op.SumMid v) d at t xt yt B M G (kappa'_sum_mid v d at B M G)
+bwd_sum_mid A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let O = (at v.field-0).d0 in
+    let Mm = (at v.field-0).d1 in
+    let I = (at v.field-0).d2 in
+    let z = rel.0 in
+    let zon : on_cpu z.storage ≡ true = rel.1.1 dc in
+    let zs = cpu_list z in
+    let cz : cpu_values z.storage ≡ Some zs = cpu_of_on z.storage zon in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (rel.2.1 ∙ zon) in
+    let E : at v.field-0 ≡ dims_of z.shape = nf.12 ∙ ap dims_of (sym rel.1.0) in
+    let f4 = subst (λ (D : Dims). (length cs ≡ length zs) × (length zs ≡ D.d0 *ℕ D.d1 *ℕ D.d2) × (length gs ≡ D.d0 *ℕ D.d2)
+          × MidClause AddEl D.d0 D.d1 D.d2 zs gs cs) (sym E) (rel.2.3 zs gs cs cz cg cc) in
+    let n = O *ℕ (Mm *ℕ I) in
+    let lz : length zs ≡ n = f4.1 ∙ mul_assoc O Mm I in
+    let lc : length cs ≡ n = f4.0 ∙ lz in
+    let wOI : Within (vals gs) (O *ℕ I) G = subst (λ N. Within (vals gs) N G) (sum_mid_sem-n v.field-0 O Mm I) wg in
+    let el = add0_el n (λ k. (k /ℕ (Mm *ℕ I)) *ℕ I +ℕ k %ℕ I) zs gs cs G (mid_flat AddEl O Mm I zs gs cs f4.3) (len-lt zs n lz)
+      (λ k kn. len-lt gs (O *ℕ I) f4.2 _ (mid_lt O Mm I k kn)) (zeros-of zs xt.shape.numel (rel.1.2 zs cz)) (fin-of gs fg)
+      (λ k kn. wOI _ (mid_lt O Mm I k kn)) cnd in
+    (cs, cc, fin-list cs n lc (λ k r kn hr. (el k r kn hr).0), lc ∙ sym (sum_mid_sem-nin v.field-0 O Mm I p),
+      sum_mid-gen v.field-0 O Mm I ls gs cs _ p (len-lt cs n lc) (λ k r kn hr. (el k r kn hr).1))
+
+-- ---- 7. Transpose: `transpose(dout)`, the last two dimensions swapped back (exact). The clause of the forward
+-- `transpose` gives the result's rank and count but not its dimensions, which the backward call reads off dout
+
+abbrev pub BwdCond_transpose : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_transpose v d at B M G =
+    (((at v.field-0).nd ≡ 2) × (d.d0 ≡ (at v.field-0).d1) × (d.d1 ≡ (at v.field-0).d0))
+    ⊎ (((at v.field-0).nd ≡ 3) × (d.d0 ≡ (at v.field-0).d0) × (d.d1 ≡ (at v.field-0).d2) × (d.d2 ≡ (at v.field-0).d1))
+
+abbrev pub kappa'_transpose : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_transpose v d at B M G = 𝟘
+
+tr-bwd-case : (v : Var) (d : Dims) (at : ℕ → Dims) (g c : Tensor) (ls : ℕ → List Float) (gs : List Float) (p : ℕ) (b : Bool)
+    → eqb (at v.field-0).nd 2 ≡ b → d ≡ dims_of g.shape
+    → ((((at v.field-0).nd ≡ 2) × (d.d0 ≡ (at v.field-0).d1) × (d.d1 ≡ (at v.field-0).d0))
+        ⊎ (((at v.field-0).nd ≡ 3) × (d.d0 ≡ (at v.field-0).d0) × (d.d1 ≡ (at v.field-0).d2) × (d.d2 ≡ (at v.field-0).d1)))
+    → ((at v.field-0).nd ≡ 2 → d.nd ≡ 2) → ((at v.field-0).nd ≡ 3 → d.nd ≡ 3)
+    → trule b (at v.field-0) d → length gs ≡ d.numel → AllFinite gs → cpu_values g.storage ≡ Some gs → Rel_transpose g c
+    → p <ℕ (transpose_of b v.field-0 (at v.field-0)).ar
+    → (cs : List Float) × (cpu_values c.storage ≡ Some cs) × AllFinite cs × (length cs ≡ (transpose_of b v.field-0 (at v.field-0)).nin p)
+      × BwdRes (transpose_of b v.field-0 (at v.field-0)) ls gs p cs 𝟘
+tr-bwd-case v d at g c ls gs p true eb Eg (inl k2) tn2 tn3 sr lgs fg cg rel lp =
+    let X = at v.field-0 in
+    let gnd : g.shape.ndim ≡ 2 = sym (ap (λ (D : Dims). D.nd) Eg) ∙ tn2 k2.0 in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.2 cg in
+    let c3 = rel.3 gs cs cg cc in
+    let e0 : get_or g.shape.dims 0 0 ≡ X.d1 = sym (ap (λ (D : Dims). D.d0) Eg) ∙ k2.1 in
+    let e1 : get_or g.shape.dims 1 0 ≡ X.d0 = sym (ap (λ (D : Dims). D.d1) Eg) ∙ k2.2 in
+    let tb : TransposedBatched 1 X.d1 X.d0 gs cs =
+      subst (λ a. TransposedBatched 1 X.d1 a gs cs) e1 (subst (λ a. TransposedBatched 1 a (get_or g.shape.dims 1 0) gs cs) e0 (c3.1 gnd)) in
+    let ld : length gs ≡ 1 *ℕ (X.d1 *ℕ X.d0) = lgs ∙ sym sr.0 in
+    let lc : length cs ≡ 1 *ℕ (X.d0 *ℕ X.d1) = c3.0 ∙ ld ∙ ap (λ w. 1 *ℕ w) (mul_comm X.d1 X.d0) in
+    (cs, cc, copy-finite _ _ gs cs lc (tb-elems 1 X.d0 X.d1 gs cs tb) fg, lc ∙ sym (transpose_sem-nin v.field-0 1 X.d0 X.d1 p),
+      at-zero (transpose_sem v.field-0 1 X.d0 X.d1) ls gs cs 𝟘 p (transpose_sem-ar v.field-0 1 X.d0 X.d1) lp (transpose_bwd v.field-0 1 X.d0 X.d1 ls gs cs ld lc tb))
+tr-bwd-case v d at g c ls gs p true eb Eg (inr k3) tn2 tn3 sr lgs fg cg rel lp =
+    let n2 : (at v.field-0).nd ≡ 2 = (eqb-eq-true_iff _ _).0 eb in
+    absurd (omega only (n2, k3.0))
+tr-bwd-case v d at g c ls gs p false eb Eg (inl k2) tn2 tn3 sr lgs fg cg rel lp = absurd ((eqb-eq-false_iff _ _).0 eb k2.0)
+tr-bwd-case v d at g c ls gs p false eb Eg (inr k3) tn2 tn3 sr lgs fg cg rel lp =
+    let X = at v.field-0 in
+    let gnd : g.shape.ndim ≡ 3 = sym (ap (λ (D : Dims). D.nd) Eg) ∙ tn3 k3.0 in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.2 cg in
+    let c3 = rel.3 gs cs cg cc in
+    let e0 : get_or g.shape.dims 0 0 ≡ X.d0 = sym (ap (λ (D : Dims). D.d0) Eg) ∙ k3.1 in
+    let e1 : get_or g.shape.dims 1 0 ≡ X.d2 = sym (ap (λ (D : Dims). D.d1) Eg) ∙ k3.2 in
+    let e2 : get_or g.shape.dims 2 0 ≡ X.d1 = sym (ap (λ (D : Dims). D.d2) Eg) ∙ k3.3 in
+    let tb : TransposedBatched X.d0 X.d2 X.d1 gs cs =
+      subst (λ a. TransposedBatched X.d0 X.d2 a gs cs) e2
+        (subst (λ a. TransposedBatched X.d0 a (get_or g.shape.dims 2 0) gs cs) e1
+          (subst (λ a. TransposedBatched a (get_or g.shape.dims 1 0) (get_or g.shape.dims 2 0) gs cs) e0 (c3.2 gnd))) in
+    let ld : length gs ≡ X.d0 *ℕ (X.d2 *ℕ X.d1) = lgs ∙ sym sr.0 in
+    let lc : length cs ≡ X.d0 *ℕ (X.d1 *ℕ X.d2) = c3.0 ∙ ld ∙ ap (λ w. X.d0 *ℕ w) (mul_comm X.d2 X.d1) in
+    (cs, cc, copy-finite _ _ gs cs lc (tb-elems X.d0 X.d1 X.d2 gs cs tb) fg, lc ∙ sym (transpose_sem-nin v.field-0 X.d0 X.d1 X.d2 p),
+      at-zero (transpose_sem v.field-0 X.d0 X.d1 X.d2) ls gs cs 𝟘 p (transpose_sem-ar v.field-0 X.d0 X.d1 X.d2) lp (transpose_bwd v.field-0 X.d0 X.d1 X.d2 ls gs cs ld lc tb))
+
+pub bwd_transpose : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_transpose v d at B M G → BwdOp A0 dev (Op.Transpose v) d at t xt yt B M G (kappa'_transpose v d at B M G)
+bwd_transpose A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let Eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let ex : (at v.field-0).nd ≡ xt.shape.ndim = ap (λ (D : Dims). D.nd) nf.12 in
+    let et : d.nd ≡ t.shape.ndim = ap (λ (D : Dims). D.nd) nf.11 in
+    let tn2 : (at v.field-0).nd ≡ 2 → d.nd ≡ 2 = λ h. et ∙ (nf.0.0 (sym ex ∙ h)).0 in
+    let tn3 : (at v.field-0).nd ≡ 3 → d.nd ≡ 3 = λ h. et ∙ (nf.0.1 (sym ex ∙ h)).0 in
+    let lgs : length gs ≡ d.numel = lg ∙ sym (ap (λ (D : Dims). D.numel) nf.11) in
+    tr-bwd-case v d at g c ls gs p (eqb (at v.field-0).nd 2) refl Eg cnd tn2 tn3 nf.1 lgs fg cg rel lp
+
+-- ---- 8. Reshape: dout itself, under the input's shape
+
+abbrev pub BwdCond_reshape : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_reshape v d at B M G = ⊤
+
+abbrev pub kappa'_reshape : Var → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_reshape v d at B M G = 𝟘
+
+pub bwd_reshape : (A0 : ℕ) (dev : Device) (v : Var) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_reshape v d at B M G → BwdOp A0 dev (Op.Reshape v) d at t xt yt B M G (kappa'_reshape v d at B M G)
+bwd_reshape A0 dev v d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let lgs : length gs ≡ d.numel = lg ∙ sym (ap (λ (D : Dims). D.numel) nf.11) in
+    (gs, rel.3 ∙ cg, fg, lgs ∙ sym (reshape_sem-nin v.field-0 d.numel p),
+      at-zero (reshape_sem v.field-0 d.numel) ls gs gs 𝟘 p (reshape_sem-ar v.field-0 d.numel) lp (reshape_bwd v.field-0 d.numel ls gs))
+
+-- ---- 9. Permute4: `permute4(dout, inverse_perm(perm))` (exact). The forward clause gives the result's count but not
+-- its dimensions, which the backward call reads off dout: they are the input's in the permuted order
+
+abbrev pub BwdCond_permute4 : Var → List ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_permute4 v perm d at B M G = (j : ℕ) → j <ℕ 4 → get_or (at v.field-0).dl (get_or perm j 0) 0 ≡ get_or d.dl j 0
+
+abbrev pub kappa'_permute4 : Var → List ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_permute4 v perm d at B M G = 𝟘
+
+pub bwd_permute4 : (A0 : ℕ) (dev : Device) (v : Var) (perm : List ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_permute4 v perm d at B M G → BwdOp A0 dev (Op.Permute4 v perm) d at t xt yt B M G (kappa'_permute4 v perm d at B M G)
+bwd_permute4 A0 dev v perm d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let dd = dim4 (at v.field-0) in
+    let pp = perm_at perm in
+    let q = rel.0 in
+    let rp = rel.2 in
+    let ok : PermOk pp = (nf.0.1, nf.0.2) in
+    let Eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let hd : (j : ℕ) → j <ℕ 4 → dd (pp j) ≡ get_or g.shape.dims j 0 = λ j lj. cnd j lj ∙ ap (λ (D : Dims). get_or D.dl j 0) Eg in
+    let hq : (j : ℕ) → j <ℕ 4 → get_or q (pp j) 0 ≡ j =
+      λ j lj. get_or-of-some q (pp j) 0 j (rel.1 j lj (λ k lk e. nf.0.2 k j lk lj e)) in
+    let hq' = inv-perm-pinv pp q ok hq in
+    let od : (a : ℕ) → a <ℕ 4 → odim g.shape.dims q a ≡ dd a = odim-inv dd pp g.shape.dims q ok hd hq' in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rp.5 cg in
+    let c3 = rp.6 gs cs cg cc in
+    let lc : length cs ≡ vol dd = c3.1 ∙ prod4-eq _ _ _ _ _ _ _ _ (od 0 omega) (od 1 omega) (od 2 omega) (od 3 omega) in
+    let lgs : length gs ≡ vol (pdims dd pp) = lg ∙ sym (ap (λ (D : Dims). D.numel) nf.11) ∙ sym nf.1.0 in
+    (cs, cc, copy-finite (vol dd) (pσ dd pp) gs cs lc (permute4_bwd-elems dd pp g.shape.dims q gs cs ok hd hq' c3.2) fg,
+      lc ∙ sym (permute4_sem-nin v.field-0 dd pp p),
+      at-zero (permute4_sem v.field-0 dd pp) ls gs cs 𝟘 p (permute4_sem-ar v.field-0 dd pp) lp (permute4_bwd_res v.field-0 dd pp g.shape.dims q ls gs cs hd hq lc lgs c3.2))
+
+-- ---- 10. Gather: `scatter_add_rows_(zeros, dout, idx)`, one rounding per addition (`kappa_gather` of ResidualBwdLinearMove)
+
+abbrev pub BwdCond_gather : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_gather tb idx d at B M G = (length idx.values ≤ℕ 2 ^ 20) × (G ≤ rat (Q.nat (2 ^ 64))) × (𝟘 ≤ G)
+
+abbrev pub kappa'_gather : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_gather tb idx d at B M G = kappa_scatter (length idx.values) G
+
+pub bwd_gather : (A0 : ℕ) (dev : Device) (tb : Var) (idx : Indices) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_gather tb idx d at B M G → BwdOp A0 dev (Op.Gather tb idx) d at t xt yt B M G (kappa'_gather tb idx d at B M G)
+bwd_gather A0 dev tb idx d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let X = at tb.field-0 in
+    let V = X.rows in
+    let D = X.cols in
+    let cnt = length idx.values in
+    let z = rel.0 in
+    let zon : on_cpu z.storage ≡ true = rel.1.1 dc in
+    let zs = cpu_list z in
+    let cz : cpu_values z.storage ≡ Some zs = cpu_of_on z.storage zon in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (rel.2.4 ∙ zon) in
+    let zz : zs ≡ replicate xt.shape.numel plus_zero = rel.1.2 zs cz in
+    let E : X ≡ dims_of z.shape = nf.12 ∙ ap dims_of (sym rel.1.0) in
+    let f3 = subst (λ (D' : Dims). (length cs ≡ length zs) × (length gs ≡ cnt *ℕ D'.cols) × ScatterAdded D'.rows D'.cols idx.values gs zs cs)
+      (sym E) (rel.2.6 gs zs cs cg cz cc) in
+    let lz : length zs ≡ V *ℕ D =
+      ap length zz ∙ length-replicate xt.shape.numel plus_zero ∙ sym (ap (λ (D' : Dims). D'.numel) nf.12) ∙ sym nf.1.1 in
+    let lc : length cs ≡ V *ℕ D = f3.0 ∙ lz in
+    let wn : Within (vals gs) (cnt *ℕ D) G = subst (λ N. Within (vals gs) N G) (gather_sem-n tb.field-0 V D cnt (index_of idx)) wg in
+    let cd : Capped gs 64 = capped-of gs (cnt *ℕ D) 64 G f3.1 fg wn cnd.1 in
+    let hz = zeros-of zs xt.shape.numel zz in
+    let hi : (i : ℕ) → i <ℕ cnt → get_elem? idx.values i ≡ Some (pos (index_of idx i)) =
+      λ i li. (index-at to_nat (λ k. refl) idx.values z.shape.rows rel.2.2 i li).0 in
+    let hyp : ScatterHyp idx.values gs zs = (cnd.0, cd, zeros-capped zs hz) in
+    (cs, cc, scatter-finite V D idx.values gs zs cs f3.2 hyp lc, lc ∙ sym (gather_sem-nin tb.field-0 V D cnt (index_of idx) p),
+      at-zero (gather_sem tb.field-0 V D cnt (index_of idx)) ls gs cs (kappa_scatter cnt G) p (gather_sem-ar tb.field-0 V D cnt (index_of idx)) lp
+        (gather_bwd tb.field-0 V D cnt (index_of idx) idx.values ls zs gs cs G refl hi cnd.0 lz lc hz cd wn cnd.2 f3.2))
+
+-- ---- 11. ScatterAdd: `gather_rows(dout, idx)` (exact). The forward clause gives the result's rows and count but not its
+-- columns, which the backward call reads off dout
+
+abbrev pub BwdCond_scatter_add : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_scatter_add src idx d at B M G = d.cols ≡ (at src.field-0).cols
+
+abbrev pub kappa'_scatter_add : Var → Indices → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_scatter_add src idx d at B M G = 𝟘
+
+pub bwd_scatter_add : (A0 : ℕ) (dev : Device) (src : Var) (idx : Indices) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_scatter_add src idx d at B M G → BwdOp A0 dev (Op.ScatterAdd src idx) d at t xt yt B M G (kappa'_scatter_add src idx d at B M G)
+bwd_scatter_add A0 dev src idx d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let D = (at src.field-0).cols in
+    let cnt = length idx.values in
+    let Eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let ecol : get_or g.shape.dims (g.shape.ndim -ℕ 1) 0 ≡ D = sym (ap (λ (D' : Dims). D'.cols) Eg) ∙ cnd in
+    let erow : g.shape.rows ≡ d.rows = sym (ap (λ (D' : Dims). D'.rows) Eg) in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.5 cg in
+    let c3 = subst (λ k. (length cs ≡ cnt *ℕ k) × (length gs ≡ g.shape.rows *ℕ k) × Gathered k idx.values gs cs) ecol (rel.6 gs cs cg cc) in
+    let ld : length gs ≡ d.rows *ℕ D = c3.1 ∙ ap (λ r. r *ℕ D) erow in
+    let hi : (i : ℕ) → i <ℕ cnt → get_elem? idx.values i ≡ Some (pos (index_of idx i)) =
+      λ i li. (index-at to_nat (λ k. refl) idx.values g.shape.rows rel.4 i li).0 in
+    (cs, cc, copy-finite (cnt *ℕ D) (λ k. index_of idx (k /ℕ D) *ℕ D +ℕ k %ℕ D) gs cs c3.0 (gather-elems D cnt (index_of idx) idx.values gs cs hi c3.2) fg,
+      c3.0 ∙ sym (scatter_add_sem-nin src.field-0 cnt D d.rows (index_of idx) p),
+      at-zero (scatter_add_sem src.field-0 cnt D d.rows (index_of idx)) ls gs cs 𝟘 p (scatter_add_sem-ar src.field-0 cnt D d.rows (index_of idx)) lp
+        (scatter_add_bwd src.field-0 cnt D d.rows (index_of idx) idx.values ls gs cs hi ld c3.0 c3.2))
+
+-- ---- 12. Patchify and Unpatchify: each the other's inverse on dout (exact). The forward clause of `patchify` gives
+-- the result's rows and count but not its leading dimension, which the backward call reads off dout
+
+abbrev pub BwdCond_patchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_patchify v p d at B M G = d.d0 ≡ (at v.field-0).d0
+
+abbrev pub kappa'_patchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_patchify v p d at B M G = 𝟘
+
+pub bwd_patchify : (A0 : ℕ) (dev : Device) (v : Var) (pp : ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_patchify v pp d at B M G → BwdOp A0 dev (Op.Patchify v pp) d at t xt yt B M G (kappa'_patchify v pp d at B M G)
+bwd_patchify A0 dev v pp d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let X = at v.field-0 in
+    let Bq = X.d0 in
+    let C = X.d1 in
+    let hp = X.d2 /ℕ pp in
+    let wp = X.d3 /ℕ pp in
+    let N = Bq *ℕ (hp *ℕ (wp *ℕ (C *ℕ (pp *ℕ pp)))) in
+    let Eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let eg0 : get_or g.shape.dims 0 0 ≡ Bq = sym (ap (λ (D : Dims). D.d0) Eg) ∙ cnd in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.9 cg in
+    let c3 = subst (λ (D : Dims). (length gs ≡ get_or g.shape.dims 0 0 *ℕ (D.d2 /ℕ pp *ℕ (D.d3 /ℕ pp *ℕ (D.d1 *ℕ (pp *ℕ pp)))))
+          × (length cs ≡ get_or g.shape.dims 0 0 *ℕ D.d1 *ℕ D.d2 *ℕ D.d3)
+          × Unpatchified (get_or g.shape.dims 0 0) D.d1 (D.d2 /ℕ pp) (D.d3 /ℕ pp) pp gs cs)
+      (sym nf.12) (rel.10 gs cs cg cc) in
+    let c3' = subst (λ b. (length gs ≡ b *ℕ (hp *ℕ (wp *ℕ (C *ℕ (pp *ℕ pp))))) × (length cs ≡ b *ℕ C *ℕ X.d2 *ℕ X.d3)
+          × Unpatchified b C hp wp pp gs cs) eg0 c3 in
+    let fx = nf.0.8 (ls 0) ts nf.3 nf.2 in
+    let fx0 : length (ls 0) ≡ X.d0 *ℕ X.d1 *ℕ X.d2 *ℕ X.d3 =
+      subst (λ (D : Dims). length (ls 0) ≡ D.d0 *ℕ D.d1 *ℕ D.d2 *ℕ D.d3) (sym nf.12) fx.0 in
+    let lc : length cs ≡ N = c3'.1 ∙ sym fx0 ∙ nf.9 ∙ sym (ap (λ (D : Dims). D.numel) nf.12) ∙ sym nf.1.1 in
+    (cs, cc, copy-finite N (patch_σ C hp wp pp) gs cs lc (unpatch-elems Bq C hp wp pp gs cs c3'.2) fg,
+      lc ∙ sym (patchify_sem-nin v.field-0 Bq C hp wp pp p),
+      at-zero (patchify_sem v.field-0 Bq C hp wp pp) ls gs cs 𝟘 p (patchify_sem-ar v.field-0 Bq C hp wp pp) lp (patchify_bwd_res v.field-0 Bq C hp wp pp ls gs cs lc c3'.0 c3'.2))
+
+abbrev pub BwdCond_unpatchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → Type 0
+BwdCond_unpatchify v p d at B M G = ⊤
+
+abbrev pub kappa'_unpatchify : Var → ℕ → Dims → (ℕ → Dims) → ℝ → ℝ → ℝ → ℝ
+kappa'_unpatchify v p d at B M G = 𝟘
+
+pub bwd_unpatchify : (A0 : ℕ) (dev : Device) (v : Var) (pp : ℕ) (d : Dims) (at : ℕ → Dims) (t xt yt : Tensor) (B M G : ℝ)
+    → BwdCond_unpatchify v pp d at B M G → BwdOp A0 dev (Op.Unpatchify v pp) d at t xt yt B M G (kappa'_unpatchify v pp d at B M G)
+bwd_unpatchify A0 dev v pp d at t xt yt B M G cnd ls ts nf rg g gs gsh cg fg lg wg dc p lp c rel =
+    let Bq = d.d0 in
+    let C = d.d1 in
+    let hp = d.d2 /ℕ pp in
+    let wp = d.d3 /ℕ pp in
+    let N = Bq *ℕ (hp *ℕ (wp *ℕ (C *ℕ (pp *ℕ pp)))) in
+    let Eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cs = cpu_list c in
+    let cc : cpu_values c.storage ≡ Some cs = cpu-same c g gs rel.7 cg in
+    let c3 = subst (λ (D : Dims). (length gs ≡ D.d0 *ℕ D.d1 *ℕ D.d2 *ℕ D.d3)
+          × (length cs ≡ D.d0 *ℕ (D.d2 /ℕ pp *ℕ (D.d3 /ℕ pp)) *ℕ (D.d1 *ℕ pp *ℕ pp))
+          × Patchified D.d0 D.d1 (D.d2 /ℕ pp) (D.d3 /ℕ pp) pp gs cs)
+      (sym Eg) (rel.8 gs cs cg cc) in
+    let lc : length cs ≡ N = c3.1 ∙ prod-shuffle Bq hp wp C pp in
+    let lgs : length gs ≡ N = lg ∙ sym (ap (λ (D : Dims). D.numel) nf.11) ∙ sym nf.1.0 in
+    (cs, cc, copy-finite N (patch_π C hp wp pp) gs cs lc (patch-elems Bq C hp wp pp gs cs c3.2) fg,
+      lc ∙ sym (unpatchify_sem-nin v.field-0 Bq C hp wp pp p),
+      at-zero (unpatchify_sem v.field-0 Bq C hp wp pp) ls gs cs 𝟘 p (unpatchify_sem-ar v.field-0 Bq C hp wp pp) lp (unpatchify_bwd_res v.field-0 Bq C hp wp pp ls gs cs lc lgs c3.2))

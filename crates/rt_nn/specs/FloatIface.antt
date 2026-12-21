@@ -35,6 +35,8 @@ from Rattle.rt_tensor.specs.Calculus.PerturbLinear use sum_all_perturb, mean_all
 from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use softmax_perturb, cross_entropy_perturb, glu_perturb, layernorm_perturb
 from Rattle.rt_tensor.specs.Calculus.NodesFlow.Perturb use modulate_perturbsem, attention_perturbsem, patchify_perturb, unpatchify_perturb
 from Rattle.rt_nn.specs.Chain use index_of, shift_of
+from Rattle.rt_nn.specs.Chain use dim4, perm_at
+from Rattle.rt_tensor.specs.Calculus.NodesPermute.Perturb use permute4_perturb
 
 -- ---- 1. the perturbation data of every node
 
@@ -121,7 +123,7 @@ perturb_of (Op.Modulate x cond scale_at shift_at base) d at =
     modulate_perturbsem x.field-0 cond.field-0 d.d0 d.d1 d.d2 (at cond.field-0).d1 scale_at (shift_of shift_at) (real base)
 perturb_of (Op.LayerNorm x mean rstd eps) d at = ln_perturb_pick x.field-0 d.rows d.cols (val eps) (≤_dec (val eps) Q.𝟘)
 perturb_of (Op.Transpose x) d at = transpose_perturb_of (eqb (at x.field-0).nd 2) x.field-0 (at x.field-0)
-perturb_of (Op.Permute4 x perm) d at = no_range (sem_of (Op.Permute4 x perm) d at)
+perturb_of (Op.Permute4 x perm) d at = permute4_perturb x.field-0 (dim4 (at x.field-0)) (perm_at perm)
 perturb_of (Op.Reshape x) d at = reshape_perturb x.field-0 d.numel
 perturb_of (Op.Gather table idx) d at =
     gather_perturb table.field-0 (at table.field-0).rows (at table.field-0).cols (length idx.values) (index_of idx)
