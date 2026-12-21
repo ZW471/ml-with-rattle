@@ -1086,6 +1086,36 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `BwdOp` is yet proved from its clause and the residual lemmas, so every kernel's residual remains a hypothesis of
   the theorem.
 
+- **The op-level residuals of the elementwise family.** `crates/rt_nn/specs/FloatFwdUnary.antt`, `FloatBwdUnary.antt`
+  and `FloatBwdBinary.antt` prove `FwdOp` and `BwdOp` of `FloatIface.antt` for `Op.Unary` (all eighteen `UnOp`s),
+  `Op.Binary`, `Op.BcastRow`, `Op.BcastCol`, `Op.BcastMid` (add, sub, mul, div, both positions) and `Op.Glu`, from the op
+  layer's clauses (`OpRel`, `GradRel`), the range of each node's perturbation data and the residual lemmas, under
+  Type-0 conditions on the range's bound B and margin M, the upstream gradient's bound G and the node's parameters
+  (`FwdCond_unary`, `FwdCond_binary` for the four binary variants, `FwdCond_glu`, `BwdCond_unary`, `BwdCond_binary`,
+  `BwdCond_bcast` with the reduction's term count, `BwdCond_glu`), with explicit constants (`kappa_unary`,
+  `kappa_binary`, `kappa_glu`, `kappa'_unary`, `kappa'_binary`, `kappa'_bcast`, `kappa'_glu`). Forward: 0 for -x,
+  ReLU, |x| and the clamp (finite bounds); one rounding, 2^-24 Y + 2^-150, for x x, x p0, x + p0 (finite p0) and 1 / x
+  (Y = B B, B |p0|, B + |p0|, B, each at most 2^127); a part in 2^e, rel e Y + 2^-150 with rel e = 2^-e + 2^-24 +
+  2^-e 2^-24, for exp (Y = e^B ≤ 2^127), log, sqrt (e = 2000) and 1 / sqrt x (Y = B ≤ 2^127), powers (finite p0,
+  Y = e^(|p0| B) ≤ 2^127), SiLU (B ≤ 64, Y = B), tanh, sin, cos (Y = 1, no condition) and the sigmoid (B ≤ 64); the
+  ops with a domain ask a positive margin; 2^-24 (B + B) + 2^-150 for add and sub and 2^-24 B B + 2^-150 for mul and
+  div (a positive margin), elementwise and broadcast alike; 2^-21 B + 2^-150 for GLU (B ≤ 64). Backward: each
+  gradient is a finite CPU list of the input's size; for a unary op `un_err G FB E` = 2^-24 G FB + 2^-150 + G E,
+  with the derivative value's bound FB and error E at B (L = B for log, sqrt, 1 / sqrt x and 1 / x, L =
+  e^(|p0 - 1| B) for powers, whose clause asks |p0| ≤ 2^10 and (1 + |p0|) L ≤ 2^120), a positive margin, the
+  derivative clause's caps (B ≤ 2^100 for exp, x x and log, B ≤ 2^100 with B^3 ≤ 2^100 for 1 / sqrt x, B ≤ 2^50 with
+  B B ≤ 2^100 for 1 / x, B ≤ 64 under the sigmoid) and G FB ≤ 2^120; `glu_err G B` for GLU (B ≤ 64, G and G B at
+  most 2^120); 0 for add and sub, 2^-24 G B + 2^-150 for mul (G, B ≤ 2^60), the larger of the quotient's and the
+  divisor's chain's constant for div (`DivbHyp G B B`, a positive margin); for a broadcast, the larger of the big
+  input's constant and the small input's, the reduction's fold error (`kappa_fold` over the rows or the middle axis,
+  `kappa_all` over the columns) of terms at most G, G B + κ or G B^3 + κ plus the count times κ, for at most 2^20
+  terms of at most 2^50. No condition says that a value is other than 0: `ForwardModel` now states the exact result
+  where the formula is 0 (a finite float of value 0 for x x, SiLU, tanh and sin at 0, x p0 = 0 and x + p0 = 0, and
+  1.0 for `x.powf(0)`), `DerivModel` too (Square and Cos at 0; Tanh's `1.0 - t * t` is exactly 1 at 0), and
+  `GluElement` for a 0 upstream gradient (`proofs/ZeroCases.antt`: a product or a sum of value 0 is a 0, the
+  library's `sin` and `tanh` keep a 0), so the residual lemmas no longer ask for nonzero inputs, upstream gradients
+  or exponents; the unary backward residuals and GLU's also give the gradients finite (`UnBwd`, `glu_bwd_fin`).
+
 ## What is not proved yet, and how it is covered instead
 
 - **The ranges.** `powf`'s derivative is within a part in `2^22` of the derivative only where its

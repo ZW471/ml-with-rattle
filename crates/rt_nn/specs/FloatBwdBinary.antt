@@ -1,0 +1,950 @@
+-- The backward residuals of the binary operations and their broadcasts at the op level (`BwdOp` of
+-- `FloatIface.antt`), from the clauses of the gradients `local_gradients` hands each input (`GradRel`: `BinGrad`,
+-- `BcastGrad`): the upstream gradient itself (add, sub's first input, a broadcast's add and sub on its big input), its
+-- negation (`unary(Neg)`), the products and quotients by the other input (`mul`, `div`, a broadcast of them), the
+-- chain dout a / b / b negated (a divisor's gradient), and the reductions over the broadcast axis (`sum_cols`,
+-- `sum_rows`, `sum_mid`). Each gradient is a CPU list (the clauses keep the device), finite and within the residual
+-- lemma's constant of `ResidualBwdLinear.antt` of the local gradient; the constant of an operation with two inputs is
+-- the larger of its two positions'. The conditions `BwdCond_*`: the caps of the product and quotient clauses (G and B
+-- at most 2^60, `DivbHyp`'s room for the chain, a positive margin for the divisor's gap), the reductions' (at most 2^20
+-- terms of at most 2^50, `TermsHyp`), and nothing for add and sub but those of the reductions.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, length, true, ⊤, ◌≡◌
+from native.List use get_elem?, get_or
+from RattleIeee.Float use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use max-le, ≤_refl
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Tensor, ops-BinOp as BinOp
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs.Chain use Dims, dims_of
+from Rattle.rt_nn.specs.FloatIface use BwdOp, NodeFacts
+from Rattle.rt_nn.specs.FloatRun use cpu_list, cpu_of_on, on_of_cpu
+from Rattle.rt_nn.specs.FloatFwdUnary use bcast_col_range, bcast_mid_range, bcast_row_range, bin_facts, binary_range, col_facts, mid_facts, row_facts
+from Rattle.rt_nn.specs.Chain use bcast_col_of, bcast_mid_of, bcast_row_of
+from Rattle.rt_nn.specs.FloatBwdUnary use allfin_of
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.PerturbBinary use RangeAB, RangeDiv
+from Rattle.rt_tensor.specs.Calculus.PerturbBinaryLemmas use apart_of_abs
+from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use rinv_size
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, Finite, abs-le-near, cap-of-real, entry-of, len-lt, lt-of-some, mul_fin, near-weaken, some-entry
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.ResidualGlue use div_range_of
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use BinClause, DivEl, FlatClause, MulEl, NegEl, UnClause, bin_flat, col_flat, kappa_mul, mid_flat, prod_terms, row_flat
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use RowClause as RowClauseE, ColClause as ColClauseE, MidClause as MidClauseE
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearSum use RowsSum, kappa_all, kappa_fold, row_at-entry, row_at-length
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, MidSum, SumHyp, TermsHyp, row_at
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use binary_open, col_lt, mid_lt, rect_lt, row_lt
+from native.Nat use div-add-mod'
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearDiv use DivbHyp, div_fin, divb_capped, divb_term, flat_divb, kappa_div, kappa_divb, nz-of-apart, prod4
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinear use add_bwd, div_bwd_a, div_bwd_b, mul_bwd_a, mul_bwd_b, sub_bwd_a, sub_bwd_b
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinear use
+    bcast_col_add_bwd_a, bcast_col_add_bwd_b, bcast_col_div_bwd_a, bcast_col_div_bwd_b, bcast_col_mul_bwd_a, bcast_col_mul_bwd_b,
+    bcast_col_sub_bwd_a, bcast_col_sub_bwd_b, bcast_mid_add_bwd_a, bcast_mid_add_bwd_b, bcast_mid_div_bwd_a, bcast_mid_div_bwd_b,
+    bcast_mid_mul_bwd_a, bcast_mid_mul_bwd_b, bcast_mid_sub_bwd_a, bcast_mid_sub_bwd_b, bcast_row_add_bwd_a, bcast_row_add_bwd_b,
+    bcast_row_div_bwd_a, bcast_row_div_bwd_b, bcast_row_mul_bwd_a, bcast_row_mul_bwd_b, bcast_row_sub_bwd_a, bcast_row_sub_bwd_b
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use add_sem, add_sem-ar, add_sem-nin, div_sem, div_sem-ar, div_sem-n, div_sem-nin, mul_sem, mul_sem-ar, mul_sem-n, mul_sem-nin, sub_sem, sub_sem-ar, sub_sem-nin
+
+-- ---- 1. lists and their caps
+
+-- a tensor on the CPU holds its list
+pub on_list : (c : Tensor) → on_cpu c.storage ≡ true → cpu_values c.storage ≡ Some (cpu_list c)
+on_list c e = cpu_of_on c.storage e
+
+-- every element read from a finite list is finite
+pub finite_of : (xs : List Float) → AllFinite xs → Finite xs
+finite_of xs af k v h = af k v (lt-of-some xs k v h) h
+
+pub all_of : (xs : List Float) → Finite xs → AllFinite xs
+all_of xs f i v l h = f i v h
+
+-- a finite list of n values at most B ≤ 2^e in size is capped at 2^e
+pub capped_of : (xs : List Float) (n e : ℕ) (B : ℝ) → AllFinite xs → length xs ≡ n → Within (vals xs) n B
+    → B ≤ rat (Q.nat (2 ^ e)) → Capped xs e
+capped_of xs n e B af l w hB k v h =
+    let lk : k <ℕ length xs = lt-of-some xs k v h in
+    let ev = entry-of xs k v lk h in
+    (af k v lk h,
+     cap-of-real v e (subst (λ z. abs (real z) ≤ rat (Q.nat (2 ^ e))) ev
+       (lin (w k (subst (λ m. k <ℕ m) l lk) & hB) (reify atom) unfold follows in tt)))
+
+-- k is below the larger of two constants, and so is the other
+pub le_max_l : (a b : ℝ) → a ≤ max a b
+le_max_l a b = ((max-le a b (max a b)).0 (≤_refl _)).0
+
+pub le_max_r : (a b : ℝ) → b ≤ max a b
+le_max_r a b = ((max-le a b (max a b)).0 (≤_refl _)).1
+
+-- a residual at a smaller constant
+pub bwd_weaken : (S : Rattle.rt_tensor.specs.Calculus.Arena.NodeSem) (ls : ℕ → List Float) (gs : List Float) (p : ℕ) (cs : List Float) (k k' : ℝ)
+    → BwdRes S ls gs p cs k → k ≤ k' → BwdRes S ls gs p cs k'
+bwd_weaken S ls gs p cs k k' R e d s = near-weaken _ _ _ k k' (R d s) e
+
+-- ---- 2. the gradients' lists are finite: a negation, a product and a quotient of capped values, the divisor's chain
+
+pub neg_fins : (n : ℕ) (xs out : List Float) → UnClause NegEl xs out → length out ≡ n → length xs ≡ n → Finite xs → AllFinite out
+neg_fins n xs out cl lo lx fx i r l h =
+    let lxi : i <ℕ length xs = subst (λ m. i <ℕ m) (sym lx) (subst (λ m. i <ℕ m) lo l) in
+    let hx = some-entry xs i lxi in
+    (cl i (entry xs i) r hx h (fx i (entry xs i) hx)).0
+
+pub flat_mul_fins : (n : ℕ) (bi : ℕ → ℕ) (xs ys out : List Float) → FlatClause MulEl n bi xs ys out
+    → length out ≡ n → ((k : ℕ) → k <ℕ n → k <ℕ length xs) → ((k : ℕ) → k <ℕ n → bi k <ℕ length ys)
+    → Capped xs 60 → Capped ys 60 → AllFinite out
+flat_mul_fins n bi xs ys out cl lo lx ly cx cy i r l h =
+    let li : i <ℕ n = subst (λ m. i <ℕ m) lo l in
+    let hx = some-entry xs i (lx i li) in
+    let hy = some-entry ys (bi i) (ly i li) in
+    let X = cx i (entry xs i) hx in
+    let Y = cy (bi i) (entry ys (bi i)) hy in
+    mul_fin (entry xs i) (entry ys (bi i)) r X.0 Y.0 X.1 Y.1 (cl i (entry xs i) (entry ys (bi i)) r li hx hy h X.0 Y.0)
+
+pub flat_div_fins : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (xs ys out : List Float) (I : ℝ)
+    → FlatClause DivEl n bi xs ys out → length out ≡ n → ((k : ℕ) → k <ℕ n → k <ℕ length xs) → ((j : ℕ) → j <ℕ nb → j <ℕ length ys)
+    → Capped xs 60 → Finite ys → ((j : ℕ) → j <ℕ nb → vals ys j # 𝟘)
+    → ((j : ℕ) → j <ℕ nb → (h : vals ys j # 𝟘) → abs (inv (vals ys j) h) ≤ I) → I ≤ rat (Q.nat (2 ^ 60)) → AllFinite out
+flat_div_fins n nb bi bi_lt xs ys out I cl lo lx ly cx fy ap hI i60 i r l h =
+    let li : i <ℕ n = subst (λ m. i <ℕ m) lo l in
+    let hx = some-entry xs i (lx i li) in
+    let hy = some-entry ys (bi i) (ly (bi i) (bi_lt i li)) in
+    let X = cx i (entry xs i) hx in
+    let Yf = fy (bi i) (entry ys (bi i)) hy in
+    let A = ap (bi i) (bi_lt i li) in
+    div_fin (entry xs i) (entry ys (bi i)) r A X.0 Yf X.1
+      (lin (hI (bi i) (bi_lt i li) A & i60) (reify atom) unfold follows in tt)
+      (cl i (entry xs i) (entry ys (bi i)) r li hx hy h X.0 Yf (nz-of-apart (entry ys (bi i)) A))
+
+-- the divisor's chain dout a / b / b, negated: finite where `flat_divb` bounds the chain
+pub divb_fins : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (dout al bl t1 t2 t3 out : List Float) (G A I : ℝ)
+    → BinClause MulEl dout al t1 → FlatClause DivEl n bi t1 bl t2 → FlatClause DivEl n bi t2 bl t3
+    → length dout ≡ n → length al ≡ n → length bl ≡ nb → length t1 ≡ n → length t2 ≡ n → length t3 ≡ n
+    → Capped dout 60 → Capped al 60 → Finite bl → Within (vals dout) n G → Within (vals al) n A
+    → ((j : ℕ) → j <ℕ nb → (h : vals bl j # 𝟘) → abs (inv (vals bl j) h) ≤ I) → DivbHyp G A I
+    → ((j : ℕ) → j <ℕ nb → vals bl j # 𝟘)
+    → (k : ℕ) → k <ℕ n → IsFinite (entry t3 k)
+divb_fins n nb bi bi_lt dout al bl t1 t2 t3 out G A I m1 d2 d3 ld la lb l1 l2 l3 cd ca fb hG hA hI hy ap k lk =
+    (flat_divb n nb bi bi_lt dout al bl t1 t2 t3 G A I m1 d2 d3 ld la lb l1 l2 l3 cd ca fb hG hA hI hy k lk (ap (bi k) (bi_lt k lk))).0
+
+-- ---- 3. Op.Binary
+
+abbrev pub cap60 : ℝ
+cap60 = rat (Q.nat (2 ^ 60))
+
+abbrev pub BwdCond_binary : BinOp → ℝ → ℝ → ℝ → Type 0
+BwdCond_binary BinOp.Add B M G = ⊤
+BwdCond_binary BinOp.Sub B M G = ⊤
+BwdCond_binary BinOp.Mul B M G = (G ≤ cap60) × (B ≤ cap60)
+BwdCond_binary BinOp.Div B M G = (𝟘 < M) × (G ≤ cap60) × (B ≤ cap60) × DivbHyp G B B
+
+abbrev pub kappa'_binary : BinOp → ℝ → ℝ → ℝ → ℝ
+kappa'_binary BinOp.Add B M G = 𝟘
+kappa'_binary BinOp.Sub B M G = 𝟘
+kappa'_binary BinOp.Mul B M G = kappa_mul G B
+kappa'_binary BinOp.Div B M G = max (kappa_div G B) (kappa_divb G B B)
+
+-- p < 2 at a second position: it is 1
+pub one_of : (q : ℕ) → suc q <ℕ 2 → q ≡ 0
+one_of q l = omega only (l)
+
+pub bwd_binary : (A0 : ℕ) (dev : Device) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_binary op B M G
+    → BwdOp A0 dev (Op.Binary op a b) d at t x y B M G (kappa'_binary op B M G)
+bwd_binary A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv p lp cg rel =
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (add_sem-nin a.field-0 b.field-0 d.numel p), add_bwd a.field-0 b.field-0 d.numel ls gs p)
+bwd_binary A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (sub_sem-nin a.field-0 b.field-0 d.numel 0), sub_bwd_a a.field-0 b.field-0 d.numel ls gs)
+bwd_binary A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (sub_sem-ar a.field-0 b.field-0 d.numel) lp) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.2 gs (cpu_list cg) gc cc in
+    let lc : length (cpu_list cg) ≡ d.numel = E.0 ∙ lg in
+    (cpu_list cg, cc, neg_fins d.numel gs (cpu_list cg) E.1 lc lg (finite_of gs gf),
+     lc ∙ sym (sub_sem-nin a.field-0 b.field-0 d.numel (suc q)),
+     subst (λ w. BwdRes (sub_sem a.field-0 b.field-0 d.numel) ls gs (suc w) (cpu_list cg) 𝟘) (sym q0)
+       (sub_bwd_b a.field-0 b.field-0 d.numel ls gs (cpu_list cg) lg lc (finite_of gs gf) E.1))
+bwd_binary A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = bin_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Mul a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    let wd : Within (vals gs) d.numel G = subst (λ m. Within (vals gs) m G) (mul_sem-n a.field-0 b.field-0 d.numel) gw in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.numel = E.0 ∙ lg in
+    let cd = capped_of gs d.numel 60 G gf lg wd c.0 in
+    let cb = capped_of (ls 1) d.numel 60 B nf.7 F.2 R.rb c.1 in
+    (cpu_list cg, cc,
+     flat_mul_fins d.numel (λ k. k) gs (ls 1) (cpu_list cg) (bin_flat MulEl d.numel gs (ls 1) (cpu_list cg) E.2) lc
+       (len-lt gs _ lg) (len-lt (ls 1) _ F.2) cd cb,
+     lc ∙ sym (mul_sem-nin a.field-0 b.field-0 d.numel 0),
+     mul_bwd_a a.field-0 b.field-0 d.numel ls gs (cpu_list cg) B G lg F.2 lc cd cb wd R.rb E.2)
+bwd_binary A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = bin_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Mul a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (mul_sem-ar a.field-0 b.field-0 d.numel) lp) in
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    let wd : Within (vals gs) d.numel G = subst (λ m. Within (vals gs) m G) (mul_sem-n a.field-0 b.field-0 d.numel) gw in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 0) (cpu_list cg) gc nf.3 cc in
+    let lc : length (cpu_list cg) ≡ d.numel = E.0 ∙ lg in
+    let cd = capped_of gs d.numel 60 G gf lg wd c.0 in
+    let ca = capped_of (ls 0) d.numel 60 B nf.6 F.1 R.ra c.1 in
+    (cpu_list cg, cc,
+     flat_mul_fins d.numel (λ k. k) gs (ls 0) (cpu_list cg) (bin_flat MulEl d.numel gs (ls 0) (cpu_list cg) E.2) lc
+       (len-lt gs _ lg) (len-lt (ls 0) _ F.1) cd ca,
+     lc ∙ sym (mul_sem-nin a.field-0 b.field-0 d.numel (suc q)),
+     subst (λ w. BwdRes (mul_sem a.field-0 b.field-0 d.numel) ls gs (suc w) (cpu_list cg) (kappa_mul G B)) (sym q0)
+       (mul_bwd_b a.field-0 b.field-0 d.numel ls gs (cpu_list cg) B G lg F.1 lc cd ca wd R.ra E.2))
+bwd_binary A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = bin_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Div a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    let D = div_range_of B M d.numel d.numel (ins_of ls) R c.0 in
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    let wd : Within (vals gs) d.numel G = subst (λ m. Within (vals gs) m G) (div_sem-n a.field-0 b.field-0 d.numel) gw in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.numel = E.0 ∙ lg in
+    let cd = capped_of gs d.numel 60 G gf lg wd c.1 in
+    let hi : (j : ℕ) → j <ℕ d.numel → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.numel → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    (cpu_list cg, cc,
+     flat_div_fins d.numel d.numel (λ k. k) (λ k l. l) gs (ls 1) (cpu_list cg) B (bin_flat DivEl d.numel gs (ls 1) (cpu_list cg) E.2) lc
+       (len-lt gs _ lg) (len-lt (ls 1) _ F.2) cd (finite_of (ls 1) nf.7) ap hi c.2,
+     lc ∙ sym (div_sem-nin a.field-0 b.field-0 d.numel 0),
+     bwd_weaken (div_sem a.field-0 b.field-0 d.numel) ls gs 0 (cpu_list cg) _ _
+       (div_bwd_a a.field-0 b.field-0 d.numel ls gs (cpu_list cg) G B lg F.2 lc cd (finite_of (ls 1) nf.7) wd hi c.2 E.2)
+       (le_max_l _ _))
+bwd_binary A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = bin_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = binary_range BinOp.Div a.field-0 b.field-0 d.numel B M (ins_of ls) r in
+    let D = div_range_of B M d.numel d.numel (ins_of ls) R c.0 in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (div_sem-ar a.field-0 b.field-0 d.numel) lp) in
+    let lg : length gs ≡ d.numel = gl ∙ sym (ap (λ e. e.numel) nf.11) in
+    let wd : Within (vals gs) d.numel G = subst (λ m. Within (vals gs) m G) (div_sem-n a.field-0 b.field-0 d.numel) gw in
+    let t1 = rel.0 in
+    let t2 = rel.1 in
+    let t3 = rel.2 in
+    let R1 = rel.3 in
+    let R2 = rel.4 in
+    let R3 = rel.5 in
+    let R4 = rel.6 in
+    let c1 = on_list t1 (R1.1 ∙ on_of_cpu g.storage gs gc) in
+    let c2 = on_list t2 (R2.1 ∙ on_of_cpu t1.storage (cpu_list t1) c1) in
+    let c3 = on_list t3 (R3.1 ∙ on_of_cpu t2.storage (cpu_list t2) c2) in
+    let cc = on_list cg (R4.1 ∙ on_of_cpu t3.storage (cpu_list t3) c3) in
+    let E1 = R1.3 gs (ls 0) (cpu_list t1) gc nf.3 c1 in
+    let E2 = R2.3 (cpu_list t1) (ls 1) (cpu_list t2) c1 nf.4 c2 in
+    let E3 = R3.3 (cpu_list t2) (ls 1) (cpu_list t3) c2 nf.4 c3 in
+    let E4 = R4.2 (cpu_list t3) (cpu_list cg) c3 cc in
+    let l1 : length (cpu_list t1) ≡ d.numel = E1.0 ∙ lg in
+    let l2 : length (cpu_list t2) ≡ d.numel = E2.0 ∙ l1 in
+    let l3 : length (cpu_list t3) ≡ d.numel = E3.0 ∙ l2 in
+    let lc : length (cpu_list cg) ≡ d.numel = E4.0 ∙ l3 in
+    let cd = capped_of gs d.numel 60 G gf lg wd c.1 in
+    let ca = capped_of (ls 0) d.numel 60 B nf.6 F.1 R.ra c.2 in
+    let hi : (j : ℕ) → j <ℕ d.numel → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.numel → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    let fin3 : (k : ℕ) → k <ℕ d.numel → IsFinite (entry (cpu_list t3) k) =
+      divb_fins d.numel d.numel (λ k. k) (λ k l. l) gs (ls 0) (ls 1) (cpu_list t1) (cpu_list t2) (cpu_list t3) (cpu_list cg) G B B
+        E1.2 (bin_flat DivEl d.numel (cpu_list t1) (ls 1) (cpu_list t2) E2.2) (bin_flat DivEl d.numel (cpu_list t2) (ls 1) (cpu_list t3) E3.2)
+        lg F.1 F.2 l1 l2 l3 cd ca (finite_of (ls 1) nf.7) wd R.ra hi c.3 ap in
+    (cpu_list cg, cc,
+     neg_fins d.numel (cpu_list t3) (cpu_list cg) E4.1 lc l3
+       (λ k v h. subst (λ w. IsFinite w) (entry-of (cpu_list t3) k v (lt-of-some _ k v h) h)
+         (fin3 k (subst (λ m. k <ℕ m) l3 (lt-of-some _ k v h)))),
+     lc ∙ sym (div_sem-nin a.field-0 b.field-0 d.numel (suc q)),
+     subst (λ w. BwdRes (div_sem a.field-0 b.field-0 d.numel) ls gs (suc w) (cpu_list cg) (max (kappa_div G B) (kappa_divb G B B))) (sym q0)
+       (bwd_weaken (div_sem a.field-0 b.field-0 d.numel) ls gs 1 (cpu_list cg) _ _
+         (div_bwd_b a.field-0 b.field-0 d.numel ls gs (cpu_list t1) (cpu_list t2) (cpu_list t3) (cpu_list cg) G B B
+           lg F.1 F.2 l1 l2 l3 lc cd ca (finite_of (ls 1) nf.7) wd R.ra hi c.3 E1.2 E2.2 E3.2 E4.1)
+         (le_max_r _ _)))
+
+-- ---- 4. the reductions' results are finite, for at most 2^20 terms of at most 2^50
+
+pub red_row_fins : (rows cols : ℕ) (t gs : List Float) → (TermsHyp rows t → ColsSum rows cols t gs) → rows ≤ℕ 2 ^ 20 → Capped t 50
+    → length gs ≡ cols → AllFinite gs
+red_row_fins rows cols t gs cs hr ct lg i v l h = (cs (hr, ct) i v (subst (λ m. i <ℕ m) lg l) h).0
+
+pub red_mid_fins : (O Mi I : ℕ) (t gs : List Float) → (TermsHyp Mi t → MidSum O Mi I t gs) → Mi ≤ℕ 2 ^ 20 → Capped t 50
+    → length gs ≡ O *ℕ I → AllFinite gs
+red_mid_fins O Mi I t gs ms hm ct lg q v l h =
+    let lq : q <ℕ O *ℕ I = subst (λ m. q <ℕ m) lg l in
+    let e : q /ℕ I *ℕ I +ℕ q %ℕ I ≡ q = div-add-mod' q I in
+    (ms (hm, ct) (q /ℕ I) (q %ℕ I) v (col_lt O I q lq) (row_lt O I q lq) (subst (λ w. get_elem? gs w ≡ Some v) (sym e) h)).0
+
+pub red_col_fins : (rows cols : ℕ) (t gs : List Float) → RowsSum rows cols t gs → cols ≤ℕ 2 ^ 20 → Capped t 50
+    → length t ≡ rows *ℕ cols → length gs ≡ rows → AllFinite gs
+red_col_fins rows cols t gs rs hc ct lt lg r v l h =
+    let lr : r <ℕ rows = subst (λ m. r <ℕ m) lg l in
+    let xs = row_at cols t r in
+    let lx : length xs ≡ cols = row_at-length rows cols r t lt lr in
+    let sh : SumHyp xs = (subst (λ w. w ≤ℕ 2 ^ 20) (sym lx) hc, λ k u hu.
+      let lk : k <ℕ cols = subst (λ w. k <ℕ w) lx (lt-of-some xs k u hu) in
+      let eu : entry t (r *ℕ cols +ℕ k) ≡ u = sym (row_at-entry cols r k t lk) ∙ entry-of xs k u (lt-of-some xs k u hu) hu in
+      subst (λ w. IsFinite w × Q.◌≤◌ (Q.abs (val w)) (Q.nat (2 ^ 50))) eu
+        (ct _ _ (some-entry t _ (len-lt t _ lt _ (rect_lt r k rows cols lr lk))))) in
+    (rs r v lr h sh).1.0
+
+-- the divisor's chain capped at 2^50, for the reduction that sums it
+pub divb_cap50 : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (dout al bl t1 t2 t3 : List Float) (G A I : ℝ)
+    → BinClause MulEl dout al t1 → FlatClause DivEl n bi t1 bl t2 → FlatClause DivEl n bi t2 bl t3
+    → length dout ≡ n → length al ≡ n → length bl ≡ nb → length t1 ≡ n → length t2 ≡ n → length t3 ≡ n
+    → Capped dout 60 → Capped al 60 → Finite bl → Within (vals dout) n G → Within (vals al) n A
+    → ((j : ℕ) → j <ℕ nb → (h : vals bl j # 𝟘) → abs (inv (vals bl j) h) ≤ I) → DivbHyp G A I
+    → ((j : ℕ) → j <ℕ nb → vals bl j # 𝟘)
+    → G * A * I * I + kappa_divb G A I ≤ rat (Q.nat (2 ^ 50))
+    → Capped t3 50
+divb_cap50 n nb bi bi_lt dout al bl t1 t2 t3 G A I m1 d2 d3 ld la lb l1 l2 l3 cd ca fb hG hA hI hy ap h50 =
+    divb_capped n nb bi bi_lt t3 bl (λ j l. record { nz = ap j l }) G A I (kappa_divb G A I) (G * A * I * I + kappa_divb G A I) l3
+      (λ k lk h.
+        let f = flat_divb n nb bi bi_lt dout al bl t1 t2 t3 G A I m1 d2 d3 ld la lb l1 l2 l3 cd ca fb hG hA hI hy k lk h in
+        (f.0, lin (abs-le-near (vals t3 k) _ _ f.1 & prod4 _ _ _ G A I (hG k lk) (hA k lk) (hI _ (bi_lt k lk) h)) (reify atom) unfold follows in tt))
+      h50
+
+-- ---- 5. the broadcasts: the sizes of their semantics, read where the constructors unfold
+
+pub row_n : (op : BinOp) (a b rows cols : ℕ) → (bcast_row_of op a b rows cols).n ≡ rows *ℕ cols
+unfolding binary_open
+row_n BinOp.Add a b rows cols = refl
+row_n BinOp.Sub a b rows cols = refl
+row_n BinOp.Mul a b rows cols = refl
+row_n BinOp.Div a b rows cols = refl
+
+pub row_ar : (op : BinOp) (a b rows cols : ℕ) → (bcast_row_of op a b rows cols).ar ≡ 2
+unfolding binary_open
+row_ar BinOp.Add a b rows cols = refl
+row_ar BinOp.Sub a b rows cols = refl
+row_ar BinOp.Mul a b rows cols = refl
+row_ar BinOp.Div a b rows cols = refl
+
+pub row_nin0 : (op : BinOp) (a b rows cols : ℕ) → (bcast_row_of op a b rows cols).nin 0 ≡ rows *ℕ cols
+unfolding binary_open
+row_nin0 BinOp.Add a b rows cols = refl
+row_nin0 BinOp.Sub a b rows cols = refl
+row_nin0 BinOp.Mul a b rows cols = refl
+row_nin0 BinOp.Div a b rows cols = refl
+
+pub row_nin1 : (op : BinOp) (a b rows cols q : ℕ) → (bcast_row_of op a b rows cols).nin (suc q) ≡ cols
+unfolding binary_open
+row_nin1 BinOp.Add a b rows cols q = refl
+row_nin1 BinOp.Sub a b rows cols q = refl
+row_nin1 BinOp.Mul a b rows cols q = refl
+row_nin1 BinOp.Div a b rows cols q = refl
+
+pub col_n : (op : BinOp) (a b rows cols : ℕ) → (bcast_col_of op a b rows cols).n ≡ rows *ℕ cols
+unfolding binary_open
+col_n BinOp.Add a b rows cols = refl
+col_n BinOp.Sub a b rows cols = refl
+col_n BinOp.Mul a b rows cols = refl
+col_n BinOp.Div a b rows cols = refl
+
+pub col_ar : (op : BinOp) (a b rows cols : ℕ) → (bcast_col_of op a b rows cols).ar ≡ 2
+unfolding binary_open
+col_ar BinOp.Add a b rows cols = refl
+col_ar BinOp.Sub a b rows cols = refl
+col_ar BinOp.Mul a b rows cols = refl
+col_ar BinOp.Div a b rows cols = refl
+
+pub col_nin0 : (op : BinOp) (a b rows cols : ℕ) → (bcast_col_of op a b rows cols).nin 0 ≡ rows *ℕ cols
+unfolding binary_open
+col_nin0 BinOp.Add a b rows cols = refl
+col_nin0 BinOp.Sub a b rows cols = refl
+col_nin0 BinOp.Mul a b rows cols = refl
+col_nin0 BinOp.Div a b rows cols = refl
+
+pub col_nin1 : (op : BinOp) (a b rows cols q : ℕ) → (bcast_col_of op a b rows cols).nin (suc q) ≡ rows
+unfolding binary_open
+col_nin1 BinOp.Add a b rows cols q = refl
+col_nin1 BinOp.Sub a b rows cols q = refl
+col_nin1 BinOp.Mul a b rows cols q = refl
+col_nin1 BinOp.Div a b rows cols q = refl
+
+pub mid_n : (op : BinOp) (a b O Mi I : ℕ) → (bcast_mid_of op a b O Mi I).n ≡ O *ℕ (Mi *ℕ I)
+unfolding binary_open
+mid_n BinOp.Add a b O Mi I = refl
+mid_n BinOp.Sub a b O Mi I = refl
+mid_n BinOp.Mul a b O Mi I = refl
+mid_n BinOp.Div a b O Mi I = refl
+
+pub mid_ar : (op : BinOp) (a b O Mi I : ℕ) → (bcast_mid_of op a b O Mi I).ar ≡ 2
+unfolding binary_open
+mid_ar BinOp.Add a b O Mi I = refl
+mid_ar BinOp.Sub a b O Mi I = refl
+mid_ar BinOp.Mul a b O Mi I = refl
+mid_ar BinOp.Div a b O Mi I = refl
+
+pub mid_nin0 : (op : BinOp) (a b O Mi I : ℕ) → (bcast_mid_of op a b O Mi I).nin 0 ≡ O *ℕ (Mi *ℕ I)
+unfolding binary_open
+mid_nin0 BinOp.Add a b O Mi I = refl
+mid_nin0 BinOp.Sub a b O Mi I = refl
+mid_nin0 BinOp.Mul a b O Mi I = refl
+mid_nin0 BinOp.Div a b O Mi I = refl
+
+pub mid_nin1 : (op : BinOp) (a b O Mi I q : ℕ) → (bcast_mid_of op a b O Mi I).nin (suc q) ≡ O *ℕ I
+unfolding binary_open
+mid_nin1 BinOp.Add a b O Mi I q = refl
+mid_nin1 BinOp.Sub a b O Mi I q = refl
+mid_nin1 BinOp.Mul a b O Mi I q = refl
+mid_nin1 BinOp.Div a b O Mi I q = refl
+
+abbrev pub cap50 : ℝ
+cap50 = rat (Q.nat (2 ^ 50))
+
+-- the conditions of a broadcast, with rn the count of terms its reduction sums (rows for a row broadcast, cols for a
+-- column one, the middle size for a middle one)
+abbrev pub BwdCond_bcast : BinOp → ℕ → ℝ → ℝ → ℝ → Type 0
+BwdCond_bcast BinOp.Add rn B M G = (rn ≤ℕ 2 ^ 20) × (G ≤ cap50)
+BwdCond_bcast BinOp.Sub rn B M G = (rn ≤ℕ 2 ^ 20) × (G ≤ cap50)
+BwdCond_bcast BinOp.Mul rn B M G = (rn ≤ℕ 2 ^ 20) × (G ≤ cap60) × (B ≤ cap60) × (G * B + kappa_mul G B ≤ cap50)
+BwdCond_bcast BinOp.Div rn B M G =
+    (𝟘 < M) × (rn ≤ℕ 2 ^ 20) × (G ≤ cap60) × (B ≤ cap60) × DivbHyp G B B × (G * B * B * B + kappa_divb G B B ≤ cap50)
+
+-- the constants: the larger of the big input's (exact, one product, one quotient) and the small input's (the
+-- reduction's fold error of terms at most G, G B + κ or G B^3 + κ, plus rn times the terms' error); K the reduction's
+-- error constant (`kappa_fold` of `sum_cols` and `sum_mid`, `kappa_all` of `sum_rows`)
+abbrev pub kappa'_bcast : (ℕ → ℝ → ℝ) → BinOp → ℕ → ℝ → ℝ → ℝ → ℝ
+kappa'_bcast K BinOp.Add rn B M G = max 𝟘 (K rn G)
+kappa'_bcast K BinOp.Sub rn B M G = max 𝟘 (K rn G)
+kappa'_bcast K BinOp.Mul rn B M G = max (kappa_mul G B) (K rn (G * B + kappa_mul G B) + whole rn * kappa_mul G B)
+kappa'_bcast K BinOp.Div rn B M G = max (kappa_div G B) (K rn (G * B * B * B + kappa_divb G B B) + whole rn * kappa_divb G B B)
+
+-- ---- 6. Op.BcastRow: [rows, cols] op [cols]; b's gradient sums the rows (`sum_cols`)
+
+pub bwd_bcast_row : (A0 : ℕ) (dev : Device) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_bcast op d.rows B M G
+    → BwdOp A0 dev (Op.BcastRow op a b) d at t x y B M G (kappa'_bcast kappa_fold op d.rows B M G)
+bwd_bcast_row A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (row_nin0 BinOp.Add a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_row_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs 0 gs _ _ (bcast_row_add_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs) (le_max_l _ _))
+bwd_bcast_row A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (row_nin0 BinOp.Sub a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_row_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs 0 gs _ _ (bcast_row_sub_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs) (le_max_l _ _))
+bwd_bcast_row A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = row_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Mul a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.rows *ℕ d.cols = E.0 ∙ lg in
+    let cl : RowClauseE MulEl d.rows d.cols gs (ls 1) (cpu_list cg) = subst (λ e. RowClauseE MulEl e.rows e.cols gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let cb = capped_of (ls 1) _ 60 B nf.7 F.2 R.rb c.2 in
+    (cpu_list cg, cc,
+     flat_mul_fins _ (λ k. k %ℕ d.cols) gs (ls 1) (cpu_list cg) (row_flat MulEl d.rows d.cols gs (ls 1) (cpu_list cg) cl) lc
+       (len-lt gs _ lg) (λ k kn. len-lt (ls 1) d.cols F.2 (k %ℕ d.cols) (row_lt d.rows d.cols k kn)) cd cb,
+     lc ∙ sym (row_nin0 BinOp.Mul a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_row_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs 0 (cpu_list cg) _ _
+       (bcast_row_mul_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) B G lg F.2 lc cd cb wd R.rb cl) (le_max_l _ _))
+bwd_bcast_row A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = row_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.cols (ins_of ls) R c.0 in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Div a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.rows *ℕ d.cols = E.0 ∙ lg in
+    let cl : RowClauseE DivEl d.rows d.cols gs (ls 1) (cpu_list cg) = subst (λ e. RowClauseE DivEl e.rows e.cols gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let hi : (j : ℕ) → j <ℕ d.cols → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.cols → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    (cpu_list cg, cc,
+     flat_div_fins _ d.cols (λ k. k %ℕ d.cols) (row_lt d.rows d.cols) gs (ls 1) (cpu_list cg) B
+       (row_flat DivEl d.rows d.cols gs (ls 1) (cpu_list cg) cl) lc (len-lt gs _ lg) (len-lt (ls 1) d.cols F.2) cd (finite_of (ls 1) nf.7) ap hi c.3,
+     lc ∙ sym (row_nin0 BinOp.Div a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_row_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs 0 (cpu_list cg) _ _
+       (bcast_row_div_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) G B lg F.2 lc cd (finite_of (ls 1) nf.7) wd hi c.3 cl) (le_max_l _ _))
+bwd_bcast_row A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (row_ar BinOp.Add a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Add a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.3 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.4 gs (cpu_list cg) gc cc in
+    let lc : length (cpu_list cg) ≡ d.cols = E.0 ∙ sym (ap (λ e. e.cols) eg) in
+    let sm : TermsHyp d.rows gs → ColsSum d.rows d.cols gs (cpu_list cg) =
+      subst (λ e. TermsHyp e.rows gs → ColsSum e.rows e.cols gs (cpu_list cg)) (sym eg) E.2 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    (cpu_list cg, cc, red_row_fins d.rows d.cols gs (cpu_list cg) sm c.0 cd lc,
+     lc ∙ sym (row_nin1 BinOp.Add a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_row_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Add d.rows B M G)) (sym q0)
+       (bwd_weaken (bcast_row_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_row_add_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) G c.0 lg lc cd wd sm) (le_max_r _ _)))
+bwd_bcast_row A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (row_ar BinOp.Sub a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Sub a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let s = rel.0 in
+    let c1 = on_list s (rel.1.3 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.1.4 gs (cpu_list s) gc c1 in
+    let ls1 : length (cpu_list s) ≡ d.cols = E.0 ∙ sym (ap (λ e. e.cols) eg) in
+    let sm : TermsHyp d.rows gs → ColsSum d.rows d.cols gs (cpu_list s) =
+      subst (λ e. TermsHyp e.rows gs → ColsSum e.rows e.cols gs (cpu_list s)) (sym eg) E.2 in
+    let cc = on_list cg (rel.2.1 ∙ on_of_cpu s.storage (cpu_list s) c1) in
+    let N = rel.2.2 (cpu_list s) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.cols = N.0 ∙ ls1 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    let fs : AllFinite (cpu_list s) = red_row_fins d.rows d.cols gs (cpu_list s) sm c.0 cd ls1 in
+    (cpu_list cg, cc, neg_fins d.cols (cpu_list s) (cpu_list cg) N.1 lc ls1 (finite_of _ fs),
+     lc ∙ sym (row_nin1 BinOp.Sub a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_row_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Sub d.rows B M G)) (sym q0)
+       (bwd_weaken (bcast_row_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_row_sub_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list s) (cpu_list cg) G c.0 lg ls1 lc cd wd sm N.1) (le_max_r _ _)))
+bwd_bcast_row A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = row_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (row_ar BinOp.Mul a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Mul a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let m = rel.0 in
+    let c1 = on_list m (rel.1.1 ∙ on_of_cpu g.storage gs gc) in
+    let E1 = rel.1.3 gs (ls 0) (cpu_list m) gc nf.3 c1 in
+    let lm : length (cpu_list m) ≡ d.rows *ℕ d.cols = E1.0 ∙ lg in
+    let em : d ≡ dims_of m.shape = eg ∙ ap dims_of (sym rel.1.0) in
+    let cc = on_list cg (rel.2.3 ∙ on_of_cpu m.storage (cpu_list m) c1) in
+    let E2 = rel.2.4 (cpu_list m) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.cols = E2.0 ∙ sym (ap (λ e. e.cols) em) in
+    let sm : TermsHyp d.rows (cpu_list m) → ColsSum d.rows d.cols (cpu_list m) (cpu_list cg) =
+      subst (λ e. TermsHyp e.rows (cpu_list m) → ColsSum e.rows e.cols (cpu_list m) (cpu_list cg)) (sym em) E2.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.2 in
+    let pt = prod_terms (d.rows *ℕ d.cols) gs (ls 0) (cpu_list m) G B E1.2 lg F.1 lm cd ca wd R.ra c.3 in
+    (cpu_list cg, cc, red_row_fins d.rows d.cols (cpu_list m) (cpu_list cg) sm c.0 pt.0 lc,
+     lc ∙ sym (row_nin1 BinOp.Mul a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_row_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Mul d.rows B M G)) (sym q0)
+       (bwd_weaken (bcast_row_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_row_mul_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list m) (cpu_list cg) B G c.0 lg F.1 lm lc cd ca wd R.ra c.3 E1.2 sm)
+         (le_max_r _ _)))
+bwd_bcast_row A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = row_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_row_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.cols (ins_of ls) R c.0 in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (row_ar BinOp.Div a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (row_n BinOp.Div a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let t1 = rel.0 in
+    let t2 = rel.1 in
+    let t3 = rel.2 in
+    let s = rel.3 in
+    let c1 = on_list t1 (rel.4.1 ∙ on_of_cpu g.storage gs gc) in
+    let c2 = on_list t2 (rel.5.1 ∙ on_of_cpu t1.storage (cpu_list t1) c1) in
+    let c3 = on_list t3 (rel.6.1 ∙ on_of_cpu t2.storage (cpu_list t2) c2) in
+    let c4 = on_list s (rel.7.3 ∙ on_of_cpu t3.storage (cpu_list t3) c3) in
+    let cc = on_list cg (rel.8.1 ∙ on_of_cpu s.storage (cpu_list s) c4) in
+    let E1 = rel.4.3 gs (ls 0) (cpu_list t1) gc nf.3 c1 in
+    let E2 = rel.5.3 (cpu_list t1) (ls 1) (cpu_list t2) c1 nf.4 c2 in
+    let E3 = rel.6.3 (cpu_list t2) (ls 1) (cpu_list t3) c2 nf.4 c3 in
+    let E4 = rel.7.4 (cpu_list t3) (cpu_list s) c3 c4 in
+    let E5 = rel.8.2 (cpu_list s) (cpu_list cg) c4 cc in
+    let e1 : d ≡ dims_of t1.shape = eg ∙ ap dims_of (sym rel.4.0) in
+    let e2 : d ≡ dims_of t2.shape = e1 ∙ ap dims_of (sym rel.5.0) in
+    let e3 : d ≡ dims_of t3.shape = e2 ∙ ap dims_of (sym rel.6.0) in
+    let l1 : length (cpu_list t1) ≡ d.rows *ℕ d.cols = E1.0 ∙ lg in
+    let l2 : length (cpu_list t2) ≡ d.rows *ℕ d.cols = E2.0 ∙ l1 in
+    let l3 : length (cpu_list t3) ≡ d.rows *ℕ d.cols = E3.0 ∙ l2 in
+    let l4 : length (cpu_list s) ≡ d.cols = E4.0 ∙ sym (ap (λ e. e.cols) e3) in
+    let lc : length (cpu_list cg) ≡ d.cols = E5.0 ∙ l4 in
+    let cl2 : RowClauseE DivEl d.rows d.cols (cpu_list t1) (ls 1) (cpu_list t2) =
+      subst (λ e. RowClauseE DivEl e.rows e.cols (cpu_list t1) (ls 1) (cpu_list t2)) (sym e1) E2.3 in
+    let cl3 : RowClauseE DivEl d.rows d.cols (cpu_list t2) (ls 1) (cpu_list t3) =
+      subst (λ e. RowClauseE DivEl e.rows e.cols (cpu_list t2) (ls 1) (cpu_list t3)) (sym e2) E3.3 in
+    let sm : TermsHyp d.rows (cpu_list t3) → ColsSum d.rows d.cols (cpu_list t3) (cpu_list s) =
+      subst (λ e. TermsHyp e.rows (cpu_list t3) → ColsSum e.rows e.cols (cpu_list t3) (cpu_list s)) (sym e3) E4.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.3 in
+    let fb = finite_of (ls 1) nf.7 in
+    let hi : (j : ℕ) → j <ℕ d.cols → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.cols → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    let c50 = divb_cap50 _ d.cols (λ k. k %ℕ d.cols) (row_lt d.rows d.cols) gs (ls 0) (ls 1) (cpu_list t1) (cpu_list t2) (cpu_list t3) G B B
+      E1.2 (row_flat DivEl d.rows d.cols (cpu_list t1) (ls 1) (cpu_list t2) cl2) (row_flat DivEl d.rows d.cols (cpu_list t2) (ls 1) (cpu_list t3) cl3)
+      lg F.1 F.2 l1 l2 l3 cd ca fb wd R.ra hi c.4 ap c.5 in
+    let fs : AllFinite (cpu_list s) = red_row_fins d.rows d.cols (cpu_list t3) (cpu_list s) sm c.1 c50 l4 in
+    (cpu_list cg, cc, neg_fins d.cols (cpu_list s) (cpu_list cg) E5.1 lc l4 (finite_of _ fs),
+     lc ∙ sym (row_nin1 BinOp.Div a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_row_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Div d.rows B M G)) (sym q0)
+       (bwd_weaken (bcast_row_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_row_div_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list t1) (cpu_list t2) (cpu_list t3) (cpu_list s) (cpu_list cg) G B B
+           c.1 lg F.1 F.2 l1 l2 l3 l4 lc cd ca fb wd R.ra hi c.4 c.5 E1.2 cl2 cl3 sm E5.1)
+         (le_max_r _ _)))
+
+-- ---- 7. Op.BcastCol: [rows, cols] op [rows]; b's gradient sums each row (`sum_rows`)
+
+pub bwd_bcast_col : (A0 : ℕ) (dev : Device) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_bcast op d.cols B M G
+    → BwdOp A0 dev (Op.BcastCol op a b) d at t x y B M G (kappa'_bcast kappa_all op d.cols B M G)
+bwd_bcast_col A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (col_nin0 BinOp.Add a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_col_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs 0 gs _ _
+       (bcast_col_add_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs) (le_max_l _ _))
+bwd_bcast_col A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (col_nin0 BinOp.Sub a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_col_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs 0 gs _ _
+       (bcast_col_sub_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs) (le_max_l _ _))
+bwd_bcast_col A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = col_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Mul a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.rows *ℕ d.cols = E.0 ∙ lg in
+    let cl : ColClauseE MulEl d.rows d.cols gs (ls 1) (cpu_list cg) = subst (λ e. ColClauseE MulEl e.rows e.cols gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let cb = capped_of (ls 1) _ 60 B nf.7 F.2 R.rb c.2 in
+    (cpu_list cg, cc,
+     flat_mul_fins _ (λ k. k /ℕ d.cols) gs (ls 1) (cpu_list cg) (col_flat MulEl d.rows d.cols gs (ls 1) (cpu_list cg) cl) lc
+       (len-lt gs _ lg) (λ k kn. len-lt (ls 1) d.rows F.2 (k /ℕ d.cols) (col_lt d.rows d.cols k kn)) cd cb,
+     lc ∙ sym (col_nin0 BinOp.Mul a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_col_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs 0 (cpu_list cg) _ _
+       (bcast_col_mul_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) B G lg F.2 lc cd cb wd R.rb cl) (le_max_l _ _))
+bwd_bcast_col A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = col_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.rows (ins_of ls) R c.0 in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Div a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.rows *ℕ d.cols = E.0 ∙ lg in
+    let cl : ColClauseE DivEl d.rows d.cols gs (ls 1) (cpu_list cg) = subst (λ e. ColClauseE DivEl e.rows e.cols gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let hi : (j : ℕ) → j <ℕ d.rows → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.rows → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    (cpu_list cg, cc,
+     flat_div_fins _ d.rows (λ k. k /ℕ d.cols) (col_lt d.rows d.cols) gs (ls 1) (cpu_list cg) B
+       (col_flat DivEl d.rows d.cols gs (ls 1) (cpu_list cg) cl) lc (len-lt gs _ lg) (len-lt (ls 1) d.rows F.2) cd (finite_of (ls 1) nf.7) ap hi c.3,
+     lc ∙ sym (col_nin0 BinOp.Div a.field-0 b.field-0 d.rows d.cols),
+     bwd_weaken (bcast_col_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs 0 (cpu_list cg) _ _
+       (bcast_col_div_bwd_a a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) G B lg F.2 lc cd (finite_of (ls 1) nf.7) wd hi c.3 cl) (le_max_l _ _))
+bwd_bcast_col A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (col_ar BinOp.Add a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Add a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.2 gs (cpu_list cg) gc cc in
+    let lc : length (cpu_list cg) ≡ d.rows = E.0 ∙ sym (ap (λ e. e.rows) eg) in
+    let rs : RowsSum d.rows d.cols gs (cpu_list cg) = subst (λ e. RowsSum e.rows e.cols gs (cpu_list cg)) (sym eg) E.2 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    (cpu_list cg, cc, red_col_fins d.rows d.cols gs (cpu_list cg) rs c.0 cd lg lc,
+     lc ∙ sym (col_nin1 BinOp.Add a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_col_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_all BinOp.Add d.cols B M G)) (sym q0)
+       (bwd_weaken (bcast_col_of BinOp.Add a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_col_add_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list cg) G c.0 lg lc cd wd rs) (le_max_r _ _)))
+bwd_bcast_col A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (col_ar BinOp.Sub a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Sub a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let s = rel.0 in
+    let c1 = on_list s (rel.1.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.1.2 gs (cpu_list s) gc c1 in
+    let ls1 : length (cpu_list s) ≡ d.rows = E.0 ∙ sym (ap (λ e. e.rows) eg) in
+    let rs : RowsSum d.rows d.cols gs (cpu_list s) = subst (λ e. RowsSum e.rows e.cols gs (cpu_list s)) (sym eg) E.2 in
+    let cc = on_list cg (rel.2.1 ∙ on_of_cpu s.storage (cpu_list s) c1) in
+    let N = rel.2.2 (cpu_list s) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.rows = N.0 ∙ ls1 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    let fs : AllFinite (cpu_list s) = red_col_fins d.rows d.cols gs (cpu_list s) rs c.0 cd lg ls1 in
+    (cpu_list cg, cc, neg_fins d.rows (cpu_list s) (cpu_list cg) N.1 lc ls1 (finite_of _ fs),
+     lc ∙ sym (col_nin1 BinOp.Sub a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_col_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_all BinOp.Sub d.cols B M G)) (sym q0)
+       (bwd_weaken (bcast_col_of BinOp.Sub a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_col_sub_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list s) (cpu_list cg) G c.0 lg ls1 lc cd wd rs (finite_of _ fs) N.1)
+         (le_max_r _ _)))
+bwd_bcast_col A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = col_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Mul a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (col_ar BinOp.Mul a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Mul a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let m = rel.0 in
+    let c1 = on_list m (rel.1.1 ∙ on_of_cpu g.storage gs gc) in
+    let E1 = rel.1.3 gs (ls 0) (cpu_list m) gc nf.3 c1 in
+    let lm : length (cpu_list m) ≡ d.rows *ℕ d.cols = E1.0 ∙ lg in
+    let em : d ≡ dims_of m.shape = eg ∙ ap dims_of (sym rel.1.0) in
+    let cc = on_list cg (rel.2.1 ∙ on_of_cpu m.storage (cpu_list m) c1) in
+    let E2 = rel.2.2 (cpu_list m) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.rows = E2.0 ∙ sym (ap (λ e. e.rows) em) in
+    let rs : RowsSum d.rows d.cols (cpu_list m) (cpu_list cg) = subst (λ e. RowsSum e.rows e.cols (cpu_list m) (cpu_list cg)) (sym em) E2.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.2 in
+    let pt = prod_terms (d.rows *ℕ d.cols) gs (ls 0) (cpu_list m) G B E1.2 lg F.1 lm cd ca wd R.ra c.3 in
+    (cpu_list cg, cc, red_col_fins d.rows d.cols (cpu_list m) (cpu_list cg) rs c.0 pt.0 lm lc,
+     lc ∙ sym (col_nin1 BinOp.Mul a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_col_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_all BinOp.Mul d.cols B M G)) (sym q0)
+       (bwd_weaken (bcast_col_of BinOp.Mul a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_col_mul_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list m) (cpu_list cg) B G c.0 lg F.1 lm lc cd ca wd R.ra c.3 E1.2 rs)
+         (le_max_r _ _)))
+bwd_bcast_col A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = col_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_col_range BinOp.Div a.field-0 b.field-0 d.rows d.cols B M (ins_of ls) r in
+    let D = div_range_of B M (d.rows *ℕ d.cols) d.rows (ins_of ls) R c.0 in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (col_ar BinOp.Div a.field-0 b.field-0 d.rows d.cols) lp) in
+    let lg : length gs ≡ d.rows *ℕ d.cols = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.rows *ℕ d.cols) G = subst (λ m. Within (vals gs) m G) (col_n BinOp.Div a.field-0 b.field-0 d.rows d.cols) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let t1 = rel.0 in
+    let t2 = rel.1 in
+    let t3 = rel.2 in
+    let s = rel.3 in
+    let c1 = on_list t1 (rel.4.1 ∙ on_of_cpu g.storage gs gc) in
+    let c2 = on_list t2 (rel.5.1 ∙ on_of_cpu t1.storage (cpu_list t1) c1) in
+    let c3 = on_list t3 (rel.6.1 ∙ on_of_cpu t2.storage (cpu_list t2) c2) in
+    let c4 = on_list s (rel.7.1 ∙ on_of_cpu t3.storage (cpu_list t3) c3) in
+    let cc = on_list cg (rel.8.1 ∙ on_of_cpu s.storage (cpu_list s) c4) in
+    let E1 = rel.4.3 gs (ls 0) (cpu_list t1) gc nf.3 c1 in
+    let E2 = rel.5.3 (cpu_list t1) (ls 1) (cpu_list t2) c1 nf.4 c2 in
+    let E3 = rel.6.3 (cpu_list t2) (ls 1) (cpu_list t3) c2 nf.4 c3 in
+    let E4 = rel.7.2 (cpu_list t3) (cpu_list s) c3 c4 in
+    let E5 = rel.8.2 (cpu_list s) (cpu_list cg) c4 cc in
+    let e1 : d ≡ dims_of t1.shape = eg ∙ ap dims_of (sym rel.4.0) in
+    let e2 : d ≡ dims_of t2.shape = e1 ∙ ap dims_of (sym rel.5.0) in
+    let e3 : d ≡ dims_of t3.shape = e2 ∙ ap dims_of (sym rel.6.0) in
+    let l1 : length (cpu_list t1) ≡ d.rows *ℕ d.cols = E1.0 ∙ lg in
+    let l2 : length (cpu_list t2) ≡ d.rows *ℕ d.cols = E2.0 ∙ l1 in
+    let l3 : length (cpu_list t3) ≡ d.rows *ℕ d.cols = E3.0 ∙ l2 in
+    let l4 : length (cpu_list s) ≡ d.rows = E4.0 ∙ sym (ap (λ e. e.rows) e3) in
+    let lc : length (cpu_list cg) ≡ d.rows = E5.0 ∙ l4 in
+    let cl2 : ColClauseE DivEl d.rows d.cols (cpu_list t1) (ls 1) (cpu_list t2) =
+      subst (λ e. ColClauseE DivEl e.rows e.cols (cpu_list t1) (ls 1) (cpu_list t2)) (sym e1) E2.3 in
+    let cl3 : ColClauseE DivEl d.rows d.cols (cpu_list t2) (ls 1) (cpu_list t3) =
+      subst (λ e. ColClauseE DivEl e.rows e.cols (cpu_list t2) (ls 1) (cpu_list t3)) (sym e2) E3.3 in
+    let rs : RowsSum d.rows d.cols (cpu_list t3) (cpu_list s) = subst (λ e. RowsSum e.rows e.cols (cpu_list t3) (cpu_list s)) (sym e3) E4.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.3 in
+    let fb = finite_of (ls 1) nf.7 in
+    let hi : (j : ℕ) → j <ℕ d.rows → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.rows → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    let c50 = divb_cap50 _ d.rows (λ k. k /ℕ d.cols) (col_lt d.rows d.cols) gs (ls 0) (ls 1) (cpu_list t1) (cpu_list t2) (cpu_list t3) G B B
+      E1.2 (col_flat DivEl d.rows d.cols (cpu_list t1) (ls 1) (cpu_list t2) cl2) (col_flat DivEl d.rows d.cols (cpu_list t2) (ls 1) (cpu_list t3) cl3)
+      lg F.1 F.2 l1 l2 l3 cd ca fb wd R.ra hi c.4 ap c.5 in
+    let fs : AllFinite (cpu_list s) = red_col_fins d.rows d.cols (cpu_list t3) (cpu_list s) rs c.1 c50 l3 l4 in
+    (cpu_list cg, cc, neg_fins d.rows (cpu_list s) (cpu_list cg) E5.1 lc l4 (finite_of _ fs),
+     lc ∙ sym (col_nin1 BinOp.Div a.field-0 b.field-0 d.rows d.cols q),
+     subst (λ w. BwdRes (bcast_col_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_all BinOp.Div d.cols B M G)) (sym q0)
+       (bwd_weaken (bcast_col_of BinOp.Div a.field-0 b.field-0 d.rows d.cols) ls gs 1 (cpu_list cg) _ _
+         (bcast_col_div_bwd_b a.field-0 b.field-0 d.rows d.cols ls gs (cpu_list t1) (cpu_list t2) (cpu_list t3) (cpu_list s) (cpu_list cg) G B B
+           c.1 lg F.1 F.2 l1 l2 l3 l4 lc cd ca fb wd R.ra hi c.4 c.5 E1.2 cl2 cl3 rs (finite_of _ fs) E5.1)
+         (le_max_r _ _)))
+
+-- ---- 8. Op.BcastMid: [O, M, I] op [O, I]; b's gradient sums the middle axis (`sum_mid`)
+
+pub bwd_bcast_mid : (A0 : ℕ) (dev : Device) (op : BinOp) (a b : Var) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_bcast op d.d1 B M G
+    → BwdOp A0 dev (Op.BcastMid op a b) d at t x y B M G (kappa'_bcast kappa_fold op d.d1 B M G)
+bwd_bcast_mid A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (mid_nin0 BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2),
+     bwd_weaken (bcast_mid_of BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 0 gs _ _
+       (bcast_mid_add_bwd_a a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs) (le_max_l _ _))
+bwd_bcast_mid A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    (gs, rel.2 ∙ gc, gf, lg ∙ sym (mid_nin0 BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2),
+     bwd_weaken (bcast_mid_of BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 0 gs _ _
+       (bcast_mid_sub_bwd_a a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs) (le_max_l _ _))
+bwd_bcast_mid A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = mid_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E.0 ∙ lg in
+    let cl : MidClauseE MulEl d.d0 d.d1 d.d2 gs (ls 1) (cpu_list cg) =
+      subst (λ e. MidClauseE MulEl e.d0 e.d1 e.d2 gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let cb = capped_of (ls 1) _ 60 B nf.7 F.2 R.rb c.2 in
+    (cpu_list cg, cc,
+     flat_mul_fins _ (λ k. (k /ℕ (d.d1 *ℕ d.d2)) *ℕ d.d2 +ℕ k %ℕ d.d2) gs (ls 1) (cpu_list cg)
+       (mid_flat MulEl d.d0 d.d1 d.d2 gs (ls 1) (cpu_list cg) cl) lc
+       (len-lt gs _ lg) (λ k kn. len-lt (ls 1) (d.d0 *ℕ d.d2) F.2 _ (mid_lt d.d0 d.d1 d.d2 k kn)) cd cb,
+     lc ∙ sym (mid_nin0 BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2),
+     bwd_weaken (bcast_mid_of BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 0 (cpu_list cg) _ _
+       (bcast_mid_mul_bwd_a a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list cg) B G lg F.2 lc cd cb wd R.rb cl) (le_max_l _ _))
+bwd_bcast_mid A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv zero lp cg rel =
+    let F = mid_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    let D = div_range_of B M (d.d0 *ℕ (d.d1 *ℕ d.d2)) (d.d0 *ℕ d.d2) (ins_of ls) R c.0 in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.1 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.3 gs (ls 1) (cpu_list cg) gc nf.4 cc in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E.0 ∙ lg in
+    let cl : MidClauseE DivEl d.d0 d.d1 d.d2 gs (ls 1) (cpu_list cg) =
+      subst (λ e. MidClauseE DivEl e.d0 e.d1 e.d2 gs (ls 1) (cpu_list cg)) (sym eg) E.3 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let hi : (j : ℕ) → j <ℕ d.d0 *ℕ d.d2 → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.d0 *ℕ d.d2 → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    (cpu_list cg, cc,
+     flat_div_fins _ (d.d0 *ℕ d.d2) (λ k. (k /ℕ (d.d1 *ℕ d.d2)) *ℕ d.d2 +ℕ k %ℕ d.d2) (mid_lt d.d0 d.d1 d.d2) gs (ls 1) (cpu_list cg) B
+       (mid_flat DivEl d.d0 d.d1 d.d2 gs (ls 1) (cpu_list cg) cl) lc (len-lt gs _ lg) (len-lt (ls 1) _ F.2) cd (finite_of (ls 1) nf.7) ap hi c.3,
+     lc ∙ sym (mid_nin0 BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2),
+     bwd_weaken (bcast_mid_of BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 0 (cpu_list cg) _ _
+       (bcast_mid_div_bwd_a a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list cg) G B lg F.2 lc cd (finite_of (ls 1) nf.7) wd hi c.3 cl)
+       (le_max_l _ _))
+bwd_bcast_mid A0 dev BinOp.Add a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (mid_ar BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2) lp) in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let cc = on_list cg (rel.4 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.5 gs (cpu_list cg) gc cc in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ d.d2 = E.0 ∙ sym (ap (λ e. e.d0 *ℕ e.d2) eg) in
+    let ms : TermsHyp d.d1 gs → MidSum d.d0 d.d1 d.d2 gs (cpu_list cg) =
+      subst (λ e. TermsHyp e.d1 gs → MidSum e.d0 e.d1 e.d2 gs (cpu_list cg)) (sym eg) E.2 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    (cpu_list cg, cc, red_mid_fins d.d0 d.d1 d.d2 gs (cpu_list cg) ms c.0 cd lc,
+     lc ∙ sym (mid_nin1 BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2 q),
+     subst (λ w. BwdRes (bcast_mid_of BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Add d.d1 B M G)) (sym q0)
+       (bwd_weaken (bcast_mid_of BinOp.Add a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 1 (cpu_list cg) _ _
+         (bcast_mid_add_bwd_b a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list cg) G c.0 lg lc cd wd ms) (le_max_r _ _)))
+bwd_bcast_mid A0 dev BinOp.Sub a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (mid_ar BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2) lp) in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let s = rel.0 in
+    let c1 = on_list s (rel.1.4 ∙ on_of_cpu g.storage gs gc) in
+    let E = rel.1.5 gs (cpu_list s) gc c1 in
+    let ls1 : length (cpu_list s) ≡ d.d0 *ℕ d.d2 = E.0 ∙ sym (ap (λ e. e.d0 *ℕ e.d2) eg) in
+    let ms : TermsHyp d.d1 gs → MidSum d.d0 d.d1 d.d2 gs (cpu_list s) =
+      subst (λ e. TermsHyp e.d1 gs → MidSum e.d0 e.d1 e.d2 gs (cpu_list s)) (sym eg) E.2 in
+    let cc = on_list cg (rel.2.1 ∙ on_of_cpu s.storage (cpu_list s) c1) in
+    let N = rel.2.2 (cpu_list s) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ d.d2 = N.0 ∙ ls1 in
+    let cd = capped_of gs _ 50 G gf lg wd c.1 in
+    let fs : AllFinite (cpu_list s) = red_mid_fins d.d0 d.d1 d.d2 gs (cpu_list s) ms c.0 cd ls1 in
+    (cpu_list cg, cc, neg_fins _ (cpu_list s) (cpu_list cg) N.1 lc ls1 (finite_of _ fs),
+     lc ∙ sym (mid_nin1 BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2 q),
+     subst (λ w. BwdRes (bcast_mid_of BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Sub d.d1 B M G)) (sym q0)
+       (bwd_weaken (bcast_mid_of BinOp.Sub a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 1 (cpu_list cg) _ _
+         (bcast_mid_sub_bwd_b a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list s) (cpu_list cg) G c.0 lg ls1 lc cd wd ms (finite_of _ fs) N.1)
+         (le_max_r _ _)))
+bwd_bcast_mid A0 dev BinOp.Mul a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = mid_facts A0 BinOp.Mul a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (mid_ar BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) lp) in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let m = rel.0 in
+    let c1 = on_list m (rel.1.1 ∙ on_of_cpu g.storage gs gc) in
+    let E1 = rel.1.3 gs (ls 0) (cpu_list m) gc nf.3 c1 in
+    let lm : length (cpu_list m) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E1.0 ∙ lg in
+    let em : d ≡ dims_of m.shape = eg ∙ ap dims_of (sym rel.1.0) in
+    let cc = on_list cg (rel.2.4 ∙ on_of_cpu m.storage (cpu_list m) c1) in
+    let E2 = rel.2.5 (cpu_list m) (cpu_list cg) c1 cc in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ d.d2 = E2.0 ∙ sym (ap (λ e. e.d0 *ℕ e.d2) em) in
+    let ms : TermsHyp d.d1 (cpu_list m) → MidSum d.d0 d.d1 d.d2 (cpu_list m) (cpu_list cg) =
+      subst (λ e. TermsHyp e.d1 (cpu_list m) → MidSum e.d0 e.d1 e.d2 (cpu_list m) (cpu_list cg)) (sym em) E2.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.1 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.2 in
+    let pt = prod_terms (d.d0 *ℕ (d.d1 *ℕ d.d2)) gs (ls 0) (cpu_list m) G B E1.2 lg F.1 lm cd ca wd R.ra c.3 in
+    (cpu_list cg, cc, red_mid_fins d.d0 d.d1 d.d2 (cpu_list m) (cpu_list cg) ms c.0 pt.0 lc,
+     lc ∙ sym (mid_nin1 BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2 q),
+     subst (λ w. BwdRes (bcast_mid_of BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Mul d.d1 B M G)) (sym q0)
+       (bwd_weaken (bcast_mid_of BinOp.Mul a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 1 (cpu_list cg) _ _
+         (bcast_mid_mul_bwd_b a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list m) (cpu_list cg) B G c.0 lg F.1 lm lc cd ca wd R.ra c.3 E1.2 ms)
+         (le_max_r _ _)))
+bwd_bcast_mid A0 dev BinOp.Div a b d at t x y B M G c ls ts nf r g gs gsh gc gf gl gw dv (suc q) lp cg rel =
+    let F = mid_facts A0 BinOp.Div a b d at t x y ls ts nf in
+    let R = bcast_mid_range BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2 B M (ins_of ls) r in
+    let D = div_range_of B M (d.d0 *ℕ (d.d1 *ℕ d.d2)) (d.d0 *ℕ d.d2) (ins_of ls) R c.0 in
+    let q0 : q ≡ 0 = one_of q (subst (λ m. suc q <ℕ m) (mid_ar BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) lp) in
+    let lg : length gs ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = gl ∙ sym (ap (λ e. e.numel) nf.11) ∙ sym nf.1.0 in
+    let wd : Within (vals gs) (d.d0 *ℕ (d.d1 *ℕ d.d2)) G = subst (λ m. Within (vals gs) m G) (mid_n BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) gw in
+    let eg : d ≡ dims_of g.shape = nf.11 ∙ ap dims_of (sym gsh) in
+    let t1 = rel.0 in
+    let t2 = rel.1 in
+    let t3 = rel.2 in
+    let s = rel.3 in
+    let c1 = on_list t1 (rel.4.1 ∙ on_of_cpu g.storage gs gc) in
+    let c2 = on_list t2 (rel.5.1 ∙ on_of_cpu t1.storage (cpu_list t1) c1) in
+    let c3 = on_list t3 (rel.6.1 ∙ on_of_cpu t2.storage (cpu_list t2) c2) in
+    let c4 = on_list s (rel.7.4 ∙ on_of_cpu t3.storage (cpu_list t3) c3) in
+    let cc = on_list cg (rel.8.1 ∙ on_of_cpu s.storage (cpu_list s) c4) in
+    let E1 = rel.4.3 gs (ls 0) (cpu_list t1) gc nf.3 c1 in
+    let E2 = rel.5.3 (cpu_list t1) (ls 1) (cpu_list t2) c1 nf.4 c2 in
+    let E3 = rel.6.3 (cpu_list t2) (ls 1) (cpu_list t3) c2 nf.4 c3 in
+    let E4 = rel.7.5 (cpu_list t3) (cpu_list s) c3 c4 in
+    let E5 = rel.8.2 (cpu_list s) (cpu_list cg) c4 cc in
+    let e1 : d ≡ dims_of t1.shape = eg ∙ ap dims_of (sym rel.4.0) in
+    let e2 : d ≡ dims_of t2.shape = e1 ∙ ap dims_of (sym rel.5.0) in
+    let e3 : d ≡ dims_of t3.shape = e2 ∙ ap dims_of (sym rel.6.0) in
+    let l1 : length (cpu_list t1) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E1.0 ∙ lg in
+    let l2 : length (cpu_list t2) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E2.0 ∙ l1 in
+    let l3 : length (cpu_list t3) ≡ d.d0 *ℕ (d.d1 *ℕ d.d2) = E3.0 ∙ l2 in
+    let l4 : length (cpu_list s) ≡ d.d0 *ℕ d.d2 = E4.0 ∙ sym (ap (λ e. e.d0 *ℕ e.d2) e3) in
+    let lc : length (cpu_list cg) ≡ d.d0 *ℕ d.d2 = E5.0 ∙ l4 in
+    let cl2 : MidClauseE DivEl d.d0 d.d1 d.d2 (cpu_list t1) (ls 1) (cpu_list t2) =
+      subst (λ e. MidClauseE DivEl e.d0 e.d1 e.d2 (cpu_list t1) (ls 1) (cpu_list t2)) (sym e1) E2.3 in
+    let cl3 : MidClauseE DivEl d.d0 d.d1 d.d2 (cpu_list t2) (ls 1) (cpu_list t3) =
+      subst (λ e. MidClauseE DivEl e.d0 e.d1 e.d2 (cpu_list t2) (ls 1) (cpu_list t3)) (sym e2) E3.3 in
+    let ms : TermsHyp d.d1 (cpu_list t3) → MidSum d.d0 d.d1 d.d2 (cpu_list t3) (cpu_list s) =
+      subst (λ e. TermsHyp e.d1 (cpu_list t3) → MidSum e.d0 e.d1 e.d2 (cpu_list t3) (cpu_list s)) (sym e3) E4.2 in
+    let cd = capped_of gs _ 60 G gf lg wd c.2 in
+    let ca = capped_of (ls 0) _ 60 B nf.6 F.1 R.ra c.3 in
+    let fb = finite_of (ls 1) nf.7 in
+    let hi : (j : ℕ) → j <ℕ d.d0 *ℕ d.d2 → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ B =
+      λ j l h. rinv_size (vals (ls 1) j) B h (lin (D.2 j l) (reify atom) unfold follows in tt) in
+    let ap : (j : ℕ) → j <ℕ d.d0 *ℕ d.d2 → vals (ls 1) j # 𝟘 = λ j l. apart_of_abs (vals (ls 1) j) M c.0 (R.margin j l) in
+    let c50 = divb_cap50 _ (d.d0 *ℕ d.d2) (λ k. (k /ℕ (d.d1 *ℕ d.d2)) *ℕ d.d2 +ℕ k %ℕ d.d2) (mid_lt d.d0 d.d1 d.d2) gs (ls 0) (ls 1)
+      (cpu_list t1) (cpu_list t2) (cpu_list t3) G B B
+      E1.2 (mid_flat DivEl d.d0 d.d1 d.d2 (cpu_list t1) (ls 1) (cpu_list t2) cl2) (mid_flat DivEl d.d0 d.d1 d.d2 (cpu_list t2) (ls 1) (cpu_list t3) cl3)
+      lg F.1 F.2 l1 l2 l3 cd ca fb wd R.ra hi c.4 ap c.5 in
+    let fs : AllFinite (cpu_list s) = red_mid_fins d.d0 d.d1 d.d2 (cpu_list t3) (cpu_list s) ms c.1 c50 l4 in
+    (cpu_list cg, cc, neg_fins _ (cpu_list s) (cpu_list cg) E5.1 lc l4 (finite_of _ fs),
+     lc ∙ sym (mid_nin1 BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2 q),
+     subst (λ w. BwdRes (bcast_mid_of BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs (suc w) (cpu_list cg)
+         (kappa'_bcast kappa_fold BinOp.Div d.d1 B M G)) (sym q0)
+       (bwd_weaken (bcast_mid_of BinOp.Div a.field-0 b.field-0 d.d0 d.d1 d.d2) ls gs 1 (cpu_list cg) _ _
+         (bcast_mid_div_bwd_b a.field-0 b.field-0 d.d0 d.d1 d.d2 ls gs (cpu_list t1) (cpu_list t2) (cpu_list t3) (cpu_list s) (cpu_list cg) G B B
+           c.1 lg F.1 F.2 l1 l2 l3 l4 lc cd ca fb wd R.ra hi c.4 c.5 E1.2 cl2 cl3 ms (finite_of _ fs) E5.1)
+         (le_max_r _ _)))

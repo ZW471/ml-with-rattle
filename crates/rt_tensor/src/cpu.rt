@@ -398,7 +398,7 @@ pub fn glu(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
 /// sigmoid of b. The clause (`GluElement` in `specs/Calculus.antt`): for a tame b, a finite nonzero d
 /// and a finite a, the first is within a part in 2^21 of d sigma(b), and the second, whose `1.0 - s`
 /// cancels for a large b, is within 2^-20 |d a| sigma(b) + 2^-148 of d a sigma(b) (1 - sigma(b)) where
-/// |d a| is at most 2^127.
+/// |d a| is at most 2^127; for a d of value 0 the first is a finite 0.
 #[inline(always)]
 #[never_panics]
 fn glu_elem_bwd(a: f32, b: f32, d: f32) -> (f32, f32)

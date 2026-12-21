@@ -18,6 +18,8 @@ from Rattle.rt_tensor.crate.proofs.Glue use
     rounded_close, value_close
 from Rattle.rt_tensor.crate.proofs.Loss use result_of_number
 from Rattle.rt_tensor.crate.proofs.Numerics use in_range, one_mul, operand_of
+from Rattle.rt_tensor.crate.proofs.ZeroCases use real_zero, tanh_at_zero, tanh_zero, val_suc_nonzero
+from RattleFloats.Proofs.FloatOps use val-zero
 from Rattle.rt_tensor.crate.proofs.Reals use sigmoid-le-one, sigmoid-pos, sigmoid_half, sigmoid_lower, tanh_bounded
 from Rattle.rt_tensor.crate.proofs.Steps use
     add_step, div_no_nan, fl_size, half_exact, lit_half, lit_half_val, lit_minus_half, lit_minus_half_val,
@@ -29,9 +31,9 @@ from Rattle.rt_tensor.types use ops-UnOp as UnOp
 use Rattle.core.specs.Numbers.Elementary as E
 use Rattle.core.specs.Numbers.Elementary.Functions as Functions
 use Prim.Native.Nat as N
-from Prim.Native.Nat use ℕ, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
 use RattleFloats.Ieee as F
-from RattleFloats.Ieee use Float, binary32, canonicalize, fits, of_bits, rounded
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, inf, nan, of_bits, rounded
 from RattleFloats.Proofs.Exact use fl-val
 from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono, rat_reflects, ℝ_algebra
 from RattleFloats.Proofs.Results use Close, RoundsWithin-of_Close, div_rounds, mul_rounds
@@ -165,13 +167,10 @@ cpu-un_deriv-returns-in-Recip known =
 
 -- ---- 1.0 - t * t, where t is x.tanh()
 
-tanh_deriv_case : (x t m d : Float) → T (fits binary32 t) → T (fits binary32 m)
-    → E.Near32 (E.tanh x) t
-    → canonicalize m ≡ F.mul binary32 (rounded binary32 t) (rounded binary32 t)
-    → canonicalize d ≡ F.sub binary32 lit_one (rounded binary32 m)
-    → IsFinite x → ¬ (val x ≡ Q.𝟘)
-    → Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - Functions.tanh (real x) * Functions.tanh (real x)) d
-tanh_deriv_case x t m d th mh near same_m same_d X nz =
+-- t = x.tanh(): finite and within 2 ^ -23 of tanh x; away from 0 through the library's part in 2 ^ 52, at 0 a 0
+tanh_t_near : (x t : Float) → E.Near32 (E.tanh x) t → IsFinite x → ¬ (val x ≡ Q.𝟘)
+    → IsFinite t × (abs (real t - Functions.tanh (real x)) ≤ rat (bit 23))
+tanh_t_near x t near X nz =
     let T = Functions.tanh (real x) in
     let w : RoundsWithin binary32 52 T t = tanh_case x t near X nz in
     let TB : abs T ≤ 𝟙 = tanh_bounded (real x) in
@@ -179,9 +178,36 @@ tanh_deriv_case x t m d th mh near same_m same_d X nz =
     let b52 : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32)))
         ≡ rat (bit 52) + rat (unit_error binary32) + rat (bit 52) * rat (unit_error binary32) =
       rat-add _ _ ∙ ap₂ (λ a b. a + b) (rat-add _ _) (rat-mul _ _) in
-    let ct : abs (real t - T) ≤ rat (bit 23) =
-      lin (value_close binary32 52 T t w Tf & TB & multiple (abs T) (of_≡ b52) & Ord.abs_nonneg ℝ_algebra T) (reify atom)
-        unfold follows in tt in
+    (Tf, lin (value_close binary32 52 T t w Tf & TB & multiple (abs T) (of_≡ b52) & Ord.abs_nonneg ℝ_algebra T) (reify atom)
+        unfold follows in tt)
+
+tanh_t_zero : (x t : Float) → E.Near32 (E.tanh x) t → IsFinite x → val x ≡ Q.𝟘
+    → IsFinite t × (abs (real t - Functions.tanh (real x)) ≤ rat (bit 23))
+tanh_t_zero x t near X z =
+    let H = tanh_zero x t near X z in
+    let rt : real t ≡ 𝟘 = real_zero t H.1 in
+    let Tz : Functions.tanh (real x) ≡ 𝟘 = ap Functions.tanh (real_zero x z) ∙ tanh_at_zero in
+    let a0 : abs (𝟘 - 𝟘) ≡ 𝟘 - 𝟘 = Ord.abs_of_nonneg ℝ_algebra (𝟘 - 𝟘) (lin tt (reify atom) unfold follows in tt) in
+    let P0 : abs (𝟘 - 𝟘) ≤ rat (bit 23) = lin (of_≡ a0) (reify atom) unfold follows in tt in
+    (H.0, subst (λ w. abs (real t - w) ≤ rat (bit 23)) (sym Tz) (subst (λ w. abs (w - 𝟘) ≤ rat (bit 23)) (sym rt) P0))
+
+tanh_t : (x t : Float) → E.Near32 (E.tanh x) t → IsFinite x
+    → IsFinite t × (abs (real t - Functions.tanh (real x)) ≤ rat (bit 23))
+tanh_t (fin s zero e) t near X = tanh_t_zero (fin s zero e) t near X (val-zero s e)
+tanh_t (fin s (suc m) e) t near X = tanh_t_near (fin s (suc m) e) t near X (val_suc_nonzero s m e)
+tanh_t (inf _) _ _ never = absurd never
+tanh_t (nan _ _ _) _ _ never = absurd never
+
+tanh_deriv_case : (x t m d : Float) → T (fits binary32 t) → T (fits binary32 m)
+    → E.Near32 (E.tanh x) t
+    → canonicalize m ≡ F.mul binary32 (rounded binary32 t) (rounded binary32 t)
+    → canonicalize d ≡ F.sub binary32 lit_one (rounded binary32 m)
+    → IsFinite x
+    → Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - Functions.tanh (real x) * Functions.tanh (real x)) d
+tanh_deriv_case x t m d th mh near same_m same_d X =
+    let T = Functions.tanh (real x) in
+    let TB : abs T ≤ 𝟙 = tanh_bounded (real x) in
+    let (Tf, ct) = tanh_t x t near X in
     let t_size : Q.◌≤◌ (Q.abs (val t)) (Q.nat 2) =
       rat_reflects _ _
         (lin (err_size T (val t) _ ct & TB & of_≡ (rat-abs ℝ_algebra (val t))) (reify atom) unfold follows in tt) in

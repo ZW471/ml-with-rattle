@@ -1,6 +1,7 @@
 -- The backward residual of the unary operations, op by op (`ResidualBwdRows.unary_bwd_gen` with each op's view and
 -- the case of `DerivModel` that `unary_bwd`'s clause names): the derivative value the kernel multiplies by is finite,
--- bounded and within an explicit error of the exact derivative on the inputs' range, which gives the constant.
+-- bounded and within an explicit error of the exact derivative on the inputs' range, which gives the constant and the
+-- gradients finite (`UnBwd`: the residual, and every product finite at a point of the domain off the kinks).
 from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌
 from native.List use get_elem?, get_or, length
 from RattleFloats.Ieee use Float, binary32, fin, inf, nan
@@ -10,7 +11,7 @@ from RattleFloats.Value use HasVal, IsFinite, largest, underflow_error, unit_err
 from RattleFloats.Proofs.Rounds use RoundsWithin-of_Rounds
 from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, ◌&◌, ◌✕◌
 from reals.Analysis.Exp use exp, exp_mono, exp_nonneg
-from reals.Analysis.Trig use cos, cos_size, sin, sin_size
+from reals.Analysis.Trig use cos, cos_size, sin, sin-zero, sin_size
 from Rattle.rt_tensor.specs.Calculus.Unary use tanh, tanh-library
 from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use tanhd_size
 use RattleFloats.Ieee as F
@@ -24,7 +25,7 @@ from reals.Field.FieldLaws use mul-inv, ≤_of_<
 from reals.Field.Strict use inv-pos, square-pos
 from reals.Analysis.Sqrt use sqrt, sqrt-pos
 from RattleFloats.Value use least_normal
-from RattleFloats.Solve.Real use multiple, of_≡
+from RattleFloats.Solve.Real use multiple, of_≡, to_≡
 from reals.Field.Size use abs-≤
 use reals.Solver.Order as Ord
 use reals.Rational.Rat as Q
@@ -41,8 +42,11 @@ from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
 from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, abs_sem-view, abs_side, add_scalar_sem, add_scalar_sem-view, clamp_sem, clamp_sem-view, clamp_side, cos_sem, cos_sem-view, log_sem, log_sem-view, recip_sem, recip_sem-view, rsqrt_sem, rsqrt_sem-view, sqrt_sem, sqrt_sem-view, tanh_sem, tanh_sem-view, exp_sem, exp_sem-view, neg_sem, neg_sem-view, relu_sem, relu_sem-view, relu_side, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem, sin_sem-view, square_sem, square_sem-view
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, sig_abs, sig_deriv_abs, sig_le_one, sig_nonneg
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use exact_dv, nearly_dv, real_m1, real_one, real_z, rw_dv, un_err, unary_bwd_gen
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, mul_close, zf
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView
+from Rattle.rt_tensor.specs.Calculus.ResidualUnary use real_zero, zero_or
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use UnaryElement, exact_dv, nearly_dv, real_m1, real_one, real_z, rw_dv, un_err, unary_bwd_gen
 
 -- `unary_bwd`'s clause on its lists
 abbrev pub UnaryClause : UnOp → Float → Float → List Float → List Float → List Float → Type 0
@@ -62,24 +66,77 @@ z_le = abs_le 𝟘 𝟙 (lin tt (reify atom) unfold follows in tt) (lin tt (reif
 pub m1_le : abs {R = ℝ} (neg 𝟙) ≤ 𝟙
 m1_le = abs_le (neg 𝟙) 𝟙 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
 
+-- ---- the gradients of a unary node are finite, beside their residual
+
+-- every gradient is finite: the product of a finite upstream gradient of size at most G and a finite derivative value
+-- of size at most FB, with G FB ≤ 2^120 (`mul_close`), at a point in the node's domain and off its kinks
+pub unary_bwd_fin : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (Gd : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → Gd u → ℝ) (V : UnaryView S n D Gd f f') (P : Float → Float → Type 0)
+    (ls : ℕ → List Float) (dout gs : List Float) (G FB E : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n
+    → ((i : ℕ) (g v r : Float) → get_elem? dout i ≡ Some g → get_elem? (ls 0) i ≡ Some v → get_elem? gs i ≡ Some r
+        → UnaryElement P g v r)
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
+    → ((i : ℕ) (d : Float) (h : D (vals (ls 0) i)) (k : Gd (vals (ls 0) i)) → i <ℕ n → P (get_or (ls 0) i zf) d
+        → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - f' (vals (ls 0) i) h k) ≤ E))
+    → Within (vals dout) n G → G * FB ≤ rat (Q.nat (2 ^ 120))
+    → S.Dom (ins_of ls) → S.Sm (ins_of ls) → (c : ℕ) → c <ℕ n → IsFinite (get_or gs c zf)
+unary_bwd_fin S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fd hdv wd hb dm sm c ln =
+    let El = cl c (get_or dout c zf) (get_or (ls 0) c zf) (get_or gs c zf)
+      (elem_at dout c (subst (λ m. c <ℕ m) (sym ld) ln)) (elem_at (ls 0) c (subst (λ m. c <ℕ m) (sym lx) ln))
+      (elem_at gs c (subst (λ m. c <ℕ m) (sym lg) ln)) in
+    let H = hdv c El.0 (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln) ln El.1 in
+    let er : get_or gs c zf ≡ F.mul binary32 (get_or dout c zf) El.0 = El.2 (fd c ln) H.0 in
+    let P0 : abs (real (get_or dout c zf) * real El.0) ≤ G * FB = mul_le _ _ G FB (wd c ln) H.1 in
+    subst (λ z. IsFinite z) (sym er) (mul_close (get_or dout c zf) El.0 (G * FB) (fd c ln) H.0 P0 hb).0
+
+-- the backward residual of a unary node, with its gradients finite at any point of its domain off its kinks
+abbrev pub UnBwd : NodeSem → (ℕ → List Float) → List Float → List Float → ℕ → ℝ → Type 1
+UnBwd S ls dout gs n k = BwdRes S ls dout 0 gs k × (S.Dom (ins_of ls) → S.Sm (ins_of ls) → (c : ℕ) → c <ℕ n → IsFinite (get_or gs c zf))
+
+pub unary_bwd_both : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (Gd : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → Gd u → ℝ) (V : UnaryView S n D Gd f f') (P : Float → Float → Type 0)
+    (ls : ℕ → List Float) (dout gs : List Float) (G FB E : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n
+    → ((i : ℕ) (g v r : Float) → get_elem? dout i ≡ Some g → get_elem? (ls 0) i ≡ Some v → get_elem? gs i ≡ Some r
+        → UnaryElement P g v r)
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
+    → ((i : ℕ) (d : Float) (h : D (vals (ls 0) i)) (k : Gd (vals (ls 0) i)) → i <ℕ n → P (get_or (ls 0) i zf) d
+        → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - f' (vals (ls 0) i) h k) ≤ E))
+    → Within (vals dout) n G → G * FB ≤ rat (Q.nat (2 ^ 120))
+    → UnBwd S ls dout gs n (un_err G FB E)
+unary_bwd_both S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fd hdv wd hb =
+    (unary_bwd_gen S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fd hdv wd hb,
+     unary_bwd_fin S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fd hdv wd hb)
+
+-- a derivative value of value 0 where the derivative is 0
+pub zero_dv : (d : Float) (y FB E : ℝ) → IsFinite d × (val d ≡ Q.𝟘) → y ≡ 𝟘 → 𝟘 ≤ FB → 𝟘 ≤ E
+    → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - y) ≤ E)
+zero_dv d y FB E (F0, z) yz f0 e0 =
+    let rz : real d ≡ 𝟘 = real_zero d z in
+    let a0 : abs (𝟘 {R = ℝ}) ≤ 𝟘 = abs_le 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+    let a1 : abs (𝟘 - 𝟘 {R = ℝ}) ≤ 𝟘 = abs_le (𝟘 - 𝟘) 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+    (F0, subst (λ w. abs w ≤ FB) (sym rz) (lin (a0 & f0) (reify atom) unfold follows in tt),
+     subst (λ w. abs (w - y) ≤ E) (sym rz) (subst (λ w. abs (𝟘 - w) ≤ E) (sym yz) (lin (a1 & e0) (reify atom) unfold follows in tt)))
+
 -- ---- the exact derivatives: neg (-1), x + p0 (1), x * p0 (p0), ReLU (1 or 0), abs (1 or -1)
 
 -- neg: u G + 2^-150
 pub neg_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Neg p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (neg_sem x n) ls dout 0 gs (un_err G 𝟙 𝟘)
+    → UnBwd (neg_sem x n) ls dout gs n (un_err G 𝟙 𝟘)
 neg_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd wd hb =
-    unary_bwd_gen (neg_sem x n) n _ _ _ _ (neg_sem-view x n) (λ v d. DerivModel UnOp.Neg p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
+    unary_bwd_both (neg_sem x n) n _ _ _ _ (neg_sem-view x n) (λ v d. DerivModel UnOp.Neg p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
       (λ i d h k l e. exact_dv d minus_one (neg 𝟙) 𝟙 e tt real_m1 m1_le) wd hb
 
 -- x + p0: u G + 2^-150
 pub add_scalar_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.AddScalar p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (add_scalar_sem x n (real p0)) ls dout 0 gs (un_err G 𝟙 𝟘)
+    → UnBwd (add_scalar_sem x n (real p0)) ls dout gs n (un_err G 𝟙 𝟘)
 add_scalar_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd wd hb =
-    unary_bwd_gen (add_scalar_sem x n (real p0)) n _ _ _ _ (add_scalar_sem-view x n (real p0)) (λ v d. DerivModel UnOp.AddScalar p0 p1 v d)
+    unary_bwd_both (add_scalar_sem x n (real p0)) n _ _ _ _ (add_scalar_sem-view x n (real p0)) (λ v d. DerivModel UnOp.AddScalar p0 p1 v d)
       ls dout gs G 𝟙 𝟘 lx ld lg cl fd (λ i d h k l e. exact_dv d one 𝟙 𝟙 e tt real_one one_le) wd hb
 
 -- x * p0, for a finite p0: u G |p0| + 2^-150
@@ -87,9 +144,9 @@ pub scale_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout 
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Scale p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → IsFinite p0 → Within (vals dout) n G
     → G * abs (real p0) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (scale_sem x n (real p0)) ls dout 0 gs (un_err G (abs (real p0)) 𝟘)
+    → UnBwd (scale_sem x n (real p0)) ls dout gs n (un_err G (abs (real p0)) 𝟘)
 scale_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd f0 wd hb =
-    unary_bwd_gen (scale_sem x n (real p0)) n _ _ _ _ (scale_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Scale p0 p1 v d)
+    unary_bwd_both (scale_sem x n (real p0)) n _ _ _ _ (scale_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Scale p0 p1 v d)
       ls dout gs G (abs (real p0)) 𝟘 lx ld lg cl fd
       (λ i d h k l e. exact_dv d p0 (real p0) (abs (real p0)) e f0 refl (lin tt (reify atom) unfold follows in tt)) wd hb
 
@@ -105,9 +162,9 @@ pub relu_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout g
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Relu p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (relu_sem x n) ls dout 0 gs (un_err G 𝟙 𝟘)
+    → UnBwd (relu_sem x n) ls dout gs n (un_err G 𝟙 𝟘)
 relu_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
-    unary_bwd_gen (relu_sem x n) n _ _ _ _ (relu_sem-view x n) (λ v d. DerivModel UnOp.Relu p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
+    unary_bwd_both (relu_sem x n) n _ _ _ _ (relu_sem-view x n) (λ v d. DerivModel UnOp.Relu p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
       (λ i d h k l e. relu_dv p0 p1 (get_or (ls 0) i zf) d k.down e (fx i l)) wd hb
 
 -- abs's derivative value on either side of its kink
@@ -122,9 +179,9 @@ pub abs_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Abs p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (abs_sem x n) ls dout 0 gs (un_err G 𝟙 𝟘)
+    → UnBwd (abs_sem x n) ls dout gs n (un_err G 𝟙 𝟘)
 abs_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
-    unary_bwd_gen (abs_sem x n) n _ _ _ _ (abs_sem-view x n) (λ v d. DerivModel UnOp.Abs p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
+    unary_bwd_both (abs_sem x n) n _ _ _ _ (abs_sem-view x n) (λ v d. DerivModel UnOp.Abs p0 p1 v d) ls dout gs G 𝟙 𝟘 lx ld lg cl fd
       (λ i d h k l e. abs_dv p0 p1 (get_or (ls 0) i zf) d k.down e (fx i l)) wd hb
 
 -- ---- the rounded and the mixed-bound derivatives: exp, sin, x * x, the sigmoid, SiLU
@@ -142,9 +199,9 @@ pub exp_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (ins_of ls 0) n B → Within (vals dout) n G → exp B ≤ rat (Q.nat (2 ^ 100))
     → G * (exp B + e52 (exp B)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (exp_sem x n) ls dout 0 gs (un_err G (exp B + e52 (exp B)) (e52 (exp B)))
+    → UnBwd (exp_sem x n) ls dout gs n (un_err G (exp B + e52 (exp B)) (e52 (exp B)))
 exp_bwd_res x n p0 p1 ls dout gs B G lx ld lg cl fd fx wx wd hB hb =
-    unary_bwd_gen (exp_sem x n) n _ _ _ _ (exp_sem-view x n) (λ v d. DerivModel UnOp.Exp p0 p1 v d) ls dout gs G
+    unary_bwd_both (exp_sem x n) n _ _ _ _ (exp_sem-view x n) (λ v d. DerivModel UnOp.Exp p0 p1 v d) ls dout gs G
       (exp B + e52 (exp B)) (e52 (exp B)) lx ld lg cl fd
       (λ i d h k l e. rw_dv 52 d (exp (vals (ls 0) i)) (exp B) (e (fx i l)) (exp_le _ B (wx i l)) (lin hB (reify atom) unfold follows in tt))
       wd hb
@@ -154,30 +211,38 @@ pub sin_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Sin p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * (𝟙 + e52 𝟙) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (sin_sem x n) ls dout 0 gs (un_err G (𝟙 + e52 𝟙) (e52 𝟙))
+    → UnBwd (sin_sem x n) ls dout gs n (un_err G (𝟙 + e52 𝟙) (e52 𝟙))
 sin_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
-    unary_bwd_gen (sin_sem x n) n _ _ _ _ (sin_sem-view x n) (λ v d. DerivModel UnOp.Sin p0 p1 v d) ls dout gs G (𝟙 + e52 𝟙) (e52 𝟙)
+    unary_bwd_both (sin_sem x n) n _ _ _ _ (sin_sem-view x n) (λ v d. DerivModel UnOp.Sin p0 p1 v d) ls dout gs G (𝟙 + e52 𝟙) (e52 𝟙)
       lx ld lg cl fd
       (λ i d h k l e. rw_dv 52 d (cos (vals (ls 0) i)) 𝟙 (e (fx i l)) (abs-≤ _ _ (cos_size (vals (ls 0) i))) (lin tt (reify atom) unfold follows in tt))
       wd hb
 
--- x * x (derivative 2 x), for finite nonzero inputs of size at most B ≤ 2^100: u G FB + 2^-150 + G E, E = e52 (2 B), FB = 2 B + E
+-- x * x (derivative 2 x), for finite inputs of size at most B ≤ 2^100 (at 0 the value is a 0): u G FB + 2^-150 + G E,
+-- E = e52 (2 B), FB = 2 B + E
 pub square_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Square p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
-    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf) × ¬ (val (get_or (ls 0) i zf) ≡ Q.𝟘))
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (ins_of ls 0) n B → Within (vals dout) n G → B ≤ rat (Q.nat (2 ^ 100))
     → G * (whole 2 * B + e52 (whole 2 * B)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (square_sem x n) ls dout 0 gs (un_err G (whole 2 * B + e52 (whole 2 * B)) (e52 (whole 2 * B)))
+    → UnBwd (square_sem x n) ls dout gs n (un_err G (whole 2 * B + e52 (whole 2 * B)) (e52 (whole 2 * B)))
 square_bwd_res x n p0 p1 ls dout gs B G lx ld lg cl fd fx wx wd hB hb =
-    unary_bwd_gen (square_sem x n) n _ _ _ _ (square_sem-view x n) (λ v d. DerivModel UnOp.Square p0 p1 v d) ls dout gs G
+    unary_bwd_both (square_sem x n) n _ _ _ _ (square_sem-view x n) (λ v d. DerivModel UnOp.Square p0 p1 v d) ls dout gs G
       (whole 2 * B + e52 (whole 2 * B)) (e52 (whole 2 * B)) lx ld lg cl fd
-      (λ i d h k l e.
-        let (p, q) = abs_ge (vals (ls 0) i) in
-        rw_dv 52 d (whole 2 * vals (ls 0) i) (whole 2 * B)
-          (RoundsWithin-of_Rounds binary32 52 _ d (e (fx i l).0 (fx i l).1))
-          (abs_le _ _ (lin (p & wx i l) (reify atom) unfold follows in tt) (lin (q & wx i l) (reify atom) unfold follows in tt))
-          (lin hB (reify atom) unfold follows in tt))
+      (λ i d h k l e. elim (zero_or (val (get_or (ls 0) i zf))) [
+        | inl z ↦
+            let B0 : 𝟘 ≤ B = lin (abs_nonneg (vals (ls 0) i) & wx i l) (reify atom) unfold follows in tt in
+            zero_dv d (whole 2 * vals (ls 0) i) _ _ ((e (fx i l)).1 z)
+              (subst (λ w. whole 2 * w ≡ 𝟘) (sym (real_zero (get_or (ls 0) i zf) z)) (to_≡ (lin tt (reify atom) unfold follows in tt)))
+              (lin B0 (reify atom) unfold follows in tt) (lin B0 (reify atom) unfold follows in tt)
+        | inr nz ↦
+            let (p, q) = abs_ge (vals (ls 0) i) in
+            rw_dv 52 d (whole 2 * vals (ls 0) i) (whole 2 * B)
+              (RoundsWithin-of_Rounds binary32 52 _ d ((e (fx i l)).0 nz))
+              (abs_le _ _ (lin (p & wx i l) (reify atom) unfold follows in tt) (lin (q & wx i l) (reify atom) unfold follows in tt))
+              (lin hB (reify atom) unfold follows in tt)
+        ])
       wd hb
 
 -- the sigmoid (derivative s (1 - s)), for tame inputs: u G FB + 2^-150 + G E, E = 2^-20 + 2^-149, FB = 1 + E
@@ -185,9 +250,9 @@ pub sigmoid_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dou
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Sigmoid p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → Tame (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (sigmoid_sem x n) ls dout 0 gs (un_err G (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) (rat (bit 20) * 𝟙 + rat (bit 149)))
+    → UnBwd (sigmoid_sem x n) ls dout gs n (un_err G (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) (rat (bit 20) * 𝟙 + rat (bit 149)))
 sigmoid_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd ft wd hb =
-    unary_bwd_gen (sigmoid_sem x n) n _ _ _ _ (sigmoid_sem-view x n) (λ v d. DerivModel UnOp.Sigmoid p0 p1 v d) ls dout gs G
+    unary_bwd_both (sigmoid_sem x n) n _ _ _ _ (sigmoid_sem-view x n) (λ v d. DerivModel UnOp.Sigmoid p0 p1 v d) ls dout gs G
       (𝟙 + (rat (bit 20) * 𝟙 + rat (bit 149))) (rat (bit 20) * 𝟙 + rat (bit 149)) lx ld lg cl fd
       (λ i d h k l e. nearly_dv (bit 20) (bit 149) _ _ d 𝟙 𝟙 (e (ft i l)) (sig_le_one (vals (ls 0) i)) (sig_deriv_abs (vals (ls 0) i))
         (lin tt (reify atom) unfold follows in tt))
@@ -200,9 +265,9 @@ pub silu_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout g
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → Tame (get_or (ls 0) i zf))
     → Within (ins_of ls 0) n B → Within (vals dout) n G
     → G * (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (silu_sem x n) ls dout 0 gs (un_err G (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) (rat (bit 20) * (𝟙 + B) + rat (bit 148)))
+    → UnBwd (silu_sem x n) ls dout gs n (un_err G (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) (rat (bit 20) * (𝟙 + B) + rat (bit 148)))
 silu_bwd_res x n p0 p1 ls dout gs B G lx ld lg cl fd ft wx wd hb =
-    unary_bwd_gen (silu_sem x n) n _ _ _ _ (silu_sem-view x n) (λ v d. DerivModel UnOp.Silu p0 p1 v d) ls dout gs G
+    unary_bwd_both (silu_sem x n) n _ _ _ _ (silu_sem-view x n) (λ v d. DerivModel UnOp.Silu p0 p1 v d) ls dout gs G
       (𝟙 + B + (rat (bit 20) * (𝟙 + B) + rat (bit 148))) (rat (bit 20) * (𝟙 + B) + rat (bit 148)) lx ld lg cl fd
       (λ i d h k l e.
         let u = vals (ls 0) i in
@@ -233,9 +298,9 @@ pub clamp_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout 
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Clamp p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → IsFinite p0 → IsFinite p1 → Within (vals dout) n G → G * 𝟙 ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (clamp_sem x n (real p0) (real p1)) ls dout 0 gs (un_err G 𝟙 𝟘)
+    → UnBwd (clamp_sem x n (real p0) (real p1)) ls dout gs n (un_err G 𝟙 𝟘)
 clamp_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx f0 f1 wd hb =
-    unary_bwd_gen (clamp_sem x n (real p0) (real p1)) n _ _ _ _ (clamp_sem-view x n (real p0) (real p1)) (λ v d. DerivModel UnOp.Clamp p0 p1 v d)
+    unary_bwd_both (clamp_sem x n (real p0) (real p1)) n _ _ _ _ (clamp_sem-view x n (real p0) (real p1)) (λ v d. DerivModel UnOp.Clamp p0 p1 v d)
       ls dout gs G 𝟙 𝟘 lx ld lg cl fd (λ i d h k l e. clamp_dv p0 p1 (get_or (ls 0) i zf) d k.down e (fx i l) f0 f1) wd hb
 
 -- 1 / x is at most L for x with L x ≥ 1
@@ -253,27 +318,27 @@ pub log_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → ((i : ℕ) → i <ℕ n → 𝟙 ≤ L * vals (ls 0) i)
     → Within (vals dout) n G → L ≤ rat (Q.nat (2 ^ 100)) → G * (L + e52 L) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (log_sem x n) ls dout 0 gs (un_err G (L + e52 L) (e52 L))
+    → UnBwd (log_sem x n) ls dout gs n (un_err G (L + e52 L) (e52 L))
 log_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
-    unary_bwd_gen (log_sem x n) n _ _ _ _ (log_sem-view x n) (λ v d. DerivModel UnOp.Log p0 p1 v d) ls dout gs G (L + e52 L) (e52 L)
+    unary_bwd_both (log_sem x n) n _ _ _ _ (log_sem-view x n) (λ v d. DerivModel UnOp.Log p0 p1 v d) ls dout gs G (L + e52 L) (e52 L)
       lx ld lg cl fd
       (λ i d h k l e.
         rw_dv 52 d (inv (vals (ls 0) i) (inr h)) L (RoundsWithin-of_Rounds binary32 52 _ d (e (fx i l) h)) (inv_le _ L h (lo i l))
           (lin hL (reify atom) unfold follows in tt))
       wd hb
 
--- tanh (derivative 1 - t * t), for finite nonzero inputs: u G FB + 2^-150 + G E, E = 2^-21, FB = 1 + E
+-- tanh (derivative 1 - t * t), for finite inputs: u G FB + 2^-150 + G E, E = 2^-21, FB = 1 + E
 pub tanh_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Tanh p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
-    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf) × ¬ (val (get_or (ls 0) i zf) ≡ Q.𝟘))
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (tanh_sem x n) ls dout 0 gs (un_err G (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘))
+    → UnBwd (tanh_sem x n) ls dout gs n (un_err G (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘))
 tanh_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
-    unary_bwd_gen (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) (λ v d. DerivModel UnOp.Tanh p0 p1 v d) ls dout gs G
+    unary_bwd_both (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) (λ v d. DerivModel UnOp.Tanh p0 p1 v d) ls dout gs G
       (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘) lx ld lg cl fd
       (λ i d h k l e.
-        let N = subst (λ t. Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - t * t) d) (sym (tanh-library (vals (ls 0) i))) (e (fx i l).0 (fx i l).1) in
+        let N = subst (λ t. Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - t * t) d) (sym (tanh-library (vals (ls 0) i))) (e (fx i l)) in
         nearly_dv (bit 21) Q.𝟘 𝟙 _ d 𝟙 𝟙 N (lin tt (reify atom) unfold follows in tt) (tanhd_size (vals (ls 0) i)) (lin tt (reify atom) unfold follows in tt))
       wd hb
 
@@ -297,19 +362,25 @@ neg_dv d y M E (F0, M0, E0) =
      subst (λ z. abs z ≤ M) (sym er) (abs_le _ _ (lin (q & M0) (reify atom) unfold follows in tt) (lin (p & M0) (reify atom) unfold follows in tt)),
      subst (λ z. abs (z - neg y) ≤ E) (sym er) (abs_le _ _ (lin (v & E0) (reify atom) unfold follows in tt) (lin (u & E0) (reify atom) unfold follows in tt)))
 
--- cos (derivative -sin), for finite nonzero inputs: u G FB + 2^-150 + G E, E = e52 1, FB = 1 + E
+-- cos (derivative -sin), for finite inputs (at 0 the value is a 0): u G FB + 2^-150 + G E, E = e52 1, FB = 1 + E
 pub cos_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
     → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Cos p0 p1 (ls 0) dout gs
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
-    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf) × ¬ (val (get_or (ls 0) i zf) ≡ Q.𝟘))
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → Within (vals dout) n G → G * (𝟙 + e52 𝟙) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (cos_sem x n) ls dout 0 gs (un_err G (𝟙 + e52 𝟙) (e52 𝟙))
+    → UnBwd (cos_sem x n) ls dout gs n (un_err G (𝟙 + e52 𝟙) (e52 𝟙))
 cos_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
-    unary_bwd_gen (cos_sem x n) n _ _ _ _ (cos_sem-view x n) (λ v d. DerivModel UnOp.Cos p0 p1 v d) ls dout gs G (𝟙 + e52 𝟙) (e52 𝟙)
+    unary_bwd_both (cos_sem x n) n _ _ _ _ (cos_sem-view x n) (λ v d. DerivModel UnOp.Cos p0 p1 v d) ls dout gs G (𝟙 + e52 𝟙) (e52 𝟙)
       lx ld lg cl fd
-      (λ i d h k l e.
-        neg_dv d (sin (vals (ls 0) i)) _ _
-          (rw_dv 52 (F.neg d) (sin (vals (ls 0) i)) 𝟙 (e (fx i l).0 (fx i l).1) (abs-≤ _ _ (sin_size (vals (ls 0) i))) (lin tt (reify atom) unfold follows in tt)))
+      (λ i d h k l e. elim (zero_or (val (get_or (ls 0) i zf))) [
+        | inl z ↦
+            zero_dv d (neg (sin (vals (ls 0) i))) _ _ ((e (fx i l)).1 z)
+              (ap (λ w. neg (sin w)) (real_zero (get_or (ls 0) i zf) z) ∙ ap neg sin-zero ∙ to_≡ (lin tt (reify atom) unfold follows in tt))
+              (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        | inr nz ↦
+            neg_dv d (sin (vals (ls 0) i)) _ _
+              (rw_dv 52 (F.neg d) (sin (vals (ls 0) i)) 𝟙 ((e (fx i l)).0 nz) (abs-≤ _ _ (sin_size (vals (ls 0) i))) (lin tt (reify atom) unfold follows in tt))
+        ])
       wd hb
 
 -- the error constant of a derivative value within a part in 2^e of a derivative of size at most M
@@ -323,9 +394,9 @@ pub sqrt_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout g
     → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf)) → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf))
     → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → 𝟙 ≤ L * sqrt (vals (ls 0) i))
     → Within (vals dout) n G → L ≤ rat (Q.nat (2 ^ 100)) → G * (½ * L + ee 23 (½ * L)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (sqrt_sem x n) ls dout 0 gs (un_err G (½ * L + ee 23 (½ * L)) (ee 23 (½ * L)))
+    → UnBwd (sqrt_sem x n) ls dout gs n (un_err G (½ * L + ee 23 (½ * L)) (ee 23 (½ * L)))
 sqrt_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
-    unary_bwd_gen (sqrt_sem x n) n _ _ _ _ (sqrt_sem-view x n) (λ v d. DerivModel UnOp.Sqrt p0 p1 v d) ls dout gs G
+    unary_bwd_both (sqrt_sem x n) n _ _ _ _ (sqrt_sem-view x n) (λ v d. DerivModel UnOp.Sqrt p0 p1 v d) ls dout gs G
       (½ * L + ee 23 (½ * L)) (ee 23 (½ * L)) lx ld lg cl fd
       (λ i d h k l e.
         let r = inv_le (sqrt (vals (ls 0) i)) L (sqrt-pos (vals (ls 0) i) h) (lo i h l) in
@@ -343,9 +414,9 @@ pub rsqrt_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout 
         × Q.◌≤◌ (val (get_or (ls 0) i zf)) (Q.nat (2 ^ 124)))
     → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → 𝟙 ≤ L * sqrt (vals (ls 0) i))
     → Within (vals dout) n G → L * L * L ≤ rat (Q.nat (2 ^ 100)) → G * (½ * (L * L * L) + ee 21 (½ * (L * L * L))) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (rsqrt_sem x n) ls dout 0 gs (un_err G (½ * (L * L * L) + ee 21 (½ * (L * L * L))) (ee 21 (½ * (L * L * L))))
+    → UnBwd (rsqrt_sem x n) ls dout gs n (un_err G (½ * (L * L * L) + ee 21 (½ * (L * L * L))) (ee 21 (½ * (L * L * L))))
 rsqrt_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
-    unary_bwd_gen (rsqrt_sem x n) n _ _ _ _ (rsqrt_sem-view x n) (λ v d. DerivModel UnOp.Rsqrt p0 p1 v d) ls dout gs G
+    unary_bwd_both (rsqrt_sem x n) n _ _ _ _ (rsqrt_sem-view x n) (λ v d. DerivModel UnOp.Rsqrt p0 p1 v d) ls dout gs G
       (½ * (L * L * L) + ee 21 (½ * (L * L * L))) (ee 21 (½ * (L * L * L))) lx ld lg cl fd
       (λ i d h k l e.
         let r = inv_le (sqrt (vals (ls 0) i)) L (sqrt-pos (vals (ls 0) i) h) (lo i h l) in
@@ -366,9 +437,9 @@ pub recip_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout 
         × Q.◌≤◌ (Q.abs (val (get_or (ls 0) i zf))) (Q.nat (2 ^ 63)))
     → ((i : ℕ) → i <ℕ n → 𝟙 ≤ L * abs (vals (ls 0) i))
     → Within (vals dout) n G → L * L ≤ rat (Q.nat (2 ^ 100)) → G * (L * L + ee 23 (L * L)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (recip_sem x n) ls dout 0 gs (un_err G (L * L + ee 23 (L * L)) (ee 23 (L * L)))
+    → UnBwd (recip_sem x n) ls dout gs n (un_err G (L * L + ee 23 (L * L)) (ee 23 (L * L)))
 recip_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
-    unary_bwd_gen (recip_sem x n) n _ _ _ _ (recip_sem-view x n) (λ v d. DerivModel UnOp.Recip p0 p1 v d) ls dout gs G
+    unary_bwd_both (recip_sem x n) n _ _ _ _ (recip_sem-view x n) (λ v d. DerivModel UnOp.Recip p0 p1 v d) ls dout gs G
       (L * L + ee 23 (L * L)) (ee 23 (L * L)) lx ld lg cl fd
       (λ i d h k l e.
         let u = vals (ls 0) i in

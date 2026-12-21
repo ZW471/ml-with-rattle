@@ -34,7 +34,7 @@ from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use pow_sem, pow_sem-view
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_le, abs_nonneg, mul_le
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use nearly_dv, un_err, unary_bwd_gen
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsUnary use UnaryClause
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsUnary use UnBwd, UnaryClause, unary_bwd_both
 
 -- the error of a derivative value within ε |D| + 2 ^ -139 of D, at a bound M on |D|
 abbrev pub pow_err : Q.ℚ → ℝ → ℝ
@@ -65,10 +65,10 @@ pub pow_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs
     → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → pow (vals (ls 0) i) h (real p0 - 𝟙) ≤ L)
     → (𝟙 + abs (real p0)) * L ≤ rat (Q.nat (2 ^ 120))
     → Within (vals dout) n G → G * (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+    → UnBwd (pow_sem x n (real p0)) ls dout gs n
         (un_err G (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) (pow_err (bit 5) (abs (real p0) * L)))
 pow_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps hL hr wd hb =
-    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+    unary_bwd_both (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
       (abs (real p0) * L + pow_err (bit 5) (abs (real p0) * L)) (pow_err (bit 5) (abs (real p0) * L)) lx ld lg cl fd
       (λ i d h k l e.
         let (room, DM) = pow_room (real p0) _ L (≤_of_< _ _ (pow-pos (vals (ls 0) i) h (real p0 - 𝟙))) (hL i h l) hr in
@@ -86,10 +86,10 @@ pub pow_bwd_res_exact : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (d
     → ((i : ℕ) (h : 𝟘 < vals (ls 0) i) → i <ℕ n → pow (vals (ls 0) i) h (real p0 - 𝟙) ≤ L)
     → (𝟙 + abs (real p0)) * L ≤ rat (Q.nat (2 ^ 120))
     → Within (vals dout) n G → G * (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+    → UnBwd (pow_sem x n (real p0)) ls dout gs n
         (un_err G (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) (pow_err (bit 22) (abs (real p0) * L)))
 pow_bwd_res_exact x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps ex hL hr wd hb =
-    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+    unary_bwd_both (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
       (abs (real p0) * L + pow_err (bit 22) (abs (real p0) * L)) (pow_err (bit 22) (abs (real p0) * L)) lx ld lg cl fd
       (λ i d h k l e.
         let (room, DM) = pow_room (real p0) _ L (≤_of_< _ _ (pow-pos (vals (ls 0) i) h (real p0 - 𝟙))) (hL i h l) hr in
@@ -110,12 +110,12 @@ pub pow_bwd_res_gen : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dou
     → G * (abs (real p0) * L
           + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
         ≤ rat (Q.nat (2 ^ 120))
-    → BwdRes (pow_sem x n (real p0)) ls dout 0 gs
+    → UnBwd (pow_sem x n (real p0)) ls dout gs n
         (un_err G (abs (real p0) * L
             + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
           (pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L)))
 pow_bwd_res_gen x n p0 p1 ls dout gs L G lx ld lg cl fd fx f0 ps hL hr wd hb =
-    unary_bwd_gen (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
+    unary_bwd_both (pow_sem x n (real p0)) n _ _ _ _ (pow_sem-view x n (real p0)) (λ v d. DerivModel UnOp.Pow p0 p1 v d) ls dout gs G
       (abs (real p0) * L
         + pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
       (pow_err (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (abs (real p0) * L))
