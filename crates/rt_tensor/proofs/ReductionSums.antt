@@ -1,5 +1,8 @@
--- The error of a sum of n rationals, rounded to binary32 at every step, from a start that is itself
--- close to a sum: the bound of `Sums.sum_inv`, with the start's error carried along.
+-- A sum of n rationals, rounded to binary32 at every step, from a start that is itself close to a sum:
+-- the bound of `Sums.sum_inv` with the start's error carried along (`fold_err`), and sum_all's order of
+-- eight lanes, their sum and the tail (`head_err`, `simd_err`). These bounds grow like (1 + u) ^ n; they
+-- keep every partial sum of the kernels in range (`fold0_step`, `lane_step`, `head_step`, `tail_step`),
+-- and the clauses' sharper bounds are `ReductionTight`'s. Also the sums of rationals the proofs need.
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌
 use Prim.Native.Nat as N
 from RattleFloats.Ieee use binary32
@@ -323,20 +326,6 @@ simd_simple x k t small short =
 
 -- ---- the simple forms: at most 2 ^ 20 terms
 
--- from 0: within n 2 ^ -23 Σ |x| + n 2 ^ -149
-pub fold0_simple : (x : ℕ → ℚ) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
-    → abs (qfold 𝟘 x n - qs x n) ≤ nat n * bit 23 * qa x n + nat n * bit 149
-fold0_simple x n small =
-    let E = fold0_err x n in
-    let g = grow_small n small in
-    let e : cnt n ≡ nat n = cnt_nat n in
-    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
-    let A0 = qa_nonneg x n in
-    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
-    let gm1 : grow n - 𝟙 ≤ 2 // 1 * nat n * unit_error binary32 = lin g (reify atom) unfold follows in tt in
-    let G2 : grow n ≤ 2 // 1 = lin (g & m) (reify atom) unfold follows in tt in
-    lin (E & gm1 ✕ A0 & G2 ✕ N0 & multiple (grow n) e) (reify atom) unfold follows in tt
-
 -- a sum of n terms each at most c
 pub qs_le_const : (f : ℕ → ℚ) (c : ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≤ c) → qs f n ≤ nat n * c
 qs_le_const f c n h =
@@ -386,43 +375,6 @@ fold0_step x n j small bd lt =
 
 pub sq_nonneg : (q : ℚ) → 𝟘 ≤ q * q
 sq_nonneg q = Ord.square_nonneg ℚ_algebra q
-
-pub sq_simple : (x : ℕ → ℚ) (n : ℕ) → n ≤ℕ 2 ^ℕ 20
-    → abs (qfold 𝟘 (λ k. fl binary32 (x k * x k)) n - qs (λ k. x k * x k) n)
-      ≤ nat (n +ℕ 1) * bit 23 * qs (λ k. x k * x k) n + nat n * bit 148
-sq_simple x n small =
-    let u = unit_error binary32 in
-    let η = underflow_error binary32 in
-    let p = λ (k : ℕ). fl binary32 (x k * x k) in
-    let g = λ (k : ℕ). x k * x k in
-    let near : (k : ℕ) → k <ℕ n → abs (p k - g k) ≤ u * abs (g k) + η = λ k _.
-      let (n1, n2) = fl_error binary32 (g k) in
-      Ord.abs-≤ ℚ_algebra _ _ (lin (n1 & n2) (reify atom) unfold follows in tt) (lin (n1 & n2) (reify atom) unfold follows in tt) in
-    let (D, M) = qs_dev p g n near in
-    let ag : qs (λ k. abs (g k)) n ≡ qs g n = ap (λ f. qs f n) (fun_ext λ k. Ord.abs_of_nonneg ℚ_algebra (g k) (sq_nonneg (x k))) in
-    let G = qs g n in
-    let G0 : 𝟘 ≤ G = qs_nonneg g n λ k _. sq_nonneg (x k) in
-    let E = fold0_err p n in
-    let e : cnt n ≡ nat n = cnt_nat n in
-    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
-    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
-    let G1 = grow_ge_one n in
-    let gs = grow_small n small in
-    let G2 : grow n ≤ 2 // 1 = lin (gs & m) (reify atom) unfold follows in tt in
-    let n1 : nat (n +ℕ 1) ≡ nat n + 𝟙 = nat-add n 1 in
-    -- grow n (1 + u) - 1 ≤ 2 (n + 1) u
-    let gu : grow n * (𝟙 + u) - 𝟙 ≤ 2 // 1 * (nat n + 𝟙) * u = lin (gs & m) (reify atom) unfold follows in tt in
-    let M' : qa p n ≤ (𝟙 + u) * G + nat n * η = lin (M & ag & e) (reify atom) unfold follows in tt in
-    let D' : abs (qs p n - G) ≤ u * G + nat n * η = lin (D & ag & e) (reify atom) unfold follows in tt in
-    let d1 = Ord.≤-abs ℚ_algebra (qfold 𝟘 p n - qs p n) in
-    let d2 = Ord.neg-≤-abs ℚ_algebra (qfold 𝟘 p n - qs p n) in
-    let f1 = Ord.≤-abs ℚ_algebra (qs p n - G) in
-    let f2 = Ord.neg-≤-abs ℚ_algebra (qs p n - G) in
-    let P1 : (grow n - 𝟙) * qa p n ≤ (grow n - 𝟙) * ((𝟙 + u) * G + nat n * η) = lin (G1 ✕ M') (reify atom) unfold follows in tt in
-    let R : abs (qfold 𝟘 p n - G) ≤ (grow n * (𝟙 + u) - 𝟙) * G + 2 // 1 * grow n * nat n * η =
-      Ord.abs-≤ ℚ_algebra _ _ (lin (E & d1 & D' & f1 & P1 & multiple (grow n) e) (reify atom) unfold follows in tt)
-        (lin (E & d2 & D' & f2 & P1 & multiple (grow n) e) (reify atom) unfold follows in tt) in
-    lin (R & gu ✕ G0 & G2 ✕ N0 & n1 & multiple G n1) (reify atom) unfold follows in tt
 
 -- ---- every partial sum of sum_all's order is in range: n = 8 k + t ≤ 2 ^ 20 terms of magnitude at most 2 ^ 50
 
@@ -485,53 +437,3 @@ tail_step x k t j small short jt bd =
         (lin (E & d2 & s2 & Qa & Ab' & P1 & P2) (reify atom) unfold follows in tt) in
     let X : abs (x (8 *ℕ k +ℕ j)) ≤ nat (2 ^ℕ 50) = bd (8 *ℕ k +ℕ j) (omega) in
     lin (Ord.abs-add ℚ_algebra h (x (8 *ℕ k +ℕ j)) & hb & X) (reify atom) unfold follows in tt
-
--- ---- the mean: the sum (within sum_all's bound), divided by n ≥ 1 and rounded
-
-pub mean_err : (Sh S A : ℚ) (n : ℕ) → 1 ≤ℕ n → n ≤ℕ 2 ^ℕ 20 → abs S ≤ A
-    → abs (Sh - S) ≤ nat (n +ℕ 120) * bit 26 * A + nat (n +ℕ 8) * bit 149
-    → abs (fl binary32 (Sh * inv (nat n)) - inv (nat n) * S)
-      ≤ nat (n +ℕ 128) * bit 26 * (inv (nat n) * A) + bit 145
-mean_err Sh S A n one small SA E =
-    let N = nat n in
-    let w = inv N in
-    let N1 : 𝟙 ≤ N = lin (nat_mono 1 n omega) (reify atom) unfold follows in tt in
-    let Npos : 𝟘 < N = <_of_<_of_≤ 𝟘 𝟙 N zero-lt-one N1 in
-    let ni : N * w ≡ 𝟙 = QL.mul-inv N (nonzero_of_pos N Npos) in
-    let w0 : 𝟘 ≤ w = QL.total _ _ (inv-pos N Npos) in
-    let w1 : w ≤ 𝟙 = lin (N1 ✕ w0 & ni) (reify atom) unfold follows in tt in
-    let Nle : N ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
-    let e120 : nat (n +ℕ 120) ≡ N + nat 120 = nat-add n 120 in
-    let e8 : nat (n +ℕ 8) ≡ N + nat 8 = nat-add n 8 in
-    let e128 : nat (n +ℕ 128) ≡ N + nat 128 = nat-add n 128 in
-    let A0 : 𝟘 ≤ A = lin (SA & Ord.abs_nonneg ℚ_algebra S) (reify atom) unfold follows in tt in
-    let wA0 : 𝟘 ≤ w * A = lin (w0 ✕ A0) (reify atom) unfold follows in tt in
-    let B = nat (n +ℕ 120) * bit 26 * A + nat (n +ℕ 8) * bit 149 in
-    let d1 = Ord.≤-abs ℚ_algebra (Sh - S) in
-    let d2 = Ord.neg-≤-abs ℚ_algebra (Sh - S) in
-    let s1 = Ord.≤-abs ℚ_algebra S in
-    let s2 = Ord.neg-≤-abs ℚ_algebra S in
-    let a1 : Sh - S ≤ B = lin (E & d1) (reify atom) unfold follows in tt in
-    let a2 : S - Sh ≤ B = lin (E & d2) (reify atom) unfold follows in tt in
-    let q = Sh * w in
-    let Dq : abs (q - w * S) ≤ w * B =
-      Ord.abs-≤ ℚ_algebra _ _ (lin (w0 ✕ a1) (reify atom) unfold follows in tt) (lin (w0 ✕ a2) (reify atom) unfold follows in tt) in
-    let h1 : Sh ≤ A + B = lin (E & d1 & s1 & SA) (reify atom) unfold follows in tt in
-    let h2 : 𝟘 - Sh ≤ A + B = lin (E & d2 & s2 & SA) (reify atom) unfold follows in tt in
-    let Qb : abs q ≤ w * (A + B) =
-      Ord.abs-≤ ℚ_algebra _ _ (lin (w0 ✕ h1) (reify atom) unfold follows in tt) (lin (w0 ✕ h2) (reify atom) unfold follows in tt) in
-    let (n1, n2) = fl_error binary32 q in
-    let q1 = Ord.≤-abs ℚ_algebra q in
-    let q2 = Ord.neg-≤-abs ℚ_algebra q in
-    let Fq : abs (fl binary32 q - q) ≤ unit_error binary32 * (w * (A + B)) + underflow_error binary32 =
-      Ord.abs-≤ ℚ_algebra _ _ (lin (n1 & n2 & q1 & q2 & Qb) (reify atom) unfold follows in tt)
-        (lin (n1 & n2 & q1 & q2 & Qb) (reify atom) unfold follows in tt) in
-    let f1 = Ord.≤-abs ℚ_algebra (fl binary32 q - q) in
-    let f2 = Ord.neg-≤-abs ℚ_algebra (fl binary32 q - q) in
-    let g1 = Ord.≤-abs ℚ_algebra (q - w * S) in
-    let g2 = Ord.neg-≤-abs ℚ_algebra (q - w * S) in
-    let T : abs (fl binary32 q - w * S) ≤ unit_error binary32 * (w * (A + B)) + underflow_error binary32 + w * B =
-      Ord.abs-≤ ℚ_algebra _ _ (lin (Fq & f1 & Dq & g1) (reify atom) unfold follows in tt)
-        (lin (Fq & f2 & Dq & g2) (reify atom) unfold follows in tt) in
-    lin (T & multiple (w * A) e120 & multiple w e8 & multiple (w * A) e128 & multiple A ni & ni & w1 & w0 & wA0 & Nle ✕ wA0 & A0)
-      (reify atom) unfold follows in tt

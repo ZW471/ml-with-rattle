@@ -590,10 +590,10 @@ pub fn reduce_rows(op: ReduceOp, out: &mut [f32], x: &[f32], rows: usize, cols: 
 }
 
 /// One row of `reduce_rows`. The clause (`ReduceModel`): for a row of at most 2^20 finite values of
-/// magnitude at most 2^50, the sum is finite and within (n + 120) 2^-26 of the sum of the magnitudes, plus
-/// (n + 8) 2^-149, of the exact sum (`sum_all`'s clause); the mean of such a row, not empty, is within
-/// (n + 128) 2^-26 of the mean of the magnitudes, plus 2^-145, of the exact mean; the sum of squares is
-/// within (n + 1) 2^-23 of itself, plus n 2^-148; and the maximum of a row of finite values, not empty, is
+/// magnitude at most 2^50, the sum is finite and within (n + 136) 2^-27 of the sum of the magnitudes, plus
+/// (n + 10) 2^-149, of the exact sum (`sum_all`'s clause); the mean of such a row, not empty, is within
+/// (n + 152) 2^-27 of the mean of the magnitudes, plus 2^-145, of the exact mean; the sum of squares is
+/// within (n + 2) 2^-24 of itself, plus n 2^-148; and the maximum of a row of finite values, not empty, is
 /// one of its values and no value is above it.
 #[never_panics]
 fn reduce_row(op: ReduceOp, row: &[f32], cols: usize) -> f32
@@ -638,7 +638,7 @@ fn row_sumsq(row: &[f32]) -> f32
 
 /// out[c] = sum over r of x[r, c], added row by row from 0.0. The clause (`ColsSum` in
 /// `specs/Calculus/Reductions.antt`): for at most 2^20 rows of finite values of magnitude at most 2^50,
-/// every element is finite and within rows 2^-23 of the sum of the magnitudes, plus rows 2^-149, of the
+/// every element is finite and within rows 2^-24 of the sum of the magnitudes, plus rows 2^-149, of the
 /// exact sum of its column.
 #[never_panics]
 pub fn reduce_cols_sum(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
@@ -653,7 +653,7 @@ pub fn reduce_cols_sum(out: &mut [f32], x: &[f32], rows: usize, cols: usize)
 
 /// x is [outer, mid, inner]: out[o, i] = sum over mid, added in order from 0.0: for each o, the column
 /// sums of the mid x inner block x[o]. The clause (`MidSum`): for mid at most 2^20 and finite values of
-/// magnitude at most 2^50, every element is finite and within mid 2^-23 of the sum of the magnitudes, plus
+/// magnitude at most 2^50, every element is finite and within mid 2^-24 of the sum of the magnitudes, plus
 /// mid 2^-149, of the exact sum over mid.
 #[never_panics]
 pub fn reduce_mid_sum(out: &mut [f32], x: &[f32], outer: usize, mid: usize, inner: usize)
@@ -672,8 +672,8 @@ pub fn reduce_mid_sum(out: &mut [f32], x: &[f32], outer: usize, mid: usize, inne
 /// The sum of every value: eight lanes over the whole blocks of eight, the lanes summed in order, then
 /// the rest one at a time. The clause (`SumAllValue`, `SumAllNear` in `specs/Calculus/Reductions.antt`):
 /// for at most 2^20 finite values of magnitude at most 2^50, the result has the value of that fold, and it
-/// is finite and within (n + 120) 2^-26 of the sum of the magnitudes, plus (n + 8) 2^-149, of the exact sum
-/// (a value passes through at most n / 8 + 15 roundings).
+/// is finite and within (n + 136) 2^-27 of the sum of the magnitudes, plus (n + 10) 2^-149, of the exact
+/// sum (a value meets the error of about n / 8 + 17 roundings, each at most 2^-24 of what it adds to).
 #[never_panics]
 pub fn sum_all(x: &[f32]) -> f32
     ensures { SumHyp x.now → SumAllValue x.now result × SumAllNear x.now result }

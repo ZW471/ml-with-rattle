@@ -73,22 +73,22 @@ abbrev pub SumNear : (ℕ → Float) → ℕ → ℚ → ℚ → Float → Type 
 SumNear x n ε τ r =
     IsFinite r × (abs (real r - sum (λ k. real (x k)) n) ≤ rat ε * sum (λ k. abs (real (x k))) n + rat τ)
 
--- sum_all's budget: a term passes through at most n / 8 + 15 roundings, so (n + 120) 2 ^ -26, and the
--- underflow of n + 8 roundings, (n + 8) 2 ^ -149
+-- sum_all's budget: a term meets about n / 8 + 17 roundings' worth of error, (n + 136) 2 ^ -27, and the
+-- underflow of n + 10 roundings, (n + 10) 2 ^ -149
 abbrev pub eps_all : ℕ → ℚ
-eps_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 120)) (bit 26)
+eps_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 136)) (bit 27)
 
 abbrev pub tau_all : ℕ → ℚ
-tau_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 8)) (bit 149)
+tau_all n = Q.◌*◌ (Q.nat (N.◌+◌ n 10)) (bit 149)
 
--- a plain fold of n terms from 0: n 2 ^ -23 and n 2 ^ -149
+-- a plain fold of n terms from 0: n 2 ^ -24 and n 2 ^ -149
 abbrev pub eps_fold : ℕ → ℚ
-eps_fold n = Q.◌*◌ (Q.nat n) (bit 23)
+eps_fold n = Q.◌*◌ (Q.nat n) (bit 24)
 
 abbrev pub tau_fold : ℕ → ℚ
 tau_fold n = Q.◌*◌ (Q.nat n) (bit 149)
 
--- what sum_all returns: the sum of the list, within (n + 120) 2 ^ -26 Σ |x_k| + (n + 8) 2 ^ -149
+-- what sum_all returns: the sum of the list, within (n + 136) 2 ^ -27 Σ |x_k| + (n + 10) 2 ^ -149
 abbrev pub SumAllNear : List Float → Float → Type 0
 SumAllNear xs r = SumNear (entry xs) (length xs) (eps_all (length xs)) (tau_all (length xs)) r
 
@@ -96,21 +96,21 @@ SumAllNear xs r = SumNear (entry xs) (length xs) (eps_all (length xs)) (tau_all 
 abbrev pub SumAllValue : List Float → Float → Type 0
 SumAllValue xs r = (k : ℕ) × (t : ℕ) × (length xs ≡ N.◌+◌ (N.◌*◌ 8 k) t) × N.◌<◌ t 8 × HasVal r (tail xs k t)
 
--- the mean of n ≥ 1 terms, sum_all's result divided by n: within (n + 128) 2 ^ -26 of the mean of the
+-- the mean of n ≥ 1 terms, sum_all's result divided by n: within (n + 152) 2 ^ -27 of the mean of the
 -- magnitudes, plus 2 ^ -145
 abbrev pub MeanNear : List Float → Float → Type 0
 MeanNear xs r =
     IsFinite r
     × (abs (real r - rat (Q.inv (Q.nat (length xs))) * sum (λ k. real (entry xs k)) (length xs))
-        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 128)) (bit 26)) * (rat (Q.inv (Q.nat (length xs))) * sum (λ k. abs (real (entry xs k))) (length xs))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 152)) (bit 27)) * (rat (Q.inv (Q.nat (length xs))) * sum (λ k. abs (real (entry xs k))) (length xs))
           + rat (bit 145))
 
--- the sum of the squares, s += v * v from 0: within (n + 1) 2 ^ -23 of itself, plus n 2 ^ -148
+-- the sum of the squares, s += v * v from 0: within (n + 2) 2 ^ -24 of itself, plus n 2 ^ -148
 abbrev pub SumSqNear : List Float → Float → Type 0
 SumSqNear xs r =
     IsFinite r
     × (abs (real r - sum (λ k. real (entry xs k) * real (entry xs k)) (length xs))
-        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 1)) (bit 23)) * sum (λ k. real (entry xs k) * real (entry xs k)) (length xs)
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 2)) (bit 24)) * sum (λ k. real (entry xs k) * real (entry xs k)) (length xs)
           + rat (Q.◌*◌ (Q.nat (length xs)) (bit 148)))
 
 -- the maximum of the first c elements of a list: finite, one of them, and none of them is above it

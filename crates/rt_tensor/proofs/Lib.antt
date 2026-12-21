@@ -80,6 +80,7 @@ pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
 pub mod ReductionSums
 pub mod ReductionReal
 pub mod ReductionLists
+pub mod ReductionTight
 pub mod ReductionGlue
 pub mod ReductionAdd
 pub mod ReductionLanes

@@ -43,7 +43,7 @@ near_of x n ε τ q r (F, v) B =
 -- the same for the mean of a list's n elements, w = 1 / n
 pub mean_of : (xs : List Float) (q : ℚ) (r : Float) → HasVal r q
     → Q.◌≤◌ (Q.abs (Q.◌-◌ q (Q.◌*◌ (Q.inv (Q.nat (length xs))) (qs (λ k. val (entry xs k)) (length xs)))))
-        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 128)) (bit 26))
+        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 152)) (bit 27))
             (Q.◌*◌ (Q.inv (Q.nat (length xs))) (qs (λ k. Q.abs (val (entry xs k))) (length xs)))) (bit 145))
     → MeanNear xs r
 mean_of xs q r (F, v) B =
@@ -53,17 +53,17 @@ mean_of xs q r (F, v) B =
         ≡ abs (real r - rat w * sum (λ k. real (entry xs k)) n) =
       rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap₂ (λ a b. a - b) (ap rat (sym v))
         (rat-mul _ _ ∙ ap (λ z. rat w * z) (qs_rat (λ k. val (entry xs k)) n))) in
-    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) (Q.◌*◌ w (qs (λ k. Q.abs (val (entry xs k))) n))) (bit 145))
-        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) * (rat w * sum (λ k. abs (real (entry xs k))) n) + rat (bit 145) =
+    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 152)) (bit 27)) (Q.◌*◌ w (qs (λ k. Q.abs (val (entry xs k))) n))) (bit 145))
+        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 152)) (bit 27)) * (rat w * sum (λ k. abs (real (entry xs k))) n) + rat (bit 145) =
       rat-add _ _ ∙ ap (λ z. z + rat (bit 145))
-        (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) * z)
+        (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 152)) (bit 27)) * z)
           (rat-mul _ _ ∙ ap (λ z. rat w * z) (qs_rat_abs (λ k. val (entry xs k)) n))) in
     (F, subst₂ ◌≤◌ L R (rat_mono _ _ B))
 
 -- the same for the sum of squares, measured against itself
 pub sq_of : (xs : List Float) (q : ℚ) (r : Float) → HasVal r q
     → Q.◌≤◌ (Q.abs (Q.◌-◌ q (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) (length xs))))
-        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 1)) (bit 23)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) (length xs)))
+        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 2)) (bit 24)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) (length xs)))
           (Q.◌*◌ (Q.nat (length xs)) (bit 148)))
     → SumSqNear xs r
 sq_of xs q r (F, v) B =
@@ -72,9 +72,9 @@ sq_of xs q r (F, v) B =
     let L : rat (Q.abs (Q.◌-◌ q (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) n)))
         ≡ abs (real r - sum (λ k. real (entry xs k) * real (entry xs k)) n) =
       rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap₂ (λ a b. a - b) (ap rat (sym v)) S) in
-    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) n)) (Q.◌*◌ (Q.nat n) (bit 148)))
-        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) * sum (λ k. real (entry xs k) * real (entry xs k)) n + rat (Q.◌*◌ (Q.nat n) (bit 148)) =
-      rat-add _ _ ∙ ap (λ z. z + rat (Q.◌*◌ (Q.nat n) (bit 148))) (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) * z) S) in
+    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 2)) (bit 24)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) n)) (Q.◌*◌ (Q.nat n) (bit 148)))
+        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 2)) (bit 24)) * sum (λ k. real (entry xs k) * real (entry xs k)) n + rat (Q.◌*◌ (Q.nat n) (bit 148)) =
+      rat-add _ _ ∙ ap (λ z. z + rat (Q.◌*◌ (Q.nat n) (bit 148))) (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 2)) (bit 24)) * z) S) in
     (F, subst₂ ◌≤◌ L R (rat_mono _ _ B))
 
 -- sums of functions that agree below n
