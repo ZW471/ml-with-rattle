@@ -53,6 +53,7 @@ to return valid values of its types, and not to exit.
 | `powf`'s derivative is sharp where its exponent is exact | **Proved**, and in general within a part of the exponent's own rounding error | `DerivModel`'s `Pow` case, for a positive `x`, a `p0` of magnitude at most `2^10` and a finite result, each part plus `2^-139`: within a part in `2^22` of `p0 x^e` for the exponent `e = fl(p0 - 1)` that the kernel computes; within a part in `2^22` of the derivative `D = p0 x^(p0 - 1)` itself where `e = p0 - 1`, which holds for every whole `p0` of magnitude at most `2^23` and every `p0` from 1/2 to `2^23` (`specs/Calculus/PowExponent.antt`); within `(4 + 301 abs(p0 - 1)) 2^-24` of `D` relatively for any `p0`; and, as before, within `2^-5` of `D` relatively. Proved from the library's `powf` clause and two roundings (`proofs/PowDerivative.antt`) |
 | The GLU, cross-entropy, softmax, LayerNorm and attention backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd` and `attention_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`, `AttnGradFull`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; for attention with `t` tokens and heads of `dh` columns, every query and key gradient within `(6 t + 3 dh + 15) 2^-24` of the size of its terms and every value gradient within `(2 t + 2) 2^-24` of the size of its terms, each plus an underflow part, of the bilinear maps `dS K`, `dS^T Q` and `P^T G` with `dS` the softmax backward of the saved weights; proved through loop invariants over the rows and columns (and, for attention, over the batch items, heads and query rows) and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`; for attention its general form `dot_gen`, `proofs/AttentionSums.antt`) |
 | The data-movement kernels move every float where they say, and `scatter_add_rows` adds within a stated error | **Proved**, element by element, for the whole output | `transpose2d`, `transpose_batched`, `permute4` (for any permutation with which it returns), `patchify` and `unpatchify` (and their image and plane helpers) and `gather_rows` carry clauses (`Transposed`, `TransposedBatched`, `Permuted4`, `Patchified`, `Unpatchified`, `Gathered`, `specs/Calculus/Movement.antt`, which writes out each index map) that every output element is the input element at its mapped position, the same float; `scatter_add_rows` adds, and its clause (`ScatterAdded`) says that with at most `2^20` indices and every element of the source rows and of the table finite and at most `2^64` in magnitude, every table element ends finite, with the value of the kernel's fold of rounded additions (its old value, then the source rows that name its row, in order) and within `2 n 2^-24` of the size of its terms plus `2 n 2^-150` of the exact sum, for `n` indices; proved through invariants on every loop (the positions written so far hold their floats, the others the old ones) and, for the eight-lane addition, the lane facts of `f32x8` |
+| The elementwise kernels compute their IEEE operations, and `glu` its formula | **Proved**, element by element, for the whole slice, the 8-lane SIMD paths included | `binary`, `binary_scalar`, `binary_bcast_row`, `binary_bcast_col` and `binary_bcast_mid` carry the exact float equation `BinElement` (`specs/Calculus/Elementwise.antt`) on every element: for finite operands the element is the IEEE sum, difference, product or quotient of its two operands (for a quotient, of a divisor other than 0); `add_in_place` writes the IEEE sum of the old element and `x[i]`, and `axpy` the IEEE fused multiply-add `a x[i] + y[i]`, rounded once, for finite operands; `unary` writes in every element what `ForwardModel` says of `un_scalar`'s result for its input, its SIMD lanes included; `glu` writes `a σ(b)` to within `2^-21 |a| σ(b) + 2^-150`, finite, for a finite `a` and a finite `b ≥ -64` (`GluForward`). Rattle's core library specifies every `f32x8` operation lane by lane, and the proofs read each lane |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -476,6 +477,38 @@ relation between each kernel's f32 result and its real formula. Both are checked
   (`proofs/ScatterMath.antt`, one induction over ℚ like `Sums.sum_inv`, then over ℝ; `proofs/Scatter.antt`).
   The scatter clauses are about values: they say nothing about a NaN's bits, which the vector sum does not
   fix, nor about the sign of a zero.
+- **The elementwise kernels.** `binary`, `binary_scalar`, the three broadcasts, `add_in_place`, `axpy`,
+  `unary` and `glu` carry clauses on every element they write (`specs/Calculus/Elementwise.antt`). The
+  ones that do one IEEE operation per element state it as an exact float equation, from which
+  `RattleFloats`' `*_val` lemmas give the value wherever the exact result is in range:
+  `BinElement op a b r` says that for finite `a` and `b` the element `r` is `F.add`, `F.sub`, `F.mul` or
+  `F.div` of `a` and `b` (a division also needs `val b ≠ 0`, since `0 / 0` is the one NaN of finite
+  operands); `binary` and `binary_scalar` state it at every index, the row, column and middle broadcasts
+  at `a[r cols + c]` with `b[c]`, `a[r cols + c]` with `b[r]`, and `a[(o mid + m) inner + i]` with
+  `b[o inner + i]`; `add_in_place` writes `F.add` of the old `y[i]` and `x[i]` (`AddElement`), `axpy` the
+  fused multiply-add `mul_add a x[i] y[i]` (`AxpyFma`), each for finite operands. `unary` writes in every
+  element what `ForwardModel` (above) says for its input. The 8-lane SIMD loops are not opaque: Rattle's
+  core library specifies each `f32x8` operation lane by lane (`F8::from_slice(&a[i..])` is
+  `take 8 (drop i a)`, `F8::splat` a `replicate`, `+`, `-`, `*`, `/` and `mul_add` give lanes that, with
+  NaNs made canonical, are the IEEE operation on the operands' lanes, `-x`, `abs` and `simd_max` give
+  exactly `F.neg`, `with_sign false` and the greater of two floats, and `copy_to_slice` through
+  `&mut out[i..]` leaves `take i out ++ (r ++ drop 8 (drop i out))`), so each lane is proved to satisfy
+  the scalar clause (`bin_simd`, `un_simd`; `simd_unary`'s clause says which ops run on lanes). The SIMD
+  paths of `add_in_place` and `axpy` compute `x + y` and `x a + y`, the scalar tails `y + x` and
+  `a x + y`: `proofs/ElementwiseIeee.antt` proves IEEE addition commutative, and the product inside a
+  fused multiply-add too, for finite operands, from the definitions of `RattleIeee`, and that a fused
+  multiply-add by `1.0` is the IEEE sum for any operands (`mul_add_one`), so `axpy` with `a = 1.0`, the
+  call by which `Graph::backward` accumulates gradients, writes `F.add` of its operands when they are
+  finite. The loops carry `Upto` (the elements before `i` satisfy the clause) and, where the output is
+  also an input, `KeptFrom` (the elements from `i` on are the old ones); the broadcasts lift `binary`'s
+  clause through the rows they lend (`proofs/ElementwiseLoops.antt`, `ElementwiseBcast.antt`,
+  `ElementwiseLists.antt`, `ElementwiseOps.antt`). `glu`'s element is the helper
+  `glu_elem(a, b) = a * sigmoid(b)`, the same operations in the same order as before; its clause
+  `GluForward a b r` says that for a finite `a` and a finite `b` of at least `-64` (`Tame`), `r` is finite
+  and `|r - a σ(b)| ≤ 2^-21 |a| σ(b) + 2^-150`, the `Nearly` shape with the product's own size: the
+  kernel's sigmoid is within a part in `2^22` and in `(0, 1]`, so `|a s| ≤ |a|` keeps the product in
+  range, and one rounding adds a part in `2^24` plus the underflow `2^-150` (`proofs/GluForward.antt`; the
+  loops, as in `glu_bwd`, in `GluForwardRows.antt`). `fill` keeps its clause (every element is the value).
 - **What the kinks say.** At `x = 0` the kernel returns 0 for ReLU's and `abs`'s derivative, and at a
   bound it returns 1 for clamp's; no derivative exists there, and the clauses say nothing about those
   points. With `p0 == p1` clamp is constant, so its derivative is 0, but the kernel returns 1 at `x ==

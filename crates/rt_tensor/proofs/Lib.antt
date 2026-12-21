@@ -101,6 +101,28 @@ pub mod Scatter
 pub from Rattle.rt_tensor.crate.proofs.Scatter use
     cpu-scatter_add_row-loop-i-preserved, cpu-scatter_add_row-loop-i-2-preserved, cpu-scatter_add_row-returns,
     cpu-scatter_add_rows-loop-i-init, cpu-scatter_add_rows-loop-i-preserved, cpu-scatter_add_rows-returns
+pub mod ElementwiseLists
+pub mod ElementwiseIeee
+pub mod ElementwiseOps
+pub from Rattle.rt_tensor.crate.proofs.ElementwiseOps use
+    cpu-bin_scalar-returns-in-Add, cpu-bin_scalar-returns-in-Sub, cpu-bin_scalar-returns-in-Mul, cpu-bin_scalar-returns-in-Div,
+    cpu-bin_simd-returns-in-Add, cpu-bin_simd-returns-in-Sub, cpu-bin_simd-returns-in-Mul, cpu-bin_simd-returns-in-Div,
+    cpu-un_simd-returns-in-Neg, cpu-un_simd-returns-in-Square, cpu-un_simd-returns-in-Relu, cpu-un_simd-returns-in-Scale,
+    cpu-un_simd-returns-in-AddScalar, cpu-un_simd-returns-in-Abs
+pub mod ElementwiseLoops
+pub from Rattle.rt_tensor.crate.proofs.ElementwiseLoops use
+    cpu-binary-loop-i-preserved, cpu-binary-loop-i-2-preserved, cpu-binary-returns,
+    cpu-binary_scalar-loop-i-preserved, cpu-binary_scalar-loop-i-2-preserved, cpu-binary_scalar-returns,
+    cpu-unary-loop-i-preserved, cpu-unary-loop-i-2-preserved, cpu-unary-returns,
+    cpu-axpy-loop-i-preserved, cpu-axpy-loop-i-2-preserved, cpu-axpy-returns,
+    cpu-add_in_place-loop-i-preserved, cpu-add_in_place-loop-i-2-preserved, cpu-add_in_place-returns
+pub mod ElementwiseBcast
+pub from Rattle.rt_tensor.crate.proofs.ElementwiseBcast use
+    cpu-binary_bcast_row-loop-r-preserved, cpu-binary_bcast_col-loop-r-preserved, cpu-binary_bcast_mid-loop-m-preserved
+pub mod GluForward
+pub from Rattle.rt_tensor.crate.proofs.GluForward use cpu-glu_elem-returns
+pub mod GluForwardRows
+pub from Rattle.rt_tensor.crate.proofs.GluForwardRows use cpu-glu-loop-c-preserved, cpu-glu-loop-r-preserved, cpu-glu-returns
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

@@ -66,6 +66,7 @@ pub mod NodesCausal
 pub mod NodesPermute
 pub mod PowExponent
 pub mod Movement
+pub mod Elementwise
 
 -- -1.0
 abbrev pub minus_one : Float

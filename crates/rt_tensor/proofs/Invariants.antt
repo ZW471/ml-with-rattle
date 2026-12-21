@@ -2,6 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
+from Rattle.rt_tensor.specs.Calculus use ForwardModel
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement, AddElement, AxpyFma, Upto, KeptFrom, GluForward
+from Rattle.rt_tensor.crate.given use cpu-binary_bcast_row-given, cpu-binary_bcast_col-given, cpu-binary_bcast_mid-given, cpu-glu-given
 from RattleIeee.Float use Float
 
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
@@ -109,21 +112,48 @@ cpu-attention_bwd = record {
             now.bi now.hi now.i 0 now.dtokens.old;
 }
 
--- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n.
+-- The SIMD loops step i by eight while i + 8 <= n, then one at a time: i never passes n. The
+-- elementwise ones also carry their clause on the elements before i (and, where the output is also an
+-- input, that the elements from i on are still the old ones).
 abbrev pub cpu-binary {𝓁} : cpu-binary-given {𝓁, _}
-cpu-binary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-binary = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (x y : Float) → get_elem? now.a.now j ≡ Some x → get_elem? now.b.now j ≡ Some y → BinElement now.op x y r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (x y : Float) → get_elem? now.a.now j ≡ Some x → get_elem? now.b.now j ≡ Some y → BinElement now.op x y r) now.out.old now.i;
+}
 
 abbrev pub cpu-binary_scalar {𝓁} : cpu-binary_scalar-given {𝓁, _}
-cpu-binary_scalar = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-binary_scalar = record {
+  loop-i = λ now. (now.i ≤ now.n) × Upto (λ j r. (x : Float) → get_elem? now.a.now j ≡ Some x → BinElement now.op x now.scalar r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n) × Upto (λ j r. (x : Float) → get_elem? now.a.now j ≡ Some x → BinElement now.op x now.scalar r) now.out.old now.i;
+}
 
 abbrev pub cpu-unary {𝓁} : cpu-unary-given {𝓁, _}
-cpu-unary = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-unary = record {
+  loop-i = λ now. (now.i ≤ now.n) × Upto (λ j r. (v : Float) → get_elem? now.x.now j ≡ Some v → ForwardModel now.op now.p0 now.p1 v r) now.out.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n) × Upto (λ j r. (v : Float) → get_elem? now.x.now j ≡ Some v → ForwardModel now.op now.p0 now.p1 v r) now.out.old now.i;
+}
 
 abbrev pub cpu-axpy {𝓁} : cpu-axpy-given {𝓁, _}
-cpu-axpy = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-axpy = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AxpyFma now.a v o r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+}
 
 abbrev pub cpu-add_in_place {𝓁} : cpu-add_in_place-given {𝓁, _}
-cpu-add_in_place = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
+cpu-add_in_place = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × Upto (λ j r. (o v : Float) → get_elem? now.args.y.old j ≡ Some o → get_elem? now.x.now j ≡ Some v → AddElement o v r) now.y.old now.i
+      × KeptFrom now.args.y.old now.y.old now.i;
+}
 
 abbrev pub cpu-sum_all {𝓁} : cpu-sum_all-given {𝓁, _}
 cpu-sum_all = record { loop-i = λ now. now.i ≤ now.n; loop-i-2 = λ now. now.i ≤ now.n; }
@@ -264,7 +294,6 @@ cpu-gather_rows = record {
   loop-i = λ now. (i c k : ℕ) → i < now.i → get_elem? now.idx.now i ≡ Some (pos k) → c < now.cols
       → get_elem? now.out.old (i * now.cols + c) ≡ get_elem? now.table.now (k * now.cols + c);
 }
-
 -- transpose_batched: the batch items before b are transposed; within item b, lent as ob, the rows of xb
 -- before i are in their columns of ob, and within row i the elements before j.
 abbrev pub cpu-transpose_batched {𝓁} : cpu-transpose_batched-given {𝓁, _}
@@ -275,19 +304,16 @@ cpu-transpose_batched = record {
   loop-j = λ now. ((i j : ℕ) → i < now.i → j < now.c → get_elem? now.ob.old (j * now.r + i) ≡ get_elem? now.xb.now (i * now.c + j))
       × ((j : ℕ) → j < now.j → get_elem? now.ob.old (j * now.r + now.i) ≡ get_elem? now.xb.now (now.i * now.c + j));
 }
-
 -- patchify: the batch items before b are in their patches.
 abbrev pub cpu-patchify {𝓁} : cpu-patchify-given {𝓁, _}
 cpu-patchify = record {
   loop-b = λ now. Patchified now.b now.channels now.hp now.wp now.p now.img.now now.out.old;
 }
-
 -- patchify_image: the channels before c are in their cells.
 abbrev pub cpu-patchify_image {𝓁} : cpu-patchify_image-given {𝓁, _}
 cpu-patchify_image = record {
   loop-c = λ now. ImagePatched now.channels now.hp now.wp now.p now.c now.imgb.now now.outb.old;
 }
-
 -- patchify_plane writes the cells of channel c: the rows of patches before py are done and the other
 -- channels' cells keep their floats; within row py (lent as prow) the pixel rows before oy are done, and in
 -- pixel row oy the patches before px; within a patch the line's pixels before ox. Positions inside prow
@@ -310,19 +336,16 @@ cpu-patchify_plane = record {
           ≡ get_elem? now.prow-initial.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox))));
   loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.line.old k ≡ get_elem? now.src.now k;
 }
-
 -- unpatchify: the batch items before b are in their images.
 abbrev pub cpu-unpatchify {𝓁} : cpu-unpatchify-given {𝓁, _}
 cpu-unpatchify = record {
   loop-b = λ now. Unpatchified now.b now.channels now.hp now.wp now.p now.patches.now now.out.old;
 }
-
 -- unpatchify_image: the planes before c hold their cells.
 abbrev pub cpu-unpatchify_image {𝓁} : cpu-unpatchify_image-given {𝓁, _}
 cpu-unpatchify_image = record {
   loop-c = λ now. ImageUnpatched now.channels now.hp now.wp now.p now.c now.inb.now now.outb.old;
 }
-
 -- unpatchify_plane fills one plane: the bands before py are done; within band py (lent as band) the rows
 -- before oy, within row oy (lent as row) the cells before px, within a cell (lent as dst) the pixels
 -- before ox.
@@ -335,7 +358,6 @@ cpu-unpatchify_plane = record {
       → get_elem? now.row.old (px * now.p + ox) ≡ get_elem? now.prow.now (px * now.patch_len + (now.c * now.cell + (now.oy * now.p + ox)));
   loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.dst.old k ≡ get_elem? now.line.now k;
 }
-
 -- permute4 writes the output in order, with a running index: at (o0, o1, o2, o3) the index is the
 -- output position of that element, and every element at a position below the index is in place.
 abbrev pub cpu-permute4 {𝓁} : cpu-permute4-given {𝓁, _}
@@ -349,7 +371,6 @@ cpu-permute4 = record {
   loop-o3 = λ now. (now.index ≡ out4 now.dims now.perm now.o0 now.o1 now.o2 now.o3)
       × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
 }
-
 -- scatter_add_row adds src into dst eight lanes at a time, then one at a time: the elements before i hold
 -- their sums, the others are as they were.
 abbrev pub cpu-scatter_add_row {𝓁} : cpu-scatter_add_row-given {𝓁, _}
@@ -363,7 +384,6 @@ cpu-scatter_add_row = record {
           → get_elem? now.dst.old k ≡ Some r → AddedTo a b r)
       × ((k : ℕ) → now.i ≤ k → get_elem? now.dst.old k ≡ get_elem? now.args.dst.old k);
 }
-
 -- scatter_add_rows: under the clause's hypotheses, every table element has the value of its fold over the
 -- source rows before i.
 abbrev pub cpu-scatter_add_rows {𝓁} : cpu-scatter_add_rows-given {𝓁, _}
@@ -371,4 +391,34 @@ cpu-scatter_add_rows = record {
   loop-i = λ now. ScatterHyp now.idx.now now.dout.now now.args.dtable.old
       → (r c : ℕ) (v : Float) → r < now.rows → c < now.cols → get_elem? now.dtable.old (r * now.cols + c) ≡ Some v
       → HasVal v (sfold (hits now.idx.now r) (sterm now.dout.now now.cols c) (val (entry now.args.dtable.old (r * now.cols + c))) now.i);
+-- The broadcasts hand each row (each [o, m] row of a [outer, mid, inner] tensor) to `binary` or
+-- `binary_scalar`; the rows before r (before o, and in o those before m) hold their elements.
+abbrev pub cpu-binary_bcast_row {𝓁} : cpu-binary_bcast_row-given {𝓁, _}
+cpu-binary_bcast_row = record {
+  loop-r = λ now. (r c : ℕ) (x y z : Float) → r < now.r → c < now.cols → get_elem? now.a.now (r * now.cols + c) ≡ Some x
+      → get_elem? now.b.now c ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+abbrev pub cpu-binary_bcast_col {𝓁} : cpu-binary_bcast_col-given {𝓁, _}
+cpu-binary_bcast_col = record {
+      → get_elem? now.b.now r ≡ Some y → get_elem? now.out.old (r * now.cols + c) ≡ Some z → BinElement now.op x y z;
+abbrev pub cpu-binary_bcast_mid {𝓁} : cpu-binary_bcast_mid-given {𝓁, _}
+cpu-binary_bcast_mid = record {
+  loop-o = λ now. (o m i : ℕ) (x y z : Float) → o < now.o → m < now.mid → i < now.inner
+      → get_elem? now.a.now ((o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (o * now.inner + i) ≡ Some y
+      → get_elem? now.out.old ((o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z;
+  loop-m = λ now. ((o m i : ℕ) (x y z : Float) → o < now.o → m < now.mid → i < now.inner
+        → get_elem? now.a.now ((o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (o * now.inner + i) ≡ Some y
+        → get_elem? now.out.old ((o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z)
+      × ((m i : ℕ) (x y z : Float) → m < now.m → i < now.inner
+        → get_elem? now.a.now ((now.o * now.mid + m) * now.inner + i) ≡ Some x → get_elem? now.b.now (now.o * now.inner + i) ≡ Some y
+        → get_elem? now.out.old ((now.o * now.mid + m) * now.inner + i) ≡ Some z → BinElement now.op x y z);
+-- glu fills out row by row: the rows before r hold `GluForward` of their pairs, and within row r the
+-- columns before c do, read through the row's subslices.
+abbrev pub cpu-glu {𝓁} : cpu-glu-given {𝓁, _}
+cpu-glu = record {
+  loop-r = λ now. (r c : ℕ) (a b g : Float) → r < now.r → c < now.cols
+      → get_elem? now.x.now (r * (2 * now.cols) + c) ≡ Some a → get_elem? now.x.now (r * (2 * now.cols) + now.cols + c) ≡ Some b
+      → get_elem? now.out.old (r * now.cols + c) ≡ Some g → GluForward a b g;
+  loop-c = λ now. (c : ℕ) (a b g : Float) → c < now.c
+      → get_elem? now.row.now c ≡ Some a → get_elem? now.row.now (now.cols + c) ≡ Some b
+      → get_elem? now.orow.old c ≡ Some g → GluForward a b g;
 }

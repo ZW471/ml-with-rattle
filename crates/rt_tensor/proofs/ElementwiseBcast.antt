@@ -1,0 +1,150 @@
+-- The broadcasts lend each row of out to `binary` (or `binary_scalar`) between start and start + width.
+-- Writing a row leaves the rows before it alone (`splice_left`) and puts the row's elements at start + c
+-- (`splice_mid`), where `binary`'s clause holds of the row of a at the same offset and of b (or the
+-- broadcast element of b). For the middle broadcast the rows are [o, m] in the [outer, mid] grid, walked
+-- in order, and b's row is the o-th.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod ElementwiseBcast ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-binary_bcast_row-loop-r-preserved-goal, cpu-binary_bcast_col-loop-r-preserved-goal, cpu-binary_bcast_mid-loop-m-preserved-goal
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use some_same
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement
+from RattleLanguage.Target use address_space
+from RattleFloats.Ieee use Float
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, length
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- one row of [rows, cols] at a time
+
+pub cpu-binary_bcast_row-loop-r-preserved {𝓁} : cpu-binary_bcast_row-loop-r-preserved-goal {𝓁}
+cpu-binary_bcast_row-loop-r-preserved known q c x y z q_lt c_lt x_is y_is z_is =
+    let n = known.args.cols in
+    let r = known.loop-r.r in
+    let L = known.loop-r.out in
+    let S = known.start.result in
+    let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+    let lenL : length L ≡ known.args.rows * n = known.loop-r.out-keeps_length ∙ known.requires.2 in
+    let rn : r * n + n ≤ known.args.rows * n = mul-suc-le r known.args.rows n known.loop-r-test.is in
+    let sE : S + n ≤ length L = omega only (rn, lenL, known.start.is) in
+    let lP : length known.checked_subslice.result.new ≡ S + n - S =
+      known.checked_subslice.range-last_length ∙ ap length Pold ∙ length_between L S (S + n) (omega) sE in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let q_le : q < r + 1 = subst (λ k. q < k) (mod-eq_of_lt small) q_lt in
+    elim (dec_lt q r) [
+    | yes before ↦
+        let qn : q * n + n ≤ r * n = mul-suc-le q r n before in
+        let left : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? L (q * n + c) =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_left L known.checked_subslice.result.new S (S + n) (q * n + c) (omega) sE lP (omega only (qn, c_lt, known.start.is)) in
+        known.loop-r.invariant q c x y z before c_lt x_is y_is (sym left ∙ z_is)
+    | no last ↦
+        let at_r : q ≡ r = omega only (q_le, last) in
+        let qS : q * n ≡ S = ap (λ k. k * n) at_r ∙ sym known.start.is in
+        let mid : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? known.borrow.new c =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_mid L known.checked_subslice.result.new S (S + n) (q * n + c) (omega) sE lP (omega only (qS)) (omega only (qS, c_lt))
+          ∙ ap (λ w. get_elem? w (q * n + c - S)) known.end-value
+          ∙ ap (λ k. get_elem? known.borrow.new k) (omega only (qS)) in
+        let a_at : get_elem? known.checked_subslice-2.result.now c ≡ get_elem? known.args.a.now (q * n + c) =
+          ap (λ l. get_elem? l c) known.checked_subslice-2.ensures.picks
+          ∙ at_between known.args.a.now S (S + n) c (omega only (c_lt)) (omega only (rn, known.requires.1, known.start.is))
+          ∙ ap (λ k. get_elem? known.args.a.now k) (omega only (qS)) in
+        known.binary.ensures.value c x y z (a_at ∙ x_is) y_is (sym mid ∙ z_is)
+    ]
+
+pub cpu-binary_bcast_col-loop-r-preserved {𝓁} : cpu-binary_bcast_col-loop-r-preserved-goal {𝓁}
+cpu-binary_bcast_col-loop-r-preserved known q c x y z q_lt c_lt x_is y_is z_is =
+    let n = known.args.cols in
+    let r = known.loop-r.r in
+    let L = known.loop-r.out in
+    let S = known.start.result in
+    let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+    let lenL : length L ≡ known.args.rows * n = known.loop-r.out-keeps_length ∙ known.requires.2 in
+    let rn : r * n + n ≤ known.args.rows * n = mul-suc-le r known.args.rows n known.loop-r-test.is in
+    let sE : S + n ≤ length L = omega only (rn, lenL, known.start.is) in
+    let lP : length known.checked_subslice.result.new ≡ S + n - S =
+      known.checked_subslice.range-last_length ∙ ap length Pold ∙ length_between L S (S + n) (omega) sE in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let q_le : q < r + 1 = subst (λ k. q < k) (mod-eq_of_lt small) q_lt in
+    elim (dec_lt q r) [
+    | yes before ↦
+        let qn : q * n + n ≤ r * n = mul-suc-le q r n before in
+        let left : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? L (q * n + c) =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_left L known.checked_subslice.result.new S (S + n) (q * n + c) (omega) sE lP (omega only (qn, c_lt, known.start.is)) in
+        known.loop-r.invariant q c x y z before c_lt x_is y_is (sym left ∙ z_is)
+    | no last ↦
+        let at_r : q ≡ r = omega only (q_le, last) in
+        let qS : q * n ≡ S = ap (λ k. k * n) at_r ∙ sym known.start.is in
+        let mid : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? known.borrow.new c =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_mid L known.checked_subslice.result.new S (S + n) (q * n + c) (omega) sE lP (omega only (qS)) (omega only (qS, c_lt))
+          ∙ ap (λ w. get_elem? w (q * n + c - S)) known.end-value
+          ∙ ap (λ k. get_elem? known.borrow.new k) (omega only (qS)) in
+        let a_at : get_elem? known.checked_subslice-2.result.now c ≡ get_elem? known.args.a.now (q * n + c) =
+          ap (λ l. get_elem? l c) known.checked_subslice-2.ensures.picks
+          ∙ at_between known.args.a.now S (S + n) c (omega only (c_lt)) (omega only (rn, known.requires.1, known.start.is))
+          ∙ ap (λ k. get_elem? known.args.a.now k) (omega only (qS)) in
+        let y_same : known.element-b.value ≡ y =
+          some_same _ _ (sym known.element-b.is ∙ ap (λ k. get_elem? known.args.b.now k) (sym at_r) ∙ y_is) in
+        subst (λ w. BinElement known.args.op x w z) y_same (known.binary_scalar.ensures.value c x z (a_at ∙ x_is) (sym mid ∙ z_is))
+    ]
+
+-- ---- the rows [o, m] of [outer, mid, inner], o by o and m by m
+
+pub cpu-binary_bcast_mid-loop-m-preserved {𝓁} : cpu-binary_bcast_mid-loop-m-preserved-goal {𝓁}
+cpu-binary_bcast_mid-loop-m-preserved known =
+    let n = known.args.inner in
+    let M = known.args.mid in
+    let o = known.loop-o.o in
+    let m = known.loop-m.m in
+    let L = known.loop-m.out in
+    let S = known.start.result in
+    let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+    let (inv1, inv2) = known.loop-m.invariant in
+    let lenL : length L ≡ known.args.outer * M * n = known.loop-m.out-keeps_length ∙ known.loop-o.out-keeps_length ∙ known.requires.2 in
+    let om : o * M + M ≤ known.args.outer * M = mul-suc-le o known.args.outer M known.loop-o-test.is in
+    let row : o * M + m < known.args.outer * M = omega only (om, known.loop-m-test.is) in
+    let rn : (o * M + m) * n + n ≤ known.args.outer * M * n = mul-suc-le (o * M + m) (known.args.outer * M) n row in
+    let sE : S + n ≤ length L = omega only (rn, lenL, known.start.is) in
+    let lP : length known.checked_subslice.result.new ≡ S + n - S =
+      known.checked_subslice.range-last_length ∙ ap length Pold ∙ length_between L S (S + n) (omega) sE in
+    let small : m + 1 < address_space known.target = omega only (known.loop-m-test.is, known.ranges.mid) in
+    let keep : (p : ℕ) → p < S → get_elem? known.borrow-checked_subslice.new p ≡ get_elem? L p =
+      λ p ps. ap (λ w. get_elem? w p) Pnew ∙ splice_left L known.checked_subslice.result.new S (S + n) p (omega) sE lP ps in
+    (λ o' m' i x y z o_lt m_lt i_lt x_is y_is z_is.
+        let a1 : o' * M + M ≤ o * M = mul-suc-le o' o M o_lt in
+        let a2 : (o' * M + m') * n + n ≤ (o * M + m) * n = mul-suc-le (o' * M + m') (o * M + m) n (omega only (a1, m_lt)) in
+        inv1 o' m' i x y z o_lt m_lt i_lt x_is y_is (sym (keep ((o' * M + m') * n + i) (omega only (a2, i_lt, known.start.is))) ∙ z_is),
+     λ m' i x y z m_lt i_lt x_is y_is z_is.
+        let m_le : m' < m + 1 = subst (λ k. m' < k) (mod-eq_of_lt small) m_lt in
+        elim (dec_lt m' m) [
+        | yes before ↦
+            let a2 : (o * M + m') * n + n ≤ (o * M + m) * n = mul-suc-le (o * M + m') (o * M + m) n (omega only (before)) in
+            inv2 m' i x y z before i_lt x_is y_is (sym (keep ((o * M + m') * n + i) (omega only (a2, i_lt, known.start.is))) ∙ z_is)
+        | no last ↦
+            let at_m : m' ≡ m = omega only (m_le, last) in
+            let qS : (o * M + m') * n ≡ S = ap (λ k. (o * M + k) * n) at_m ∙ sym known.start.is in
+            let mid : get_elem? known.borrow-checked_subslice.new ((o * M + m') * n + i) ≡ get_elem? known.borrow.new i =
+              ap (λ w. get_elem? w ((o * M + m') * n + i)) Pnew
+              ∙ splice_mid L known.checked_subslice.result.new S (S + n) ((o * M + m') * n + i) (omega) sE lP (omega only (qS))
+                  (omega only (qS, i_lt))
+              ∙ ap (λ w. get_elem? w ((o * M + m') * n + i - S)) known.end-value
+              ∙ ap (λ k. get_elem? known.borrow.new k) (omega only (qS)) in
+            let a_at : get_elem? known.checked_subslice-2.result.now i ≡ get_elem? known.args.a.now ((o * M + m') * n + i) =
+              ap (λ l. get_elem? l i) known.checked_subslice-2.ensures.picks
+              ∙ at_between known.args.a.now S (S + n) i (omega only (i_lt)) (omega only (rn, known.requires.1, known.start.is))
+              ∙ ap (λ k. get_elem? known.args.a.now k) (omega only (qS)) in
+            let e_is : (o + 1) * n ≡ o * n + n = add-mul o 1 n ∙ ap (λ k. o * n + k) (one-mul n) in
+            let bn : o * n + n ≤ known.args.outer * n = mul-suc-le o known.args.outer n known.loop-o-test.is in
+            let b_at : get_elem? known.checked_subslice-brow.result.now i ≡ get_elem? known.args.b.now (o * n + i) =
+              ap (λ l. get_elem? l i) known.checked_subslice-brow.ensures.picks
+              ∙ at_between known.args.b.now (o * n) ((o + 1) * n) i (omega only (e_is, i_lt)) (omega only (e_is, bn, known.requires.0)) in
+            known.binary.ensures.value i x y z (a_at ∙ x_is) (b_at ∙ y_is) (sym mid ∙ z_is)
+        ])

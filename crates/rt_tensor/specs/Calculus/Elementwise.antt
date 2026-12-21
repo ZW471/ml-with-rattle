@@ -1,0 +1,78 @@
+-- The elementwise kernels against IEEE arithmetic, element by element. `bin_scalar`, `binary`,
+-- `binary_scalar` and the three broadcasts do one IEEE operation per element, `add_in_place` one addition
+-- and `axpy` one fused multiply-add, so their clauses are exact float equations: for finite operands (and,
+-- for a division, a divisor that is not 0) the element is the IEEE result of the operation on its operands.
+-- `unary` writes what `un_scalar` returns (`ForwardModel`), its SIMD lanes included, and `glu` rounds the
+-- product of a and the kernel's sigmoid of b, so its clause bounds the value against the real a σ(b).
+from RattleGenerated.Prelude use List, Some
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from Rattle.rt_tensor.types use ops-BinOp as BinOp, ops-UnOp as UnOp
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleIeee.Arithmetic use mul_add
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+
+-- One element of a binary kernel: r is the IEEE sum, difference, product or quotient of a and b, for
+-- finite a and b (with finite operands only 0 / 0 gives a NaN, so a division asks for a divisor that is
+-- not 0).
+abbrev pub BinElement : BinOp → Float → Float → Float → Type 0
+BinElement BinOp.Add a b r = IsFinite a → IsFinite b → r ≡ F.add binary32 a b
+BinElement BinOp.Sub a b r = IsFinite a → IsFinite b → r ≡ F.sub binary32 a b
+BinElement BinOp.Mul a b r = IsFinite a → IsFinite b → r ≡ F.mul binary32 a b
+BinElement BinOp.Div a b r = IsFinite a → IsFinite b → ¬ (val b ≡ Q.𝟘) → r ≡ F.div binary32 a b
+
+-- One element of `add_in_place`: r is the IEEE sum of a and b, for finite a and b (`BinElement` of
+-- `Add`).
+abbrev pub AddElement : Float → Float → Float → Type 0
+AddElement a b r = IsFinite a → IsFinite b → r ≡ F.add binary32 a b
+
+-- The unary ops that `unary` runs eight lanes at a time (`simd_unary` in `cpu.rt`).
+abbrev pub simd_op : UnOp → Bool
+simd_op UnOp.Neg = true
+simd_op UnOp.Exp = false
+simd_op UnOp.Log = false
+simd_op UnOp.Sqrt = false
+simd_op UnOp.Rsqrt = false
+simd_op UnOp.Square = true
+simd_op UnOp.Relu = true
+simd_op UnOp.Silu = false
+simd_op UnOp.Tanh = false
+simd_op UnOp.Sin = false
+simd_op UnOp.Cos = false
+simd_op UnOp.Scale = true
+simd_op UnOp.AddScalar = true
+simd_op UnOp.Pow = false
+simd_op UnOp.Clamp = false
+simd_op UnOp.Abs = true
+simd_op UnOp.Sigmoid = false
+simd_op UnOp.Recip = false
+
+-- One element of `axpy`: r is the fused multiply-add a x + y, rounded once, for finite a, x and y.
+abbrev pub AxpyFma : Float → Float → Float → Float → Type 0
+AxpyFma a x y r = IsFinite a → IsFinite x → IsFinite y → r ≡ mul_add binary32 a x y
+
+-- One element of `glu`: for a finite a and a finite b of at least -64 (`Tame` in `specs/Calculus.antt`),
+-- r is finite and within 2 ^ -21 |a| σ(b) + 2 ^ -150 of a σ(b): `Nearly (bit 21) (bit 150) (|a| σ(b))
+-- (a σ(b)) r`. The product cannot cancel, so the size is the product's own magnitude.
+abbrev pub GluForward : Float → Float → Float → Type 0
+GluForward a b r =
+    IsFinite a → IsFinite b → Q.◌≤◌ (Q.neg (Q.nat 64)) (val b)
+    → IsFinite r × (abs (real r - real a * sigmoid (real b)) ≤ rat (bit 21) * (abs (real a) * sigmoid (real b)) + rat (bit 150))
+
+-- What the elementwise kernels' loops carry: the elements of out before i satisfy P at their index,
+abbrev pub Upto : (ℕ → Float → Type 0) → List Float → ℕ → Type 0
+Upto P out i = (j : ℕ) (r : Float) → N.◌<◌ j i → get_elem? out j ≡ Some r → P j r
+
+-- and, where out is also an input, the elements from i on are still those of old.
+abbrev pub KeptFrom : List Float → List Float → ℕ → Type 0
+KeptFrom old out i = (j : ℕ) → N.◌≤◌ i j → get_elem? out j ≡ get_elem? old j

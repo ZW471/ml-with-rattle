@@ -1,0 +1,164 @@
+-- One element of the elementwise operations, and one lane of their SIMD versions. `bin_scalar`'s
+-- operation on finite operands is no NaN (a division by a divisor other than 0), so the dialect's result,
+-- equal to the IEEE result up to NaN bits, is the IEEE result. A SIMD lane is the same: the vector's
+-- lanes, made canonical, are the IEEE operation on the operands' lanes (`floats result ≡ zip_with op a b`).
+-- `un_simd`'s lanes are those of `un_scalar`: -x and abs exactly, relu as the greater of x and 0, and
+-- x * x, x * p0 and x + p0 as one rounding each.
+from RattleGenerated.Prelude use ThisTarget
+mod ElementwiseOps ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-bin_scalar-returns-in-Add-goal, cpu-bin_scalar-returns-in-Sub-goal, cpu-bin_scalar-returns-in-Mul-goal,
+    cpu-bin_scalar-returns-in-Div-goal, cpu-bin_simd-returns-in-Add-goal, cpu-bin_simd-returns-in-Sub-goal,
+    cpu-bin_simd-returns-in-Mul-goal, cpu-bin_simd-returns-in-Div-goal, cpu-un_simd-returns-in-Neg-goal,
+    cpu-un_simd-returns-in-Square-goal, cpu-un_simd-returns-in-Relu-goal, cpu-un_simd-returns-in-Scale-goal,
+    cpu-un_simd-returns-in-AddScalar-goal, cpu-un_simd-returns-in-Abs-goal
+from Rattle.rt_tensor.crate.proofs.ElementwiseIeee use lane_of
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use at_map, at_replicate, at_zip, some_lt, some_same
+from Rattle.rt_tensor.crate.proofs.ForwardRounded use rounds_exact
+from Rattle.rt_tensor.crate.proofs.Loss use add_no_nan, finite_no_nan, result_of_number, sub_no_nan
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from Rattle.rt_tensor.crate.proofs.Steps use div_no_nan, mul_no_nan, product_ne_zero
+from Prim.Native.Nat use ℕ, ◌<◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, is_nan, nan, of_bits, rounded, with_sign
+from RattleFloats.Proofs.Bounds use NotNan, true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use abs_val, lt_iff, neg_val
+from RattleFloats.Proofs.Real use rat-add, rat-mul
+from RattleFloats.Proofs.Results use add_rounds, mul_rounds
+from RattleFloats.Rounds use Rounds, real, round_rat
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, ◌*◌, ◌+◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use max-eq_left, max-eq_right, stable, total
+from native.List use get_elem?, length, replicate
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, map, zip_with
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One operation on finite operands
+
+-- a binary step of finite operands whose IEEE result is no NaN gives that result
+bin_case : (op : Format → Float → Float → Float) (r a b : Float) → T (fits binary32 a) → T (fits binary32 b)
+    → canonicalize r ≡ op binary32 (rounded binary32 a) (rounded binary32 b)
+    → IsFinite a → IsFinite b → NotNan (op binary32 a b) → r ≡ op binary32 a b
+bin_case op r a b ah bh same A B nn = result_of_number r _ (same ∙ ap₂ (op binary32) (operand_of a ah A) (operand_of b bh B)) nn
+
+pub cpu-bin_scalar-returns-in-Add {𝓁} : cpu-bin_scalar-returns-in-Add-goal {𝓁}
+cpu-bin_scalar-returns-in-Add known = rw known.in-Add.is (λ A B.
+    bin_case F.add _ _ _ known.ranges.a.0 known.ranges.b.0 known.add.ensures.value A B (add_no_nan _ _ (finite_no_nan _ A) B))
+
+pub cpu-bin_scalar-returns-in-Sub {𝓁} : cpu-bin_scalar-returns-in-Sub-goal {𝓁}
+cpu-bin_scalar-returns-in-Sub known = rw known.in-Sub.is (λ A B.
+    bin_case F.sub _ _ _ known.ranges.a.0 known.ranges.b.0 known.sub.ensures.value A B (sub_no_nan _ _ (finite_no_nan _ A) B))
+
+pub cpu-bin_scalar-returns-in-Mul {𝓁} : cpu-bin_scalar-returns-in-Mul-goal {𝓁}
+cpu-bin_scalar-returns-in-Mul known = rw known.in-Mul.is (λ A B.
+    bin_case F.mul _ _ _ known.ranges.a.0 known.ranges.b.0 known.mul.ensures.value A B (mul_no_nan _ _ A B))
+
+pub cpu-bin_scalar-returns-in-Div {𝓁} : cpu-bin_scalar-returns-in-Div-goal {𝓁}
+cpu-bin_scalar-returns-in-Div known = rw known.in-Div.is (λ A B nz.
+    bin_case F.div _ _ _ known.ranges.a.0 known.ranges.b.0 known.div.ensures.value A B (div_no_nan _ _ A B nz))
+
+-- ---- One lane of the same, eight at a time
+
+pub cpu-bin_simd-returns-in-Add {𝓁} : cpu-bin_simd-returns-in-Add-goal {𝓁}
+cpu-bin_simd-returns-in-Add known = rw known.in-Add.is (λ k x y v hx hy hv A B.
+    result_of_number v _ (lane_of (F.add binary32) known.args.a known.args.b known.add.result k x y v known.add.ensures.value hx hy hv)
+      (add_no_nan _ _ (finite_no_nan _ A) B))
+
+pub cpu-bin_simd-returns-in-Sub {𝓁} : cpu-bin_simd-returns-in-Sub-goal {𝓁}
+cpu-bin_simd-returns-in-Sub known = rw known.in-Sub.is (λ k x y v hx hy hv A B.
+    result_of_number v _ (lane_of (F.sub binary32) known.args.a known.args.b known.sub.result k x y v known.sub.ensures.value hx hy hv)
+      (sub_no_nan _ _ (finite_no_nan _ A) B))
+
+pub cpu-bin_simd-returns-in-Mul {𝓁} : cpu-bin_simd-returns-in-Mul-goal {𝓁}
+cpu-bin_simd-returns-in-Mul known = rw known.in-Mul.is (λ k x y v hx hy hv A B.
+    result_of_number v _ (lane_of (F.mul binary32) known.args.a known.args.b known.mul.result k x y v known.mul.ensures.value hx hy hv)
+      (mul_no_nan _ _ A B))
+
+pub cpu-bin_simd-returns-in-Div {𝓁} : cpu-bin_simd-returns-in-Div-goal {𝓁}
+cpu-bin_simd-returns-in-Div known = rw known.in-Div.is (λ k x y v hx hy hv A B nz.
+    result_of_number v _ (lane_of (F.div binary32) known.args.a known.args.b known.div.result k x y v known.div.ensures.value hx hy hv)
+      (div_no_nan _ _ A B nz))
+
+-- ---- The lanes of un_simd
+
+-- r rounds a rational q whose real value is y
+rounds_of : (y : ℝ) (q : Q.ℚ) (r : Float) → rat q ≡ y → r ≡ round_rat binary32 q → Rounds binary32 y r
+rounds_of y q r same is =
+    subst (Rounds binary32 y) (sym is) (subst (λ z. Rounds binary32 z (round_rat binary32 q)) same (rounds_exact binary32 q))
+
+-- a float equal to one with a value has that value
+has_of : {r v : Float} {q : Q.ℚ} → r ≡ v → HasVal v q → HasVal r q
+has_of same (finite, value) = (subst IsFinite (sym same) finite, ap val same ∙ value)
+
+-- the greater of x and y, as `simd_max` takes it lane by lane, is the ℚ maximum of finite values
+greatest_has_at : (x y : Float) (b : Bool) → F.lt y x ≡ b → IsFinite x → IsFinite y
+    → HasVal (cond (b || is_nan y) x y) (Q.max (val x) (val y))
+greatest_has_at x y true less x_fin y_fin =
+    (x_fin, sym (max-eq_left (val x) (val y) (total (val x) (val y) (val_strict y x y_fin x_fin less))))
+greatest_has_at x (fin s m e) false not_less x_fin y_fin =
+    let order : Q.◌≤◌ (val x) (val (fin s m e)) =
+      stable _ _ (λ n. false≢true (sym not_less ∙ true_of_T _ ((lt_iff (fin s m e) x y_fin x_fin).1 n))) in
+    (y_fin, sym (max-eq_right (val x) (val (fin s m e)) order))
+greatest_has_at _ (inf _) false _ _ never = absurd never
+greatest_has_at _ (nan _ _ _) false _ _ never = absurd never
+
+zero_val : val (of_bits binary32 0) ≡ Q.𝟘
+unfolding val
+zero_val = refl
+
+-- the length of a lane's list bounds its index
+lane_lt : (l : List Float) (k : ℕ) (v : Float) → length l ≡ 8 → get_elem? l k ≡ some v → k < 8
+lane_lt l k v len is = omega only (some_lt l k v is, len)
+
+pub cpu-un_simd-returns-in-Neg {𝓁} : cpu-un_simd-returns-in-Neg-goal {𝓁}
+cpu-un_simd-returns-in-Neg known = rw known.in-Neg.is (λ _ k v q r p1 hv hq hr V.
+    let is : r ≡ F.neg v =
+      some_same r (F.neg v) (sym hr ∙ ap (λ l. get_elem? l k) known.neg.ensures.value ∙ at_map F.neg known.args.x k v hv) in
+    has_of is (neg_val v V))
+
+pub cpu-un_simd-returns-in-Abs {𝓁} : cpu-un_simd-returns-in-Abs-goal {𝓁}
+cpu-un_simd-returns-in-Abs known = rw known.in-Abs.is (λ _ k v q r p1 hv hq hr V.
+    let is : r ≡ with_sign false v =
+      some_same r (with_sign false v) (sym hr ∙ ap (λ l. get_elem? l k) known.abs.ensures.value ∙ at_map (with_sign false) known.args.x k v hv) in
+    has_of is (abs_val v V))
+
+pub cpu-un_simd-returns-in-Relu {𝓁} : cpu-un_simd-returns-in-Relu-goal {𝓁}
+cpu-un_simd-returns-in-Relu known = rw known.in-Relu.is (λ _ k v q r p1 hv hq hr V.
+    let z = of_bits binary32 0 in
+    let k8 : k < 8 = lane_lt known.args.x k v known.ranges.x-length hv in
+    let hz : get_elem? known.splat.result k ≡ some z = ap (λ l. get_elem? l k) known.splat.ensures.value ∙ at_replicate 8 k z k8 in
+    let is : r ≡ cond (F.lt z v || is_nan z) v z =
+      some_same r _ (sym hr ∙ ap (λ l. get_elem? l k) known.simd_max.ensures.value
+        ∙ at_zip (λ x y. cond (F.lt y x || is_nan y) x y) known.args.x known.splat.result k v z hv hz) in
+    let (r_fin, r_val) = has_of is (greatest_has_at v z (F.lt z v) refl V tt) in
+    (r_fin, r_val ∙ ap (λ w. Q.max (val v) w) zero_val))
+
+pub cpu-un_simd-returns-in-Square {𝓁} : cpu-un_simd-returns-in-Square-goal {𝓁}
+cpu-un_simd-returns-in-Square known = rw known.in-Square.is (λ _ k v q r p1 hv hq hr V nz.
+    let is : r ≡ F.mul binary32 v v =
+      result_of_number r _ (lane_of (F.mul binary32) known.args.x known.args.x known.mul.result k v v r known.mul.ensures.value hv hv hr)
+        (mul_no_nan v v V V) in
+    rounds_of _ _ r (rat-mul (val v) (val v)) (is ∙ mul_rounds binary32 v v V V (product_ne_zero (val v) (val v) nz nz)))
+
+pub cpu-un_simd-returns-in-Scale {𝓁} : cpu-un_simd-returns-in-Scale-goal {𝓁}
+cpu-un_simd-returns-in-Scale known = rw known.in-Scale.is (λ _ k v q r p1 hv hq hr V P nz.
+    let is : r ≡ F.mul binary32 v q =
+      result_of_number r _
+        (lane_of (F.mul binary32) known.args.x known.args.p0 known.mul-in-Scale.result k v q r known.mul-in-Scale.ensures.value hv hq hr)
+        (mul_no_nan v q V P) in
+    rounds_of _ _ r (rat-mul (val v) (val q)) (is ∙ mul_rounds binary32 v q V P nz))
+
+pub cpu-un_simd-returns-in-AddScalar {𝓁} : cpu-un_simd-returns-in-AddScalar-goal {𝓁}
+cpu-un_simd-returns-in-AddScalar known = rw known.in-AddScalar.is (λ _ k v q r p1 hv hq hr V P nz.
+    let is : r ≡ F.add binary32 v q =
+      result_of_number r _
+        (lane_of (F.add binary32) known.args.x known.args.p0 known.add.result k v q r known.add.ensures.value hv hq hr)
+        (add_no_nan v q (finite_no_nan v V) P) in
+    rounds_of _ _ r (rat-add (val v) (val q)) (is ∙ add_rounds binary32 v q V P nz))
