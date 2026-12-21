@@ -87,7 +87,7 @@ pub mod SoftmaxFwd
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxFwd use
     cpu-softmax_row-loop-c-preserved, cpu-softmax_row-loop-c-2-init, cpu-softmax_row-loop-c-2-preserved,
     cpu-softmax_row-loop-c-3-preserved, cpu-softmax_row-returns, cpu-softmax_rows-loop-r-preserved,
-    cpu-softmax_causal_row-returns
+    cpu-softmax_causal_row-returns, cpu-softmax_causal-loop-r-preserved
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
