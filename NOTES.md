@@ -13,3 +13,4 @@ Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op
 - unary generic (unary_bwd_gen with abstract P, UnaryElement) done in scratch (41 decls). Per-op instances: TODO (crate-only DerivModel; could stand-in UnOp in scratch).
 - Next: LayerNorm in new file ResidualBwdRowsLn.antt: ln_k formula (with J = rat (Q.inv (Q.nat cols)) total), rat_qs, ln_exact (ℚ→ℝ), clause bound, Lipschitz in (mu, rs), vjp via LnSpec.
 - Clause hyps that cannot be avoided: CE p ≠ t (val p - t ≠ 0), GLU dout ≠ 0 (first gradient), unary DerivModel premises.
+- LayerNorm done in scratch (ResidualBwdRowsLn, 26 decls): ln_bwd_res
