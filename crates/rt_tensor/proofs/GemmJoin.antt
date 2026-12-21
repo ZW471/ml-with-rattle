@@ -1,0 +1,97 @@
+-- The two halves of a row-major product, as `gemm_nn_rows` splits C and A: the top's rows are C's first
+-- rows, the bottom's the rest, and every element's fold reads the same values either way.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.Nat use add-mul, mul-le-mul_right
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take,
+    length, length-append, length-take_of_le, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmRows, cell, gacc, ginit
+from Rattle.rt_tensor.crate.proofs.GemmLists use zf
+from Rattle.rt_tensor.crate.proofs.GemmFold use gacc_ext, next_row
+
+pub get_elem?-append_left : (s t : List Float) (k : ℕ) → k < length s → get_elem? (s ++ t) k ≡ get_elem? s k
+get_elem?-append_left s t k l =
+    get_elem?-eq-get_or (s ++ t) zf (omega only (length-append s t, l))
+    ∙ ap some (get_or-append s t zf k l) ∙ sym (get_elem?-eq-get_or s zf l)
+
+pub get_elem?-append_right : (s t : List Float) (k : ℕ) → length s ≤ k → get_elem? (s ++ t) k ≡ get_elem? t (k - length s)
+get_elem?-append_right s t k l =
+    let la = length-append s t in
+    elim (dec_lt k (length (s ++ t))) [
+    | yes inside ↦
+        get_elem?-eq-get_or (s ++ t) zf inside
+        ∙ ap some (get_or-append_right s t zf k l) ∙ sym (get_elem?-eq-get_or t zf (omega only (la, inside, l)))
+    | no outside ↦ get_elem?-eq-none (s ++ t) (omega only (outside)) ∙ sym (get_elem?-eq-none t (omega only (la, outside, l)))
+    ]
+
+-- the top half's element (i, j) is C's
+pub cell_top : (alpha beta : Float) (a b c0 : List Float) (h n k i j : ℕ) → i < h → j < n
+    → cell alpha beta (take (h * k) a) b (take (h * n) c0) n k i j ≡ cell alpha beta a b c0 n k i j
+cell_top alpha beta a b c0 h n k i j ih jn =
+    let en = next_row i n in
+    let ek = next_row i k in
+    let mn : (i + 1) * n ≤ h * n = mul-le-mul_right n (omega only (ih)) in
+    let mk : (i + 1) * k ≤ h * k = mul-le-mul_right k (omega only (ih)) in
+    let B = λ (p : ℕ). get_or b (p * n + j) zf in
+    let c_eq : get_or (take (h * n) c0) (i * n + j) zf ≡ get_or c0 (i * n + j) zf =
+      get_or-take (h * n) c0 (i * n + j) zf (omega only (en, mn, jn)) in
+    ap (λ o. gacc alpha (ginit beta o) (λ p. get_or (take (h * k) a) (i * k + p) zf) B k) c_eq
+    ∙ gacc_ext alpha (ginit beta (get_or c0 (i * n + j) zf)) (λ p. get_or (take (h * k) a) (i * k + p) zf)
+        (λ p. get_or a (i * k + p) zf) B B k
+        (λ q l. get_or-take (h * k) a (i * k + q) zf (omega only (ek, mk, l))) (λ q l. refl)
+
+-- the bottom half's element (i', j) is C's element (h + i', j)
+pub cell_bottom : (alpha beta : Float) (a b c0 : List Float) (h n k i j : ℕ)
+    → cell alpha beta (drop (h * k) a) b (drop (h * n) c0) n k i j ≡ cell alpha beta a b c0 n k (h + i) j
+cell_bottom alpha beta a b c0 h n k i j =
+    let en : (h + i) * n ≡ h * n + i * n = add-mul h i n in
+    let ek : (h + i) * k ≡ h * k + i * k = add-mul h i k in
+    let B = λ (p : ℕ). get_or b (p * n + j) zf in
+    let c_eq : get_or (drop (h * n) c0) (i * n + j) zf ≡ get_or c0 ((h + i) * n + j) zf =
+      get_or-drop (h * n) c0 (i * n + j) zf ∙ ap (λ m. get_or c0 m zf) (omega only (en)) in
+    ap (λ o. gacc alpha (ginit beta o) (λ p. get_or (drop (h * k) a) (i * k + p) zf) B k) c_eq
+    ∙ gacc_ext alpha (ginit beta (get_or c0 ((h + i) * n + j) zf)) (λ p. get_or (drop (h * k) a) (i * k + p) zf)
+        (λ p. get_or a ((h + i) * k + p) zf) B B k
+        (λ q l. get_or-drop (h * k) a (i * k + q) zf ∙ ap (λ m. get_or a m zf) (omega only (ek))) (λ q l. refl)
+
+-- the halves together: every element of C [rows, n] is its fold
+pub rows_join : (alpha beta : Float) (a b c0 ct cb ct0 cb0 at ab : List Float) (rows h n k : ℕ)
+    → h ≤ rows → length c0 ≡ rows * n
+    → ct0 ≡ take (h * n) c0 → cb0 ≡ drop (h * n) c0 → at ≡ take (h * k) a → ab ≡ drop (h * k) a
+    → length ct ≡ length ct0
+    → GemmRows alpha beta at b ct0 ct h n k
+    → GemmRows alpha beta ab b cb0 cb (rows - h) n k
+    → GemmRows alpha beta a b c0 (ct ++ cb) rows n k
+rows_join alpha beta a b c0 ct cb ct0 cb0 at ab rows h n k hr lc et eb eat eab lct top bottom i j r ir jn r_is =
+    let mhn : h * n ≤ rows * n = mul-le-mul_right n hr in
+    let lt0 : length ct0 ≡ h * n = ap length et ∙ length-take_of_le (h * n) c0 (omega only (mhn, lc)) in
+    elim (dec_lt i h) [
+    | yes ih ↦
+        let en = next_row i n in
+        let mn : (i + 1) * n ≤ h * n = mul-le-mul_right n (omega only (ih)) in
+        let at_top : get_elem? ct (i * n + j) ≡ some r =
+          sym (get_elem?-append_left ct cb (i * n + j) (omega only (lct, lt0, en, mn, jn))) ∙ r_is in
+        let t = top i j r ih jn at_top in
+        let e = ap (λ X. cell alpha beta X b ct0 n k i j) eat ∙ ap (λ X. cell alpha beta (take (h * k) a) b X n k i j) et
+          ∙ cell_top alpha beta a b c0 h n k i j ih jn in
+        t ∙ ap F.canonicalize e
+    | no hi ↦
+        let i' = i - h in
+        let ei : h + i' ≡ i = omega only (hi) in
+        let en : (h + i') * n ≡ h * n + i' * n = add-mul h i' n in
+        let en' : i * n ≡ h * n + i' * n = ap (λ m. m * n) (sym ei) ∙ en in
+        let ej : i' * n + j ≡ i * n + j - length ct = omega only (en', lct, lt0) in
+        let at_bot : get_elem? cb (i' * n + j) ≡ some r =
+          ap (get_elem? cb) ej
+          ∙ sym (get_elem?-append_right ct cb (i * n + j) (omega only (lct, lt0, en'))) ∙ r_is in
+        let t = bottom i' j r (omega only (ir, hi)) jn at_bot in
+        let e = ap (λ X. cell alpha beta X b cb0 n k i' j) eab ∙ ap (λ X. cell alpha beta (drop (h * k) a) b X n k i' j) eb
+          ∙ cell_bottom alpha beta a b c0 h n k i' j ∙ ap (λ m. cell alpha beta a b c0 n k m j) ei in
+        t ∙ ap F.canonicalize e
+    ]

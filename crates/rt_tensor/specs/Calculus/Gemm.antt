@@ -66,3 +66,9 @@ RowCell alpha beta arow b n k j o r =
 -- element (i, j) of `gemm_nn_serial`'s result r, for the old C c
 abbrev pub GemmCell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
 GemmCell alpha beta a b c n k i j r = F.canonicalize r ≡ F.canonicalize (cell alpha beta a b c n k i j)
+
+-- every element (i, j) of c, a [rows, n] result, is its fold from the old c0
+abbrev pub GemmRows : Float → Float → List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → Type 0
+GemmRows alpha beta a b c0 c rows n k =
+    (i j : ℕ) (r : Float) → N.◌<◌ i rows → N.◌<◌ j n → get_elem? c (N.◌+◌ (N.◌*◌ i n) j) ≡ Some r
+    → GemmCell alpha beta a b c0 n k i j r

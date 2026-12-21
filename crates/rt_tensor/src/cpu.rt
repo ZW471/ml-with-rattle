@@ -25,7 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
-ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmCell };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -442,10 +442,12 @@ pub fn gemm(trans_a: bool, trans_b: bool, m: usize, n: usize, k: usize, alpha: f
     gemm_nn_rows(c, a_nn, b_nn, m, n, k, alpha, beta, threads);
 }
 
-/// Splits the rows of C in halves across threads, then multiplies serially.
+/// Splits the rows of C in halves across threads, then multiplies serially. The clause is `gemm_nn_serial`'s
+/// (`GemmRows`): every element of C is its fold; each half's closure carries it for its half.
 #[never_panics]
 fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32, threads: usize)
     requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
+    ensures { (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k }
 {
     if threads <= 1 || rows < 2 || rows.saturating_mul(n).saturating_mul(k) < PARALLEL_WORK {
         gemm_nn_serial(c, a, b, rows, n, k, alpha, beta);
@@ -457,23 +459,31 @@ fn gemm_nn_rows(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: u
     let left = threads / 2;
     let right = threads - left;
     thread::join(
-        move || gemm_nn_rows(c_top, a_top, b, half, n, k, alpha, beta, left),
-        move || gemm_nn_rows(c_bottom, a_bottom, b, rows - half, n, k, alpha, beta, right),
+        move ||
+            requires { (length c_top.old ≡ half * n) × (length a_top.now ≡ half * k) × (length b.now ≡ k * n) }
+            ensures { (length c_top.new ≡ length c_top.old) × GemmRows alpha beta a_top.now b.now c_top.old c_top.new half n k }
+        { gemm_nn_rows(c_top, a_top, b, half, n, k, alpha, beta, left) },
+        move ||
+            requires {
+                (half ≤ rows) × (length c_bottom.old ≡ (rows - half) * n) × (length a_bottom.now ≡ (rows - half) * k)
+                × (length b.now ≡ k * n)
+            }
+            ensures {
+                (length c_bottom.new ≡ length c_bottom.old)
+                × GemmRows alpha beta a_bottom.now b.now c_bottom.old c_bottom.new (rows - half) n k
+            }
+        { gemm_nn_rows(c_bottom, a_bottom, b, rows - half, n, k, alpha, beta, right) },
     );
 }
 
 /// C[rows, n] = alpha * A[rows, k] * B[k, n] + beta * C, one thread, SIMD over the columns of C. The clause
-/// (`GemmCell` in `specs/Calculus/Gemm.antt`): every element of C is the float of its fold `cell`, beta C to
+/// (`GemmRows` in `specs/Calculus/Gemm.antt`): every element of C is the float of its fold `cell`, beta C to
 /// start, then one fused multiply-add per term with a nonzero rounded factor alpha A[i, p].
 #[inline(never)]
 #[never_panics]
 fn gemm_nn_serial(c: &mut [f32], a: &[f32], b: &[f32], rows: usize, n: usize, k: usize, alpha: f32, beta: f32)
     requires { (length c.old ≡ rows * n) × (length a.now ≡ rows * k) × (length b.now ≡ k * n) }
-    ensures {
-        (length c.new ≡ length c.old)
-        × ((i j : ℕ) (r : Float) → i < rows → j < n → item_at c.new (i * n + j) ≡ Some r
-            → GemmCell alpha beta a.now b.now c.old n k i j r)
-    }
+    ensures { (length c.new ≡ length c.old) × GemmRows alpha beta a.now b.now c.old c.new rows n k }
 {
     for i in 0..rows {
         gemm_row(&mut c[i * n..(i + 1) * n], &a[i * k..(i + 1) * k], b, n, k, alpha, beta);
