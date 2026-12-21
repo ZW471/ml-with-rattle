@@ -1,0 +1,73 @@
+-- The operands `gemm` hands to `gemm_nn_rows`: A itself, or its transpose, read at i k + p, is op(A)'s entry
+-- (i, p) where `NodesMatMul.lay_at` stores it; the same for B. So the folds of the row-major product on
+-- the handed operands are the folds of `GemmFold` with the layouts.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use List, true, false
+from std.Bool use Bool
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length
+from native.Nat use mul_comm
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmFold, GemmRows, Transposed, gacc, ginit
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at, rect-lt
+from Rattle.rt_tensor.crate.proofs.GemmLists use none_some, some_same, zf
+from Rattle.rt_tensor.crate.proofs.GemmFold use gacc_ext
+
+is_true : Bool → Type 0
+is_true true = Unit
+is_true false = ⊥
+
+pub true_false : true ≡ false → ⊥
+unfolding is_true
+true_false e = subst is_true e tt
+
+-- equal elements, read where the first list has one
+pub get_or_of_elem : (L L' : List Float) (x y : ℕ) → get_elem? L x ≡ get_elem? L' y → x < length L
+    → get_or L x zf ≡ get_or L' y zf
+get_or_of_elem L L' x y e l =
+    let s : get_elem? L' y ≡ some (get_or L x zf) = sym e ∙ get_elem?-eq-get_or L zf l in
+    elim (dec_lt y (length L')) [
+    | yes inside ↦ sym (some_same _ _ (sym (get_elem?-eq-get_or L' zf inside) ∙ s))
+    | no outside ↦ absurd (none_some _ (sym (get_elem?-eq-none L' (omega only (outside))) ∙ s))
+    ]
+
+-- A's entry (i, p): A itself when not transposed, its transpose (stored [k, m]) when it is
+pub op_a : (ta : Bool) (a an : List Float) (m k : ℕ)
+    → (ta ≡ true → Transposed a an k m × (length an ≡ k * m))
+    → (ta ≡ false → an ≡ a)
+    → (i p : ℕ) → i < m → p < k → get_or an (i * k + p) zf ≡ get_or a (lay_at ta m k i p) zf
+op_a true a an m k ht hf i p li lp =
+    let (tr, ln) = ht refl in
+    let lt = rect-lt i p m k li lp in
+    let e = mul_comm m k in
+    get_or_of_elem an a (i * k + p) (p * m + i) (tr p i lp li) (omega only (lt, e, ln))
+op_a false a an m k ht hf i p li lp = ap (λ L. get_or L (i * k + p) zf) (hf refl)
+
+-- B's entry (p, j): B itself when not transposed, its transpose (stored [n, k]) when it is
+pub op_b : (tb : Bool) (b bn : List Float) (k n : ℕ)
+    → (tb ≡ true → Transposed b bn n k × (length bn ≡ n * k))
+    → (tb ≡ false → bn ≡ b)
+    → (p j : ℕ) → p < k → j < n → get_or bn (p * n + j) zf ≡ get_or b (lay_at tb k n p j) zf
+op_b true b bn k n ht hf p j lp lj =
+    let (tr, ln) = ht refl in
+    let lt = rect-lt p j k n lp lj in
+    let e = mul_comm k n in
+    get_or_of_elem bn b (p * n + j) (j * k + p) (tr j p lj lp) (omega only (lt, e, ln))
+op_b false b bn k n ht hf p j lp lj = ap (λ L. get_or L (p * n + j) zf) (hf refl)
+
+-- the row-major product on the handed operands is the product with the layouts
+pub fold_of_rows : (ta tb : Bool) (alpha beta : Float) (a b an bn c0 c : List Float) (m n k : ℕ)
+    → ((i p : ℕ) → i < m → p < k → get_or an (i * k + p) zf ≡ get_or a (lay_at ta m k i p) zf)
+    → ((p j : ℕ) → p < k → j < n → get_or bn (p * n + j) zf ≡ get_or b (lay_at tb k n p j) zf)
+    → GemmRows alpha beta an bn c0 c m n k
+    → GemmFold ta tb alpha beta a b c0 c m n k
+fold_of_rows ta tb alpha beta a b an bn c0 c m n k oa ob rows i j r il jl r_is =
+    rows i j r il jl r_is
+    ∙ ap F.canonicalize
+        (gacc_ext alpha (ginit beta (entry c0 (i * n + j))) (λ p. entry an (i * k + p)) (λ p. entry a (lay_at ta m k i p))
+          (λ p. entry bn (p * n + j)) (λ p. entry b (lay_at tb k n p j)) k (λ q l. oa i q il l) (λ q l. ob q j l jl))

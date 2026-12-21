@@ -1,0 +1,183 @@
+-- The lists that the SIMD loops of `axpy` and `scale_in_place` leave: a store of eight lanes at i, then
+-- the scalar loop's one element at a time; and an element read from a lane of a vector operation.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.Nat use le_of_suc-le-suc, not-suc-le-zero
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-map, get_or-set-ne, get_or-set_same, get_or-take, length, length-append, length-drop,
+    length-set, length-take_of_le, length-zip_with, set, take
+from RattleFloats.Ieee use Float, canonicalize, fin
+from RattleIntegers.Integer use pos
+from std.Bool use false
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Gemm use Done, Kept
+
+abbrev pub zf : Float
+zf = fin false 0 (pos 0)
+
+or_else : Float → Option Float → Float
+or_else d none = d
+or_else d (some v) = v
+
+pub some_same : (a b : Float) → some a ≡ some b → a ≡ b
+unfolding or_else
+some_same a b e = ap (or_else a) e
+
+is_none : Option Float → Type 0
+is_none none = Unit
+is_none (some _) = ⊥
+
+pub none_some : (v : Float) → none ≡ some v → ⊥
+unfolding is_none
+none_some v e = subst is_none e tt
+
+-- an element read from a list is inside it, and is its get_or
+pub read_at : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ some v → (k < length xs) × (get_or xs k zf ≡ v)
+read_at xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym (get_elem?-eq-get_or xs zf inside) ∙ is))
+    | no outside ↦ absurd (none_some v (sym (get_elem?-eq-none xs (omega only (outside))) ∙ is))
+    ]
+
+-- two lists of one length that agree on get_or below it agree on get_elem? everywhere
+pub same_at : (xs ys : List Float) (k : ℕ) → length xs ≡ length ys
+    → (k < length xs → get_or xs k zf ≡ get_or ys k zf) → get_elem? xs k ≡ get_elem? ys k
+same_at xs ys k l h =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ get_elem?-eq-get_or xs zf inside ∙ ap some (h inside) ∙ sym (get_elem?-eq-get_or ys zf (omega only (inside, l)))
+    | no outside ↦ get_elem?-eq-none xs (omega only (outside)) ∙ sym (get_elem?-eq-none ys (omega only (outside, l)))
+    ]
+
+-- ---- a store of eight lanes R at i: take i Y ++ (R ++ drop 8 (drop i Y))
+
+pub store_length : (Y R : List Float) (i : ℕ) → i + 8 ≤ length Y → length R ≡ 8
+    → length (take i Y ++ (R ++ drop 8 (drop i Y))) ≡ length Y
+store_length Y R i fits lr =
+    let a = length-append (take i Y) (R ++ drop 8 (drop i Y)) in
+    let b = length-append R (drop 8 (drop i Y)) in
+    let c = length-take_of_le i Y (omega only (fits)) in
+    let d = length-drop 8 (drop i Y) in
+    let e = length-drop i Y in
+    omega only (a, b, c, d, e, fits, lr)
+
+pub store_left : (Y R : List Float) (i k : ℕ) → i + 8 ≤ length Y → length R ≡ 8 → k < i
+    → get_elem? (take i Y ++ (R ++ drop 8 (drop i Y))) k ≡ get_elem? Y k
+store_left Y R i k fits lr ki =
+    let c : length (take i Y) ≡ i = length-take_of_le i Y (omega only (fits)) in
+    same_at _ Y k (store_length Y R i fits lr) λ _.
+      get_or-append (take i Y) (R ++ drop 8 (drop i Y)) zf k (omega only (c, ki))
+      ∙ get_or-take i Y k zf ki
+
+pub store_mid : (Y R : List Float) (i k : ℕ) → i + 8 ≤ length Y → length R ≡ 8 → i ≤ k → k < i + 8
+    → get_elem? (take i Y ++ (R ++ drop 8 (drop i Y))) k ≡ get_elem? R (k - i)
+store_mid Y R i k fits lr ik ki =
+    let c : length (take i Y) ≡ i = length-take_of_le i Y (omega only (fits)) in
+    let W = take i Y ++ (R ++ drop 8 (drop i Y)) in
+    let kW : k < length W = omega only (store_length Y R i fits lr, fits, ki) in
+    get_elem?-eq-get_or W zf kW
+    ∙ ap some (get_or-append_right (take i Y) (R ++ drop 8 (drop i Y)) zf k (omega only (c, ik))
+        ∙ ap (λ m. get_or (R ++ drop 8 (drop i Y)) m zf) (omega only (c))
+        ∙ get_or-append R (drop 8 (drop i Y)) zf (k - i) (omega only (lr, ik, ki)))
+    ∙ sym (get_elem?-eq-get_or R zf (omega only (lr, ik, ki)))
+
+pub store_right : (Y R : List Float) (i k : ℕ) → i + 8 ≤ length Y → length R ≡ 8 → i + 8 ≤ k
+    → get_elem? (take i Y ++ (R ++ drop 8 (drop i Y))) k ≡ get_elem? Y k
+store_right Y R i k fits lr ik =
+    let c : length (take i Y) ≡ i = length-take_of_le i Y (omega only (fits)) in
+    same_at _ Y k (store_length Y R i fits lr) λ _.
+      get_or-append_right (take i Y) (R ++ drop 8 (drop i Y)) zf k (omega only (c, ik))
+      ∙ get_or-append_right R (drop 8 (drop i Y)) zf (k - length (take i Y)) (omega only (c, lr, ik))
+      ∙ get_or-drop 8 (drop i Y) (k - length (take i Y) - length R) zf
+      ∙ get_or-drop i Y (8 + (k - length (take i Y) - length R)) zf
+      ∙ ap (λ m. get_or Y m zf) (omega only (c, lr, ik))
+
+-- ---- the lanes of a vector operation
+
+pub get_or-zip : {A B C : Type 0} (f : A → B → C) (s : List A) (t : List B) (n : ℕ) (a : A) (b : B) (c : C)
+    → n < length s → n < length t → get_or (zip_with f s t) n c ≡ f (get_or s n a) (get_or t n b)
+unfolding zip_with
+get_or-zip f [] t n a b c h _ = absurd (not-suc-le-zero h)
+get_or-zip f (x ∷ xs) [] n a b c _ h = absurd (not-suc-le-zero h)
+get_or-zip f (x ∷ xs) (y ∷ ys) zero a b c _ _ = refl
+get_or-zip f (x ∷ xs) (y ∷ ys) (suc n) a b c h1 h2 = get_or-zip f xs ys n a b c (le_of_suc-le-suc h1) (le_of_suc-le-suc h2)
+
+-- lane l of a binary operation whose canonical lanes are f X A
+pub lane2 : (f : Float → Float → Float) (X A R : List Float) (l : ℕ) (r : Float)
+    → map canonicalize R ≡ zip_with f X A → l < length X → l < length A → get_elem? R l ≡ some r
+    → canonicalize r ≡ f (get_or X l zf) (get_or A l zf)
+lane2 f X A R l r lanes lx la r_is =
+    let (_, r_eq) = read_at R l r r_is in
+    ap canonicalize (sym r_eq)
+    ∙ sym (get_or-map R zf l canonicalize)
+    ∙ ap (λ L. get_or L l (canonicalize zf)) lanes
+    ∙ get_or-zip f X A l zf zf (canonicalize zf) lx la
+
+-- lane l of a ternary operation whose canonical lanes are f X A Y
+pub lane3 : (f : Float → Float → Float → Float) (X A Y R : List Float) (l : ℕ) (r : Float)
+    → map canonicalize R ≡ zip_with (λ (g : Float → Float) (z : Float). g z) (zip_with f X A) Y
+    → l < length X → l < length A → l < length Y → get_elem? R l ≡ some r
+    → canonicalize r ≡ f (get_or X l zf) (get_or A l zf) (get_or Y l zf)
+lane3 f X A Y R l r lanes lx la ly r_is =
+    let (_, r_eq) = read_at R l r r_is in
+    let lz : l < length (zip_with f X A) = omega only (length-zip_with f X A, lx, la) in
+    let g0 : Float → Float = λ z. z in
+    ap canonicalize (sym r_eq)
+    ∙ sym (get_or-map R zf l canonicalize)
+    ∙ ap (λ L. get_or L l (canonicalize zf)) lanes
+    ∙ get_or-zip (λ (g : Float → Float) (z : Float). g z) (zip_with f X A) Y l g0 zf (canonicalize zf) lz ly
+    ∙ ap (λ h. h (get_or Y l zf)) (get_or-zip f X A l zf zf g0 lx la)
+
+-- ---- a loop that rewrites a list element by element
+
+-- a store of eight lanes at i, each lane l giving P (i + l)
+pub simd_step : (P : ℕ → Float → Float → Type 0) (Y0 Y R : List Float) (i : ℕ)
+    → i + 8 ≤ length Y → length R ≡ 8 → Done P Y0 Y i → Kept Y0 Y i
+    → ((l : ℕ) (o r : Float) → l < 8 → get_elem? Y0 (i + l) ≡ some o → get_elem? R l ≡ some r → P (i + l) o r)
+    → Done P Y0 (take i Y ++ (R ++ drop 8 (drop i Y))) (i + 8) × Kept Y0 (take i Y ++ (R ++ drop 8 (drop i Y))) (i + 8)
+simd_step P Y0 Y R i fits lr done kept lane =
+    (λ k o r kl o_is r_is.
+        elim (dec_lt k i) [
+        | yes before ↦ done k o r before o_is (sym (store_left Y R i k fits lr before) ∙ r_is)
+        | no after ↦
+            let e : i + (k - i) ≡ k = omega only (after) in
+            let o_at : get_elem? Y0 (i + (k - i)) ≡ some o = ap (get_elem? Y0) e ∙ o_is in
+            let r_at : get_elem? R (k - i) ≡ some r = sym (store_mid Y R i k fits lr (omega only (after)) kl) ∙ r_is in
+            subst (λ m. P m o r) e (lane (k - i) o r (omega only (after, kl)) o_at r_at)
+        ],
+      λ k ik. store_right Y R i k fits lr ik ∙ kept k (omega only (ik)))
+
+-- one element set at i, giving P i
+pub scalar_step : (P : ℕ → Float → Float → Type 0) (Y0 Y : List Float) (r0 : Float) (i : ℕ)
+    → i < length Y → Done P Y0 Y i → Kept Y0 Y i
+    → ((o : Float) → get_elem? Y0 i ≡ some o → P i o r0)
+    → Done P Y0 (set Y i r0) (i + 1) × Kept Y0 (set Y i r0) (i + 1)
+scalar_step P Y0 Y r0 i il done kept here =
+    let ls : length (set Y i r0) ≡ length Y = length-set Y i r0 in
+    (λ k o r kl o_is r_is.
+        elim (dec_lt k i) [
+        | yes before ↦
+            let same : get_elem? (set Y i r0) k ≡ get_elem? Y k =
+              same_at (set Y i r0) Y k ls λ _. get_or-set-ne Y i k r0 zf (λ e. omega only (e, before)) in
+            done k o r before o_is (sym same ∙ r_is)
+        | no at ↦
+            let e : i ≡ k = omega only (at, kl) in
+            let set_at : get_elem? (set Y i r0) i ≡ some r0 =
+              get_elem?-eq-get_or (set Y i r0) zf (omega only (ls, il)) ∙ ap some (get_or-set_same Y i r0 zf il) in
+            let r_same : r0 ≡ r = some_same _ _ (sym set_at ∙ ap (get_elem? (set Y i r0)) e ∙ r_is) in
+            subst (λ m. P m o r) e (subst (P i o) r_same (here o (ap (get_elem? Y0) e ∙ o_is)))
+        ],
+      λ k ik.
+        let same : get_elem? (set Y i r0) k ≡ get_elem? Y k =
+          same_at (set Y i r0) Y k ls λ _. get_or-set-ne Y i k r0 zf (λ e. omega only (e, ik)) in
+        same ∙ kept k (omega only (ik)))
+
+-- at the end every element is below i
+pub loop_end : (P : ℕ → Float → Float → Type 0) (Y0 Y : List Float) (i : ℕ)
+    → length Y ≤ i → Done P Y0 Y i
+    → (k : ℕ) (o r : Float) → get_elem? Y0 k ≡ some o → get_elem? Y k ≡ some r → P k o r
+loop_end P Y0 Y i li done k o r o_is r_is =
+    let (kl, _) = read_at Y k r r_is in
+    done k o r (omega only (kl, li)) o_is r_is

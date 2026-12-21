@@ -1,0 +1,89 @@
+-- The IEEE operations of the GEMM kernels on NaNs and on the order of their operands: an addition, a
+-- product, a fused multiply-add and a comparison give the same float for a NaN operand whatever its bits
+-- (so for an operand and its canonical form), and a fused multiply-add's two factors commute.
+from Prim.Native.Nat use ℕ, ◌*◌
+from native.Nat use mul_comm
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, canonical_nan, canonicalize, fin, inf, nan
+from std.Bool use Bool, false, true
+from std.Path use ap₂, refl, sym, ◌∙◌, ◌≡◌
+from RattleFloats.Ieee use binary32, fits, rounded
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Floats use rounded_same
+
+-- adding a NaN gives the canonical NaN, whatever its bits
+pub add_nan_right : (f : Format) (w : Float) (s q : Bool) (p : ℕ) → F.add f w (nan s q p) ≡ F.add f w canonical_nan
+add_nan_right f (nan _ _ _) s q p = refl
+add_nan_right f (inf _) s q p = refl
+add_nan_right f (fin _ _ _) s q p = refl
+
+pub mul_add_canon_z : (f : Format) (x y z : Float) → F.mul_add f x y (canonicalize z) ≡ F.mul_add f x y z
+mul_add_canon_z f (nan _ _ _) y z = refl
+mul_add_canon_z f (inf t) y (nan s q p) = sym (add_nan_right f (F.mul f (inf t) y) s q p)
+mul_add_canon_z f (inf t) y (inf u) = refl
+mul_add_canon_z f (inf t) y (fin u k g) = refl
+mul_add_canon_z f (fin t m e) (nan _ _ _) z = refl
+mul_add_canon_z f (fin t m e) (inf v) (nan s q p) = sym (add_nan_right f (F.mul f (fin t m e) (inf v)) s q p)
+mul_add_canon_z f (fin t m e) (inf v) (inf u) = refl
+mul_add_canon_z f (fin t m e) (inf v) (fin u k g) = refl
+mul_add_canon_z f (fin t m e) (fin v n d) (nan s q p) = refl
+mul_add_canon_z f (fin t m e) (fin v n d) (inf u) = refl
+mul_add_canon_z f (fin t m e) (fin v n d) (fin u k g) = refl
+
+pub mul_add_canon_x : (f : Format) (x y z : Float) → F.mul_add f (canonicalize x) y z ≡ F.mul_add f x y z
+mul_add_canon_x f (nan _ _ _) y z = refl
+mul_add_canon_x f (inf _) y z = refl
+mul_add_canon_x f (fin _ _ _) y z = refl
+
+pub mul_canon_x : (f : Format) (x y : Float) → F.mul f (canonicalize x) y ≡ F.mul f x y
+mul_canon_x f (nan _ _ _) y = refl
+mul_canon_x f (inf _) y = refl
+mul_canon_x f (fin _ _ _) y = refl
+
+pub mul_canon_y : (f : Format) (x y : Float) → F.mul f x (canonicalize y) ≡ F.mul f x y
+mul_canon_y f (nan _ _ _) y = refl
+mul_canon_y f (inf s) (nan _ _ _) = refl
+mul_canon_y f (inf s) (inf _) = refl
+mul_canon_y f (inf s) (fin _ _ _) = refl
+mul_canon_y f (fin s m e) (nan _ _ _) = refl
+mul_canon_y f (fin s m e) (inf _) = refl
+mul_canon_y f (fin s m e) (fin _ _ _) = refl
+
+pub eq_canon : (x y : Float) → F.eq (canonicalize x) y ≡ F.eq x y
+eq_canon (nan _ _ _) y = refl
+eq_canon (inf _) y = refl
+eq_canon (fin _ _ _) y = refl
+
+-- the two factors of a fused multiply-add commute
+pub mul_add_comm : (f : Format) (x y z : Float) → F.mul_add f x y z ≡ F.mul_add f y x z
+mul_add_comm f (nan _ _ _) (nan _ _ _) z = refl
+mul_add_comm f (nan _ _ _) (inf _) z = refl
+mul_add_comm f (nan _ _ _) (fin _ _ _) z = refl
+mul_add_comm f (inf _) (nan _ _ _) z = refl
+mul_add_comm f (inf false) (inf false) z = refl
+mul_add_comm f (inf false) (inf true) z = refl
+mul_add_comm f (inf true) (inf false) z = refl
+mul_add_comm f (inf true) (inf true) z = refl
+mul_add_comm f (inf false) (fin false n d) z = refl
+mul_add_comm f (inf false) (fin true n d) z = refl
+mul_add_comm f (inf true) (fin false n d) z = refl
+mul_add_comm f (inf true) (fin true n d) z = refl
+mul_add_comm f (fin _ _ _) (nan _ _ _) z = refl
+mul_add_comm f (fin false m e) (inf false) z = refl
+mul_add_comm f (fin false m e) (inf true) z = refl
+mul_add_comm f (fin true m e) (inf false) z = refl
+mul_add_comm f (fin true m e) (inf true) z = refl
+mul_add_comm f (fin s m e) (fin t n d) (nan _ _ _) = refl
+mul_add_comm f (fin s m e) (fin t n d) (inf _) = refl
+mul_add_comm f (fin false m e) (fin false n d) (fin u k g) = rw (mul_comm (m * F.up e) (n * F.up d), mul_comm (F.down e) (F.down d)) refl
+mul_add_comm f (fin false m e) (fin true n d) (fin u k g) = rw (mul_comm (m * F.up e) (n * F.up d), mul_comm (F.down e) (F.down d)) refl
+mul_add_comm f (fin true m e) (fin false n d) (fin u k g) = rw (mul_comm (m * F.up e) (n * F.up d), mul_comm (F.down e) (F.down d)) refl
+mul_add_comm f (fin true m e) (fin true n d) (fin u k g) = rw (mul_comm (m * F.up e) (n * F.up d), mul_comm (F.down e) (F.down d)) refl
+
+-- the operands of a product as a goal states them, rounded to the format they fit
+pub mul_rounded : (x y : Float) → T (fits binary32 x) → T (fits binary32 y)
+    → F.mul binary32 (rounded binary32 x) (rounded binary32 y) ≡ F.mul binary32 x y
+mul_rounded x y fx fy =
+    ap₂ (F.mul binary32) (rounded_same binary32 x fx) (rounded_same binary32 y fy)
+    ∙ mul_canon_x binary32 x (canonicalize y) ∙ mul_canon_y binary32 x y
+

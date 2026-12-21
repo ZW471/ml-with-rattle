@@ -1,0 +1,41 @@
+-- The goals of the fork-join splits: `gemm_nn_rows` hands each half of C's rows to a thread, and the two
+-- closures' clauses, which `thread::join` returns, join into the clause for all of C (`GemmJoin.rows_join`).
+from RattleGenerated.Prelude use ThisTarget, ◌++◌
+mod GemmThreads ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-gemm_nn_rows-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmRows
+from Rattle.rt_tensor.crate.proofs.GemmJoin use rows_join
+from Rattle.rt_tensor.crate.proofs.GemmClose use close_rows
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.List use drop, length, length-append, length-drop, length-take_of_le, take
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub cpu-gemm_nn_rows-returns {𝓁} : cpu-gemm_nn_rows-returns-goal {𝓁}
+cpu-gemm_nn_rows-returns known =
+    let C0 = known.args.c.old in
+    let A = known.args.a.now in
+    let rows = known.args.rows in
+    let n = known.args.n in
+    let k = known.args.k in
+    let h = known.half.result in
+    let ct = known.split_at_mut-c_top.result.0 in
+    let cb = known.split_at_mut-c_top.result.1 in
+    let at = known.split_at-a_top.result.0 in
+    let ab = known.split_at-a_top.result.1 in
+    let (top, bottom) = known.join.ensures.value in
+    let (lt, gt) = top.lower in
+    let (lb, gb) = bottom.lower in
+    let hr : h ≤ rows = omega only (known.half.is) in
+    let fits : h * n ≤ length C0 = known.split_at_mut-c_top.ensures.fits in
+    let new_eq : known.args.c.new ≡ ct.new ++ cb.new = known.end-c ∙ known.split_at_mut-c_top.ensures.writes_back in
+    let l1 = length-append ct.new cb.new in
+    let l2 = ap length known.split_at_mut-c_top.ensures.front ∙ length-take_of_le (h * n) C0 fits in
+    let l3 = ap length known.split_at_mut-c_top.ensures.rest ∙ length-drop (h * n) C0 in
+    let joined : GemmRows known.args.alpha known.args.beta A known.args.b.now C0 known.args.c.new rows n k =
+      subst (λ L. GemmRows known.args.alpha known.args.beta A known.args.b.now C0 L rows n k) (sym new_eq)
+        (rows_join known.args.alpha known.args.beta A known.args.b.now C0 ct.new cb.new ct.old cb.old at.now ab.now rows h n k
+          hr known.requires.0 known.split_at_mut-c_top.ensures.front known.split_at_mut-c_top.ensures.rest
+          known.split_at-a_top.ensures.front known.split_at-a_top.ensures.rest lt gt gb) in
+    (ap length new_eq ∙ omega only (l1, l2, l3, lt, lb, fits), joined,
+      close_rows known.args.alpha known.args.beta A known.args.b.now C0 known.args.c.new rows n k joined)

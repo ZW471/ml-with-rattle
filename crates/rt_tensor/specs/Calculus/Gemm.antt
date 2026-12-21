@@ -1,0 +1,159 @@
+-- What the GEMM family computes, float by float. An element of C starts from beta C (exactly 0 when
+-- beta is 0, C itself when beta is 1, the rounded product otherwise), then takes the terms p = 0, 1, ...
+-- in order: the factor alpha A[i, p] is rounded once, a term whose factor is 0 is skipped, and every
+-- other term is one fused multiply-add, factor * B[p, j] + accumulator rounded once. The SIMD lanes of
+-- `axpy` are independent, so every element sees exactly this sequence.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use get_elem?
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from std.Bool use Bool, cond, false, true
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+
+-- the literals 0.0 and 1.0 as the kernels' tests compare with them
+abbrev pub zero32 : Float
+zero32 = F.of_bits binary32 0
+
+abbrev pub one32 : Float
+one32 = F.of_bits binary32 1065353216
+
+-- one element of `axpy`: the fused multiply-add a v + o, rounded once (a lane may carry any NaN's bits,
+-- so the clauses state a float up to its canonical form)
+abbrev pub FmaElement : Float → Float → Float → Float → Type 0
+FmaElement a v o r = F.canonicalize r ≡ F.mul_add binary32 a v o
+
+-- one element of `scale_in_place`: o s rounded once
+abbrev pub ScaleElement : Float → Float → Float → Type 0
+ScaleElement s o r = F.canonicalize r ≡ F.mul binary32 o s
+
+-- a loop that rewrites a list element by element: below i, P holds of the old element of Y0 and the new
+-- one of Y; from i on, Y is still Y0
+abbrev pub Done : (ℕ → Float → Float → Type 0) → List Float → List Float → ℕ → Type 0
+Done P Y0 Y i = (k : ℕ) (o r : Float) → N.◌<◌ k i → get_elem? Y0 k ≡ Some o → get_elem? Y k ≡ Some r → P k o r
+
+abbrev pub Kept : List Float → List Float → ℕ → Type 0
+Kept Y0 Y i = (k : ℕ) → N.◌≤◌ i k → get_elem? Y k ≡ get_elem? Y0 k
+
+-- one term of an element's sum: skipped when the rounded factor f is 0 (of either sign), else f v + s
+-- rounded once
+abbrev pub gstep : Float → Float → Float → Float
+gstep f v s = cond (F.eq f zero32) s (F.mul_add binary32 f v s)
+
+-- the element after p terms, from the start c0, with the factors alpha a q rounded (the clauses compare
+-- canonical forms, so the start may be any float)
+unfoldable pub gacc : Float → Float → (ℕ → Float) → (ℕ → Float) → ℕ → Float
+gacc alpha c0 a b zero = c0
+gacc alpha c0 a b (suc p) = gstep (F.mul binary32 alpha (a p)) (b p) (gacc alpha c0 a b p)
+
+-- the start of an element from its old value c: +0 when beta is 0, c when beta is 1, else c beta rounded
+abbrev pub ginit : Float → Float → Float
+ginit beta c = cond (F.eq beta zero32) zero32 (cond (F.eq beta one32) c (F.mul binary32 c beta))
+
+-- element (i, j) of alpha A B + beta C for A [rows, k], B [k, n] and the old C [rows, n], row-major
+abbrev pub cell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+cell alpha beta a b c n k i j =
+    gacc alpha (ginit beta (entry c (N.◌+◌ (N.◌*◌ i n) j))) (λ p. entry a (N.◌+◌ (N.◌*◌ i k) p))
+      (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k
+
+-- element j of a row of `gemm_row`: o its old value, r its new one, arow the row of A and B [k, n]
+abbrev pub RowCell : Float → Float → List Float → List Float → ℕ → ℕ → ℕ → Float → Float → Type 0
+RowCell alpha beta arow b n k j o r =
+    F.canonicalize r ≡ F.canonicalize (gacc alpha (ginit beta o) (λ p. entry arow p) (λ p. entry b (N.◌+◌ (N.◌*◌ p n) j)) k)
+
+-- element (i, j) of `gemm_nn_serial`'s result r, for the old C c
+abbrev pub GemmCell : Float → Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
+GemmCell alpha beta a b c n k i j r = F.canonicalize r ≡ F.canonicalize (cell alpha beta a b c n k i j)
+
+-- every element (i, j) of c, a [rows, n] result, is its fold from the old c0
+abbrev pub GemmRows : Float → Float → List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → Type 0
+GemmRows alpha beta a b c0 c rows n k =
+    (i j : ℕ) (r : Float) → N.◌<◌ i rows → N.◌<◌ j n → get_elem? c (N.◌+◌ (N.◌*◌ i n) j) ≡ Some r
+    → GemmCell alpha beta a b c0 n k i j r
+
+-- out [cols, rows] is the transpose of x [rows, cols]: entry (c, r) of out is entry (r, c) of x
+abbrev pub Transposed : List Float → List Float → ℕ → ℕ → Type 0
+Transposed x out rows cols =
+    (r c : ℕ) → N.◌<◌ r rows → N.◌<◌ c cols → get_elem? out (N.◌+◌ (N.◌*◌ c rows) r) ≡ get_elem? x (N.◌+◌ (N.◌*◌ r cols) c)
+
+-- ---- the values
+
+-- The hypotheses of one element (i, j), its old value c and its k terms a p, b p: at most 2 ^ 20 terms,
+-- alpha and beta finite, every factor alpha a_p at most A0 and every b_p at most B0 in magnitude, beta c
+-- at most C0 (with c finite where beta is not 0; where beta is 0 the kernel does not read c), and A0, B0,
+-- C0 and k A0 B0 at most 2 ^ 120, which keeps every value of the fold inside binary32.
+abbrev pub CellHyp : ℚ → ℚ → ℚ → Float → Float → Float → (ℕ → Float) → (ℕ → Float) → ℕ → Type 0
+CellHyp A0 B0 C0 alpha beta c a b k =
+    N.◌≤◌ k (2 ^ 20)
+    × Q.◌≤◌ Q.𝟘 A0 × Q.◌≤◌ Q.𝟘 B0 × Q.◌≤◌ Q.𝟘 C0
+    × Q.◌≤◌ A0 (Q.nat (2 ^ 120)) × Q.◌≤◌ B0 (Q.nat (2 ^ 120)) × Q.◌≤◌ C0 (Q.nat (2 ^ 120))
+    × Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) A0) B0) (Q.nat (2 ^ 120))
+    × IsFinite alpha × IsFinite beta
+    × (¬ (val beta ≡ Q.𝟘) → IsFinite c × Q.◌≤◌ (Q.abs (Q.◌*◌ (val beta) (val c))) C0)
+    × ((p : ℕ) → N.◌<◌ p k → IsFinite (a p) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val alpha) (val (a p)))) A0)
+    × ((p : ℕ) → N.◌<◌ p k → IsFinite (b p) × Q.◌≤◌ (Q.abs (val (b p))) B0)
+
+-- The element r is finite and within (k + 1) 2 ^ -23 of the size of its terms, |beta c| + |alpha| Σ_p |a_p b_p|,
+-- plus 2 ^ -149 (k + 1 + Σ_p |b_p|) for underflow, of the exact beta c + alpha Σ_p a_p b_p.
+abbrev pub CellClose : Float → Float → Float → (ℕ → Float) → (ℕ → Float) → ℕ → Float → Type 0
+CellClose alpha beta c a b k r =
+    IsFinite r
+    × (abs (real r - (real beta * real c + real alpha * sum (λ p. real (a p) * real (b p)) k))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ k 1)) (bit 23))
+            * (abs (real beta * real c) + abs (real alpha) * sum (λ p. abs (real (a p) * real (b p))) k)
+          + rat (bit 149) * (rat (Q.nat (N.◌+◌ k 1)) + sum (λ p. abs (real (b p))) k))
+
+-- element (i, j) of C [m, n] = alpha op(A) op(B) + beta C0, where op(A) reads A stored [m, k] (or [k, m] when
+-- ta) and op(B) reads B stored [k, n] (or [n, k] when tb), as `NodesMatMul.lay_at` places them: every
+-- element r of c is the float of its fold
+abbrev pub GemmFold : Bool → Bool → Float → Float → List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → Type 0
+GemmFold ta tb alpha beta a b c0 c m n k =
+    (i j : ℕ) (r : Float) → N.◌<◌ i m → N.◌<◌ j n → get_elem? c (N.◌+◌ (N.◌*◌ i n) j) ≡ Some r
+    → F.canonicalize r
+      ≡ F.canonicalize (gacc alpha (ginit beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j))) (λ p. entry a (lay_at ta m k i p))
+          (λ p. entry b (lay_at tb k n p j)) k)
+
+-- and, under its hypotheses, every element is close to its exact value
+abbrev pub GemmClose : Bool → Bool → Float → Float → List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → Type 0
+GemmClose ta tb alpha beta a b c0 c m n k =
+    (i j : ℕ) (r : Float) → N.◌<◌ i m → N.◌<◌ j n → get_elem? c (N.◌+◌ (N.◌*◌ i n) j) ≡ Some r
+    → (A0 B0 C0 : ℚ)
+    → CellHyp A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k
+    → CellClose alpha beta (entry c0 (N.◌+◌ (N.◌*◌ i n) j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k r
+
+-- ---- batched products
+
+-- element (i, j) of batch item q of a batched product: the item's operands start at q sa in a and at q sb in
+-- b (a stride of 0 reuses one operand for every item), its result at q sc in c; every element is the float
+-- of its fold
+abbrev pub BatchFold :
+    Bool → Bool → Float → Float → List Float → ℕ → List Float → ℕ → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+BatchFold ta tb alpha beta a sa b sb c0 c sc m n k count =
+    (q i j : ℕ) (r : Float) → N.◌<◌ q count → N.◌<◌ i m → N.◌<◌ j n
+    → get_elem? c (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)) ≡ Some r
+    → F.canonicalize r
+      ≡ F.canonicalize (gacc alpha (ginit beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j))))
+          (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k)
+
+-- and, under its hypotheses, every element is close to its exact value
+abbrev pub BatchClose :
+    Bool → Bool → Float → Float → List Float → ℕ → List Float → ℕ → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+BatchClose ta tb alpha beta a sa b sb c0 c sc m n k count =
+    (q i j : ℕ) (r : Float) → N.◌<◌ q count → N.◌<◌ i m → N.◌<◌ j n
+    → get_elem? c (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)) ≡ Some r
+    → (A0 B0 C0 : ℚ)
+    → CellHyp A0 B0 C0 alpha beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)))
+        (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k
+    → CellClose alpha beta (entry c0 (N.◌+◌ (N.◌*◌ q sc) (N.◌+◌ (N.◌*◌ i n) j)))
+        (λ p. entry a (N.◌+◌ (N.◌*◌ q sa) (lay_at ta m k i p))) (λ p. entry b (N.◌+◌ (N.◌*◌ q sb) (lay_at tb k n p j))) k r

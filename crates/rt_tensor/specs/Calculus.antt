@@ -68,6 +68,7 @@ pub mod PowExponent
 pub mod Movement
 pub mod Elementwise
 pub mod Reductions
+pub mod Gemm
 
 -- -1.0
 abbrev pub minus_one : Float
