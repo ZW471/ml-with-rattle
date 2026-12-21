@@ -1,7 +1,7 @@
 -- The shared steps of the backward residuals in `ResidualBwdRows`: the general step for a kernel that reads a
 -- saved tensor (`saved_bwd`), the rows of a row-major list as the row kernels' clauses slice them, and a few
 -- bounds over the reals.
-from Prim.Native.Nat use ℕ, suc, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Prim.Native.Nat use ℕ, suc, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
 from native.Nat use div-add-mod', mod-lt, mul-le-mul_right, suc-mul
 from native.List use drop, get_elem?, get_or, length, take, get_elem?-eq-get_or, get_or-drop, get_or-take, length-drop, length-take_of_le
 from RattleFloats.Ieee use Float, Format, binary32, fin
@@ -13,7 +13,7 @@ from RattleFloats.Proofs.Sizes use rat-abs
 from RattleFloats.Proofs.Rounding use fl_error
 from RattleFloats.Proofs.Rounds use bounds_of_Within
 from RattleFloats.Proofs.RoundRat use HasVal-round_rat, neg_of_negative, round_rat_of_negative, val-round_rat
-from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Proofs.FloatOps use InRange, mul_val, neg_val
 from RattleFloats.Support.Numbers use T
 use RattleFloats.Solve.Rat as SR
 from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
@@ -180,3 +180,28 @@ rw_close e y r h big =
       k (abs_le _ _
         (lin (b2 & c2 & of_≡ v & U ✕ size q w) (reify atom) unfold follows in tt)
         (lin (b1 & c1 & of_≡ v & U ✕ size q w) (reify atom) unfold follows in tt)))
+
+-- a rational of size at most the largest value is in the range of binary32
+pub range_of : (q : Q.ℚ) → Q.◌≤◌ (Q.abs q) (largest binary32) → InRange binary32 q
+range_of q size =
+    (SR.lin (size & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt,
+      SR.lin (size & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+
+-- the IEEE product of two finite floats whose real product is at most M ≤ 2^120 in size is finite, and within
+-- u M + 2^-150 of the real product
+pub mul_close : (g d : Float) (M : ℝ) → IsFinite g → IsFinite d → abs (real g * real d) ≤ M → M ≤ rat (Q.nat (2 ^ 120))
+    → IsFinite (F.mul binary32 g d)
+      × (abs (real (F.mul binary32 g d) - real g * real d) ≤ rat (unit_error binary32) * M + rat (underflow_error binary32))
+mul_close g d M hg hd hp hM =
+    let e : rat {R = ℝ} (Q.abs (Q.◌*◌ (val g) (val d))) ≡ abs (real g * real d) = rat-abs ℝ_algebra _ ∙ ap abs (rat-mul (val g) (val d)) in
+    let small : Q.◌≤◌ (Q.abs (Q.◌*◌ (val g) (val d))) (largest binary32) =
+      rat_reflects _ _ (subst (λ z. z ≤ rat (largest binary32)) (sym e) (lin (hp & hM) (reify atom) unfold follows in tt)) in
+    let H = mul_val binary32 g d hg hd (range_of _ small) in
+    let v : real (F.mul binary32 g d) ≡ rat (fl binary32 (Q.◌*◌ (val g) (val d))) = ap rat H.1 in
+    let em : rat {R = ℝ} (Q.◌*◌ (val g) (val d)) ≡ real g * real d = rat-mul (val g) (val d) in
+    let C' : abs (rat {R = ℝ} (fl binary32 (Q.◌*◌ (val g) (val d))) - real g * real d)
+          ≤ rat (unit_error binary32) * abs (real g * real d) + rat (underflow_error binary32) =
+      subst (λ z. abs (rat {R = ℝ} (fl binary32 (Q.◌*◌ (val g) (val d))) - z) ≤ rat (unit_error binary32) * abs z + rat (underflow_error binary32))
+        em (fl_near binary32 (Q.◌*◌ (val g) (val d))) in
+    (H.0, subst (λ z. abs (z - real g * real d) ≤ rat (unit_error binary32) * M + rat (underflow_error binary32)) (sym v)
+       (lin (C' & hp) (reify atom) unfold follows in tt))

@@ -10,6 +10,7 @@ from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
 from native.List use drop, get_elem?, get_or, length, take
 from native.Rat use mul-inv_of_pos, nat_mono
 from RattleFloats.Ieee use Float, binary32
+use RattleFloats.Ieee as F
 from RattleFloats.Rounds use RoundsWithin, bit, real
 from RattleFloats.Value use IsFinite, largest, least_normal, underflow_error, unit_error, val
 from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_reflects
@@ -37,9 +38,10 @@ from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, softmax
 from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
 from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, cross_entropy_sem, flat-div, flat-lt, flat-mod, glu_grad, glu_sem, row-lt, rows_open, softmax_sem, whole-pos
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use CESpec, GluSpec, SoftmaxSpec, abs_ge, abs_le, abs_nonneg, abs_one, ce_prob_at, glu_grad_a, glu_grad_b, sig_abs, sig_le_one, sig_nonneg, inv_whole_abs, mul_le, mul_sz, sm_abs, sum-sub
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp, entry, row_of
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem0, elem_at, real_le, row_get, row_len, rw_close, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem0, elem_at, mul_close, real_le, row_get, row_len, rw_close, saved_bwd, tri, scale_diff, sum_abs_le_n, sum_le_n, zf
 from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm, GluElement, Tame
 
 -- ---- 0. small bounds
@@ -586,3 +588,46 @@ pub glu_bwd_res : (x rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List 
     → G ≤ rat (Q.nat (2 ^ 120)) → G * B ≤ rat (Q.nat (2 ^ 120))
     → BwdRes (glu_sem x rows cols) ls dout 0 gs (glu_err G B)
 glu_bwd_res x rows cols = glu_bwd_spec (glu_sem x rows cols) rows cols (glu_spec x rows cols)
+
+-- ---- 4. the unary operations: the kernel multiplies the upstream gradient by a derivative value
+
+-- one element of `unary_bwd`, with the model of the derivative value left as P: `BackwardElement op p0 p1` is
+-- `UnaryElement (DerivModel op p0 p1)`
+abbrev pub UnaryElement : (Float → Float → Type 0) → Float → Float → Float → Type 0
+UnaryElement P g v r = (d : Float) × P v d × (IsFinite g → IsFinite d → r ≡ F.mul binary32 g d)
+
+-- the residual of a product g d of a gradient of size at most G and a derivative value d of size at most FB within E of
+-- the exact derivative: u G FB + 2^-150 + G E
+abbrev pub un_err : ℝ → ℝ → ℝ → ℝ
+un_err G FB E = rat (unit_error binary32) * (G * FB) + rat (underflow_error binary32) + G * E
+
+-- Any unary node (seen through its `UnaryView`: out c = f (x c), local gradient dout c * f' (x c)): the kernel's
+-- clause, finite upstream gradients of size at most G, and derivative values that are finite, at most FB in size and
+-- within E of f' at their input (what the op's model gives on the inputs' range), with G FB at most 2^120, give the
+-- backward residual un_err G FB E = u G FB + 2^-150 + G E.
+pub unary_bwd_gen : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (Gd : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → Gd u → ℝ) (V : UnaryView S n D Gd f f') (P : Float → Float → Type 0)
+    (ls : ℕ → List Float) (dout gs : List Float) (G FB E : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n
+    → ((i : ℕ) (g v r : Float) → get_elem? dout i ≡ Some g → get_elem? (ls 0) i ≡ Some v → get_elem? gs i ≡ Some r
+        → UnaryElement P g v r)
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
+    → ((i : ℕ) (d : Float) (h : D (vals (ls 0) i)) (k : Gd (vals (ls 0) i)) → i <ℕ n → P (get_or (ls 0) i zf) d
+        → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - f' (vals (ls 0) i) h k) ≤ E))
+    → Within (vals dout) n G → G * FB ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes S ls dout 0 gs (un_err G FB E)
+unary_bwd_gen S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fin hdv wd hb dm sm c l =
+    let ln : c <ℕ n = subst (λ m. c <ℕ m) (V.size_in 0) l in
+    let El = cl c (get_or dout c zf) (get_or (ls 0) c zf) (get_or gs c zf)
+      (elem_at dout c (subst (λ m. c <ℕ m) (sym ld) ln)) (elem_at (ls 0) c (subst (λ m. c <ℕ m) (sym lx) ln))
+      (elem_at gs c (subst (λ m. c <ℕ m) (sym lg) ln)) in
+    let H = hdv c El.0 (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln) ln El.1 in
+    let er : get_or gs c zf ≡ F.mul binary32 (get_or dout c zf) El.0 = El.2 (fin c ln) H.0 in
+    let P0 : abs (real (get_or dout c zf) * real El.0) ≤ G * FB = mul_le _ _ G FB (wd c ln) H.1 in
+    let M = mul_close (get_or dout c zf) El.0 (G * FB) (fin c ln) H.0 P0 hb in
+    let T : abs (real (get_or dout c zf) * real El.0 - real (get_or dout c zf) * f' (vals (ls 0) c) (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln))
+          ≤ G * E = scale_diff _ _ _ G E (wd c ln) H.2 in
+    subst (λ z. abs (vals gs c - z) ≤ un_err G FB E) (sym (V.vjp (ins_of ls) dm sm (vals dout) 0 c ln))
+      (subst (λ z. abs (real z - real (get_or dout c zf) * f' (vals (ls 0) c) (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln))
+                   ≤ un_err G FB E) (sym er)
+        (tri _ _ _ _ _ M.1 T))
