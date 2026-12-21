@@ -386,6 +386,25 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
+- **Perturbation data, the unary operations.** `specs/Calculus/PerturbUnary.antt` gives the `NodeSem`
+  of each of the eighteen unary operations, as `sem_of` builds it, its `PerturbSem` (`neg_perturb`, ...,
+  `clamp_perturb`), all from one construction, `unary_perturb`, out of the node's view (`UnaryView`: its
+  sizes and its formulas coordinate by coordinate, appended to `NodesUnary.antt` and `NodesUnaryDom.antt`,
+  since no other module may unfold their constructors) and a record of one-coordinate bounds
+  (`UnaryBounds`); the one-variable analysis is in `PerturbUnaryReal.antt`, by algebra from `1 + x ≤
+  exp x` and the identities of the inverses. A coordinate is in range when `|x| ≤ B`; for the operations
+  with a domain also `1 ≤ (x - m) B` (`1 ≤ (|x| - m) B` for `1 / x`), that is `x ≥ m + 1 / B`, since a
+  constant is a total function of `B` and `m` and none can bound `1 / m`, while this second distance
+  `1 / B` survives every move by less than `m` and bounds `1 / x` on the moved range; for the piecewise
+  ones, at least `m` from every kink, so that a move by `d ≤ m / 2` keeps the side and `LJ = 0`. The
+  constants FB, LF, JB, LJ are, for `neg`, `B`, 1, 1, 0. For `exp`, `e^B` and then `e^(B + m)` three
+  times. For `x * x`, `B²`, `2 (B + m)`, `2 (B + m)`, 2. For `x * p0`, `B |p0|`, `|p0|`, `|p0|`, 0. For
+  `x + p0`, `B + |p0|`, 1, 1, 0. For the sigmoid, 1, 1, 1, 1. For SiLU, `B`, `B + m + 1`, `B + m + 1`,
+  `B + m + 2`. For `tanh`, proved equal to `2 σ(2x) - 1`, 1, 4, 1, 8. For `sin`, 1, 1, 1, 1. For `cos`, 1,
+  1, 1, 1. For `log`, `B`, `B`, `B`, `B²`. For `sqrt`, `B`, `B`, `B`, `B³`. For `1 / sqrt x`, `B`, `B³`,
+  `B³`, `2 B⁵`. For `powf`, `e^(|p0| B)`, `e^(|p0| (B + m)) |p0| B`, `|p0| e^(|p0 - 1| (B + m))`, `|p0|
+  e^(|p0 - 1| (B + m)) |p0 - 1| B`. For `1 / x`, `B`, `B²`, `B²`, `2 B³`. For ReLU, `B`, 1, 1, 0. For
+  `abs`, `B`, 1, 1, 0. For clamp, `B + |p0| + |p1|`, 1, 1, 0.
 
 ## What is not proved yet, and how it is covered instead
 

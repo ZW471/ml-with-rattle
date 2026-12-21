@@ -83,3 +83,35 @@ unary_sem-ar x n f f' df = refl
 pub unary_sem-inp : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) (q : ℕ) → (unary_sem x n f f' df).inp q ≡ x
 unfolding unary_sem
 unary_sem-inp x n f f' df q = refl
+
+-- ---- what a unary node is, for the modules that cannot unfold its constructor (`PerturbUnary`)
+
+-- the node's sizes, how its domain and smoothness proofs are made from and read off a domain proof D and
+-- a smoothness proof G of each coordinate below n, and its two formulas there: f, and the backward
+-- formula dout c * f'
+pub record UnaryView (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → G u → ℝ) : Type 2 where
+  pub ar : S.ar ≡ 1
+  pub size : S.n ≡ n
+  pub size_in : (p : ℕ) → S.nin p ≡ n
+  pub dom : (ins : ℕ → RT) → ((c : ℕ) → c <ℕ n → D (ins 0 c)) → S.Dom ins
+  pub dom_at : (ins : ℕ → RT) → S.Dom ins → (c : ℕ) → c <ℕ n → D (ins 0 c)
+  pub sm : (ins : ℕ → RT) → ((c : ℕ) → c <ℕ n → G (ins 0 c)) → S.Sm ins
+  pub sm_at : (ins : ℕ → RT) → S.Sm ins → (c : ℕ) → c <ℕ n → G (ins 0 c)
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (c : ℕ) (l : c <ℕ n) → S.fwd ins d c ≡ f (ins 0 c) (dom_at ins d c l)
+  pub vjp : (ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ) (l : c <ℕ n)
+      → S.vjp ins d s dout p c ≡ dout c * f' (ins 0 c) (dom_at ins d c l) (sm_at ins s c l)
+
+pub unary_sem-view : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u))
+    → UnaryView (unary_sem x n f f' df) n (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. f u) (λ u h g. f' u)
+unfolding unary_sem
+unary_sem-view x n f f' df = record {
+  ar = refl;
+  size = refl;
+  size_in = λ p. refl;
+  dom = λ ins h. tt;
+  dom_at = λ ins d c l. tt;
+  sm = λ ins h. tt;
+  sm_at = λ ins s c l. tt;
+  fwd = λ ins d c l. refl;
+  vjp = λ ins d s dout p c l. refl; }
