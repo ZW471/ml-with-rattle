@@ -1,0 +1,53 @@
+-- The perturbation data of NodesFlow's semantics, one `PerturbSem` per constructor. The constructors unfold
+-- only in NodesFlow.antt and the modules below it, so the records that PerturbFlow.antt builds from a
+-- `NodeSem` and the equations of its fields are applied here, where every equation is `refl`. The constants
+-- are those of PerturbFlow.antt; the margin m plays no role beyond bounding the perturbed point by R + m.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Dedekind use ℝ
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, index_map_sem, modulate_sem, permute_mid_sem, patchify_sem, unpatchify_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use attention_perturb, index_perturb, modulate_perturb
+from std.Bool use Bool
+from std.Option use Option
+from std.Path use refl, ◌≡◌
+
+-- an index map out k = x (π k): Range R m is the input at most R in size; FB = R, LF = 1, JB = 1, LJ = 0
+pub index_map_perturb : (x n : ℕ) (π σ : ℕ → ℕ) (hπ : (k : ℕ) → k <ℕ n → π k <ℕ n) (hσ : (c : ℕ) → c <ℕ n → σ c <ℕ n)
+    (πσ : (c : ℕ) → c <ℕ n → π (σ c) ≡ c) (σπ : (k : ℕ) → k <ℕ n → σ (π k) ≡ k)
+    → PerturbSem (index_map_sem x n π σ hπ hσ πσ σπ)
+unfolding index_map_sem
+index_map_perturb x n π σ hπ hσ πσ σπ =
+    index_perturb (index_map_sem x n π σ hπ hσ πσ σπ) n π σ omega refl (λ p. refl) hπ hσ
+      (λ ins. tt) (λ ins. tt) (λ ins d k. refl) (λ ins d s dout p c. refl)
+
+-- permute4 with perm [0, 2, 1, 3], an index map: FB = R, LF = 1, JB = 1, LJ = 0
+pub permute_mid_perturb : (x A M N Z : ℕ) → PerturbSem (permute_mid_sem x A M N Z)
+unfolding permute_mid_sem
+permute_mid_perturb x A M N Z = index_map_perturb x _ _ _ _ _ _ _
+
+-- patchify, an index map: FB = R, LF = 1, JB = 1, LJ = 0
+pub patchify_perturb : (x B C hp wp p : ℕ) → PerturbSem (patchify_sem x B C hp wp p)
+unfolding patchify_sem
+patchify_perturb x B C hp wp p = index_map_perturb x _ _ _ _ _ _ _
+
+-- unpatchify, an index map: FB = R, LF = 1, JB = 1, LJ = 0
+pub unpatchify_perturb : (x B C hp wp p : ℕ) → PerturbSem (unpatchify_sem x B C hp wp p)
+unfolding unpatchify_sem
+unpatchify_perturb x B C hp wp p = index_map_perturb x _ _ _ _ _ _ _
+
+-- modulate: Range R m is x and the conditioning row at most R in size, both windows inside the row and T D > 0;
+-- with M = R + m, FB = R (|base| + R) + R, LF = |base| + R + M + 1, JB = |base| + M + T (M + 1), LJ = 1 + T
+pub modulate_perturbsem : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ)
+    → PerturbSem (modulate_sem x cond B T D C scale_at shift base)
+unfolding modulate_sem
+modulate_perturbsem x cond B T D C a sh base =
+    modulate_perturb (modulate_sem x cond B T D C a sh base) B T D C a sh base refl refl (λ p. refl)
+      (λ ins h. h) (λ ins. tt) (λ ins d k. refl) (λ ins d s dout p c. refl)
+
+-- attention: Range R m is qkv at most R in size with the domain's shape facts; with M = R + m, dh = D / H and
+-- K = |s| dh M, FB = R, LF = 1 + 18 K M, JB = T (1 + 2 K M), LJ = T K (22 + 54 K M)
+pub attention_perturbsem : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) → PerturbSem (attention_sem qkv B T D H s causal)
+unfolding attention_sem
+attention_perturbsem qkv B T D H s c =
+    attention_perturb (attention_sem qkv B T D H s c) B T D H s c refl refl (λ p. refl)
+      (λ ins h. h) (λ ins. tt) (λ ins d. d.1.1.0) (λ ins d k. refl) (λ ins d sm dout p k. refl)
