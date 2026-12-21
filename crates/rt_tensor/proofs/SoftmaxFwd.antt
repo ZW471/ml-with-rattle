@@ -1,0 +1,223 @@
+-- The goals of `cpu::softmax_row`: the maximum loop keeps the largest product so far (`max_take`,
+-- `max_keep`), the exponential loop writes each `ExpAt` and folds them into the sum as `fsum` does, the
+-- scaling loop multiplies each by the rounded inverse, and `softmax_core` turns the three into the clause.
+from RattleGenerated.Prelude use ThisTarget, Some, None
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+mod SoftmaxFwd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-softmax_row-loop-c-preserved-goal, cpu-softmax_row-loop-c-2-init-goal, cpu-softmax_row-loop-c-2-preserved-goal,
+    cpu-softmax_row-loop-c-3-preserved-goal, cpu-softmax_row-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, MaxV, SoftmaxFwdElement, SoftmaxFwdHyp, prod_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMax use max_keep, max_take
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use bigB, diff_facts, exp_term, fits_of_RW
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
+from Rattle.rt_tensor.crate.proofs.Steps use exp_case
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, rounded
+from RattleFloats.Rounds use RoundsWithin, real
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use List
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use RattleFloats.Solve.Rat as SR
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an element read from a row is in it, and is its entry
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the fold's step, at k + 1
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k + 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k + 1 ≡ suc k = omega in ap (fsum x) e
+
+-- the inputs and products of a row that the hypotheses bound
+row_x : (x : List Float) (s : Float) (Z : ℚ) → SoftmaxFwdHyp x s Z → (k : ℕ) → k < length x
+    → IsFinite (entry x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (entry x k)) (val s))) Z
+row_x x s Z hyp k inside = hyp.4 k (entry x k) (get_elem?-eq-get_or x (fin false 0 (pos 0)) inside)
+
+prod_fin : (x : List Float) (s : Float) (Z : ℚ) → SoftmaxFwdHyp x s Z → (k : ℕ) → k < length x
+    → IsFinite (prod_at x s k) × Q.◌≤◌ (Q.abs (val (prod_at x s k))) bigB
+prod_fin x s Z hyp k inside =
+    let (xF, xZ) = row_x x s Z hyp k inside in
+    let p = prod_facts (entry x k) s Z xF hyp.1 xZ hyp.3 in
+    (p.0.0, p.1)
+
+-- the maximum's facts
+max_fin : (x : List Float) (s : Float) (Z : ℚ) (m : Float) → SoftmaxFwdHyp x s Z → MaxV (prod_at x s) (length x) m
+    → IsFinite m × Q.◌≤◌ (Q.abs (val m)) bigB
+max_fin x s Z m hyp mx =
+    let (k, kn, mk, _) = mx in
+    let (F, B) = prod_fin x s Z hyp k kn in
+    (subst IsFinite (sym mk) F, subst (λ w. Q.◌≤◌ (Q.abs (val w)) bigB) (sym mk) B)
+
+-- an exponential that the loop wrote: finite, in [0, 2]
+exp_fin : (x : List Float) (s : Float) (Z : ℚ) (m e : Float) (k : ℕ) → SoftmaxFwdHyp x s Z → MaxV (prod_at x s) (length x) m
+    → k < length x → ExpAt (prod_at x s) m k e → IsFinite e × Q.◌≤◌ Q.𝟘 (val e) × Q.◌≤◌ (val e) (Q.nat 2)
+exp_fin x s Z m e k hyp mx kn ea =
+    let (_, _, _, all) = mx in
+    let (PF, PB) = prod_fin x s Z hyp k kn in
+    let (MF, MB) = max_fin x s Z m hyp mx in
+    let BB : Q.◌≤◌ bigB bigB = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let (eF, e0, e2, _) = exp_term (prod_at x s k) m e bigB PF MF PB MB BB (all k kn) ea in
+    (eF, e0, e2)
+
+-- ---- the maximum loop
+
+pub cpu-softmax_row-loop-c-preserved {𝓁} : cpu-softmax_row-loop-c-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-preserved known Z hyp =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let c = known.loop-c.c in
+    let P = prod_at row s in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let (z, mx) = known.loop-c.invariant Z hyp in
+    let cn : c < length row = omega only (known.loop-c-test.is, known.requires.0) in
+    let PF : (j : ℕ) → j < c + 1 → IsFinite (P j) = λ j l. (prod_fin row s Z hyp j (omega only (l, cn))).0 in
+    let (_, xv) = entry_of row c known.element-row.value known.element-row.is in
+    let (xF, _) = row_x row s Z hyp c cn in
+    let xF' : IsFinite known.element-row.value = subst IsFinite (sym xv) xF in
+    let s_is : known.mul-s.result ≡ P c =
+      result_of _ _
+        (known.mul-s.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-row.value.0 xF') (operand_of _ known.ranges.scale.0 hyp.1)
+          ∙ ap (λ w. F.mul binary32 w s) xv)
+        (PF c omega) in
+    let res : MaxV P (c + 1) known.if-s-m.m =
+      elim known.if-s-m.branch [
+      | inl way ↦ subst (λ w. MaxV P (c + 1) w) (sym way.m-is) (max_take P c known.loop-c.m known.mul-s.result PF s_is z mx way.if-s-m.is)
+      | inr way ↦ subst (λ w. MaxV P (c + 1) w) (sym way.m-is) (max_keep P c known.loop-c.m known.mul-s.result PF s_is z mx way.if-s-m.is)
+      ] in
+    (λ z0. absurd (omega only (cc, z0)), λ p0. subst (λ k. MaxV P k known.if-s-m.m) (sym cc) res)
+
+-- ---- the exponential loop
+
+-- 0.0 once rounded is +0, the fold's start; no exponential is written yet
+pub cpu-softmax_row-loop-c-2-init {𝓁} : cpu-softmax_row-loop-c-2-init-goal {𝓁}
+unfolding fsum
+cpu-softmax_row-loop-c-2-init known Z hyp mx = (refl, λ k l. absurd (omega only (l)))
+
+-- one step: the exponential of the rounded shifted product is `ExpAt`, finite and in [0, 2], so the new sum
+-- is the IEEE sum of finite values, the fold of the written exponentials one further
+pub cpu-softmax_row-loop-c-2-preserved {𝓁} : cpu-softmax_row-loop-c-2-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-2-preserved known Z hyp mx =
+    let row = known.args.row.now in
+    let s = known.args.scale in
+    let m = known.loop-c.m in
+    let c = known.loop-c-2.c in
+    let orow = known.loop-c-2.orow in
+    let e = known.exp-e.result in
+    let P = prod_at row s in
+    let n = length row in
+    let (sum_eq, before) = known.loop-c-2.invariant Z hyp mx in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-2-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let cn : c < n = omega only (known.loop-c-2-test.is, known.requires.0) in
+    let co : c < length orow = omega only (known.loop-c-2-test.is, known.loop-c-2.orow-keeps_length, known.requires.1) in
+    let (_, xv) = entry_of row c known.element-row.value known.element-row.is in
+    let (xF, _) = row_x row s Z hyp c cn in
+    let xF' : IsFinite known.element-row.value = subst IsFinite (sym xv) xF in
+    let (PFc, PBc) = prod_fin row s Z hyp c cn in
+    let mul_is : known.mul.result ≡ P c =
+      result_of _ _
+        (known.mul.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-row.value.0 xF') (operand_of _ known.ranges.scale.0 hyp.1)
+          ∙ ap (λ w. F.mul binary32 w s) xv)
+        PFc in
+    let (MF, MB) = max_fin row s Z m hyp mx in
+    let (_, _, _, all) = mx in
+    let BB : Q.◌≤◌ bigB bigB = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let (dh, _, _) = diff_facts (P c) m bigB PFc MF PBc MB BB (all c cn) in
+    let mF' : IsFinite known.mul.result = subst IsFinite (sym mul_is) PFc in
+    let sub_is : known.sub.result ≡ F.sub binary32 (P c) m =
+      result_of _ _
+        (known.sub.ensures.value
+          ∙ ap₂ (F.sub binary32) (operand_of _ known.mul.range.0 mF' ∙ mul_is) (operand_of _ known.ranges-loop-c.m.0 MF))
+        dh.0 in
+    let subF : IsFinite known.sub.result = subst IsFinite (sym sub_is) dh.0 in
+    let ea : ExpAt P m c e =
+      subst (λ w. RoundsWithin binary32 52 (exp (real w)) e) sub_is (exp_case known.sub.result e known.exp-e.ensures.near subF) in
+    let (eF, _, _) = exp_fin row s Z m e c hyp mx cn ea in
+    let orow' = set orow c e in
+    let z = fin false 0 (pos 0) in
+    let ent_lt : (j : ℕ) → j < c → entry orow' j ≡ entry orow j =
+      λ j l. get_or-set-ne orow c j e z (λ q. omega only (q, l)) in
+    let ent_c : entry orow' c ≡ e = get_or-set_same orow c e z co in
+    let EXP : (j : ℕ) → j < c + 1 → ExpAt P m j (entry orow' j) =
+      λ j l. elim (dec_lt j c) [
+      | yes jc ↦ subst (λ w. ExpAt P m j w) (sym (ent_lt j jc)) (before j jc)
+      | no cj ↦
+          let jc : j ≡ c = omega only (l, cj) in
+          subst (λ k. ExpAt P m k (entry orow' k)) (sym jc) (subst (λ w. ExpAt P m c w) (sym ent_c) ea)
+      ] in
+    let EB : (j : ℕ) → j < c + 1 → IsFinite (entry orow' j) × Q.◌≤◌ Q.𝟘 (val (entry orow' j)) × Q.◌≤◌ (val (entry orow' j)) (Q.nat 2) =
+      λ j l. exp_fin row s Z m (entry orow' j) j hyp mx (omega only (l, cn)) (EXP j l) in
+    let few : c + 1 ≤ 2 ^ 20 = omega only (hyp.0, cn) in
+    let SF : IsFinite (fsum (entry orow') (c + 1)) = fsum_small (entry orow') (c + 1) few EB in
+    let fold_eq : fsum (entry orow) c ≡ fsum (entry orow') c = fsum_ext (entry orow) (entry orow') c (λ j l. sym (ent_lt j l)) in
+    let e_round : rounded binary32 e ≡ e = operand_of e known.exp-e.range.0 eF in
+    let sum_is : known.add-sum.result ≡ fsum (entry orow') (c + 1) =
+      result_of _ _
+        (known.add-sum.ensures.value ∙ ap₂ (F.add binary32) (sum_eq ∙ fold_eq) (e_round ∙ sym ent_c) ∙ sym (fsum-next (entry orow') c))
+        SF in
+    (subst (λ k. rounded binary32 known.add-sum.result ≡ fsum (entry orow') k) (sym cc)
+        (operand_of _ known.add-sum.range.0 (subst IsFinite (sym sum_is) SF) ∙ sum_is),
+      λ j l. EXP j (subst (λ k. j < k) cc l))
+
+-- ---- the scaling loop: the elements before c are the rounded products with inv, the rest untouched
+
+pub cpu-softmax_row-loop-c-3-preserved {𝓁} : cpu-softmax_row-loop-c-3-preserved-goal {𝓁}
+cpu-softmax_row-loop-c-3-preserved known =
+    let orow = known.loop-c-3.orow in
+    let init = known.loop-c-2.orow in
+    let c = known.loop-c-3.c in
+    let r = known.mul-orow.result in
+    let inv = known.div-inv.result in
+    let z = fin false 0 (pos 0) in
+    let (done, rest) = known.loop-c-3.invariant in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-3-test.is, known.ranges.cols) in
+    let cc : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let co : c < length orow =
+      omega only (known.loop-c-3-test.is, known.loop-c-3.orow-keeps_length, known.loop-c-2.orow-keeps_length, known.requires.1) in
+    let (_, ev) = entry_of orow c known.element-orow.value known.element-orow.is in
+    let el_is : known.element-orow.value ≡ entry init c = ev ∙ rest c (omega) in
+    let ent_c : entry (set orow c r) c ≡ r = get_or-set_same orow c r z co in
+    (λ k l. elim (dec_lt k c) [
+      | yes kc ↦
+          subst (λ w. canonicalize w ≡ F.mul binary32 (rounded binary32 (entry init k)) (rounded binary32 inv))
+            (sym (get_or-set-ne orow c k r z (λ q. omega only (q, kc)))) (done k kc)
+      | no ck ↦
+          let kc : k ≡ c = omega only (ck, cc, l) in
+          subst (λ j. canonicalize (entry (set orow c r) j) ≡ F.mul binary32 (rounded binary32 (entry init j)) (rounded binary32 inv))
+            (sym kc)
+            (subst (λ w. canonicalize w ≡ F.mul binary32 (rounded binary32 (entry init c)) (rounded binary32 inv)) (sym ent_c)
+              (known.mul-orow.ensures.value ∙ ap (λ w. F.mul binary32 (rounded binary32 w) (rounded binary32 inv)) el_is))
+      ],
+      λ k l. get_or-set-ne orow c k r z (λ q. omega only (q, cc, l)) ∙ rest k (omega only (cc, l)))

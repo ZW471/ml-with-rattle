@@ -77,6 +77,16 @@ pub from Rattle.rt_tensor.crate.proofs.AttentionKernel use
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
     cpu-softmax_rows_bwd-loop-r-preserved, cpu-softmax_row_bwd-loop-c-init, cpu-softmax_row_bwd-loop-c-preserved,
     cpu-softmax_row_bwd-loop-c-2-preserved, cpu-softmax_row_bwd-returns
+pub mod SoftmaxFwdReal
+pub mod SoftmaxFwdTerm
+pub mod SoftmaxFwdSum
+pub mod SoftmaxFwdMath
+pub mod CrossEntropyFwdMath
+pub mod SoftmaxFwdMax
+pub mod SoftmaxFwd
+pub from Rattle.rt_tensor.crate.proofs.SoftmaxFwd use
+    cpu-softmax_row-loop-c-preserved, cpu-softmax_row-loop-c-2-init, cpu-softmax_row-loop-c-2-preserved,
+    cpu-softmax_row-loop-c-3-preserved
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left
