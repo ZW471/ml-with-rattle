@@ -774,6 +774,18 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `p1` for clamp), inputs other than 0 for `x * x`, `x * p0` (and `p0` itself), SiLU, tanh and sin, `x + p0`
   other than 0, `p0` other than 0 for powers, and inputs of at least -64 for the sigmoid, SiLU and GLU
   (`tames_of` gives these from `B ≤ 64`).
+- **Residuals of the products.** `crates/rt_tensor/specs/Calculus/ResidualMatMul.antt` turns the clauses
+  of `gemm` and `gemm_batched` (`GemmClose`, `BatchClose`), with alpha of value 1 and beta of value 0 as
+  `ops::matmul` and `ops::matmul_batched` pass them, into the forward residual `FwdRes` of `Residual.antt`.
+  `Op::MatMul` (`matmul_fwd_res`, `matmul_sem` in all four layouts) has, for `K ≤ 2^20`, finite operands
+  at most `B` in magnitude and `K B² ≤ 2^120`, the constant `mm_kappa K B = (K + 1) 2^-23 K B² + 2^-149
+  (K + 1 + K B)`: the clause's relative bound on the size of the terms, at most `K B²`, plus its underflow
+  term, with `Σ_p |b_p| ≤ K B`. `Op::MatMulBatched` (`matmul_batched_fwd_res`, `matmul_batched_sem` with
+  a shared or a batched `b`, strides `M K`, `bstride` and `M N`) has the same constant under the same
+  hypotheses. The clause's rational bounds are the largest magnitudes of an element's terms (`qmax`), at
+  most `B`; the operands' finiteness is a hypothesis of its own, since an infinity's value is 0 and a bound
+  on the values does not exclude it, and `matmul_out_finite` and `matmul_batched_out_finite` give the
+  outputs' finiteness for the nodes that read them.
 
 ## What is not proved yet, and how it is covered instead
 
