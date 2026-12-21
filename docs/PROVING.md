@@ -459,6 +459,19 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `count` source rows has `FB = count B`, `LF = count`, `JB = 1`, `LJ = 0`. The instances are
   `unfoldable`, and `NodesLinear.antt` gained one bundle, `linear_sems`, that opens its constructors (and
   the private helpers their bodies name) to the modules that need their formulas.
+- **Perturbation data, the flow operations.** `specs/Calculus/PerturbFlow.antt` builds the `PerturbSem`
+  record of `Perturb.antt` for each operation of `NodesFlow.antt` from a `NodeSem` and the equations of its
+  fields, and `specs/Calculus/NodesFlow/Perturb.antt`, a module below `NodesFlow` (the only place the
+  constructors unfold), applies it to each constructor; none of these operations has a kink or a domain
+  edge, so the margin `m` only bounds the perturbed point by `M = R + m`, with `R` the bound on the inputs.
+  The index maps (`permute4` with `[0, 2, 1, 3]`, `patchify`, `unpatchify`) have `FB = R`, `LF = 1`,
+  `JB = 1` and `LJ = 0`. Modulate, for `x` and the conditioning row at most `R`, both windows inside the
+  row and `T D > 0` (so that a bound on the upstream gradient is not negative), has `FB = R (|base| + R) +
+  R`, `LF = |base| + R + M + 1`, `JB = |base| + M + T (M + 1)` and `LJ = 1 + T`. Attention, for qkv at most
+  `R`, has `FB = R`, `LF = 1 + 18 K M`, `JB = T (1 + 2 K M)` and `LJ = T K (22 + 54 K M)` with `K = |s| dh M`
+  and `dh = D / H`, through a Lipschitz bound of the softmax row proved there: scaled logits that move by at
+  most `η` move the weights by at most `9 η` in all (`softmax-L1`; each weight by at most `9 η` times itself
+  when `η ≤ 1`, `softmax-rel`, from `exp`'s bounds near 0).
 
 ## What is not proved yet, and how it is covered instead
 

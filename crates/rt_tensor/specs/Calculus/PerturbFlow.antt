@@ -1,0 +1,1321 @@
+-- The perturbation data (`PerturbSem`, Perturb.antt) of the diffusion-transformer example's operations
+-- (NodesFlow.antt): for each, a range of inputs, a bound on the output, the Lipschitz constant of the forward
+-- formula, a bound on the local gradient per unit of upstream gradient and its Lipschitz constant, all in the
+-- sup norm. NodesFlow's constructors unfold only in their own module and the modules below it, so this file
+-- builds each record from a `NodeSem` and the equations that pin its fields down (`index_perturb`,
+-- `modulate_perturb`, `attention_perturb`), and NodesFlow/Perturb.antt applies them to the constructors, where
+-- every equation is `refl`. None of these operations has a kink or a domain edge, so the margin m only bounds
+-- the perturbed point: a point within d ≤ m / 2 of one bounded by R is bounded by M = R + m. Attention's
+-- constants rest on a Lipschitz bound of the softmax row, proved here: scaled logits that move by at most
+-- η ≤ 1 move each weight by at most 9 η times itself (`softmax-rel`, from exp's bounds near 0), so for any η the
+-- weights move by at most 9 η in all (`softmax-L1`); composed with the bilinear scores, the weighted sum of
+-- the values and the backward formulas' sums, with per-coordinate bounds throughout.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use div-lt_iff_lt-mul, eq-or-lt_of_le, eq-zero-or-pos, lt_of_lt_of_le, mod-lt, mul-pos, mul-zero, mul_assoc
+from native.Bool use leb, ltb, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp_lower, exp_nonneg, exp_upper
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum, sum_mono, sum_nonneg, abs-sum, sum-add, sum-scale, sum-const
+from reals.Field.FieldLaws use mul-inv, ≤_of_<, ≤_refl
+from reals.Field.Strict use inv-pos
+from reals.Field.Size use whole_nonneg, whole_mono
+use reals.Solver.Order as Ord
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use
+    at2-lt, at3, att_dk, att_dq, att_dv, att_fwd, att_grad, att_out, att_vjp, head-lt, hg, hk, hq, hv, in_window, lim,
+    lim-le, lim-pos, mod_cvjp, mod_fwd, mod_shift, pickN, pickR, pos-l, pos-r, row_ds, row_dw, row_w, shift_ok, shift_vjp,
+    win_at, win_at-lt, win_sum
+from Rattle.rt_tensor.specs.Calculus.Rows use softmax, sum_exp, sum_exp-pos
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, NearIns, PerturbSem, Within
+from std.Bool use Bool, cond, false, true, ◌&&◌, false≢true
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sizes of products, sums and differences
+
+pub abs-nonneg : (x : ℝ) → 𝟘 ≤ abs x
+abs-nonneg x = Ord.abs_nonneg ℝ_algebra x
+
+pub bound-nonneg : (x b : ℝ) → abs x ≤ b → 𝟘 ≤ b
+bound-nonneg x b h = lin (abs-nonneg x & h) (reify atom) unfold follows in tt
+
+pub abs-mul-le : (x y X Y : ℝ) → abs x ≤ X → abs y ≤ Y → abs (x * y) ≤ X * Y
+abs-mul-le x y X Y hx hy =
+    let X0 = bound-nonneg x X hx in
+    lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hx ✕ abs-nonneg y & X0 ✕ hy) (reify atom) unfold follows in tt
+
+pub abs-add-le : (x y X Y : ℝ) → abs x ≤ X → abs y ≤ Y → abs (x + y) ≤ X + Y
+abs-add-le x y X Y hx hy = lin (Ord.abs-add ℝ_algebra x y & hx & hy) (reify atom) unfold follows in tt
+
+pub abs-sub-le : (x y X Y : ℝ) → abs x ≤ X → abs y ≤ Y → abs (x - y) ≤ X + Y
+abs-sub-le x y X Y hx hy =
+    lin (Ord.abs-add ℝ_algebra x (neg y) & of_≡ (Ord.abs-neg ℝ_algebra y) & hx & hy) (reify atom) unfold follows in tt
+
+-- a value within d of one at most b is at most b + d
+pub abs-near-le : (x y b d : ℝ) → abs x ≤ b → abs (x - y) ≤ d → abs y ≤ b + d
+abs-near-le x y b d hx hxy =
+    let e : y ≡ x - (x - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ b + d) (sym e) (abs-sub-le x (x - y) b d hx hxy)
+
+pub abs-swap : (x y d : ℝ) → abs (x - y) ≤ d → abs (y - x) ≤ d
+abs-swap x y d h =
+    let e : y - x ≡ neg (x - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ d) (sym e) (subst (λ w. w ≤ d) (sym (Ord.abs-neg ℝ_algebra (x - y))) h)
+
+-- the change of a product: a b - a' b' = (a - a') b + a' (b - b')
+pub abs-mul-diff : (a b a' b' A B' dA dB : ℝ) → abs (a - a') ≤ dA → abs b ≤ B' → abs a' ≤ A → abs (b - b') ≤ dB
+    → abs (a * b - a' * b') ≤ dA * B' + A * dB
+abs-mul-diff a b a' b' A B' dA dB ha hb ha' hb' =
+    let e : a * b - a' * b' ≡ (a - a') * b + a' * (b - b') = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ dA * B' + A * dB) (sym e)
+      (abs-add-le _ _ _ _ (abs-mul-le _ _ _ _ ha hb) (abs-mul-le _ _ _ _ ha' hb'))
+
+-- a bound on every coordinate, raised
+pub within-mono : (x : RT) (n : ℕ) (a b : ℝ) → Within x n a → a ≤ b → Within x n b
+within-mono x n a b h ab c l = lin (h c l & ab) (reify atom) unfold follows in tt
+
+-- the coordinates of a point near one bounded by R are bounded by R + d
+pub within-near : (x y : RT) (n : ℕ) (R d : ℝ) → Within x n R → Near x y n d → Within y n (R + d)
+within-near x y n R d h k c l = abs-near-le (x c) (y c) R d (h c l) (k c l)
+
+-- ---- 2. finite sums
+
+pub sum-sub : (f g : ℕ → ℝ) (n : ℕ) → sum (λ k. f k - g k) n ≡ sum f n - sum g n
+unfolding sum
+sum-sub f g zero = ring (reify atom) unfold alike in tt
+sum-sub f g (suc n) = rw (sum-sub f g n) (ring (reify atom) unfold alike in tt)
+
+pub sum-abs-le : (f : ℕ → ℝ) (n : ℕ) (b : ℝ) → ((k : ℕ) → k <ℕ n → abs (f k) ≤ b) → abs (sum f n) ≤ whole n * b
+sum-abs-le f n b h =
+    let s1 = abs-sum f n in
+    let s2 = sum_mono (λ k. abs (f k)) (λ k. b) n h in
+    lin (s1 & s2 & of_≡ (sum-const b n)) (reify atom) unfold follows in tt
+
+-- a sum of terms w k * a k with w k ≥ 0 and |a k| ≤ A is at most (sum w) * A in size
+pub wsum-le : (w a : ℕ → ℝ) (n : ℕ) (A : ℝ) → ((k : ℕ) → k <ℕ n → 𝟘 ≤ w k) → ((k : ℕ) → k <ℕ n → abs (a k) ≤ A)
+    → abs (sum (λ k. w k * a k) n) ≤ sum w n * A
+wsum-le w a n A hw ha =
+    let s1 = abs-sum (λ k. w k * a k) n in
+    let s2 = sum_mono (λ k. abs (w k * a k)) (λ k. A * w k) n (λ k l.
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (w k) (a k)) & multiple (abs (a k)) (of_≡ (Ord.abs_of_nonneg ℝ_algebra (w k) (hw k l)))
+            & hw k l ✕ ha k l) (reify atom) unfold follows in tt) in
+    lin (s1 & s2 & of_≡ (sum-scale A w n)) (reify atom) unfold follows in tt
+
+-- a term of a sum of nonnegative terms is at most the sum
+pub term-le-sum : (f : ℕ → ℝ) (n j : ℕ) → j <ℕ n → ((k : ℕ) → k <ℕ n → 𝟘 ≤ f k) → f j ≤ sum f n
+unfolding sum
+term-le-sum f zero j l h = absurd omega
+term-le-sum f (suc n) j l h =
+    let s0 = sum_nonneg f n (λ k lk. h k omega) in
+    let le : j ≤ℕ n = omega in
+    elim (eq-or-lt_of_le le) [
+      | inl e ↦ subst (λ i. f i ≤ sum f n + f n) (sym e) (lin s0 (reify atom) unfold follows in tt)
+      | inr lt ↦ let r = term-le-sum f n j lt (λ k lk. h k omega) in
+                 lin (r & h n omega) (reify atom) unfold follows in tt
+      ]
+
+-- ---- 3. index maps: out k = x (π k), the gradient at c is dout (σ c)
+
+-- Range B m: the input at most B in size (the margin plays no role: there is no kink and no domain edge).
+-- FB = B, LF = 1, JB = 1, LJ = 0.
+pub index_perturb : (S : NodeSem) (n : ℕ) (π σ : ℕ → ℕ)
+    → 0 <ℕ S.ar → S.n ≡ n → ((p : ℕ) → S.nin p ≡ n)
+    → ((k : ℕ) → k <ℕ n → π k <ℕ n) → ((c : ℕ) → c <ℕ n → σ c <ℕ n)
+    → ((ins : ℕ → RT) → S.Dom ins) → ((ins : ℕ → RT) → S.Sm ins)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ ins 0 (π k))
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ) → S.vjp ins d s dout p c ≡ dout (σ c))
+    → PerturbSem S
+index_perturb S n π σ a0 hn hnin hπ hσ mkd mks hf hv = record {
+  Range = λ B m ins. Within (ins 0) n B × Unit {1};
+  dom = λ B m ins pm r. mkd ins;
+  sm = λ B m ins pm r. mks ins;
+  range_near = λ B m d ins ins' r d0 dm near.
+    (λ c l. abs-near-le (ins 0 c) (ins' 0 c) B d (r.0 c l) (near 0 a0 c (to_in 0 c l)), tt);
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fwd_bound = λ B m ins pm r c l.
+    rw (hf ins (mkd ins) c) (r.0 (π c) (hπ c (from_n c l)));
+  fwd_lip = λ B m d ins ins' pm r d' d0 dd near c l.
+    let b : abs (ins 0 (π c) - ins' 0 (π c)) ≤ d = near 0 a0 (π c) (to_in 0 (π c) (hπ c (from_n c l))) in
+    rw (hf ins (mkd ins) c, hf ins' d' c) (lin b (reify atom) unfold follows in tt);
+  vjp_bound = λ B m g ins pm r dout hd p lp c l.
+    let b : abs (dout (σ c)) ≤ g = hd (σ c) (to_n (σ c) (hσ c (from_in p c l))) in
+    rw (hv ins (mkd ins) (mks ins) dout p c) (lin b (reify atom) unfold follows in tt);
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dd near hd he p lp c l.
+    let b : abs (dout (σ c) - dout' (σ c)) ≤ e = he (σ c) (to_n (σ c) (hσ c (from_in p c l))) in
+    rw (hv ins (mkd ins) (mks ins) dout p c, hv ins' d' s' dout' p c) (lin b (reify atom) unfold follows in tt); }
+  where
+    to_in : (p c : ℕ) → c <ℕ n → c <ℕ S.nin p
+    to_in p c l = subst (λ N. c <ℕ N) (sym (hnin p)) l
+
+    from_in : (p c : ℕ) → c <ℕ S.nin p → c <ℕ n
+    from_in p c l = subst (λ N. c <ℕ N) (hnin p) l
+
+    to_n : (c : ℕ) → c <ℕ n → c <ℕ S.n
+    to_n c l = subst (λ N. c <ℕ N) (sym hn) l
+
+    from_n : (c : ℕ) → c <ℕ S.n → c <ℕ n
+    from_n c l = subst (λ N. c <ℕ N) hn l
+
+-- ---- 4. Modulate: windows of the conditioning row
+
+pub and-split : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+and-split true true e = (refl, refl)
+and-split true false e = absurd (false≢true e)
+and-split false y e = absurd (false≢true e)
+
+pub window-facts : (a D j : ℕ) → in_window a D j ≡ true → (a ≤ℕ j) × (j <ℕ a +ℕ D)
+window-facts a D j e =
+    let sp = and-split (leb a j) (ltb j (a +ℕ D)) e in
+    ((leb-eq-true_iff a j).0 sp.0, (ltb-eq-true_iff j (a +ℕ D)).0 sp.1)
+
+pub abs-zero-le : (b : ℝ) → 𝟘 ≤ b → abs 𝟘 ≤ b
+abs-zero-le b h = lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘)) & h) (reify atom) unfold follows in tt
+
+-- a masked value is 0 when the mask is off
+pub cond-abs-le : (w : Bool) (X b : ℝ) → 𝟘 ≤ b → (w ≡ true → abs X ≤ b) → abs (cond w X 𝟘) ≤ b
+cond-abs-le true X b h0 h = h refl
+cond-abs-le false X b h0 h = abs-zero-le b h0
+
+pub cond-diff : (w : Bool) (X Y : ℝ) → cond w X 𝟘 - cond w Y 𝟘 ≡ cond w (X - Y) 𝟘
+cond-diff true X Y = refl
+cond-diff false X Y = ring (reify atom) unfold alike in tt
+
+pub mul-nonneg : (x y : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
+mul-nonneg x y hx hy = lin (hx ✕ hy) (reify atom) unfold follows in tt
+
+-- the token t of the window's sum at the conditioning coordinate c is an index of [NB, T, D]
+pub win-idx-lt : (NB T D C a c t : ℕ) → a +ℕ D ≤ℕ C → c <ℕ NB *ℕ C → in_window a D (c %ℕ C) ≡ true → t <ℕ T
+    → at3 T D (c /ℕ C) t (c %ℕ C -ℕ a) <ℕ NB *ℕ (T *ℕ D)
+win-idx-lt NB T D C a c t h l e lt =
+    let pC = pos-r c NB C l in
+    let lb : c /ℕ C <ℕ NB = (div-lt_iff_lt-mul pC).1 l in
+    let wf = window-facts a D (c %ℕ C) e in
+    let ld : c %ℕ C -ℕ a <ℕ D = (let q = wf.0 in let r = wf.1 in omega) in
+    at2-lt NB T D (c /ℕ C) t (c %ℕ C -ℕ a) lb lt ld
+
+pub win_sum-le : (P : RT) (NB T D C a c : ℕ) (b : ℝ) → a +ℕ D ≤ℕ C → c <ℕ NB *ℕ C → 𝟘 ≤ b
+    → ((k : ℕ) → k <ℕ NB *ℕ (T *ℕ D) → abs (P k) ≤ b)
+    → abs (win_sum P T D C a c) ≤ whole T * b
+win_sum-le P NB T D C a c b h l b0 hP =
+    cond-abs-le (in_window a D (c %ℕ C)) _ (whole T * b) (mul-nonneg (whole T) b (whole_nonneg ℝ T) b0)
+      (λ e. sum-abs-le _ T b (λ t lt. hP _ (win-idx-lt NB T D C a c t h l e lt)))
+
+pub win_sum-sub : (P P' : RT) (T D C a c : ℕ)
+    → win_sum P T D C a c - win_sum P' T D C a c ≡ win_sum (λ k. P k - P' k) T D C a c
+win_sum-sub P P' T D C a c =
+    cond-diff (in_window a D (c %ℕ C)) _ _
+      ∙ ap (λ u. cond (in_window a D (c %ℕ C)) u 𝟘) (sym (sum-sub _ _ T))
+
+-- ---- 5. Modulate: the shift's term and its gradient
+
+pub shift-le : (cv : RT) (NB T D C : ℕ) (sh : Option ℕ) (k : ℕ) (b : ℝ) → shift_ok D C sh → k <ℕ NB *ℕ (T *ℕ D) → 𝟘 ≤ b
+    → Within cv (NB *ℕ C) b → abs (mod_shift cv T D C sh k) ≤ b
+shift-le cv NB T D C none k b hs l b0 hc = abs-zero-le b b0
+shift-le cv NB T D C (some s) k b hs l b0 hc = hc (win_at T D C s k) (win_at-lt NB T D C s k hs.0 l)
+
+pub shift-diff-le : (cv cv' : RT) (NB T D C : ℕ) (sh : Option ℕ) (k : ℕ) (d : ℝ) → shift_ok D C sh → k <ℕ NB *ℕ (T *ℕ D)
+    → 𝟘 ≤ d → Near cv cv' (NB *ℕ C) d → abs (mod_shift cv T D C sh k - mod_shift cv' T D C sh k) ≤ d
+shift-diff-le cv cv' NB T D C none k d hs l d0 hc =
+    subst (λ w. abs w ≤ d) (ring (reify atom) unfold alike in tt) (abs-zero-le d d0)
+shift-diff-le cv cv' NB T D C (some s) k d hs l d0 hc = hc (win_at T D C s k) (win_at-lt NB T D C s k hs.0 l)
+
+pub shift_vjp-le : (dout : RT) (NB T D C : ℕ) (sh : Option ℕ) (c : ℕ) (g : ℝ) → shift_ok D C sh → c <ℕ NB *ℕ C → 𝟘 ≤ g
+    → Within dout (NB *ℕ (T *ℕ D)) g → abs (shift_vjp dout T D C sh c) ≤ whole T * g
+shift_vjp-le dout NB T D C none c g hs l g0 hd = abs-zero-le _ (mul-nonneg (whole T) g (whole_nonneg ℝ T) g0)
+shift_vjp-le dout NB T D C (some s) c g hs l g0 hd = win_sum-le dout NB T D C s c g hs.0 l g0 hd
+
+pub shift_vjp-sub : (dout dout' : RT) (T D C : ℕ) (sh : Option ℕ) (c : ℕ)
+    → shift_vjp dout T D C sh c - shift_vjp dout' T D C sh c ≡ shift_vjp (λ k. dout k - dout' k) T D C sh c
+shift_vjp-sub dout dout' T D C none c = ring (reify atom) unfold alike in tt
+shift_vjp-sub dout dout' T D C (some s) c = win_sum-sub dout dout' T D C s c
+
+-- ---- 6. Modulate: the output and the local gradients, their sizes and their changes
+
+pub mod_fwd-le : (x cv : RT) (NB T D C a : ℕ) (sh : Option ℕ) (base R : ℝ) → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → Within x (NB *ℕ (T *ℕ D)) R → Within cv (NB *ℕ C) R → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ D)
+    → abs (mod_fwd x cv T D C a sh base k) ≤ R * (abs base + R) + R
+mod_fwd-le x cv NB T D C a sh base R h hs hx hc k l =
+    let R0 = bound-nonneg (x k) R (hx k l) in
+    let bc : abs (base + cv (win_at T D C a k)) ≤ abs base + R =
+      abs-add-le base _ (abs base) R (≤_refl (abs base)) (hc _ (win_at-lt NB T D C a k h l)) in
+    abs-add-le _ _ _ _ (abs-mul-le _ _ _ _ (hx k l) bc) (shift-le cv NB T D C sh k R hs l R0 hc)
+
+pub mod_fwd-lip : (x cv x' cv' : RT) (NB T D C a : ℕ) (sh : Option ℕ) (base R M d : ℝ) → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → Within x (NB *ℕ (T *ℕ D)) R → Within cv (NB *ℕ C) R
+    → Near x x' (NB *ℕ (T *ℕ D)) d → Near cv cv' (NB *ℕ C) d → 𝟘 ≤ d → R + d ≤ M
+    → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ D)
+    → abs (mod_fwd x cv T D C a sh base k - mod_fwd x' cv' T D C a sh base k) ≤ (abs base + R + M + 𝟙) * d
+mod_fwd-lip x cv x' cv' NB T D C a sh base R M d h hs hx hc nx nc d0 RM k l =
+    let w = win_at-lt NB T D C a k h l in
+    let bx : abs (x' k) ≤ M = lin (abs-near-le (x k) (x' k) R d (hx k l) (nx k l) & RM) (reify atom) unfold follows in tt in
+    let bc : abs (base + cv (win_at T D C a k)) ≤ abs base + R =
+      abs-add-le base _ (abs base) R (≤_refl (abs base)) (hc _ w) in
+    let dc : abs ((base + cv (win_at T D C a k)) - (base + cv' (win_at T D C a k))) ≤ d =
+      subst (λ u. abs u ≤ d) (ring (reify atom) unfold alike in tt) (nc _ w) in
+    let prod = abs-mul-diff (x k) (base + cv (win_at T D C a k)) (x' k) (base + cv' (win_at T D C a k)) M (abs base + R) d d
+      (nx k l) bc bx dc in
+    let dsh = shift-diff-le cv cv' NB T D C sh k d hs l d0 nc in
+    let split : mod_fwd x cv T D C a sh base k - mod_fwd x' cv' T D C a sh base k
+        ≡ (x k * (base + cv (win_at T D C a k)) - x' k * (base + cv' (win_at T D C a k)))
+          + (mod_shift cv T D C sh k - mod_shift cv' T D C sh k) = ring (reify atom) unfold alike in tt in
+    subst (λ u. abs u ≤ (abs base + R + M + 𝟙) * d) (sym split)
+      (lin (abs-add-le _ _ _ _ prod dsh) (reify atom) unfold follows in tt)
+
+pub abs-tri : (x y z X Y : ℝ) → abs (x - y) ≤ X → abs (y - z) ≤ Y → abs (x - z) ≤ X + Y
+abs-tri x y z X Y h k =
+    let e : x - z ≡ (x - y) + (y - z) = ring (reify atom) unfold alike in tt in
+    subst (λ u. abs u ≤ X + Y) (sym e) (abs-add-le _ _ _ _ h k)
+
+-- the local gradients at a point with inputs at most M, for an upstream gradient at most g
+pub mod_vjp-le : (dout x cv : RT) (NB T D C a : ℕ) (sh : Option ℕ) (base M g : ℝ) → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → 𝟘 ≤ M → 𝟘 ≤ g → Within dout (NB *ℕ (T *ℕ D)) g → Within x (NB *ℕ (T *ℕ D)) M → Within cv (NB *ℕ C) M
+    → (p : ℕ) → p <ℕ 2 → (c : ℕ) → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C)
+    → abs (pickR p (dout c * (base + cv (win_at T D C a c))) (mod_cvjp dout x T D C a sh c))
+        ≤ (abs base + M + whole T * (M + 𝟙)) * g
+mod_vjp-le dout x cv NB T D C a sh base M g h hs M0 g0 hd hx hc zero lp c l =
+    let bc : abs (base + cv (win_at T D C a c)) ≤ abs base + M =
+      abs-add-le base _ (abs base) M (≤_refl (abs base)) (hc _ (win_at-lt NB T D C a c h l)) in
+    let m = abs-mul-le _ _ _ _ (hd c l) bc in
+    let M1 : 𝟘 ≤ M + 𝟙 = lin M0 (reify atom) unfold follows in tt in
+    let rest = mul-nonneg (whole T * (M + 𝟙)) g (mul-nonneg (whole T) (M + 𝟙) (whole_nonneg ℝ T) M1) g0 in
+    lin (m & rest) (reify atom) unfold follows in tt
+mod_vjp-le dout x cv NB T D C a sh base M g h hs M0 g0 hd hx hc (suc zero) lp c l =
+    let w = win_sum-le (λ k. dout k * x k) NB T D C a c (g * M) h l (mul-nonneg g M g0 M0)
+      (λ k lk. abs-mul-le _ _ _ _ (hd k lk) (hx k lk)) in
+    let s = shift_vjp-le dout NB T D C sh c g hs l g0 hd in
+    let t : abs (mod_cvjp dout x T D C a sh c) ≤ whole T * (g * M) + whole T * g = abs-add-le _ _ _ _ w s in
+    let BM : 𝟘 ≤ abs base + M = lin (abs-nonneg base & M0) (reify atom) unfold follows in tt in
+    lin (t & mul-nonneg (abs base + M) g BM g0) (reify atom) unfold follows in tt
+mod_vjp-le dout x cv NB T D C a sh base M g h hs M0 g0 hd hx hc (suc (suc p)) lp c l = absurd omega
+
+-- the change of the local gradients when the inputs move by d, at one upstream gradient
+pub mod_vjp-lip : (dout x cv x' cv' : RT) (NB T D C a : ℕ) (sh : Option ℕ) (base g d : ℝ) → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → 𝟘 ≤ g → 𝟘 ≤ d → Within dout (NB *ℕ (T *ℕ D)) g → Near x x' (NB *ℕ (T *ℕ D)) d → Near cv cv' (NB *ℕ C) d
+    → (p : ℕ) → p <ℕ 2 → (c : ℕ) → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C)
+    → abs (pickR p (dout c * (base + cv (win_at T D C a c))) (mod_cvjp dout x T D C a sh c)
+           - pickR p (dout c * (base + cv' (win_at T D C a c))) (mod_cvjp dout x' T D C a sh c))
+        ≤ (𝟙 + whole T) * g * d
+mod_vjp-lip dout x cv x' cv' NB T D C a sh base g d h hs g0 d0 hd nx nc zero lp c l =
+    let e : dout c * (base + cv (win_at T D C a c)) - dout c * (base + cv' (win_at T D C a c))
+        ≡ dout c * (cv (win_at T D C a c) - cv' (win_at T D C a c)) = ring (reify atom) unfold alike in tt in
+    let m = abs-mul-le _ _ _ _ (hd c l) (nc _ (win_at-lt NB T D C a c h l)) in
+    let rest = mul-nonneg (whole T * g) d (mul-nonneg (whole T) g (whole_nonneg ℝ T) g0) d0 in
+    subst (λ u. abs u ≤ (𝟙 + whole T) * g * d) (sym e) (lin (m & rest) (reify atom) unfold follows in tt)
+mod_vjp-lip dout x cv x' cv' NB T D C a sh base g d h hs g0 d0 hd nx nc (suc zero) lp c l =
+    let e : mod_cvjp dout x T D C a sh c - mod_cvjp dout x' T D C a sh c
+        ≡ win_sum (λ k. dout k * x k) T D C a c - win_sum (λ k. dout k * x' k) T D C a c = ring (reify atom) unfold alike in tt in
+    let w = win_sum-le (λ k. dout k * x k - dout k * x' k) NB T D C a c (g * d) h l (mul-nonneg g d g0 d0)
+      (λ k lk. subst (λ u. abs u ≤ g * d) (ring (reify atom) unfold alike in tt) (abs-mul-le (dout k) (x k - x' k) _ _ (hd k lk) (nx k lk))) in
+    let gd = mul-nonneg g d g0 d0 in
+    subst (λ u. abs u ≤ (𝟙 + whole T) * g * d) (sym (e ∙ win_sum-sub (λ k. dout k * x k) (λ k. dout k * x' k) T D C a c))
+      (lin (w & gd) (reify atom) unfold follows in tt)
+mod_vjp-lip dout x cv x' cv' NB T D C a sh base g d h hs g0 d0 hd nx nc (suc (suc p)) lp c l = absurd omega
+
+-- the change of the local gradients when the upstream gradient moves by e, at a point with inputs at most M
+pub mod_vjp-dout : (dout dout' x cv : RT) (NB T D C a : ℕ) (sh : Option ℕ) (base M e : ℝ) → a +ℕ D ≤ℕ C → shift_ok D C sh
+    → 𝟘 ≤ M → 𝟘 ≤ e → Near dout dout' (NB *ℕ (T *ℕ D)) e → Within x (NB *ℕ (T *ℕ D)) M → Within cv (NB *ℕ C) M
+    → (p : ℕ) → p <ℕ 2 → (c : ℕ) → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C)
+    → abs (pickR p (dout c * (base + cv (win_at T D C a c))) (mod_cvjp dout x T D C a sh c)
+           - pickR p (dout' c * (base + cv (win_at T D C a c))) (mod_cvjp dout' x T D C a sh c))
+        ≤ (abs base + M + whole T * (M + 𝟙)) * e
+mod_vjp-dout dout dout' x cv NB T D C a sh base M e h hs M0 e0 hd hx hc zero lp c l =
+    let q : dout c * (base + cv (win_at T D C a c)) - dout' c * (base + cv (win_at T D C a c))
+        ≡ (dout c - dout' c) * (base + cv (win_at T D C a c)) = ring (reify atom) unfold alike in tt in
+    subst (λ u. abs u ≤ (abs base + M + whole T * (M + 𝟙)) * e) (sym q)
+      (mod_vjp-le (λ k. dout k - dout' k) x cv NB T D C a sh base M e h hs M0 e0 hd hx hc zero lp c l)
+mod_vjp-dout dout dout' x cv NB T D C a sh base M e h hs M0 e0 hd hx hc (suc zero) lp c l =
+    let q1 : mod_cvjp dout x T D C a sh c - mod_cvjp dout' x T D C a sh c
+        ≡ (win_sum (λ k. dout k * x k) T D C a c - win_sum (λ k. dout' k * x k) T D C a c)
+          + (shift_vjp dout T D C sh c - shift_vjp dout' T D C sh c) = ring (reify atom) unfold alike in tt in
+    let w = win_sum-le (λ k. dout k * x k - dout' k * x k) NB T D C a c (e * M) h l (mul-nonneg e M e0 M0)
+      (λ k lk. subst (λ u. abs u ≤ e * M) (ring (reify atom) unfold alike in tt)
+                 (abs-mul-le (dout k - dout' k) (x k) _ _ (hd k lk) (hx k lk))) in
+    let s = shift_vjp-le (λ k. dout k - dout' k) NB T D C sh c e hs l e0 hd in
+    let t = abs-add-le _ _ _ _ w s in
+    let BM : 𝟘 ≤ abs base + M = lin (abs-nonneg base & M0) (reify atom) unfold follows in tt in
+    subst (λ u. abs u ≤ (abs base + M + whole T * (M + 𝟙)) * e)
+      (sym (q1 ∙ ap (λ u. u + (shift_vjp dout T D C sh c - shift_vjp dout' T D C sh c))
+                    (win_sum-sub (λ k. dout k * x k) (λ k. dout' k * x k) T D C a c)
+              ∙ ap (λ u. win_sum (λ k. dout k * x k - dout' k * x k) T D C a c + u) (shift_vjp-sub dout dout' T D C sh c)))
+      (lin (t & mul-nonneg (abs base + M) e BM e0) (reify atom) unfold follows in tt)
+mod_vjp-dout dout dout' x cv NB T D C a sh base M e h hs M0 e0 hd hx hc (suc (suc p)) lp c l = absurd omega
+
+-- ---- 7. Modulate's perturbation data
+
+-- x and the conditioning row at most R in size, both windows inside the row, and T * D > 0
+abbrev pub mod_range : (NB T D C a : ℕ) (sh : Option ℕ) → ℝ → (ℕ → RT) → Type 1
+mod_range NB T D C a sh R ins =
+    Within (ins 0) (NB *ℕ (T *ℕ D)) R × (Within (ins 1) (NB *ℕ C) R
+      × ((a +ℕ D ≤ℕ C) × (shift_ok D C sh × (0 <ℕ T *ℕ D))))
+
+-- the output is not empty when an input coordinate exists
+pub mod-out-pos : (NB T D C : ℕ) (p c : ℕ) → p <ℕ 2 → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C) → 0 <ℕ T *ℕ D
+    → 0 <ℕ NB *ℕ (T *ℕ D)
+mod-out-pos NB T D C zero c lp l td = omega
+mod-out-pos NB T D C (suc zero) c lp l td = mul-pos (pos-l c NB C l) td
+mod-out-pos NB T D C (suc (suc p)) c lp l td = absurd omega
+
+-- Modulate, out = x * (base + scale) + shift, the scale and the shift read from windows of the conditioning
+-- row. Range R m: x and the conditioning row at most R in size, both windows inside the row and T * D > 0 (so
+-- that a bound on the upstream gradient is not negative); the margin plays no role (no kink, no domain edge)
+-- beyond bounding the perturbed point by M = R + m. FB = R (|base| + R) + R, LF = |base| + R + M + 1,
+-- JB = |base| + M + T (M + 1), LJ = 1 + T.
+pub modulate_perturb : (S : NodeSem) (NB T D C a : ℕ) (sh : Option ℕ) (base : ℝ)
+    → S.ar ≡ 2 → S.n ≡ NB *ℕ (T *ℕ D) → ((p : ℕ) → S.nin p ≡ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C))
+    → ((ins : ℕ → RT) → (a +ℕ D ≤ℕ C) × shift_ok D C sh → S.Dom ins) → ((ins : ℕ → RT) → S.Sm ins)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ mod_fwd (ins 0) (ins 1) T D C a sh base k)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ)
+        → S.vjp ins d s dout p c ≡ pickR p (dout c * (base + ins 1 (win_at T D C a c))) (mod_cvjp dout (ins 0) T D C a sh c))
+    → PerturbSem S
+modulate_perturb S NB T D C a sh base har hn hnin mkd mks hf hv = record {
+  Range = λ R m ins. mod_range NB T D C a sh R ins;
+  dom = λ R m ins pm r. mkd ins (r.1.1.0, r.1.1.1.0);
+  sm = λ R m ins pm r. mks ins;
+  range_near = λ R m d ins ins' r d0 dm near.
+    (within-near (ins 0) (ins' 0) _ R d r.0 (near_at ins ins' d near 0 ar0),
+     (within-near (ins 1) (ins' 1) _ R d r.1.0 (near_at ins ins' d near 1 ar1), r.1.1));
+  FB = λ R m. R * (abs base + R) + R;
+  LF = λ R m. abs base + R + (R + m) + 𝟙;
+  JB = λ R m. abs base + (R + m) + whole T * ((R + m) + 𝟙);
+  LJ = λ R m. 𝟙 + whole T;
+  fwd_bound = λ R m ins pm r c l.
+    rw (hf ins (mkd ins (r.1.1.0, r.1.1.1.0)) c)
+      (mod_fwd-le (ins 0) (ins 1) NB T D C a sh base R r.1.1.0 r.1.1.1.0 r.0 r.1.0 c (from_n c l));
+  fwd_lip = λ R m d ins ins' pm r d' d0 dd near c l.
+    let RM : R + d ≤ R + m = lin (d0 & dd) (reify atom) unfold follows in tt in
+    rw (hf ins (mkd ins (r.1.1.0, r.1.1.1.0)) c, hf ins' d' c)
+      (mod_fwd-lip (ins 0) (ins 1) (ins' 0) (ins' 1) NB T D C a sh base R (R + m) d r.1.1.0 r.1.1.1.0 r.0 r.1.0
+        (near_at ins ins' d near 0 ar0) (near_at ins ins' d near 1 ar1) d0 RM c (from_n c l));
+  vjp_bound = λ R m g ins pm r dout hd p lp c l.
+    let lp2 : p <ℕ 2 = subst (λ A. p <ℕ A) har lp in
+    let l2 = from_in p c l in
+    let g0 = bound-nonneg (dout 0) g (hd 0 (to_n 0 (mod-out-pos NB T D C p c lp2 l2 r.1.1.1.1))) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    let M0 : 𝟘 ≤ R + m = lin (bound-nonneg (ins 0 0) R (r.0 0 (mod-out-pos NB T D C p c lp2 l2 r.1.1.1.1)) & m0)
+      (reify atom) unfold follows in tt in
+    let RM : R ≤ R + m = lin m0 (reify atom) unfold follows in tt in
+    rw (hv ins (mkd ins (r.1.1.0, r.1.1.1.0)) (mks ins) dout p c)
+      (mod_vjp-le dout (ins 0) (ins 1) NB T D C a sh base (R + m) g r.1.1.0 r.1.1.1.0 M0 g0 (from_within dout g hd)
+        (within-mono (ins 0) _ R (R + m) r.0 RM) (within-mono (ins 1) _ R (R + m) r.1.0 RM) p lp2 c l2);
+  vjp_lip = λ R m d g e ins ins' pm r d' s' dout dout' d0 dd near hd he p lp c l.
+    let lp2 : p <ℕ 2 = subst (λ A. p <ℕ A) har lp in
+    let l2 = from_in p c l in
+    let n0 = to_n 0 (mod-out-pos NB T D C p c lp2 l2 r.1.1.1.1) in
+    let g0 = bound-nonneg (dout 0) g (hd 0 n0) in
+    let e0 = bound-nonneg (dout 0 - dout' 0) e (he 0 n0) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    let M0 : 𝟘 ≤ R + m = lin (bound-nonneg (ins 0 0) R (r.0 0 (mod-out-pos NB T D C p c lp2 l2 r.1.1.1.1)) & m0)
+      (reify atom) unfold follows in tt in
+    let RM : R + d ≤ R + m = lin (d0 & dd) (reify atom) unfold follows in tt in
+    let n0x = near_at ins ins' d near 0 ar0 in
+    let n1x = near_at ins ins' d near 1 ar1 in
+    let first = mod_vjp-lip dout (ins 0) (ins 1) (ins' 0) (ins' 1) NB T D C a sh base g d r.1.1.0 r.1.1.1.0 g0 d0
+      (from_within dout g hd) n0x n1x p lp2 c l2 in
+    let second = mod_vjp-dout dout dout' (ins' 0) (ins' 1) NB T D C a sh base (R + m) e r.1.1.0 r.1.1.1.0 M0 e0
+      (from_near dout dout' e he)
+      (within-mono (ins' 0) _ (R + d) (R + m) (within-near (ins 0) (ins' 0) _ R d r.0 n0x) RM)
+      (within-mono (ins' 1) _ (R + d) (R + m) (within-near (ins 1) (ins' 1) _ R d r.1.0 n1x) RM) p lp2 c l2 in
+    rw (hv ins (mkd ins (r.1.1.0, r.1.1.1.0)) (mks ins) dout p c, hv ins' d' s' dout' p c)
+      (abs-tri _ _ _ _ _ first second); }
+  where
+    ar0 : 0 <ℕ S.ar
+    ar0 = subst (λ A. 0 <ℕ A) (sym har) omega
+
+    ar1 : 1 <ℕ S.ar
+    ar1 = subst (λ A. 1 <ℕ A) (sym har) omega
+
+    to_in : (p c : ℕ) → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C) → c <ℕ S.nin p
+    to_in p c l = subst (λ N. c <ℕ N) (sym (hnin p)) l
+
+    from_in : (p c : ℕ) → c <ℕ S.nin p → c <ℕ pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C)
+    from_in p c l = subst (λ N. c <ℕ N) (hnin p) l
+
+    to_n : (c : ℕ) → c <ℕ NB *ℕ (T *ℕ D) → c <ℕ S.n
+    to_n c l = subst (λ N. c <ℕ N) (sym hn) l
+
+    from_n : (c : ℕ) → c <ℕ S.n → c <ℕ NB *ℕ (T *ℕ D)
+    from_n c l = subst (λ N. c <ℕ N) hn l
+
+    from_within : (x : RT) (b : ℝ) → Within x S.n b → Within x (NB *ℕ (T *ℕ D)) b
+    from_within x b h c l = h c (to_n c l)
+
+    from_near : (x y : RT) (b : ℝ) → Near x y S.n b → Near x y (NB *ℕ (T *ℕ D)) b
+    from_near x y b h c l = h c (to_n c l)
+
+    near_at : (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d → (p : ℕ) → p <ℕ S.ar
+        → Near (ins p) (ins' p) (pickN p (NB *ℕ (T *ℕ D)) (NB *ℕ C)) d
+    near_at ins ins' d h p lp c l = h p lp c (to_in p c l)
+
+-- ---- 8. The softmax of a row: its weights, and how they move with the logits
+
+pub softmax-nonneg : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (j : ℕ) → 𝟘 ≤ softmax s x n pos j
+softmax-nonneg s x n pos j =
+    mul-nonneg _ _ (exp_nonneg (s * x j))
+      (≤_of_< _ _ (inv-pos (sum_exp s x n) (inr (sum_exp-pos s x n pos)) (sum_exp-pos s x n pos)))
+
+pub softmax-sum : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) → sum (λ j. softmax s x n pos j) n ≡ 𝟙
+softmax-sum s x n pos =
+    let I = inv (sum_exp s x n) (inr (sum_exp-pos s x n pos)) in
+    let c : I * sum_exp s x n ≡ sum_exp s x n * I = ring (reify atom) unfold alike in tt in
+    sum-ext (λ j. exp (s * x j) * I) (λ j. I * exp (s * x j)) n (λ j. ring (reify atom) unfold alike in tt)
+      ∙ sum-scale I (λ j. exp (s * x j)) n
+      ∙ c
+      ∙ mul-inv (sum_exp s x n) (inr (sum_exp-pos s x n pos))
+
+pub softmax-le-one : (s : ℝ) (x : ℕ → ℝ) (n : ℕ) (pos : 0 <ℕ n) (j : ℕ) → j <ℕ n → softmax s x n pos j ≤ 𝟙
+softmax-le-one s x n pos j l =
+    subst (λ u. softmax s x n pos j ≤ u) (softmax-sum s x n pos)
+      (term-le-sum (λ j. softmax s x n pos j) n j l (λ k lk. softmax-nonneg s x n pos k))
+
+-- exp u for |u| ≤ η ≤ 1: at most 1 + 2 η, at least 1 - η, and at least 1 / (1 + 2 η)
+pub exp-up : (u η : ℝ) → abs u ≤ η → η ≤ 𝟙 → exp u ≤ 𝟙 + whole 2 * η
+exp-up u η hu h1 =
+    let a0 = abs-nonneg u in
+    let η0 = bound-nonneg u η hu in
+    let lo : neg 𝟙 ≤ u = lin (hu & h1 & Ord.neg-≤-abs ℝ_algebra u) (reify atom) unfold follows in tt in
+    let hi : u ≤ 𝟙 = lin (hu & h1 & Ord.≤-abs ℝ_algebra u) (reify atom) unfold follows in tt in
+    let e = exp_upper u (lo, hi) in
+    let sq : abs u * abs u ≡ u * u = Ord.abs-square ℝ_algebra u in
+    lin (e & of_≡ sq & hu ✕ a0 & hu ✕ η0 & h1 ✕ η0 & hu & Ord.≤-abs ℝ_algebra u) (reify atom) unfold follows in tt
+
+pub exp-bounds : (u η : ℝ) → abs u ≤ η → η ≤ 𝟙
+    → (𝟙 - η ≤ exp u) × ((exp u ≤ 𝟙 + whole 2 * η) × (𝟙 ≤ exp u * (𝟙 + whole 2 * η)))
+exp-bounds u η hu h1 =
+    let lower = exp_lower u in
+    let up = exp-up u η hu h1 in
+    let hn : abs (neg u) ≤ η = subst (λ w. w ≤ η) (sym (Ord.abs-neg ℝ_algebra u)) hu in
+    let upn = exp-up (neg u) η hn h1 in
+    let one = exp-neg u in
+    (lin (lower & hu & Ord.neg-≤-abs ℝ_algebra u) (reify atom) unfold follows in tt,
+     (up, lin (of_≡ one & exp_nonneg u ✕ upn) (reify atom) unfold follows in tt))
+
+-- one weight: wp ρ = w r with r and ρ near 1 gives |wp - w| ≤ 9 η w
+pub rel-step : (w wp r ρ η : ℝ) → 𝟘 ≤ w → 𝟘 ≤ wp → 𝟘 ≤ η → η ≤ 𝟙 → 𝟙 - η ≤ r → r ≤ 𝟙 + whole 2 * η
+    → ρ ≤ 𝟙 + whole 2 * η → 𝟙 ≤ ρ * (𝟙 + whole 2 * η) → wp * ρ ≡ w * r
+    → abs (wp - w) ≤ whole 9 * η * w
+rel-step w wp r ρ η w0 wp0 η0 η1 r1 r2 ρ2 ρ1 e =
+    let p12 : 𝟘 ≤ 𝟙 + whole 2 * η = lin η0 (reify atom) unfold follows in tt in
+    let F1 : w * r ≤ w * (𝟙 + whole 2 * η) = lin (w0 ✕ r2) (reify atom) unfold follows in tt in
+    let F2 : η * η ≤ η = lin (η0 ✕ η1) (reify atom) unfold follows in tt in
+    let up : wp - w ≤ whole 9 * η * w =
+      lin (wp0 ✕ ρ1 & multiple (𝟙 + whole 2 * η) (of_≡ e) & F1 ✕ p12 & F2 ✕ w0 & w0 ✕ η0)
+        (reify atom) unfold follows in tt in
+    let down : neg (wp - w) ≤ whole 9 * η * w =
+      Ord.≤_cases ℝ_algebra w wp
+        (λ h. lin (h & w0 ✕ η0) (reify atom) unfold follows in tt)
+        (λ h. let G : (w - wp) * (𝟙 + whole 2 * η) ≤ whole 3 * η * w =
+                lin (wp0 ✕ ρ2 & of_≡ e & w0 ✕ r1) (reify atom) unfold follows in tt in
+              lin (G & h ✕ η0 & w0 ✕ η0) (reify atom) unfold follows in tt) in
+    Ord.abs-≤ ℝ_algebra _ _ up down
+
+-- the weights of two rows whose scaled logits differ by at most η ≤ 1: |w' - w| ≤ 9 η w
+pub softmax-rel : (s : ℝ) (x x' : ℕ → ℝ) (n : ℕ) (pos pos' : 0 <ℕ n) (η : ℝ) → 𝟘 ≤ η → η ≤ 𝟙
+    → ((j : ℕ) → j <ℕ n → abs (s * x' j - s * x j) ≤ η)
+    → (j : ℕ) → j <ℕ n → abs (softmax s x' n pos' j - softmax s x n pos j) ≤ whole 9 * η * softmax s x n pos j
+softmax-rel s x x' n pos pos' η η0 η1 hx j l =
+    let hZ : sum_exp s x n # 𝟘 = inr (sum_exp-pos s x n pos) in
+    let hZ' : sum_exp s x' n # 𝟘 = inr (sum_exp-pos s x' n pos') in
+    let I : ℝ = inv (sum_exp s x n) hZ in
+    let I' : ℝ = inv (sum_exp s x' n) hZ' in
+    let r : ℕ → ℝ = λ k. exp (s * x' k - s * x k) in
+    let w : ℕ → ℝ = λ k. softmax s x n pos k in
+    let er : (k : ℕ) → exp (s * x' k) ≡ exp (s * x k) * r k = λ k.
+      ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add (s * x k) (s * x' k - s * x k) in
+    let ρ : ℝ = sum (λ k. w k * r k) n in
+    let eρ : sum_exp s x' n * I ≡ ρ =
+      let c : sum_exp s x' n * I ≡ I * sum_exp s x' n = ring (reify atom) unfold alike in tt in
+      c ∙ sym (sum-scale I (λ k. exp (s * x' k)) n)
+        ∙ sum-ext (λ k. I * exp (s * x' k)) (λ k. w k * r k) n (λ k.
+            ap (λ u. I * u) (er k) ∙ ring (reify atom) unfold alike in tt) in
+    let rb : (k : ℕ) → k <ℕ n
+        → (𝟙 - η ≤ r k) × ((r k ≤ 𝟙 + whole 2 * η) × (𝟙 ≤ r k * (𝟙 + whole 2 * η))) =
+      λ k lk. exp-bounds (s * x' k - s * x k) η (hx k lk) η1 in
+    let w1 : sum w n ≡ 𝟙 = softmax-sum s x n pos in
+    let ρ2 : ρ ≤ 𝟙 + whole 2 * η =
+      let m = sum_mono (λ k. w k * r k) (λ k. (𝟙 + whole 2 * η) * w k) n (λ k lk.
+        lin (softmax-nonneg s x n pos k ✕ (rb k lk).1.0) (reify atom) unfold follows in tt) in
+      lin (m & of_≡ (sum-scale (𝟙 + whole 2 * η) w n) & multiple (𝟙 + whole 2 * η) (of_≡ w1)) (reify atom) unfold follows in tt in
+    let ρ1 : 𝟙 ≤ ρ * (𝟙 + whole 2 * η) =
+      let m = sum_mono w (λ k. (𝟙 + whole 2 * η) * (w k * r k)) n (λ k lk.
+        lin (softmax-nonneg s x n pos k ✕ (rb k lk).1.1) (reify atom) unfold follows in tt) in
+      lin (m & of_≡ (sum-scale (𝟙 + whole 2 * η) (λ k. w k * r k) n) & of_≡ w1) (reify atom) unfold follows in tt in
+    let e : softmax s x' n pos' j * ρ ≡ w j * r j =
+      to_≡ (lin (multiple (exp (s * x' j) * I') (of_≡ eρ)
+                 & multiple (exp (s * x' j) * I) (of_≡ (mul-inv (sum_exp s x' n) hZ'))
+                 & multiple I (of_≡ (er j))) (reify atom) unfold follows in tt) in
+    rel-step (w j) (softmax s x' n pos' j) (r j) ρ η (softmax-nonneg s x n pos j) (softmax-nonneg s x' n pos' j)
+      η0 η1 (rb j l).0 (rb j l).1.0 ρ2 ρ1 e
+
+pub abs-self : (x : ℝ) → 𝟘 ≤ x → abs x ≤ x
+abs-self x h = lin (of_≡ (Ord.abs_of_nonneg ℝ_algebra x h)) (reify atom) unfold follows in tt
+
+-- for any η ≥ 0: the weights move by at most 9 η in all
+pub softmax-L1 : (s : ℝ) (x x' : ℕ → ℝ) (n : ℕ) (pos pos' : 0 <ℕ n) (η : ℝ) → 𝟘 ≤ η
+    → ((j : ℕ) → j <ℕ n → abs (s * x' j - s * x j) ≤ η)
+    → sum (λ j. abs (softmax s x' n pos' j - softmax s x n pos j)) n ≤ whole 9 * η
+softmax-L1 s x x' n pos pos' η η0 hx =
+    Ord.≤_cases ℝ_algebra η 𝟙
+      (λ h1.
+        let m = sum_mono (λ j. abs (softmax s x' n pos' j - softmax s x n pos j)) (λ j. (whole 9 * η) * softmax s x n pos j) n
+          (λ j l. lin (softmax-rel s x x' n pos pos' η η0 h1 hx j l) (reify atom) unfold follows in tt) in
+        lin (m & of_≡ (sum-scale (whole 9 * η) (λ j. softmax s x n pos j) n)
+               & multiple (whole 9 * η) (of_≡ (softmax-sum s x n pos))) (reify atom) unfold follows in tt)
+      (λ h1.
+        let m = sum_mono (λ j. abs (softmax s x' n pos' j - softmax s x n pos j)) (λ j. softmax s x' n pos' j + softmax s x n pos j) n
+          (λ j l. abs-sub-le _ _ _ _ (abs-self _ (softmax-nonneg s x' n pos' j)) (abs-self _ (softmax-nonneg s x n pos j))) in
+        lin (m & of_≡ (sum-add (λ j. softmax s x' n pos' j) (λ j. softmax s x n pos j) n)
+               & of_≡ (softmax-sum s x' n pos') & of_≡ (softmax-sum s x n pos) & h1) (reify atom) unfold follows in tt)
+
+-- and each weight by at most 9 η
+pub softmax-pt : (s : ℝ) (x x' : ℕ → ℝ) (n : ℕ) (pos pos' : 0 <ℕ n) (η : ℝ) → 𝟘 ≤ η
+    → ((j : ℕ) → j <ℕ n → abs (s * x' j - s * x j) ≤ η)
+    → (j : ℕ) → j <ℕ n → abs (softmax s x' n pos' j - softmax s x n pos j) ≤ whole 9 * η
+softmax-pt s x x' n pos pos' η η0 hx j l =
+    lin (term-le-sum (λ j. abs (softmax s x' n pos' j - softmax s x n pos j)) n j l (λ k lk. abs-nonneg _)
+         & softmax-L1 s x x' n pos pos' η η0 hx) (reify atom) unfold follows in tt
+
+-- ---- 9. Attention, one query row: q its query, kk and vv the keys and values of the L tokens it sees
+
+-- a sum of terms a k * w k with w k ≥ 0 and |a k| ≤ A is at most (sum w) * A in size
+pub wsum-le-r : (w a : ℕ → ℝ) (n : ℕ) (A : ℝ) → ((k : ℕ) → k <ℕ n → 𝟘 ≤ w k) → ((k : ℕ) → k <ℕ n → abs (a k) ≤ A)
+    → abs (sum (λ k. a k * w k) n) ≤ sum w n * A
+wsum-le-r w a n A hw ha =
+    subst (λ u. abs u ≤ sum w n * A)
+      (sum-ext (λ k. w k * a k) (λ k. a k * w k) n (λ k. ring (reify atom) unfold alike in tt))
+      (wsum-le w a n A hw ha)
+
+-- the row's output, sum_j w_j v_je, is at most M when the values are
+pub row-out-le : (s : ℝ) (q : ℕ → ℝ) (kk vv : ℕ → ℕ → ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (e : ℕ) (M : ℝ)
+    → ((j : ℕ) → j <ℕ L → abs (vv j e) ≤ M)
+    → abs (sum (λ j. row_w s q kk L dh pos j * vv j e) L) ≤ M
+row-out-le s q kk vv L dh pos e M hv =
+    lin (wsum-le (λ j. row_w s q kk L dh pos j) (λ j. vv j e) L M (λ j l. softmax-nonneg _ _ L pos j) hv
+         & multiple M (of_≡ (softmax-sum s (λ j. sum (λ e. q e * kk j e) dh) L pos))) (reify atom) unfold follows in tt
+
+-- the scaled scores move by at most |s| dh (d M + M d) when the query and the keys move by d
+pub score-lip : (s : ℝ) (q q' : ℕ → ℝ) (kk kk' : ℕ → ℕ → ℝ) (dh j : ℕ) (M d : ℝ)
+    → ((e : ℕ) → e <ℕ dh → abs (q e) ≤ M) → ((e : ℕ) → e <ℕ dh → abs (kk' j e) ≤ M)
+    → ((e : ℕ) → e <ℕ dh → abs (q' e - q e) ≤ d) → ((e : ℕ) → e <ℕ dh → abs (kk' j e - kk j e) ≤ d)
+    → abs (s * sum (λ e. q' e * kk' j e) dh - s * sum (λ e. q e * kk j e) dh) ≤ abs s * (whole dh * (d * M + M * d))
+score-lip s q q' kk kk' dh j M d hq hk dq dk =
+    let t = sum-abs-le (λ e. q' e * kk' j e - q e * kk j e) dh (d * M + M * d)
+      (λ e l. abs-mul-diff (q' e) (kk' j e) (q e) (kk j e) M M d d (dq e l) (hk e l) (hq e l) (dk e l)) in
+    let r1 : s * sum (λ e. q' e * kk' j e) dh - s * sum (λ e. q e * kk j e) dh
+        ≡ s * (sum (λ e. q' e * kk' j e) dh - sum (λ e. q e * kk j e) dh) = ring (reify atom) unfold alike in tt in
+    let e : s * sum (λ e. q' e * kk' j e) dh - s * sum (λ e. q e * kk j e) dh
+        ≡ s * sum (λ e. q' e * kk' j e - q e * kk j e) dh =
+      r1 ∙ ap (λ u. s * u) (sym (sum-sub (λ e. q' e * kk' j e) (λ e. q e * kk j e) dh)) in
+    subst (λ u. abs u ≤ abs s * (whole dh * (d * M + M * d))) (sym e)
+      (abs-mul-le s _ (abs s) _ (≤_refl (abs s)) t)
+
+-- the row's output moves by at most M (9 η) + d when the scaled scores move by η and the values by d
+pub row-out-lip : (s : ℝ) (q q' : ℕ → ℝ) (kk kk' vv vv' : ℕ → ℕ → ℝ) (L dh : ℕ) (pos pos' : 0 <ℕ L) (e : ℕ) (M d η : ℝ)
+    → 𝟘 ≤ η → ((j : ℕ) → j <ℕ L → abs (vv j e) ≤ M) → ((j : ℕ) → j <ℕ L → abs (vv j e - vv' j e) ≤ d)
+    → ((j : ℕ) → j <ℕ L → abs (s * sum (λ e. q' e * kk' j e) dh - s * sum (λ e. q e * kk j e) dh) ≤ η)
+    → abs (sum (λ j. row_w s q kk L dh pos j * vv j e) L - sum (λ j. row_w s q' kk' L dh pos' j * vv' j e) L)
+        ≤ M * (whole 9 * η) + d
+row-out-lip s q q' kk kk' vv vv' L dh pos pos' e M d η η0 hv dv hs =
+    let w : ℕ → ℝ = λ j. row_w s q kk L dh pos j in
+    let w' : ℕ → ℝ = λ j. row_w s q' kk' L dh pos' j in
+    let M0 : 𝟘 ≤ M = bound-nonneg (vv 0 e) M (hv 0 pos) in
+    let m = sum_mono (λ j. abs (w j * vv j e - w' j * vv' j e)) (λ j. M * abs (w' j - w j) + d * w' j) L
+      (λ j l. lin (abs-mul-diff (w j) (vv j e) (w' j) (vv' j e) (w' j) M (abs (w' j - w j)) d
+                     (abs-swap (w' j) (w j) _ (≤_refl _)) (hv j l) (abs-self _ (softmax-nonneg _ _ L pos' j)) (dv j l))
+              (reify atom) unfold follows in tt) in
+    let s1 = abs-sum (λ j. w j * vv j e - w' j * vv' j e) L in
+    let L1 = softmax-L1 s (λ j. sum (λ e. q e * kk j e) dh) (λ j. sum (λ e. q' e * kk' j e) dh) L pos pos' η η0 hs in
+    let sp = sum-add (λ j. M * abs (w' j - w j)) (λ j. d * w' j) L in
+    let e1 : sum (λ j. w j * vv j e) L - sum (λ j. w' j * vv' j e) L ≡ sum (λ j. w j * vv j e - w' j * vv' j e) L =
+      sym (sum-sub (λ j. w j * vv j e) (λ j. w' j * vv' j e) L) in
+    subst (λ u. abs u ≤ M * (whole 9 * η) + d) (sym e1)
+      (lin (s1 & m & of_≡ sp & of_≡ (sum-scale M (λ j. abs (w' j - w j)) L) & of_≡ (sum-scale d w' L)
+            & multiple d (of_≡ (softmax-sum s (λ j. sum (λ e. q' e * kk' j e) dh) L pos')) & M0 ✕ L1)
+        (reify atom) unfold follows in tt)
+
+-- dw_j = sum_e g_e v_je, the row's dot sum_m dw_m w_m, and ds_j = s w_j (dw_j - dot): their sizes
+pub row-dw-le : (g : ℕ → ℝ) (vv : ℕ → ℕ → ℝ) (dh j : ℕ) (G M : ℝ)
+    → ((e : ℕ) → e <ℕ dh → abs (g e) ≤ G) → ((e : ℕ) → e <ℕ dh → abs (vv j e) ≤ M)
+    → abs (row_dw g vv dh j) ≤ whole dh * (G * M)
+row-dw-le g vv dh j G M hg hv =
+    sum-abs-le (λ e. g e * vv j e) dh (G * M) (λ e l. abs-mul-le _ _ _ _ (hg e l) (hv e l))
+
+pub row-dot-le : (s : ℝ) (q g : ℕ → ℝ) (kk vv : ℕ → ℕ → ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (G M : ℝ)
+    → ((e : ℕ) → e <ℕ dh → abs (g e) ≤ G) → ((j e : ℕ) → j <ℕ L → e <ℕ dh → abs (vv j e) ≤ M)
+    → abs (sum (λ m. row_dw g vv dh m * row_w s q kk L dh pos m) L) ≤ whole dh * (G * M)
+row-dot-le s q g kk vv L dh pos G M hg hv =
+    lin (wsum-le-r (λ m. row_w s q kk L dh pos m) (λ m. row_dw g vv dh m) L (whole dh * (G * M))
+           (λ m l. softmax-nonneg _ _ L pos m) (λ m l. row-dw-le g vv dh m G M hg (λ e le. hv m e l le))
+         & multiple (whole dh * (G * M)) (of_≡ (softmax-sum s (λ j. sum (λ e. q e * kk j e) dh) L pos)))
+      (reify atom) unfold follows in tt
+
+pub weight-le : (s : ℝ) (q : ℕ → ℝ) (kk : ℕ → ℕ → ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (j : ℕ) → j <ℕ L
+    → abs (row_w s q kk L dh pos j) ≤ 𝟙
+weight-le s q kk L dh pos j l =
+    lin (abs-self _ (softmax-nonneg s (λ j. sum (λ e. q e * kk j e) dh) L pos j)
+         & softmax-le-one s (λ j. sum (λ e. q e * kk j e) dh) L pos j l) (reify atom) unfold follows in tt
+
+pub row-ds-le : (s : ℝ) (q g : ℕ → ℝ) (kk vv : ℕ → ℕ → ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (G M : ℝ) (j : ℕ) → j <ℕ L
+    → ((e : ℕ) → e <ℕ dh → abs (g e) ≤ G) → ((j e : ℕ) → j <ℕ L → e <ℕ dh → abs (vv j e) ≤ M)
+    → abs (row_ds s q g kk vv L dh pos j) ≤ abs s * (whole 2 * (whole dh * (G * M)))
+row-ds-le s q g kk vv L dh pos G M j l hg hv =
+    let sw = abs-mul-le s (row_w s q kk L dh pos j) (abs s) 𝟙 (≤_refl (abs s)) (weight-le s q kk L dh pos j l) in
+    let X = abs-sub-le _ _ _ _ (row-dw-le g vv dh j G M hg (λ e le. hv j e l le)) (row-dot-le s q g kk vv L dh pos G M hg hv) in
+    lin (abs-mul-le _ _ _ _ sw X) (reify atom) unfold follows in tt
+
+-- ds_j is linear in the output's gradient g
+pub row-dw-sub : (g g' : ℕ → ℝ) (vv : ℕ → ℕ → ℝ) (dh j : ℕ)
+    → row_dw g vv dh j - row_dw g' vv dh j ≡ row_dw (λ e. g e - g' e) vv dh j
+row-dw-sub g g' vv dh j =
+    sym (sum-sub (λ e. g e * vv j e) (λ e. g' e * vv j e) dh)
+      ∙ sum-ext (λ e. g e * vv j e - g' e * vv j e) (λ e. (g e - g' e) * vv j e) dh (λ e. ring (reify atom) unfold alike in tt)
+
+pub row-ds-sub : (s : ℝ) (q g g' : ℕ → ℝ) (kk vv : ℕ → ℕ → ℝ) (L dh : ℕ) (pos : 0 <ℕ L) (j : ℕ)
+    → row_ds s q g kk vv L dh pos j - row_ds s q g' kk vv L dh pos j ≡ row_ds s q (λ e. g e - g' e) kk vv L dh pos j
+row-ds-sub s q g g' kk vv L dh pos j =
+    let w : ℕ → ℝ = λ m. row_w s q kk L dh pos m in
+    let dots : sum (λ m. row_dw g vv dh m * w m) L - sum (λ m. row_dw g' vv dh m * w m) L
+        ≡ sum (λ m. row_dw (λ e. g e - g' e) vv dh m * w m) L =
+      sym (sum-sub (λ m. row_dw g vv dh m * w m) (λ m. row_dw g' vv dh m * w m) L)
+        ∙ sum-ext (λ m. row_dw g vv dh m * w m - row_dw g' vv dh m * w m) (λ m. row_dw (λ e. g e - g' e) vv dh m * w m) L
+            (λ m. let r : row_dw g vv dh m * w m - row_dw g' vv dh m * w m ≡ (row_dw g vv dh m - row_dw g' vv dh m) * w m =
+                    ring (reify atom) unfold alike in tt in
+                  r ∙ ap (λ u. u * w m) (row-dw-sub g g' vv dh m)) in
+    let r : row_ds s q g kk vv L dh pos j - row_ds s q g' kk vv L dh pos j
+        ≡ s * w j * ((row_dw g vv dh j - row_dw g' vv dh j)
+                     - (sum (λ m. row_dw g vv dh m * w m) L - sum (λ m. row_dw g' vv dh m * w m) L)) =
+      ring (reify atom) unfold alike in tt in
+    r ∙ ap₂ (λ u v. s * w j * (u - v)) (row-dw-sub g g' vv dh j) dots
+
+-- ds_j moves by at most |s| dh G (27 η M + 2 d) when the scaled scores move by η and the values by d (g fixed)
+pub row-ds-lip : (s : ℝ) (q q' g : ℕ → ℝ) (kk kk' vv vv' : ℕ → ℕ → ℝ) (L dh : ℕ) (pos pos' : 0 <ℕ L) (G M d η : ℝ) (j : ℕ)
+    → j <ℕ L → 𝟘 ≤ G → 𝟘 ≤ M → 𝟘 ≤ d → 𝟘 ≤ η
+    → ((e : ℕ) → e <ℕ dh → abs (g e) ≤ G)
+    → ((j e : ℕ) → j <ℕ L → e <ℕ dh → abs (vv j e) ≤ M) → ((j e : ℕ) → j <ℕ L → e <ℕ dh → abs (vv' j e) ≤ M)
+    → ((j e : ℕ) → j <ℕ L → e <ℕ dh → abs (vv j e - vv' j e) ≤ d)
+    → ((j : ℕ) → j <ℕ L → abs (s * sum (λ e. q' e * kk' j e) dh - s * sum (λ e. q e * kk j e) dh) ≤ η)
+    → abs (row_ds s q g kk vv L dh pos j - row_ds s q' g kk' vv' L dh pos' j)
+        ≤ abs s * (whole dh * G * (whole 27 * η * M + whole 2 * d))
+row-ds-lip s q q' g kk kk' vv vv' L dh pos pos' G M d η j l G0 M0 d0 η0 hg hv hv' dv hs =
+    let w : ℕ → ℝ = λ m. row_w s q kk L dh pos m in
+    let w' : ℕ → ℝ = λ m. row_w s q' kk' L dh pos' m in
+    let dw : ℕ → ℝ = λ m. row_dw g vv dh m in
+    let dw' : ℕ → ℝ = λ m. row_dw g vv' dh m in
+    let dot : ℝ = sum (λ m. dw m * w m) L in
+    let dot' : ℝ = sum (λ m. dw' m * w' m) L in
+    let x : ℕ → ℝ = λ j. sum (λ e. q e * kk j e) dh in
+    let x' : ℕ → ℝ = λ j. sum (λ e. q' e * kk' j e) dh in
+    -- the weights
+    let L1 = softmax-L1 s x x' L pos pos' η η0 hs in
+    let wj : abs (w j - w' j) ≤ whole 9 * η =
+      abs-swap (w' j) (w j) _ (softmax-pt s x x' L pos pos' η η0 hs j l) in
+    -- dw and its change
+    let dwd : (m : ℕ) → m <ℕ L → abs (dw m - dw' m) ≤ whole dh * (G * d) = λ m lm.
+      let e1 : dw m - dw' m ≡ sum (λ e. g e * (vv m e - vv' m e)) dh =
+        sym (sum-sub (λ e. g e * vv m e) (λ e. g e * vv' m e) dh)
+          ∙ sum-ext (λ e. g e * vv m e - g e * vv' m e) (λ e. g e * (vv m e - vv' m e)) dh (λ e. ring (reify atom) unfold alike in tt) in
+      subst (λ u. abs u ≤ whole dh * (G * d)) (sym e1)
+        (sum-abs-le (λ e. g e * (vv m e - vv' m e)) dh (G * d) (λ e le. abs-mul-le _ _ _ _ (hg e le) (dv m e lm le))) in
+    let dwb : (m : ℕ) → m <ℕ L → abs (dw m) ≤ whole dh * (G * M) = λ m lm. row-dw-le g vv dh m G M hg (λ e le. hv m e lm le) in
+    let dwb' : (m : ℕ) → m <ℕ L → abs (dw' m) ≤ whole dh * (G * M) = λ m lm. row-dw-le g vv' dh m G M hg (λ e le. hv' m e lm le) in
+    -- the dot and its change
+    let dotb : abs dot ≤ whole dh * (G * M) = row-dot-le s q g kk vv L dh pos G M hg hv in
+    let dotd : abs (dot - dot') ≤ whole dh * (G * d) + whole dh * (G * M) * (whole 9 * η) =
+      let m = sum_mono (λ m. abs (dw m * w m - dw' m * w' m)) (λ m. whole dh * (G * d) * w m + whole dh * (G * M) * abs (w' m - w m)) L
+        (λ m lm. abs-mul-diff (dw m) (w m) (dw' m) (w' m) (whole dh * (G * M)) (w m) (whole dh * (G * d)) (abs (w' m - w m))
+                   (dwd m lm) (abs-self _ (softmax-nonneg s x L pos m)) (dwb' m lm) (abs-swap (w' m) (w m) _ (≤_refl _))) in
+      let s1 = abs-sum (λ m. dw m * w m - dw' m * w' m) L in
+      let e1 : dot - dot' ≡ sum (λ m. dw m * w m - dw' m * w' m) L = sym (sum-sub (λ m. dw m * w m) (λ m. dw' m * w' m) L) in
+      let GM0 : 𝟘 ≤ whole dh * (G * M) = mul-nonneg _ _ (whole_nonneg ℝ dh) (mul-nonneg G M G0 M0) in
+      subst (λ u. abs u ≤ whole dh * (G * d) + whole dh * (G * M) * (whole 9 * η)) (sym e1)
+        (lin (s1 & m & of_≡ (sum-add (λ m. whole dh * (G * d) * w m) (λ m. whole dh * (G * M) * abs (w' m - w m)) L)
+              & of_≡ (sum-scale (whole dh * (G * d)) w L) & of_≡ (sum-scale (whole dh * (G * M)) (λ m. abs (w' m - w m)) L)
+              & multiple (whole dh * (G * d)) (of_≡ (softmax-sum s x L pos)) & GM0 ✕ L1)
+          (reify atom) unfold follows in tt) in
+    -- X = dw_j - dot and its change
+    let Xb : abs (dw j - dot) ≤ whole dh * (G * M) + whole dh * (G * M) = abs-sub-le _ _ _ _ (dwb j l) dotb in
+    let Xd : abs ((dw j - dot) - (dw' j - dot')) ≤ whole dh * (G * d) + (whole dh * (G * d) + whole dh * (G * M) * (whole 9 * η)) =
+      let e2 : (dw j - dot) - (dw' j - dot') ≡ (dw j - dw' j) - (dot - dot') = ring (reify atom) unfold alike in tt in
+      subst (λ u. abs u ≤ whole dh * (G * d) + (whole dh * (G * d) + whole dh * (G * M) * (whole 9 * η))) (sym e2)
+        (abs-sub-le _ _ _ _ (dwd j l) dotd) in
+    let P = abs-mul-diff (w j) (dw j - dot) (w' j) (dw' j - dot') 𝟙 (whole dh * (G * M) + whole dh * (G * M)) (whole 9 * η)
+      (whole dh * (G * d) + (whole dh * (G * d) + whole dh * (G * M) * (whole 9 * η))) wj Xb (weight-le s q' kk' L dh pos' j l) Xd in
+    let e3 : row_ds s q g kk vv L dh pos j - row_ds s q' g kk' vv' L dh pos' j
+        ≡ s * (w j * (dw j - dot) - w' j * (dw' j - dot')) = ring (reify atom) unfold alike in tt in
+    subst (λ u. abs u ≤ abs s * (whole dh * G * (whole 27 * η * M + whole 2 * d))) (sym e3)
+      (lin (abs-mul-le s _ (abs s) _ (≤_refl (abs s)) P) (reify atom) unfold follows in tt)
+
+-- ---- 10. Attention: the rows of qkv [NB, T, 3 D] and of the output's gradient [NB, T, D]
+
+pub q-bound : (X : RT) (NB T D H dh b h i : ℕ) (M : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → b <ℕ NB → h <ℕ H → i <ℕ T → (e : ℕ) → e <ℕ dh → abs (hq X T D dh b h i e) ≤ M
+q-bound X NB T D H dh b h i M hd hx lb lh li e le =
+    hx _ (at2-lt NB T (3 *ℕ D) b i (h *ℕ dh +ℕ e) lb li (let q = head-lt D H dh h e hd lh le in omega))
+
+pub k-bound : (X : RT) (NB T D H dh b h : ℕ) (M : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → b <ℕ NB → h <ℕ H → (j e : ℕ) → j <ℕ T → e <ℕ dh → abs (hk X T D dh b h j e) ≤ M
+k-bound X NB T D H dh b h M hd hx lb lh j e lj le =
+    hx _ (at2-lt NB T (3 *ℕ D) b j (D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = head-lt D H dh h e hd lh le in omega))
+
+pub v-bound : (X : RT) (NB T D H dh b h : ℕ) (M : ℝ) → H *ℕ dh ≡ D → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → b <ℕ NB → h <ℕ H → (j e : ℕ) → j <ℕ T → e <ℕ dh → abs (hv X T D dh b h j e) ≤ M
+v-bound X NB T D H dh b h M hd hx lb lh j e lj le =
+    hx _ (at2-lt NB T (3 *ℕ D) b j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = head-lt D H dh h e hd lh le in omega))
+
+pub g-bound : (dout : RT) (NB T D H dh b h i : ℕ) (G : ℝ) → H *ℕ dh ≡ D → Within dout (NB *ℕ (T *ℕ D)) G
+    → b <ℕ NB → h <ℕ H → i <ℕ T → (e : ℕ) → e <ℕ dh → abs (hg dout T D dh b h i e) ≤ G
+g-bound dout NB T D H dh b h i G hd hg lb lh li e le =
+    hg _ (at2-lt NB T D b i (h *ℕ dh +ℕ e) lb li (head-lt D H dh h e hd lh le))
+
+-- the same for the change between two points within d
+pub q-near : (X X' : RT) (NB T D H dh b h i : ℕ) (d : ℝ) → H *ℕ dh ≡ D → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d
+    → b <ℕ NB → h <ℕ H → i <ℕ T → (e : ℕ) → e <ℕ dh → abs (hq X T D dh b h i e - hq X' T D dh b h i e) ≤ d
+q-near X X' NB T D H dh b h i d hd hx lb lh li e le =
+    hx _ (at2-lt NB T (3 *ℕ D) b i (h *ℕ dh +ℕ e) lb li (let q = head-lt D H dh h e hd lh le in omega))
+
+pub k-near : (X X' : RT) (NB T D H dh b h : ℕ) (d : ℝ) → H *ℕ dh ≡ D → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d
+    → b <ℕ NB → h <ℕ H → (j e : ℕ) → j <ℕ T → e <ℕ dh → abs (hk X T D dh b h j e - hk X' T D dh b h j e) ≤ d
+k-near X X' NB T D H dh b h d hd hx lb lh j e lj le =
+    hx _ (at2-lt NB T (3 *ℕ D) b j (D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = head-lt D H dh h e hd lh le in omega))
+
+pub v-near : (X X' : RT) (NB T D H dh b h : ℕ) (d : ℝ) → H *ℕ dh ≡ D → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d
+    → b <ℕ NB → h <ℕ H → (j e : ℕ) → j <ℕ T → e <ℕ dh → abs (hv X T D dh b h j e - hv X' T D dh b h j e) ≤ d
+v-near X X' NB T D H dh b h d hd hx lb lh j e lj le =
+    hx _ (at2-lt NB T (3 *ℕ D) b j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)) lb lj (let q = head-lt D H dh h e hd lh le in omega))
+
+-- the tokens a query row sees are tokens
+pub lim-lt : (c : Bool) (T i j : ℕ) → i <ℕ T → j <ℕ lim c T i → j <ℕ T
+lim-lt c T i j li lj = lt_of_lt_of_le lj (lim-le c T i li)
+
+-- the last query row sees every token
+pub lim-last : (c : Bool) (T : ℕ) → 0 <ℕ T → lim c T (T -ℕ 1) ≡ T
+lim-last true T p = omega
+lim-last false T p = refl
+
+-- the scaled scores of row i of head h move by at most η = |s| dh (d M + M d)
+pub att-score-lip : (s : ℝ) (c : Bool) (X X' : RT) (NB T D H dh b h i : ℕ) (M d : ℝ) → H *ℕ dh ≡ D
+    → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d
+    → b <ℕ NB → h <ℕ H → i <ℕ T → (j : ℕ) → j <ℕ lim c T i
+    → abs (s * sum (λ e. hq X' T D dh b h i e * hk X' T D dh b h j e) dh - s * sum (λ e. hq X T D dh b h i e * hk X T D dh b h j e) dh)
+        ≤ abs s * (whole dh * (d * M + M * d))
+att-score-lip s c X X' NB T D H dh b h i M d hd hx hx' nx lb lh li j lj =
+    let jT = lim-lt c T i j li lj in
+    score-lip s (hq X T D dh b h i) (hq X' T D dh b h i) (hk X T D dh b h) (hk X' T D dh b h) dh j M d
+      (q-bound X NB T D H dh b h i M hd hx lb lh li) (λ e le. k-bound X' NB T D H dh b h M hd hx' lb lh j e jT le)
+      (λ e le. abs-swap _ _ d (q-near X X' NB T D H dh b h i d hd nx lb lh li e le))
+      (λ e le. abs-swap _ _ d (k-near X X' NB T D H dh b h d hd nx lb lh j e jT le))
+
+-- ---- 11. Attention: the output and the three gradients of one batch item and head, their sizes
+
+pub att_out-le : (s : ℝ) (c : Bool) (X : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (b h i e : ℕ) (M : ℝ) → H *ℕ dh ≡ D
+    → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh
+    → abs (att_out s c X T D dh tp b h i e) ≤ M
+att_out-le s c X NB T D H dh tp b h i e M hd hx lb lh li le =
+    row-out-le s (hq X T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) e M
+      (λ j lj. v-bound X NB T D H dh b h M hd hx lb lh j e (lim-lt c T i j li lj) le)
+
+pub att_dq-le : (s : ℝ) (c : Bool) (X dout : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (b h i e : ℕ) (M G : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within dout (NB *ℕ (T *ℕ D)) G
+    → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh
+    → abs (att_dq s c X dout T D dh tp b h i e) ≤ whole T * (abs s * (whole 2 * (whole dh * (G * M))) * M)
+att_dq-le s c X dout NB T D H dh tp b h i e M G hd M0 G0 hx hgd lb lh li le =
+    let P0 : 𝟘 ≤ abs s * (whole 2 * (whole dh * (G * M))) * M =
+      mul-nonneg _ _ (mul-nonneg _ _ (abs-nonneg s) (mul-nonneg _ _ (whole_nonneg ℝ 2) (mul-nonneg _ _ (whole_nonneg ℝ dh) (mul-nonneg G M G0 M0)))) M0 in
+    let t = sum-abs-le _ (lim c T i) (abs s * (whole 2 * (whole dh * (G * M))) * M) (λ j lj.
+      abs-mul-le _ _ _ _
+        (row-ds-le s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp)
+           G M j lj (g-bound dout NB T D H dh b h i G hd hgd lb lh li)
+           (λ j' e' lj' le'. v-bound X NB T D H dh b h M hd hx lb lh j' e' (lim-lt c T i j' li lj') le'))
+        (k-bound X NB T D H dh b h M hd hx lb lh j e (lim-lt c T i j li lj) le)) in
+    let wl = whole_mono ℝ (lim c T i) T (lim-le c T i li) in
+    lin (t & wl ✕ P0) (reify atom) unfold follows in tt
+
+pub att_dk-le : (s : ℝ) (c : Bool) (X dout : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ) (M G : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within dout (NB *ℕ (T *ℕ D)) G
+    → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (att_dk s c X dout T D dh tp b h j e) ≤ whole T * (abs s * (whole 2 * (whole dh * (G * M))) * M)
+att_dk-le s c X dout NB T D H dh tp b h j e M G hd M0 G0 hx hgd lb lh lj le =
+    let P0 : 𝟘 ≤ abs s * (whole 2 * (whole dh * (G * M))) * M =
+      mul-nonneg _ _ (mul-nonneg _ _ (abs-nonneg s) (mul-nonneg _ _ (whole_nonneg ℝ 2) (mul-nonneg _ _ (whole_nonneg ℝ dh) (mul-nonneg G M G0 M0)))) M0 in
+    sum-abs-le _ T (abs s * (whole 2 * (whole dh * (G * M))) * M) (λ i li.
+      cond-abs-le (ltb j (lim c T i)) _ _ P0 (λ ej.
+        let ljL : j <ℕ lim c T i = (ltb-eq-true_iff j (lim c T i)).0 ej in
+        abs-mul-le _ _ _ _
+          (row-ds-le s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp)
+             G M j ljL (g-bound dout NB T D H dh b h i G hd hgd lb lh li)
+             (λ j' e' lj' le'. v-bound X NB T D H dh b h M hd hx lb lh j' e' (lim-lt c T i j' li lj') le'))
+          (q-bound X NB T D H dh b h i M hd hx lb lh li e le)))
+
+pub att_dv-le : (s : ℝ) (c : Bool) (X dout : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ) (G : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ G → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (att_dv s c X dout T D dh tp b h j e) ≤ whole T * G
+att_dv-le s c X dout NB T D H dh tp b h j e G hd G0 hgd lb lh lj le =
+    sum-abs-le _ T G (λ i li.
+      cond-abs-le (ltb j (lim c T i)) _ _ G0 (λ ej.
+        let ljL : j <ℕ lim c T i = (ltb-eq-true_iff j (lim c T i)).0 ej in
+        lin (abs-mul-le _ _ _ _ (weight-le s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j ljL)
+               (g-bound dout NB T D H dh b h i G hd hgd lb lh li e le))
+          (reify atom) unfold follows in tt))
+
+-- ---- 12. Attention: how they move with qkv (the output's gradient fixed), with η = |s| dh (d M + M d)
+
+pub att-η0 : (s : ℝ) (dh : ℕ) (M d : ℝ) → 𝟘 ≤ M → 𝟘 ≤ d → 𝟘 ≤ abs s * (whole dh * (d * M + M * d))
+att-η0 s dh M d M0 d0 =
+    mul-nonneg _ _ (abs-nonneg s) (mul-nonneg _ _ (whole_nonneg ℝ dh) (lin (d0 ✕ M0) (reify atom) unfold follows in tt))
+
+pub att_out-lip : (s : ℝ) (c : Bool) (X X' : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h i e : ℕ) (M d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh
+    → abs (att_out s c X T D dh tp b h i e - att_out s c X' T D dh tp' b h i e)
+        ≤ M * (whole 9 * (abs s * (whole dh * (d * M + M * d)))) + d
+att_out-lip s c X X' NB T D H dh tp tp' b h i e M d hd M0 d0 hx hx' nx lb lh li le =
+    row-out-lip s (hq X T D dh b h i) (hq X' T D dh b h i) (hk X T D dh b h) (hk X' T D dh b h) (hv X T D dh b h) (hv X' T D dh b h)
+      (lim c T i) dh (lim-pos c T i tp) (lim-pos c T i tp') e M d (abs s * (whole dh * (d * M + M * d))) (att-η0 s dh M d M0 d0)
+      (λ j lj. v-bound X NB T D H dh b h M hd hx lb lh j e (lim-lt c T i j li lj) le)
+      (λ j lj. v-near X X' NB T D H dh b h d hd nx lb lh j e (lim-lt c T i j li lj) le)
+      (att-score-lip s c X X' NB T D H dh b h i M d hd hx hx' nx lb lh li)
+
+-- the bound of a row's ds_j and of its change, as att_dq, att_dk use them
+pub att-ds-lip : (s : ℝ) (c : Bool) (X X' dout : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h i j : ℕ) (M G d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ lim c T i
+    → abs (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j
+           - row_ds s (hq X' T D dh b h i) (hg dout T D dh b h i) (hk X' T D dh b h) (hv X' T D dh b h) (lim c T i) dh (lim-pos c T i tp') j)
+        ≤ abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d))
+att-ds-lip s c X X' dout NB T D H dh tp tp' b h i j M G d hd M0 G0 d0 hx hx' nx hgd lb lh li lj =
+    row-ds-lip s (hq X T D dh b h i) (hq X' T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hk X' T D dh b h)
+      (hv X T D dh b h) (hv X' T D dh b h) (lim c T i) dh (lim-pos c T i tp) (lim-pos c T i tp') G M d
+      (abs s * (whole dh * (d * M + M * d))) j lj G0 M0 d0 (att-η0 s dh M d M0 d0)
+      (g-bound dout NB T D H dh b h i G hd hgd lb lh li)
+      (λ j' e' lj' le'. v-bound X NB T D H dh b h M hd hx lb lh j' e' (lim-lt c T i j' li lj') le')
+      (λ j' e' lj' le'. v-bound X' NB T D H dh b h M hd hx' lb lh j' e' (lim-lt c T i j' li lj') le')
+      (λ j' e' lj' le'. v-near X X' NB T D H dh b h d hd nx lb lh j' e' (lim-lt c T i j' li lj') le')
+      (att-score-lip s c X X' NB T D H dh b h i M d hd hx hx' nx lb lh li)
+
+pub att-ds-le : (s : ℝ) (c : Bool) (X dout : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (b h i j : ℕ) (M G : ℝ) → H *ℕ dh ≡ D
+    → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ lim c T i
+    → abs (row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j)
+        ≤ abs s * (whole 2 * (whole dh * (G * M)))
+att-ds-le s c X dout NB T D H dh tp b h i j M G hd hx hgd lb lh li lj =
+    row-ds-le s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh (lim-pos c T i tp)
+      G M j lj (g-bound dout NB T D H dh b h i G hd hgd lb lh li)
+      (λ j' e' lj' le'. v-bound X NB T D H dh b h M hd hx lb lh j' e' (lim-lt c T i j' li lj') le')
+
+pub att_dq-lip : (s : ℝ) (c : Bool) (X X' dout : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h i e : ℕ) (M G d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → i <ℕ T → e <ℕ dh
+    → abs (att_dq s c X dout T D dh tp b h i e - att_dq s c X' dout T D dh tp' b h i e)
+        ≤ whole T * (abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d)) * M
+                     + abs s * (whole 2 * (whole dh * (G * M))) * d)
+att_dq-lip s c X X' dout NB T D H dh tp tp' b h i e M G d hd M0 G0 d0 hx hx' nx hgd lb lh li le =
+    let ds : ℕ → ℝ = λ j. row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp) j in
+    let ds' : ℕ → ℝ = λ j. row_ds s (hq X' T D dh b h i) (hg dout T D dh b h i) (hk X' T D dh b h) (hv X' T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp') j in
+    let P : ℝ = abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d)) * M
+      + abs s * (whole 2 * (whole dh * (G * M))) * d in
+    let term : (j : ℕ) → j <ℕ lim c T i → abs (ds j * hk X T D dh b h j e - ds' j * hk X' T D dh b h j e) ≤ P = λ j lj.
+      let jT = lim-lt c T i j li lj in
+      abs-mul-diff (ds j) (hk X T D dh b h j e) (ds' j) (hk X' T D dh b h j e) (abs s * (whole 2 * (whole dh * (G * M)))) M
+        (abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d))) d
+        (att-ds-lip s c X X' dout NB T D H dh tp tp' b h i j M G d hd M0 G0 d0 hx hx' nx hgd lb lh li lj)
+        (k-bound X NB T D H dh b h M hd hx lb lh j e jT le)
+        (att-ds-le s c X' dout NB T D H dh tp' b h i j M G hd hx' hgd lb lh li lj)
+        (k-near X X' NB T D H dh b h d hd nx lb lh j e jT le) in
+    let P0 : 𝟘 ≤ P = bound-nonneg _ P (term 0 (lim-pos c T i tp)) in
+    let t = sum-abs-le _ (lim c T i) P term in
+    let wl = whole_mono ℝ (lim c T i) T (lim-le c T i li) in
+    let e1 : att_dq s c X dout T D dh tp b h i e - att_dq s c X' dout T D dh tp' b h i e
+        ≡ sum (λ j. ds j * hk X T D dh b h j e - ds' j * hk X' T D dh b h j e) (lim c T i) =
+      sym (sum-sub (λ j. ds j * hk X T D dh b h j e) (λ j. ds' j * hk X' T D dh b h j e) (lim c T i)) in
+    subst (λ u. abs u ≤ whole T * P) (sym e1) (lin (t & wl ✕ P0) (reify atom) unfold follows in tt)
+
+pub att_dk-lip : (s : ℝ) (c : Bool) (X X' dout : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h j e : ℕ) (M G d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (att_dk s c X dout T D dh tp b h j e - att_dk s c X' dout T D dh tp' b h j e)
+        ≤ whole T * (abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d)) * M
+                     + abs s * (whole 2 * (whole dh * (G * M))) * d)
+att_dk-lip s c X X' dout NB T D H dh tp tp' b h j e M G d hd M0 G0 d0 hx hx' nx hgd lb lh lj le =
+    let ds : ℕ → ℕ → ℝ = λ i j. row_ds s (hq X T D dh b h i) (hg dout T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp) j in
+    let ds' : ℕ → ℕ → ℝ = λ i j. row_ds s (hq X' T D dh b h i) (hg dout T D dh b h i) (hk X' T D dh b h) (hv X' T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp') j in
+    let P : ℝ = abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d)) * M
+      + abs s * (whole 2 * (whole dh * (G * M))) * d in
+    let term : (i : ℕ) → i <ℕ T → j <ℕ lim c T i → abs (ds i j * hq X T D dh b h i e - ds' i j * hq X' T D dh b h i e) ≤ P = λ i li ljL.
+      abs-mul-diff (ds i j) (hq X T D dh b h i e) (ds' i j) (hq X' T D dh b h i e) (abs s * (whole 2 * (whole dh * (G * M)))) M
+        (abs s * (whole dh * G * (whole 27 * (abs s * (whole dh * (d * M + M * d))) * M + whole 2 * d))) d
+        (att-ds-lip s c X X' dout NB T D H dh tp tp' b h i j M G d hd M0 G0 d0 hx hx' nx hgd lb lh li ljL)
+        (q-bound X NB T D H dh b h i M hd hx lb lh li e le)
+        (att-ds-le s c X' dout NB T D H dh tp' b h i j M G hd hx' hgd lb lh li ljL)
+        (q-near X X' NB T D H dh b h i d hd nx lb lh li e le) in
+    -- the last query row sees every token, so the bound P is not negative
+    let ljT : j <ℕ lim c T (T -ℕ 1) = subst (λ N. j <ℕ N) (sym (lim-last c T tp)) lj in
+    let lT : T -ℕ 1 <ℕ T = omega in
+    let P0 : 𝟘 ≤ P = bound-nonneg _ P (term (T -ℕ 1) lT ljT) in
+    let t = sum-abs-le (λ i. cond (ltb j (lim c T i)) (ds i j * hq X T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (ds' i j * hq X' T D dh b h i e) 𝟘)
+      T P (λ i li.
+        subst (λ u. abs u ≤ P) (sym (cond-diff (ltb j (lim c T i)) _ _))
+          (cond-abs-le (ltb j (lim c T i)) _ P P0 (λ ej. term i li ((ltb-eq-true_iff j (lim c T i)).0 ej)))) in
+    let e1 : att_dk s c X dout T D dh tp b h j e - att_dk s c X' dout T D dh tp' b h j e
+        ≡ sum (λ i. cond (ltb j (lim c T i)) (ds i j * hq X T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (ds' i j * hq X' T D dh b h i e) 𝟘) T =
+      sym (sum-sub (λ i. cond (ltb j (lim c T i)) (ds i j * hq X T D dh b h i e) 𝟘)
+                   (λ i. cond (ltb j (lim c T i)) (ds' i j * hq X' T D dh b h i e) 𝟘) T) in
+    subst (λ u. abs u ≤ whole T * P) (sym e1) t
+
+pub att_dv-lip : (s : ℝ) (c : Bool) (X X' dout : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (b h j e : ℕ) (M G d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → Within dout (NB *ℕ (T *ℕ D)) G → b <ℕ NB → h <ℕ H → j <ℕ T → e <ℕ dh
+    → abs (att_dv s c X dout T D dh tp b h j e - att_dv s c X' dout T D dh tp' b h j e)
+        ≤ whole T * (whole 9 * (abs s * (whole dh * (d * M + M * d))) * G)
+att_dv-lip s c X X' dout NB T D H dh tp tp' b h j e M G d hd M0 G0 d0 hx hx' nx hgd lb lh lj le =
+    let η : ℝ = abs s * (whole dh * (d * M + M * d)) in
+    let η0 : 𝟘 ≤ η = att-η0 s dh M d M0 d0 in
+    let w : ℕ → ℕ → ℝ = λ i j. row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j in
+    let w' : ℕ → ℕ → ℝ = λ i j. row_w s (hq X' T D dh b h i) (hk X' T D dh b h) (lim c T i) dh (lim-pos c T i tp') j in
+    let P0 : 𝟘 ≤ whole 9 * η * G = mul-nonneg _ _ (mul-nonneg _ _ (whole_nonneg ℝ 9) η0) G0 in
+    let t = sum-abs-le (λ i. cond (ltb j (lim c T i)) (w i j * hg dout T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (w' i j * hg dout T D dh b h i e) 𝟘)
+      T (whole 9 * η * G) (λ i li.
+        subst (λ u. abs u ≤ whole 9 * η * G) (sym (cond-diff (ltb j (lim c T i)) _ _))
+          (cond-abs-le (ltb j (lim c T i)) _ _ P0 (λ ej.
+            let ljL : j <ℕ lim c T i = (ltb-eq-true_iff j (lim c T i)).0 ej in
+            let ww = abs-swap _ _ _ (softmax-pt s (λ j. sum (λ e. hq X T D dh b h i e * hk X T D dh b h j e) dh)
+              (λ j. sum (λ e. hq X' T D dh b h i e * hk X' T D dh b h j e) dh) (lim c T i) (lim-pos c T i tp) (lim-pos c T i tp') η η0
+              (att-score-lip s c X X' NB T D H dh b h i M d hd hx hx' nx lb lh li) j ljL) in
+            let r : w i j * hg dout T D dh b h i e - w' i j * hg dout T D dh b h i e ≡ (w i j - w' i j) * hg dout T D dh b h i e =
+              ring (reify atom) unfold alike in tt in
+            subst (λ u. abs u ≤ whole 9 * η * G) (sym r)
+              (abs-mul-le _ _ _ _ ww (g-bound dout NB T D H dh b h i G hd hgd lb lh li e le))))) in
+    let e1 : att_dv s c X dout T D dh tp b h j e - att_dv s c X' dout T D dh tp' b h j e
+        ≡ sum (λ i. cond (ltb j (lim c T i)) (w i j * hg dout T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (w' i j * hg dout T D dh b h i e) 𝟘) T =
+      sym (sum-sub (λ i. cond (ltb j (lim c T i)) (w i j * hg dout T D dh b h i e) 𝟘)
+                   (λ i. cond (ltb j (lim c T i)) (w' i j * hg dout T D dh b h i e) 𝟘) T) in
+    subst (λ u. abs u ≤ whole T * (whole 9 * η * G)) (sym e1) t
+
+-- ---- 13. Attention's gradients are linear in the output's gradient
+
+pub att_dq-sub : (s : ℝ) (c : Bool) (X dout dout' : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h i e : ℕ)
+    → att_dq s c X dout T D dh tp b h i e - att_dq s c X dout' T D dh tp b h i e ≡ att_dq s c X (λ r. dout r - dout' r) T D dh tp b h i e
+att_dq-sub s c X dout dout' T D dh tp b h i e =
+    let ds : RT → ℕ → ℝ = λ o j. row_ds s (hq X T D dh b h i) (hg o T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp) j in
+    sym (sum-sub (λ j. ds dout j * hk X T D dh b h j e) (λ j. ds dout' j * hk X T D dh b h j e) (lim c T i))
+      ∙ sum-ext (λ j. ds dout j * hk X T D dh b h j e - ds dout' j * hk X T D dh b h j e)
+          (λ j. ds (λ r. dout r - dout' r) j * hk X T D dh b h j e) (lim c T i) (λ j.
+            let r : ds dout j * hk X T D dh b h j e - ds dout' j * hk X T D dh b h j e ≡ (ds dout j - ds dout' j) * hk X T D dh b h j e =
+              ring (reify atom) unfold alike in tt in
+            r ∙ ap (λ u. u * hk X T D dh b h j e)
+                  (row-ds-sub s (hq X T D dh b h i) (hg dout T D dh b h i) (hg dout' T D dh b h i) (hk X T D dh b h) (hv X T D dh b h)
+                     (lim c T i) dh (lim-pos c T i tp) j))
+
+pub att_dk-sub : (s : ℝ) (c : Bool) (X dout dout' : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ)
+    → att_dk s c X dout T D dh tp b h j e - att_dk s c X dout' T D dh tp b h j e ≡ att_dk s c X (λ r. dout r - dout' r) T D dh tp b h j e
+att_dk-sub s c X dout dout' T D dh tp b h j e =
+    let ds : RT → ℕ → ℝ = λ o i. row_ds s (hq X T D dh b h i) (hg o T D dh b h i) (hk X T D dh b h) (hv X T D dh b h) (lim c T i) dh
+      (lim-pos c T i tp) j in
+    sym (sum-sub (λ i. cond (ltb j (lim c T i)) (ds dout i * hq X T D dh b h i e) 𝟘)
+                 (λ i. cond (ltb j (lim c T i)) (ds dout' i * hq X T D dh b h i e) 𝟘) T)
+      ∙ sum-ext (λ i. cond (ltb j (lim c T i)) (ds dout i * hq X T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (ds dout' i * hq X T D dh b h i e) 𝟘)
+          (λ i. cond (ltb j (lim c T i)) (ds (λ r. dout r - dout' r) i * hq X T D dh b h i e) 𝟘) T (λ i.
+            let r : ds dout i * hq X T D dh b h i e - ds dout' i * hq X T D dh b h i e ≡ (ds dout i - ds dout' i) * hq X T D dh b h i e =
+              ring (reify atom) unfold alike in tt in
+            cond-diff (ltb j (lim c T i)) _ _
+              ∙ ap (λ u. cond (ltb j (lim c T i)) u 𝟘)
+                  (r ∙ ap (λ u. u * hq X T D dh b h i e)
+                         (row-ds-sub s (hq X T D dh b h i) (hg dout T D dh b h i) (hg dout' T D dh b h i) (hk X T D dh b h) (hv X T D dh b h)
+                            (lim c T i) dh (lim-pos c T i tp) j)))
+
+pub att_dv-sub : (s : ℝ) (c : Bool) (X dout dout' : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b h j e : ℕ)
+    → att_dv s c X dout T D dh tp b h j e - att_dv s c X dout' T D dh tp b h j e ≡ att_dv s c X (λ r. dout r - dout' r) T D dh tp b h j e
+att_dv-sub s c X dout dout' T D dh tp b h j e =
+    let w : ℕ → ℝ = λ i. row_w s (hq X T D dh b h i) (hk X T D dh b h) (lim c T i) dh (lim-pos c T i tp) j in
+    sym (sum-sub (λ i. cond (ltb j (lim c T i)) (w i * hg dout T D dh b h i e) 𝟘)
+                 (λ i. cond (ltb j (lim c T i)) (w i * hg dout' T D dh b h i e) 𝟘) T)
+      ∙ sum-ext (λ i. cond (ltb j (lim c T i)) (w i * hg dout T D dh b h i e) 𝟘 - cond (ltb j (lim c T i)) (w i * hg dout' T D dh b h i e) 𝟘)
+          (λ i. cond (ltb j (lim c T i)) (w i * (hg dout T D dh b h i e - hg dout' T D dh b h i e)) 𝟘) T (λ i.
+            cond-diff (ltb j (lim c T i)) _ _ ∙ ap (λ u. cond (ltb j (lim c T i)) u 𝟘) (ring (reify atom) unfold alike in tt))
+
+-- ---- 14. Attention on the flat tensors: the output at k of [NB, T, D], the gradient at k of [NB, T, 3 D]
+
+pub cond2-le : (b : Bool) (A B X : ℝ) → (b ≡ true → abs A ≤ X) → (b ≡ false → abs B ≤ X) → abs (cond b A B) ≤ X
+cond2-le true A B X h k = h refl
+cond2-le false A B X h k = k refl
+
+pub cond2-diff : (b : Bool) (A B A' B' : ℝ) → cond b A B - cond b A' B' ≡ cond b (A - A') (B - B')
+cond2-diff true A B A' B' = refl
+cond2-diff false A B A' B' = refl
+
+-- a flat index of [NB, T, F]: its batch item, token and feature
+pub idx-btf : (NB T F k : ℕ) → 0 <ℕ T → k <ℕ NB *ℕ (T *ℕ F)
+    → ((k /ℕ F) /ℕ T <ℕ NB) × (((k /ℕ F) %ℕ T <ℕ T) × (k %ℕ F <ℕ F))
+idx-btf NB T F k tp l =
+    let pTF = pos-r k NB (T *ℕ F) l in
+    let pF = pos-r zero T F pTF in
+    let a = mul_assoc NB T F in
+    let l0 : k <ℕ NB *ℕ T *ℕ F = omega in
+    let l1 : k /ℕ F <ℕ NB *ℕ T = (div-lt_iff_lt-mul pF).1 l0 in
+    ((div-lt_iff_lt-mul tp).1 l1, (mod-lt (k /ℕ F) tp, mod-lt k pF))
+
+-- a feature below D = H dh: its head and its place in the head
+pub idx-head : (D H dh f : ℕ) → H *ℕ dh ≡ D → f <ℕ D → (f /ℕ dh <ℕ H) × (f %ℕ dh <ℕ dh)
+idx-head D H dh f hd l = elim (eq-zero-or-pos dh) [
+  | inl z ↦ absurd (let e : H *ℕ dh ≡ zero = ap (λ m. H *ℕ m) z ∙ mul-zero H in omega)
+  | inr pdh ↦ let q : f <ℕ H *ℕ dh = omega in ((div-lt_iff_lt-mul pdh).1 q, mod-lt f pdh)
+  ]
+
+pub att_grad-sub : (s : ℝ) (c : Bool) (X dout dout' : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (b j f : ℕ)
+    → att_grad s c X dout T D dh tp b j f - att_grad s c X dout' T D dh tp b j f ≡ att_grad s c X (λ r. dout r - dout' r) T D dh tp b j f
+att_grad-sub s c X dout dout' T D dh tp b j f =
+    cond2-diff (ltb f D) (att_dq s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh))
+        (cond (ltb f (2 *ℕ D)) (att_dk s c X dout T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+          (att_dv s c X dout T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+        (att_dq s c X dout' T D dh tp b (f /ℕ dh) j (f %ℕ dh))
+        (cond (ltb f (2 *ℕ D)) (att_dk s c X dout' T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+          (att_dv s c X dout' T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+      ∙ ap₂ (λ u v. cond (ltb f D) u v) (att_dq-sub s c X dout dout' T D dh tp b (f /ℕ dh) j (f %ℕ dh))
+          (cond2-diff (ltb f (2 *ℕ D)) (att_dk s c X dout T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+              (att_dv s c X dout T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh))
+              (att_dk s c X dout' T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+              (att_dv s c X dout' T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh))
+            ∙ ap₂ (λ u v. cond (ltb f (2 *ℕ D)) u v)
+                (att_dk-sub s c X dout dout' T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+                (att_dv-sub s c X dout dout' T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)))
+
+pub att_vjp-sub : (s : ℝ) (c : Bool) (X dout dout' : RT) (T D dh : ℕ) (tp : 0 <ℕ T) (k : ℕ)
+    → att_vjp s c X dout T D dh tp k - att_vjp s c X dout' T D dh tp k ≡ att_vjp s c X (λ r. dout r - dout' r) T D dh tp k
+att_vjp-sub s c X dout dout' T D dh tp k =
+    att_grad-sub s c X dout dout' T D dh tp ((k /ℕ (3 *ℕ D)) /ℕ T) ((k /ℕ (3 *ℕ D)) %ℕ T) (k %ℕ (3 *ℕ D))
+
+pub att_fwd-le : (s : ℝ) (c : Bool) (X : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (M : ℝ) → H *ℕ dh ≡ D
+    → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ D) → abs (att_fwd s c X T D dh tp k) ≤ M
+att_fwd-le s c X NB T D H dh tp M hd hx k l =
+    let ix = idx-btf NB T D k tp l in
+    let hh = idx-head D H dh (k %ℕ D) hd ix.1.1 in
+    att_out-le s c X NB T D H dh tp ((k /ℕ D) /ℕ T) ((k %ℕ D) /ℕ dh) ((k /ℕ D) %ℕ T) ((k %ℕ D) %ℕ dh) M hd hx ix.0 hh.0 ix.1.0 hh.1
+
+pub att_fwd-lip : (s : ℝ) (c : Bool) (X X' : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (M d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ D)
+    → abs (att_fwd s c X T D dh tp k - att_fwd s c X' T D dh tp' k) ≤ (𝟙 + whole 18 * (abs s * whole dh * M) * M) * d
+att_fwd-lip s c X X' NB T D H dh tp tp' M d hd M0 d0 hx hx' nx k l =
+    let ix = idx-btf NB T D k tp l in
+    let hh = idx-head D H dh (k %ℕ D) hd ix.1.1 in
+    lin (att_out-lip s c X X' NB T D H dh tp tp' ((k /ℕ D) /ℕ T) ((k %ℕ D) /ℕ dh) ((k /ℕ D) %ℕ T) ((k %ℕ D) %ℕ dh) M d hd M0 d0
+           hx hx' nx ix.0 hh.0 ix.1.0 hh.1) (reify atom) unfold follows in tt
+
+-- the gradient at k of qkv: at most T (1 + 2 K M) G, with K = |s| dh M
+pub att_vjp-le : (s : ℝ) (c : Bool) (X dout : RT) (NB T D H dh : ℕ) (tp : 0 <ℕ T) (M G : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within dout (NB *ℕ (T *ℕ D)) G
+    → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ (3 *ℕ D))
+    → abs (att_vjp s c X dout T D dh tp k) ≤ whole T * (𝟙 + whole 2 * (abs s * whole dh * M) * M) * G
+att_vjp-le s c X dout NB T D H dh tp M G hd M0 G0 hx hgd k l =
+    let ix = idx-btf NB T (3 *ℕ D) k tp l in
+    let b : ℕ = (k /ℕ (3 *ℕ D)) /ℕ T in
+    let j : ℕ = (k /ℕ (3 *ℕ D)) %ℕ T in
+    let f : ℕ = k %ℕ (3 *ℕ D) in
+    let T0 = whole_nonneg ℝ T in
+    let F1 : 𝟘 ≤ whole T * G = mul-nonneg _ _ T0 G0 in
+    let K0 : 𝟘 ≤ abs s * whole dh * M = mul-nonneg _ _ (mul-nonneg _ _ (abs-nonneg s) (whole_nonneg ℝ dh)) M0 in
+    let F2 : 𝟘 ≤ whole T * (abs s * whole dh * M) * M * G = mul-nonneg _ _ (mul-nonneg _ _ (mul-nonneg _ _ T0 K0) M0) G0 in
+    cond2-le (ltb f D) _ _ _
+      (λ e1.
+        let fD : f <ℕ D = (ltb-eq-true_iff f D).0 e1 in
+        let hh = idx-head D H dh f hd fD in
+        lin (att_dq-le s c X dout NB T D H dh tp b (f /ℕ dh) j (f %ℕ dh) M G hd M0 G0 hx hgd ix.0 hh.0 ix.1.0 hh.1 & F1)
+          (reify atom) unfold follows in tt)
+      (λ e1. cond2-le (ltb f (2 *ℕ D)) _ _ _
+        (λ e2.
+          let f1 : D ≤ℕ f = (ltb-eq-false_iff f D).0 e1 in
+          let f2 : f <ℕ 2 *ℕ D = (ltb-eq-true_iff f (2 *ℕ D)).0 e2 in
+          let fl : f -ℕ D <ℕ D = omega in
+          let hh = idx-head D H dh (f -ℕ D) hd fl in
+          lin (att_dk-le s c X dout NB T D H dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) M G hd M0 G0 hx hgd ix.0 hh.0 ix.1.0 hh.1 & F1)
+            (reify atom) unfold follows in tt)
+        (λ e2.
+          let f2 : 2 *ℕ D ≤ℕ f = (ltb-eq-false_iff f (2 *ℕ D)).0 e2 in
+          let f3 : f <ℕ 3 *ℕ D = ix.1.1 in
+          let fl : f -ℕ 2 *ℕ D <ℕ D = omega in
+          let hh = idx-head D H dh (f -ℕ 2 *ℕ D) hd fl in
+          lin (att_dv-le s c X dout NB T D H dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) G hd G0 hgd ix.0 hh.0 ix.1.0 hh.1 & F2)
+            (reify atom) unfold follows in tt))
+
+-- and it moves by at most T K (22 + 54 K M) G d when qkv moves by d (the output's gradient fixed)
+pub att_vjp-lip : (s : ℝ) (c : Bool) (X X' dout : RT) (NB T D H dh : ℕ) (tp tp' : 0 <ℕ T) (M G d : ℝ) → H *ℕ dh ≡ D
+    → 𝟘 ≤ M → 𝟘 ≤ G → 𝟘 ≤ d → Within X (NB *ℕ (T *ℕ (3 *ℕ D))) M → Within X' (NB *ℕ (T *ℕ (3 *ℕ D))) M
+    → Near X X' (NB *ℕ (T *ℕ (3 *ℕ D))) d → Within dout (NB *ℕ (T *ℕ D)) G
+    → (k : ℕ) → k <ℕ NB *ℕ (T *ℕ (3 *ℕ D))
+    → abs (att_vjp s c X dout T D dh tp k - att_vjp s c X' dout T D dh tp' k)
+        ≤ whole T * (abs s * whole dh * M) * (whole 22 + whole 54 * (abs s * whole dh * M) * M) * G * d
+att_vjp-lip s c X X' dout NB T D H dh tp tp' M G d hd M0 G0 d0 hx hx' nx hgd k l =
+    let ix = idx-btf NB T (3 *ℕ D) k tp l in
+    let b : ℕ = (k /ℕ (3 *ℕ D)) /ℕ T in
+    let j : ℕ = (k /ℕ (3 *ℕ D)) %ℕ T in
+    let f : ℕ = k %ℕ (3 *ℕ D) in
+    let T0 = whole_nonneg ℝ T in
+    let K0 : 𝟘 ≤ abs s * whole dh * M = mul-nonneg _ _ (mul-nonneg _ _ (abs-nonneg s) (whole_nonneg ℝ dh)) M0 in
+    let F3 : 𝟘 ≤ whole T * (abs s * whole dh * M) * G * d = mul-nonneg _ _ (mul-nonneg _ _ (mul-nonneg _ _ T0 K0) G0) d0 in
+    let F4 : 𝟘 ≤ whole T * (abs s * whole dh * M) * (abs s * whole dh * M) * M * G * d =
+      mul-nonneg _ _ (mul-nonneg _ _ (mul-nonneg _ _ (mul-nonneg _ _ (mul-nonneg _ _ T0 K0) K0) M0) G0) d0 in
+    let LJ : ℝ = whole T * (abs s * whole dh * M) * (whole 22 + whole 54 * (abs s * whole dh * M) * M) * G * d in
+    let split : att_vjp s c X dout T D dh tp k - att_vjp s c X' dout T D dh tp' k
+        ≡ cond (ltb f D) (att_dq s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh) - att_dq s c X' dout T D dh tp' b (f /ℕ dh) j (f %ℕ dh))
+            (cond (ltb f (2 *ℕ D))
+              (att_dk s c X dout T D dh tp b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) - att_dk s c X' dout T D dh tp' b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh))
+              (att_dv s c X dout T D dh tp b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)
+               - att_dv s c X' dout T D dh tp' b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh))) =
+      cond2-diff (ltb f D) _ _ _ _
+        ∙ ap (λ u. cond (ltb f D) (att_dq s c X dout T D dh tp b (f /ℕ dh) j (f %ℕ dh) - att_dq s c X' dout T D dh tp' b (f /ℕ dh) j (f %ℕ dh)) u)
+            (cond2-diff (ltb f (2 *ℕ D)) _ _ _ _) in
+    subst (λ u. abs u ≤ LJ) (sym split) (cond2-le (ltb f D) _ _ _
+      (λ e1.
+        let fD : f <ℕ D = (ltb-eq-true_iff f D).0 e1 in
+        let hh = idx-head D H dh f hd fD in
+        lin (att_dq-lip s c X X' dout NB T D H dh tp tp' b (f /ℕ dh) j (f %ℕ dh) M G d hd M0 G0 d0 hx hx' nx hgd ix.0 hh.0 ix.1.0 hh.1 & F3)
+          (reify atom) unfold follows in tt)
+      (λ e1. cond2-le (ltb f (2 *ℕ D)) _ _ _
+        (λ e2.
+          let f1 : D ≤ℕ f = (ltb-eq-false_iff f D).0 e1 in
+          let f2 : f <ℕ 2 *ℕ D = (ltb-eq-true_iff f (2 *ℕ D)).0 e2 in
+          let fl : f -ℕ D <ℕ D = omega in
+          let hh = idx-head D H dh (f -ℕ D) hd fl in
+          lin (att_dk-lip s c X X' dout NB T D H dh tp tp' b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) M G d hd M0 G0 d0 hx hx' nx hgd
+                 ix.0 hh.0 ix.1.0 hh.1 & F3)
+            (reify atom) unfold follows in tt)
+        (λ e2.
+          let f2 : 2 *ℕ D ≤ℕ f = (ltb-eq-false_iff f (2 *ℕ D)).0 e2 in
+          let f3 : f <ℕ 3 *ℕ D = ix.1.1 in
+          let fl : f -ℕ 2 *ℕ D <ℕ D = omega in
+          let hh = idx-head D H dh (f -ℕ 2 *ℕ D) hd fl in
+          lin (att_dv-lip s c X X' dout NB T D H dh tp tp' b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) M G d hd M0 G0 d0 hx hx' nx hgd
+                 ix.0 hh.0 ix.1.0 hh.1 & F3 & F4)
+            (reify atom) unfold follows in tt)))
+
+-- ---- 15. Attention's perturbation data
+
+-- qkv at most R in size, with the shape facts of the domain
+abbrev pub att_range : (NB T D H : ℕ) → ℝ → (ℕ → RT) → Type 1
+att_range NB T D H R ins =
+    Within (ins 0) (NB *ℕ (T *ℕ (3 *ℕ D))) R × ((0 <ℕ H) × ((H *ℕ (D /ℕ H) ≡ D) × ((0 <ℕ T) × Unit {1})))
+
+-- the output is not empty when qkv is not, and the other way round
+pub att-out-pos : (NB T D c : ℕ) → c <ℕ NB *ℕ (T *ℕ (3 *ℕ D)) → 0 <ℕ NB *ℕ (T *ℕ D)
+att-out-pos NB T D c l =
+    let pNB = pos-l c NB (T *ℕ (3 *ℕ D)) l in
+    let p3 = pos-r c NB (T *ℕ (3 *ℕ D)) l in
+    let pT = pos-l zero T (3 *ℕ D) p3 in
+    let p3D = pos-r zero T (3 *ℕ D) p3 in
+    let pD : 0 <ℕ D = omega in
+    mul-pos pNB (mul-pos pT pD)
+
+pub att-in-pos : (NB T D k : ℕ) → k <ℕ NB *ℕ (T *ℕ D) → 0 <ℕ NB *ℕ (T *ℕ (3 *ℕ D))
+att-in-pos NB T D k l =
+    let pNB = pos-l k NB (T *ℕ D) l in
+    let p1 = pos-r k NB (T *ℕ D) l in
+    let pT = pos-l zero T D p1 in
+    let pD = pos-r zero T D p1 in
+    let p3D : 0 <ℕ 3 *ℕ D = omega in
+    mul-pos pNB (mul-pos pT p3D)
+
+-- Attention over the fused qkv [NB, T, 3 D] to [NB, T, D], H heads of dh = D / H features, scale s, causal or
+-- not. Range R m: qkv at most R in size, with the shape facts of the domain (0 < H, H dh = D, 0 < T); the margin
+-- plays no role (no kink, no domain edge) beyond bounding the perturbed point by M = R + m. With K = |s| dh M the
+-- stages compose as follows: when qkv moves by d, the scaled scores s q.k move by at most η = 2 K d
+-- (`att-score-lip`), the softmax weights by at most 9 η in all (`softmax-L1`), an output by M 9 η + d
+-- (`row-out-lip`), and a ds_j by |s| dh G (27 η M + 2 d) (`row-ds-lip`); a ds_j is at most 2 K G, a weight at
+-- most 1. Hence FB = R, LF = 1 + 18 K M, JB = T (1 + 2 K M) (at most T query rows reach a token, each with a
+-- value gradient at most G and a query or key gradient at most 2 K M G), and LJ = T K (22 + 54 K M).
+pub attention_perturb : (S : NodeSem) (NB T D H : ℕ) (s : ℝ) (c : Bool)
+    → S.ar ≡ 1 → S.n ≡ NB *ℕ (T *ℕ D) → ((p : ℕ) → S.nin p ≡ NB *ℕ (T *ℕ (3 *ℕ D)))
+    → ((ins : ℕ → RT) → (0 <ℕ H) × ((H *ℕ (D /ℕ H) ≡ D) × ((0 <ℕ T) × Unit {1})) → S.Dom ins)
+    → ((ins : ℕ → RT) → S.Sm ins)
+    → (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (k : ℕ) → S.fwd ins d k ≡ att_fwd s c (ins 0) T D (D /ℕ H) (tpf ins d) k)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (sm : S.Sm ins) (dout : RT) (p k : ℕ)
+        → S.vjp ins d sm dout p k ≡ att_vjp s c (ins 0) dout T D (D /ℕ H) (tpf ins d) k)
+    → PerturbSem S
+attention_perturb S NB T D H s c har hn hnin mkd mks tpf hf hvj = record {
+  Range = λ R m ins. att_range NB T D H R ins;
+  dom = λ R m ins pm r. mkd ins r.1;
+  sm = λ R m ins pm r. mks ins;
+  range_near = λ R m d ins ins' r d0 dm near. (within-near (ins 0) (ins' 0) _ R d r.0 (near0 ins ins' d near), r.1);
+  FB = λ R m. R;
+  LF = λ R m. 𝟙 + whole 18 * (abs s * whole (D /ℕ H) * (R + m)) * (R + m);
+  JB = λ R m. whole T * (𝟙 + whole 2 * (abs s * whole (D /ℕ H) * (R + m)) * (R + m));
+  LJ = λ R m. whole T * (abs s * whole (D /ℕ H) * (R + m)) * (whole 22 + whole 54 * (abs s * whole (D /ℕ H) * (R + m)) * (R + m));
+  fwd_bound = λ R m ins pm r k l.
+    rw (hf ins (mkd ins r.1) k) (att_fwd-le s c (ins 0) NB T D H (D /ℕ H) (tpf ins (mkd ins r.1)) R r.1.1.0 r.0 k (from_n k l));
+  fwd_lip = λ R m d ins ins' pm r d' d0 dd near k l.
+    let lk = from_n k l in
+    let R0 = bound-nonneg (ins 0 0) R (r.0 0 (att-in-pos NB T D k lk)) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    let M0 : 𝟘 ≤ R + m = lin (R0 & m0) (reify atom) unfold follows in tt in
+    let RM : R ≤ R + m = lin m0 (reify atom) unfold follows in tt in
+    let RdM : R + d ≤ R + m = lin (d0 & dd) (reify atom) unfold follows in tt in
+    let nx = near0 ins ins' d near in
+    rw (hf ins (mkd ins r.1) k, hf ins' d' k)
+      (att_fwd-lip s c (ins 0) (ins' 0) NB T D H (D /ℕ H) (tpf ins (mkd ins r.1)) (tpf ins' d') (R + m) d r.1.1.0 M0 d0
+        (within-mono (ins 0) _ R (R + m) r.0 RM) (within-mono (ins' 0) _ (R + d) (R + m) (within-near (ins 0) (ins' 0) _ R d r.0 nx) RdM)
+        nx k lk);
+  vjp_bound = λ R m g ins pm r dout hd p lp k l.
+    let l3 = from_in p k l in
+    let g0 = bound-nonneg (dout 0) g (hd 0 (to_n 0 (att-out-pos NB T D k l3))) in
+    let R0 = bound-nonneg (ins 0 k) R (r.0 k l3) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    let M0 : 𝟘 ≤ R + m = lin (R0 & m0) (reify atom) unfold follows in tt in
+    let RM : R ≤ R + m = lin m0 (reify atom) unfold follows in tt in
+    rw (hvj ins (mkd ins r.1) (mks ins) dout p k)
+      (att_vjp-le s c (ins 0) dout NB T D H (D /ℕ H) (tpf ins (mkd ins r.1)) (R + m) g r.1.1.0 M0 g0
+        (within-mono (ins 0) _ R (R + m) r.0 RM) (from_within dout g hd) k l3);
+  vjp_lip = λ R m d g e ins ins' pm r d' s' dout dout' d0 dd near hd he p lp k l.
+    let l3 = from_in p k l in
+    let n0 = to_n 0 (att-out-pos NB T D k l3) in
+    let g0 = bound-nonneg (dout 0) g (hd 0 n0) in
+    let e0 = bound-nonneg (dout 0 - dout' 0) e (he 0 n0) in
+    let R0 = bound-nonneg (ins 0 k) R (r.0 k l3) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    let M0 : 𝟘 ≤ R + m = lin (R0 & m0) (reify atom) unfold follows in tt in
+    let RM : R ≤ R + m = lin m0 (reify atom) unfold follows in tt in
+    let RdM : R + d ≤ R + m = lin (d0 & dd) (reify atom) unfold follows in tt in
+    let nx = near0 ins ins' d near in
+    let hx = within-mono (ins 0) _ R (R + m) r.0 RM in
+    let hx' = within-mono (ins' 0) _ (R + d) (R + m) (within-near (ins 0) (ins' 0) _ R d r.0 nx) RdM in
+    let tp = tpf ins (mkd ins r.1) in
+    let tp' = tpf ins' d' in
+    let first = att_vjp-lip s c (ins 0) (ins' 0) dout NB T D H (D /ℕ H) tp tp' (R + m) g d r.1.1.0 M0 g0 d0 hx hx' nx
+      (from_within dout g hd) k l3 in
+    let second = subst (λ u. abs u ≤ whole T * (𝟙 + whole 2 * (abs s * whole (D /ℕ H) * (R + m)) * (R + m)) * e)
+      (sym (att_vjp-sub s c (ins' 0) dout dout' T D (D /ℕ H) tp' k))
+      (att_vjp-le s c (ins' 0) (λ r. dout r - dout' r) NB T D H (D /ℕ H) tp' (R + m) e r.1.1.0 M0 e0 hx' (from_near dout dout' e he) k l3) in
+    rw (hvj ins (mkd ins r.1) (mks ins) dout p k, hvj ins' d' s' dout' p k) (abs-tri _ _ _ _ _ first second); }
+  where
+    ar0 : 0 <ℕ S.ar
+    ar0 = subst (λ A. 0 <ℕ A) (sym har) omega
+
+    to_in : (p c : ℕ) → c <ℕ NB *ℕ (T *ℕ (3 *ℕ D)) → c <ℕ S.nin p
+    to_in p c l = subst (λ N. c <ℕ N) (sym (hnin p)) l
+
+    from_in : (p c : ℕ) → c <ℕ S.nin p → c <ℕ NB *ℕ (T *ℕ (3 *ℕ D))
+    from_in p c l = subst (λ N. c <ℕ N) (hnin p) l
+
+    to_n : (c : ℕ) → c <ℕ NB *ℕ (T *ℕ D) → c <ℕ S.n
+    to_n c l = subst (λ N. c <ℕ N) (sym hn) l
+
+    from_n : (c : ℕ) → c <ℕ S.n → c <ℕ NB *ℕ (T *ℕ D)
+    from_n c l = subst (λ N. c <ℕ N) hn l
+
+    from_within : (x : RT) (b : ℝ) → Within x S.n b → Within x (NB *ℕ (T *ℕ D)) b
+    from_within x b h c l = h c (to_n c l)
+
+    from_near : (x y : RT) (b : ℝ) → Near x y S.n b → Near x y (NB *ℕ (T *ℕ D)) b
+    from_near x y b h c l = h c (to_n c l)
+
+    near0 : (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d → Near (ins 0) (ins' 0) (NB *ℕ (T *ℕ (3 *ℕ D))) d
+    near0 ins ins' d h c l = h 0 ar0 c (to_in 0 c l)
