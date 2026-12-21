@@ -52,6 +52,9 @@ from std.Logic use ◌⊎◌
 from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, OutClose, RstdClose, ln_y, sqdev
 from Rattle.core.specs.Numbers.Simd use floats
 from Rattle.rt_tensor.specs.Calculus.LaneSum use lanes8, reduced, tail_from
+from Rattle.rt_tensor.crate.given use ops-inverse_perm-given
+from Rattle.rt_tensor.crate.given use ops-permute4-given
+from native.List use drop
 
 -- Shape::new copies the dimensions into `all` and multiplies them up; at turn i the first i entries are
 -- in place, numel is their product, and rows is the product of all but the last dimension seen so far.
@@ -718,4 +721,20 @@ cpu-sum_all_lanes = record {
   loop-i-2 = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.n) × (8 * (now.i-initial / 8) ≡ now.i-initial)
     × (rounded binary32 now.total
         ≡ tail_from now.args.x.now now.i-initial (reduced now.args.x.now (now.i-initial / 8)) (now.i - now.i-initial));
+}
+
+-- inverse_perm: every j' before j whose image perm[j'] no other entry of perm shares is already mapped back to j'.
+abbrev pub ops-inverse_perm {𝓁} : ops-inverse_perm-given {𝓁, _}
+ops-inverse_perm = record {
+  loop-j = λ now. (jj : ℕ) → jj < now.j → ((k : ℕ) → k < 4 → get_or now.perm k 0 ≡ get_or now.perm jj 0 → k ≡ jj)
+      → get_elem? now.inverse (get_or now.perm jj 0) ≡ Some jj;
+}
+
+-- permute4's check of perm: the k entries before the iterator are below 4, distinct, and marked in seen.
+abbrev pub ops-permute4 {𝓁} : ops-permute4-given {𝓁, _}
+ops-permute4 = record {
+  loop-p = λ now. (k : ℕ) × (drop k now.perm ≡ now.p-iterator) × (k ≤ 4)
+      × ((j : ℕ) → j < k → get_or now.perm j 0 < 4)
+      × ((i j : ℕ) → i < k → j < k → get_or now.perm i 0 ≡ get_or now.perm j 0 → i ≡ j)
+      × ((j : ℕ) → j < k → get_or now.seen (get_or now.perm j 0) false ≡ true);
 }

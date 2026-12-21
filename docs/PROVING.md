@@ -885,6 +885,24 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and Permute4 are stated for any semantics with those local gradients (the `vjp` and `nin` equations, `refl` where the
   constructor unfolds), and Permute4's takes the copy in its index map's form (`pσ`): the kernel's `Permuted4` through
   `inverse_perm`'s list is not reindexed to it yet.
+- **The op layer on the CPU values, reductions and data movement.** `ops.rt` gives the same three-part clause
+  (shape, device through `on_cpu`, and on the `cpu_values` lists their lengths and the kernel's own clause) to the
+  reductions and copies the graph calls. `reduce_rows`, `sum_rows`, `mean_rows`: every element is `ReduceModel` of
+  its row (`row_at`; a sum is `sum_all`'s fold, within (n + 136) 2^-27 of the sum of the magnitudes). `sum_mid`:
+  `MidSum`, a fold from +0 within mid 2^-24. `sum_all`: `SumAllValue` and `SumAllNear` under `SumHyp`. `sum_all_dev`:
+  its one element is the IEEE product of the factor and a float of which `sum_all`'s clause holds, one more rounding
+  (`BinElement` of `Mul`), and `fill_from_scalar`'s every element that of the scalar's one value and the factor.
+  `permute4`: `perm` is a permutation of 0..4 (`PermOk`'s two parts) and the values move as `Permuted4` says over x's
+  own dimensions; `inverse_perm`: perm[j] maps back to j for every j whose image no other entry shares.
+  `gather_rows`: `Gathered`, with every index below the table's rows. `scatter_add_rows_`: `ScatterAdded`, the fold
+  of rounded additions, and `scatter_add_rows` the same over `rows * cols` copies of +0. `patchify`, `unpatchify`:
+  `Patchified`, `Unpatchified`, the same floats. In `lib.rt`, `Tensor::zeros` holds `replicate n` +0, `full` and
+  `fill_` n copies of the value, `from_vec` its vector, and `alias` and `reshape_` the values they had. The default
+  tactic proves these alone but for `sum_all_dev` and `fill_from_scalar` (`proofs/OpsReductions.antt`: a product
+  step of finite operands is the IEEE product), `permute4` (`proofs/OpsMovement.antt`: the kernel's dimension array is
+  x's, and the check's loop keeps the entries it has passed below 4, distinct and marked) and `scatter_add_rows` (the
+  zeros' width is src's when there is a row); the loops of `permute4` and `inverse_perm` have their invariants in
+  `proofs/Invariants.antt`, and the code is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 
