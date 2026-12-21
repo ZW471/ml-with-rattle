@@ -155,11 +155,15 @@ cpu-rows_in_range = record {
   loop-i = λ now. (j : ℕ) (v : ℤ) → j < now.i → get_elem? now.idx.now j ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos now.rows);
 }
 
--- transpose2d fills a vector of rows * cols values; its length never changes.
+-- transpose2d fills a vector of rows * cols values: the rows of x before r, and the columns of row r before
+-- c, are in place; its length never changes.
 abbrev pub cpu-transpose2d {𝓁} : cpu-transpose2d-given {𝓁, _}
 cpu-transpose2d = record {
-  loop-r = λ now. length now.out ≡ now.rows * now.cols;
-  loop-c = λ now. length now.out ≡ now.rows * now.cols;
+  loop-r = λ now. (length now.out ≡ now.rows * now.cols)
+      × ((r c : ℕ) → r < now.r → c < now.cols → get_elem? now.out (c * now.rows + r) ≡ get_elem? now.x.now (r * now.cols + c));
+  loop-c = λ now. (length now.out ≡ now.rows * now.cols)
+      × ((r c : ℕ) → r < now.r → c < now.cols → get_elem? now.out (c * now.rows + r) ≡ get_elem? now.x.now (r * now.cols + c))
+      × ((c : ℕ) → c < now.c → get_elem? now.out (c * now.rows + now.r) ≡ get_elem? now.x.now (now.r * now.cols + c));
 }
 
 -- The serial GEMM: the rows before i hold their folds, the rest are as they were.

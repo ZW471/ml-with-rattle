@@ -82,6 +82,11 @@ GemmRows alpha beta a b c0 c rows n k =
     (i j : ℕ) (r : Float) → N.◌<◌ i rows → N.◌<◌ j n → get_elem? c (N.◌+◌ (N.◌*◌ i n) j) ≡ Some r
     → GemmCell alpha beta a b c0 n k i j r
 
+-- out [cols, rows] is the transpose of x [rows, cols]: entry (c, r) of out is entry (r, c) of x
+abbrev pub Transposed : List Float → List Float → ℕ → ℕ → Type 0
+Transposed x out rows cols =
+    (r c : ℕ) → N.◌<◌ r rows → N.◌<◌ c cols → get_elem? out (N.◌+◌ (N.◌*◌ c rows) r) ≡ get_elem? x (N.◌+◌ (N.◌*◌ r cols) c)
+
 -- ---- the values
 
 -- The hypotheses of one element (i, j), its old value c and its k terms a p, b p: at most 2 ^ 20 terms,

@@ -25,7 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
-ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows, GemmFold, GemmClose };
+ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement, ScaleElement, RowCell, GemmRows, GemmFold, GemmClose, Transposed };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -407,11 +407,12 @@ fn add_in_place(y: &mut [f32], x: &[f32])
 
 // ---------------------------------------------------------------- matrix products
 
-/// The transpose of a row-major `rows` x `cols` matrix.
+/// The transpose of a row-major `rows` x `cols` matrix: entry (c, r) of the result is entry (r, c) of x
+/// (`Transposed`).
 #[never_panics]
 pub fn transpose2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32>
     requires { length x.now ≡ rows * cols }
-    ensures { length result ≡ rows * cols }
+    ensures { (length result ≡ rows * cols) × Transposed x.now result rows cols }
 {
     let mut out = vec![0.0f32; rows * cols];
     for r in 0..rows {
