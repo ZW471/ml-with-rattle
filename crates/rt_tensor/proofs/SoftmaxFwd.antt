@@ -6,7 +6,7 @@ from Rattle.rt_tensor.specs.Calculus.Folds use fsum
 mod SoftmaxFwd ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use
-    cpu-softmax_rows-loop-r-preserved-goal, cpu-softmax_row-loop-c-preserved-goal, cpu-softmax_row-loop-c-2-init-goal, cpu-softmax_row-loop-c-2-preserved-goal,
+    cpu-softmax_causal_row-returns-goal, cpu-softmax_rows-loop-r-preserved-goal, cpu-softmax_row-loop-c-preserved-goal, cpu-softmax_row-loop-c-2-init-goal, cpu-softmax_row-loop-c-2-preserved-goal,
     cpu-softmax_row-loop-c-3-preserved-goal, cpu-softmax_row-returns-goal
 from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, MaxV, SoftmaxFwdElement, SoftmaxFwdHyp, prod_at
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
@@ -335,3 +335,83 @@ cpu-softmax_rows-loop-r-preserved known Z hyp r' c v r_lt c_lt v_is =
           subst (λ a. SoftmaxFwdElement a s Z c v) row_is el in
         subst (λ k. SoftmaxFwdElement (row_of cols known.args.x.now k) s Z c v) (sym at_r) el'
     ]
+
+-- ---- a causal row: the softmax of the prefix through one subslice, the zeros through another
+
+-- the hypotheses of a row hold of its prefix
+hyp_take : (x : List Float) (s : Float) (Z : ℚ) (lim : ℕ) → lim ≤ length x → SoftmaxFwdHyp x s Z → SoftmaxFwdHyp (take lim x) s Z
+hyp_take x s Z lim le hyp =
+    let z = fin false 0 (pos 0) in
+    let len : length (take lim x) ≡ lim = length-take_of_le lim x le in
+    (omega only (len, le, hyp.0), hyp.1, hyp.2, hyp.3,
+      λ j v is.
+        let (jl, vv) = entry_of (take lim x) j v is in
+        let jx : j < length x = omega only (jl, len, le) in
+        hyp.4 j v (get_elem?-eq-get_or x z jx ∙ ap Some (sym (get_or-take lim x j z (omega only (jl, len))) ∙ sym vv)))
+
+pub cpu-softmax_causal_row-returns {𝓁} : cpu-softmax_causal_row-returns-goal {𝓁}
+cpu-softmax_causal_row-returns known =
+    let z = fin false 0 (pos 0) in
+    let lim = known.args.limit in
+    let cols = known.args.cols in
+    let old = known.args.orow.old in
+    let W1 = known.borrow-checked_subslice.new in
+    let B1 = known.borrow.new in
+    let B2 = known.borrow-2.new in
+    let W2 = known.borrow-checked_subslice-2.new in
+    let len_old : length old ≡ cols = known.requires.3 in
+    let le : lim ≤ cols = known.requires.1 in
+    let (p1_old, w1_new) = known.checked_subslice.ensures.picks in
+    let (p3_old, w2_new) = known.checked_subslice-3.ensures.picks in
+    let len_W1 : length W1 ≡ cols = known.borrow-checked_subslice.length ∙ len_old in
+    let len_B1 : length B1 ≡ lim =
+      known.borrow.length ∙ ap length p1_old ∙ length-drop 0 (take lim old)
+      ∙ ap (λ k. k - 0) (length-take_of_le lim old (omega only (le, len_old))) ∙ omega in
+    let len_B2 : length B2 ≡ cols - lim =
+      known.borrow-2.length ∙ ap length p3_old ∙ length-drop lim (take cols W1) ∙ ap (λ k. k - lim) (length-take_of_le cols W1 (omega only (len_W1))) in
+    let W1_is : W1 ≡ (take 0 (take lim old) ++ B1) ++ drop lim old = w1_new ∙ ap (λ w. (take 0 (take lim old) ++ w) ++ drop lim old) known.end-value in
+    let W2_is : W2 ≡ (take lim (take cols W1) ++ B2) ++ drop cols W1 =
+      w2_new ∙ ap (λ w. (take lim (take cols W1) ++ w) ++ drop cols W1) known.end-value-2 in
+    let new_is : known.args.orow.new ≡ W2 = known.end-orow in
+    let front = take lim (take cols W1) in
+    let len_front : length front ≡ lim = length-take_of_le lim (take cols W1) (omega only (le, length-take_of_le cols W1 (omega only (len_W1)))) in
+    let len_mid : length (front ++ B2) ≡ cols = length-append front B2 ∙ ap₂ (λ a b. a + b) len_front len_B2 ∙ omega only (le) in
+    let len_t0 : length (take 0 (take lim old)) ≡ 0 = length-take_of_le 0 (take lim old) (omega) in
+    -- the zeros
+    let zeros : (c : ℕ) (v : Float) → lim ≤ c → get_elem? known.args.orow.new c ≡ Some v → v ≡ fin false 0 (pos 0) =
+      λ c v lc v_is.
+        let (c_in, v_or) = entry_of known.args.orow.new c v v_is in
+        let len_new : length known.args.orow.new ≡ cols =
+          ap length new_is ∙ known.borrow-checked_subslice-2.length ∙ len_W1 in
+        let cc : c < cols = omega only (c_in, len_new) in
+        let b : get_or known.args.orow.new c z ≡ get_or B2 (c - lim) z =
+          ap (λ l. get_or l c z) (new_is ∙ W2_is)
+          ∙ get_or-append (front ++ B2) (drop cols W1) z c (omega only (len_mid, cc))
+          ∙ get_or-append_right front B2 z c (omega only (len_front, lc))
+          ∙ ap (λ k. get_or B2 k z) (omega only (len_front)) in
+        let got : get_elem? B2 (c - lim) ≡ Some v =
+          get_elem?-eq-get_or B2 z (omega only (len_B2, cc, lc)) ∙ ap Some (sym b ∙ sym v_or) in
+        known.fill.ensures.value.1 (c - lim) v got in
+    -- the prefix
+    let vals : (Z : ℚ) → SoftmaxFwdHyp known.args.row.now known.args.scale Z → (c : ℕ) (v : Float) → c < lim
+        → get_elem? known.args.orow.new c ≡ Some v → SoftmaxFwdElement (take lim known.args.row.now) known.args.scale Z c v =
+      λ Z hyp c v cl v_is.
+        let (c_in, v_or) = entry_of known.args.orow.new c v v_is in
+        let a : get_or known.args.orow.new c z ≡ get_or B1 c z =
+          ap (λ l. get_or l c z) (new_is ∙ W2_is)
+          ∙ get_or-append (front ++ B2) (drop cols W1) z c (omega only (len_mid, cl, le))
+          ∙ get_or-append front B2 z c (omega only (len_front, cl))
+          ∙ get_or-take lim (take cols W1) c z cl
+          ∙ get_or-take cols W1 c z (omega only (cl, le))
+          ∙ ap (λ l. get_or l c z) W1_is
+          ∙ get_or-append (take 0 (take lim old) ++ B1) (drop lim old) z c (omega only (length-append (take 0 (take lim old)) B1, len_t0, len_B1, cl))
+          ∙ get_or-append_right (take 0 (take lim old)) B1 z c (omega only (len_t0))
+          ∙ ap (λ k. get_or B1 k z) (omega only (len_t0)) in
+        let got : get_elem? B1 c ≡ Some v = get_elem?-eq-get_or B1 z (omega only (len_B1, cl)) ∙ ap Some (sym a ∙ sym v_or) in
+        let row_is : known.checked_subslice-2.result.now ≡ take lim known.args.row.now = known.checked_subslice-2.ensures.picks in
+        let hr : SoftmaxFwdHyp (take lim known.args.row.now) known.args.scale Z =
+          hyp_take known.args.row.now known.args.scale Z lim (omega only (le, known.requires.2)) hyp in
+        let el : SoftmaxFwdElement known.checked_subslice-2.result.now known.args.scale Z c v =
+          known.softmax_row.ensures.value Z (subst (λ a. SoftmaxFwdHyp a known.args.scale Z) (sym row_is) hr) c v got in
+        subst (λ a. SoftmaxFwdElement a known.args.scale Z c v) row_is el in
+    (zeros, vals)
