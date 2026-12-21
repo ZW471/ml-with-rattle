@@ -235,6 +235,31 @@ What we learned stating and proving that the backward kernels are derivatives (`
   `checked_subslice` step's `LendsBetween` facts say how the subslice's `old`/`new` lists sit inside
   `dx`'s (`proofs/GluSlices.antt`). An invariant over the whole slice is stated on the outer loop, one
   over the row on the inner, and the preservation goal of the outer loop joins them through those facts.
+- **Row kernels that sum, December 2026.** `softmax_rows_bwd` and `layernorm_rows_bwd` got their
+  clauses the same way: the row body moved into a helper (`softmax_row_bwd`, `layernorm_row_bwd`) with
+  the same operations in the same order, the row's sum is the fold `fsum` of `specs/Calculus/Folds.antt`
+  (`+0`, then one rounded addition per term), and `proofs/Sums.antt` bounds the fold once, by one
+  induction over ℚ (`fsum_close`, `dot_close`, and `fsum_close_simple` for `n ≤ 2^20` terms of total
+  magnitude at most `2^100`). What cost a round each: the loop's `0.0f32` is the unrounded
+  `float_of_bits binary32 0`, so state the invariant on `rounded binary32 now.dot` and the init is `refl`
+  under `unfolding fsum` (`lit_zero`); `fsum x (c + 1)` does not compute, since `fsum` matches on `suc`,
+  so a lemma `fsum-next` by `ap (fsum x) (omega : k + 1 ≡ suc k)` bridges it; a fold the invariant names
+  must live in a spec file, and a name that several files unfold must be imported from the file that
+  defines it (a name coming through a `pub from ... use` re-export cannot be unfolded), which is why the
+  folds have a module of their own; the ℚ solver refuses a long combined bound in one `lin`, so split it
+  into its products, pass an equation under a product as `multiple c eq`, and never `✕` a fact that the
+  same `lin` call is deriving; `abs (a + b)` is one atom to the solver, so instantiate `Ord.abs-add` on
+  the goal's own terms; an untyped `λ` in a `let` is refused (`λ (k : ℕ) (l : k < n). ...`); `◌++◌`
+  comes from `RattleGenerated.Prelude` (`native.List`'s copy is private); a binder named `F`, `N` or
+  `pos` shadows the alias or constructor of that name. The facts a row helper's goals offer:
+  `known.checked_subslice.ensures.picks` (a pair, for a mutable subslice) and
+  `known.checked_subslice-2.ensures.picks`, `known.requires.2`, `known.end-value`, `known.borrow.length`;
+  the mutable subslice's splice is `whole.new ≡ (take st (take end old) ++ part.new) ++ drop end old`,
+  and a read-only row is `drop st (take end xs)` (`between`), moved through with `get_or-append`,
+  `get_or-append_right` and `get_or-take`. There is no library lemma for `≤ largest binary32`, but
+  `lin` reads `largest binary32` as a number, so an `in_range` with a `2^127` cap closes the range
+  goals. The default tactic proved the second loop's init and the kernel's `loop-r-init` and `returns`
+  on its own.
 - **The standalone checker.** The host's `rattle/build/cargo/release/antt` checks a scratch project
   that mounts `std`, `native`, `reals` (and `RattleFloats`, `RattleIeee`, `RattleIntegers`, `RattleSep`
   for float lemmas) in about two seconds a round, against a minute and more for the Bazel dev loop:

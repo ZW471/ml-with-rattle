@@ -1,0 +1,188 @@
+-- The goals of `layernorm_row_bwd`: the first loop keeps the two running sums equal to the folds of their
+-- terms, the second writes `dx_of` of each element's inputs, and at the end each element is within the
+-- bound that `LayerNormRow.elem_ok` proves.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, ◌%◌
+mod LayerNormBwd ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-layernorm_row_bwd-loop-c-init-goal, cpu-layernorm_row_bwd-loop-c-preserved-goal,
+    cpu-layernorm_row_bwd-loop-c-2-preserved-goal, cpu-layernorm_row_bwd-returns-goal
+from Rattle.rt_tensor.crate.proofs.Numerics use binary_step, operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.GlueInt use of_int32_val
+from Rattle.rt_tensor.crate.proofs.Sums use fsum-suc, fsum-zero
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use elem_ok, gx_ok, prefix_finite, row_means, xh_ok
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use ElementBound, Means, RowFine, at, dx_of, fsum, gx, xh
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, of_int, rounded
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Fits use round-fits
+from reals.Rational.Rat use nat
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- a step whose operands are known under other names
+step_is : (op : Format → Float → Float → Float) (r a b a' b' : Float)
+    → canonicalize r ≡ op binary32 (rounded binary32 a) (rounded binary32 b)
+    → a ≡ a' → b ≡ b' → T (fits binary32 a) → T (fits binary32 b) → IsFinite a' → IsFinite b' → IsFinite (op binary32 a' b')
+    → r ≡ op binary32 a' b'
+step_is op r a b a' b' same ea eb ha hb A B R =
+    binary_step op r a b same ha (subst IsFinite (sym ea) A) hb (subst IsFinite (sym eb) B)
+      (subst₂ (λ u v. IsFinite (op binary32 u v)) (sym ea) (sym eb) R)
+    ∙ ap₂ (op binary32) ea eb
+
+-- the two means of the kernel are the two sums over nf = n as f32
+mk_means : (drow row : List Float) (mu rs : Float) (n : ℕ) (s1 s2 m1 m2 v : Float)
+    → RowFine drow row mu rs n → 0 < n
+    → s1 ≡ fsum (λ j. at drow j) n → s2 ≡ fsum (gx drow row mu rs) n
+    → T (fits binary32 s1) → T (fits binary32 s2)
+    → v ≡ of_int binary32 (pos n)
+    → canonicalize m1 ≡ F.div binary32 (rounded binary32 s1) (rounded binary32 v)
+    → canonicalize m2 ≡ F.div binary32 (rounded binary32 s2) (rounded binary32 v)
+    → Means drow row mu rs n m1 m2
+mk_means drow row mu rs n s1 s2 m1 m2 v rf npos e1 e2 h1 h2 ve d1 d2 =
+    let (small, _, _, _) = rf in
+    let HV : HasVal (of_int binary32 (pos n)) (nat n) = of_int32_val n (omega only (small)) in
+    let HV' : HasVal v (nat n) = subst (λ z. HasVal z (nat n)) (sym ve) HV in
+    let vf : T (fits binary32 v) = subst (λ z. T (fits binary32 z)) (sym ve) (round-fits binary32 false n 1) in
+    let (P1, P2) = prefix_finite drow row mu rs n n rf omega in
+    let (D1, D2, _, _, _, _, _, _, _, _) = row_means drow row mu rs v n rf npos HV' in
+    let m1_is : m1 ≡ F.div binary32 (fsum (λ j. at drow j) n) v =
+      step_is F.div m1 s1 v _ v d1 e1 refl h1 vf P1 HV'.0 D1 in
+    let m2_is : m2 ≡ F.div binary32 (fsum (gx drow row mu rs) n) v =
+      step_is F.div m2 s2 v _ v d2 e2 refl h2 vf P2 HV'.0 D2 in
+    (v, HV', m1_is, m2_is)
+
+pub cpu-layernorm_row_bwd-loop-c-init {𝓁} : cpu-layernorm_row_bwd-loop-c-init-goal {𝓁}
+cpu-layernorm_row_bwd-loop-c-init known rf = (sym (fsum-zero _), sym (fsum-zero _))
+
+pub cpu-layernorm_row_bwd-loop-c-preserved {𝓁} : cpu-layernorm_row_bwd-loop-c-preserved-goal {𝓁}
+cpu-layernorm_row_bwd-loop-c-preserved known rf =
+    let drow = known.args.drow.now in
+    let row = known.args.row.now in
+    let mu = known.args.mu in
+    let rs = known.args.rs in
+    let n = known.args.cols in
+    let c = known.loop-c.c in
+    let (S1e, S2e) = known.loop-c.invariant rf in
+    let (_, Fmu, Frs, Fall) = rf in
+    let cn : c < n = known.loop-c-test.is in
+    let sc : c + 1 ≡ suc c = omega in
+    let wrap : (c + 1) % address_space known.target ≡ suc c =
+      mod-eq_of_lt (omega only (known.loop-c-test.is, known.ranges.cols)) ∙ sc in
+    let g_is : known.element-drow.value ≡ at drow c =
+      some_same _ _ (sym known.element-drow.is ∙ get_elem?-eq-get_or drow _ known.check_bound-2.ensures.value) in
+    let x_is : known.element-row.value ≡ at row c =
+      some_same _ _ (sym known.element-row.is ∙ get_elem?-eq-get_or row _ known.check_bound.ensures.value) in
+    let (Fg, Fx) = Fall c cn in
+    let (SF, HF, _, _, _) = xh_ok mu rs (at row c) Fx Fmu Frs in
+    let (P1, P2) = prefix_finite drow row mu rs n c rf (omega only (cn)) in
+    let (Q1, Q2) = prefix_finite drow row mu rs n (suc c) rf (omega only (cn)) in
+    let (GF, _) = gx_ok drow row mu rs n c rf cn in
+    let sub_is : known.sub.result ≡ F.sub binary32 (at row c) mu =
+      step_is F.sub known.sub.result known.element-row.value mu _ _ known.sub.ensures.value x_is refl
+        known.ranges-row.value.0 known.ranges.mu.0 Fx.0 Fmu.0 SF in
+    let xh_is : known.mul-xhat.result ≡ xh mu rs (at row c) =
+      step_is F.mul known.mul-xhat.result known.sub.result rs _ _ known.mul-xhat.ensures.value sub_is refl
+        known.sub.range.0 known.ranges.rs.0 SF Frs.0 HF in
+    let s1_is : known.add-s1.result ≡ F.add binary32 (fsum (λ j. at drow j) c) (at drow c) =
+      step_is F.add known.add-s1.result known.loop-c.s1 known.element-drow.value _ _ known.add-s1.ensures.value S1e g_is
+        known.ranges-loop-c.s1.0 known.ranges-drow.value.0 P1 Fg.0 (subst IsFinite (fsum-suc _ c) Q1) in
+    let mul_is : known.mul.result ≡ gx drow row mu rs c =
+      step_is F.mul known.mul.result known.element-drow.value known.mul-xhat.result _ _ known.mul.ensures.value g_is xh_is
+        known.ranges-drow.value.0 known.mul-xhat.range.0 Fg.0 HF GF in
+    let s2_is : known.add-s2.result ≡ F.add binary32 (fsum (gx drow row mu rs) c) (gx drow row mu rs c) =
+      step_is F.add known.add-s2.result known.loop-c.s2 known.mul.result _ _ known.add-s2.ensures.value S2e mul_is
+        known.ranges-loop-c.s2.0 known.mul.range.0 P2 GF (subst IsFinite (fsum-suc _ c) Q2) in
+    (s1_is ∙ sym (fsum-suc _ c) ∙ ap (λ k. fsum (λ j. at drow j) k) (sym wrap),
+      s2_is ∙ sym (fsum-suc _ c) ∙ ap (λ k. fsum (gx drow row mu rs) k) (sym wrap))
+
+pub cpu-layernorm_row_bwd-loop-c-2-preserved {𝓁} : cpu-layernorm_row_bwd-loop-c-2-preserved-goal {𝓁}
+cpu-layernorm_row_bwd-loop-c-2-preserved known rf means j r j_lt r_is =
+    let drow = known.args.drow.now in
+    let row = known.args.row.now in
+    let mu = known.args.mu in
+    let rs = known.args.rs in
+    let n = known.args.cols in
+    let c = known.loop-c-2.c in
+    let m1 = known.div-m1.result in
+    let m2 = known.div-m2.result in
+    let dx = known.loop-c-2.dxrow in
+    let out = known.mul-dxrow.result in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-2-test.is, known.ranges.cols) in
+    let j_le : j < c + 1 = subst (λ k. j < k) (mod-eq_of_lt small) j_lt in
+    let in_range : c < length dx =
+      omega only (known.loop-c-2-test.is, known.requires.2, known.loop-c-2.dxrow-keeps_length) in
+    elim (dec_lt j c) [
+    | yes before ↦
+        let j_in : j < length dx = omega only (before, in_range) in
+        let j_in_set : j < length (set dx c out) = omega only (j_in, length-set dx c out) in
+        let ne : c ≡ j → ⊥ = λ e. omega only (e, before) in
+        let same : get_elem? (set dx c out) j ≡ get_elem? dx j =
+          get_elem?-eq-get_or _ r j_in_set ∙ ap Some (get_or-set-ne dx c j out r ne) ∙ sym (get_elem?-eq-get_or dx r j_in) in
+        known.loop-c-2.invariant rf means j r before (sym same ∙ r_is)
+    | no last ↦
+        let at_c : j ≡ c = omega only (j_le, last) in
+        let c_in_set : c < length (set dx c out) = omega only (in_range, length-set dx c out) in
+        let set_at : get_elem? (set dx c out) c ≡ Some out =
+          get_elem?-eq-get_or _ out c_in_set ∙ ap Some (get_or-set_same dx c out out in_range) in
+        let r_same : r ≡ out = some_same _ _ (sym r_is ∙ ap (λ k. get_elem? (set dx c out) k) at_c ∙ set_at) in
+        let cn : c < n = known.loop-c-2-test.is in
+        let g_is : known.element-drow.value ≡ at drow c =
+          some_same _ _ (sym known.element-drow.is ∙ get_elem?-eq-get_or drow _ known.check_bound-5.ensures.value) in
+        let x_is : known.element-row.value ≡ at row c =
+          some_same _ _ (sym known.element-row.is ∙ get_elem?-eq-get_or row _ known.check_bound-4.ensures.value) in
+        let (_, Fmu, Frs, Fall) = rf in
+        let (Fg, Fx) = Fall c cn in
+        let (M1F, M2F, SF, HF, AF, PF, EF, (OF, _)) = elem_ok drow row mu rs m1 m2 n c rf cn means in
+        let sub_is : known.sub-2.result ≡ F.sub binary32 (at row c) mu =
+          step_is F.sub known.sub-2.result known.element-row.value mu _ _ known.sub-2.ensures.value x_is refl
+            known.ranges-row.value.0 known.ranges.mu.0 Fx.0 Fmu.0 SF in
+        let xh_is : known.mul-xhat-2.result ≡ xh mu rs (at row c) =
+          step_is F.mul known.mul-xhat-2.result known.sub-2.result rs _ _ known.mul-xhat-2.ensures.value sub_is refl
+            known.sub-2.range.0 known.ranges.rs.0 SF Frs.0 HF in
+        let a_is : known.sub-3.result ≡ F.sub binary32 (at drow c) m1 =
+          step_is F.sub known.sub-3.result known.element-drow.value m1 _ _ known.sub-3.ensures.value g_is refl
+            known.ranges-drow.value.0 known.div-m1.range.0 Fg.0 M1F AF in
+        let p_is : known.mul-2.result ≡ F.mul binary32 (xh mu rs (at row c)) m2 =
+          step_is F.mul known.mul-2.result known.mul-xhat-2.result m2 _ _ known.mul-2.ensures.value xh_is refl
+            known.mul-xhat-2.range.0 known.div-m2.range.0 HF M2F PF in
+        let e_is : known.sub-4.result ≡ F.sub binary32 (F.sub binary32 (at drow c) m1) (F.mul binary32 (xh mu rs (at row c)) m2) =
+          step_is F.sub known.sub-4.result known.sub-3.result known.mul-2.result _ _ known.sub-4.ensures.value a_is p_is
+            known.sub-3.range.0 known.mul-2.range.0 AF PF EF in
+        let o_is : out ≡ dx_of (at drow j) (at row j) mu rs m1 m2 =
+          subst (λ k. out ≡ dx_of (at drow k) (at row k) mu rs m1 m2) (sym at_c)
+            (step_is F.mul out rs known.sub-4.result _ _ known.mul-dxrow.ensures.value refl e_is
+              known.ranges.rs.0 known.sub-4.range.0 Frs.0 EF OF) in
+        r_same ∙ o_is
+    ]
+
+pub cpu-layernorm_row_bwd-returns {𝓁} : cpu-layernorm_row_bwd-returns-goal {𝓁}
+cpu-layernorm_row_bwd-returns known c r r_is rf cn =
+    let drow = known.args.drow.now in
+    let row = known.args.row.now in
+    let mu = known.args.mu in
+    let rs = known.args.rs in
+    let n = known.args.cols in
+    let m1 = known.div-m1.result in
+    let m2 = known.div-m2.result in
+    let r_at : get_elem? known.loop-c-2.dxrow c ≡ Some r = sym (ap (λ l. get_elem? l c) known.end-dxrow) ∙ r_is in
+    let c_lt : c < known.loop-c-2.c = omega only (cn, known.loop-c-2-test.is) in
+    let c_end : known.loop-c.c ≡ n = omega only (known.loop-c.is-between, known.loop-c-test.is) in
+    let (S1e, S2e) = known.loop-c.invariant rf in
+    let means : Means drow row mu rs n m1 m2 =
+      mk_means drow row mu rs n known.loop-c.s1 known.loop-c.s2 m1 m2 _ rf (omega only (cn))
+        (S1e ∙ ap (λ k. fsum (λ j. at drow j) k) c_end) (S2e ∙ ap (λ k. fsum (gx drow row mu rs) k) c_end)
+        known.ranges-loop-c.s1.0 known.ranges-loop-c.s2.0 refl known.div-m1.ensures.value known.div-m2.ensures.value in
+    let r_dx : r ≡ dx_of (at drow c) (at row c) mu rs m1 m2 = known.loop-c-2.invariant rf means c r c_lt r_at in
+    let (_, _, _, _, _, _, _, B) = elem_ok drow row mu rs m1 m2 n c rf cn means in
+    subst (ElementBound drow row mu rs n c) (sym r_dx) B

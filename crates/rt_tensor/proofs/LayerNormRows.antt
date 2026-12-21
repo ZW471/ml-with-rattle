@@ -1,0 +1,127 @@
+-- The goals of `layernorm_rows_bwd`: it lends the rows of dx one by one to `layernorm_row_bwd`. Writing row
+-- r leaves the rows before it alone and puts the row's elements at r * cols + c, so after the loop every
+-- element of every row has the clause of `layernorm_row_bwd`, on the slices of that row.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take, ◌%◌, ◌++◌
+mod LayerNormRows ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-layernorm_rows_bwd-loop-r-preserved-goal, cpu-layernorm_rows_bwd-returns-goal
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement
+from Rattle.core.specs.Sequences.Slice use between
+from RattleLanguage.Target use address_space
+from RattleFloats.Ieee use Float, fin
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-take,
+    length-append, length-drop, length-take_of_le
+from native.Nat use mod-eq_of_lt, mul-le-mul_right
+from std.Bool use false
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+zf : Float
+zf = fin false 0 (pos 0)
+
+-- a list with the part from S to E replaced by P: before S it is the old list
+pub splice_left : (L P : List Float) (S E i : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → i < S
+    → get_elem? ((take S (take E L) ++ P) ++ drop E L) i ≡ get_elem? L i
+splice_left L P S E i se el lp is =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
+    let M = take S (take E L) in
+    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
+    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
+    let lD : length (drop E L) ≡ length L - E = length-drop E L in
+    let iW : i < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, is, se, el) in
+    get_elem?-eq-get_or _ zf iW
+    ∙ ap Some (get_or-append (M ++ P) (drop E L) zf i (omega only (lMP, lM, is))
+        ∙ get_or-append M P zf i (omega only (lM, is))
+        ∙ get_or-take S (take E L) i zf is
+        ∙ get_or-take E L i zf (omega only (is, se)))
+    ∙ sym (get_elem?-eq-get_or L zf (omega only (is, se, el)))
+
+-- and from S on, for E - S places, it is P
+pub splice_mid : (L P : List Float) (S E i : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → S ≤ i → i < E
+    → get_elem? ((take S (take E L) ++ P) ++ drop E L) i ≡ get_elem? P (i - S)
+splice_mid L P S E i se el lp si ie =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
+    let M = take S (take E L) in
+    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
+    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
+    let lD : length (drop E L) ≡ length L - E = length-drop E L in
+    let iW : i < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, ie, se, el) in
+    get_elem?-eq-get_or _ zf iW
+    ∙ ap Some (get_or-append (M ++ P) (drop E L) zf i (omega only (lMP, lM, lp, ie, se))
+        ∙ get_or-append_right M P zf i (omega only (lM, si))
+        ∙ ap (λ k. get_or P k zf) (omega only (lM)))
+    ∙ sym (get_elem?-eq-get_or P zf (omega only (lp, si, ie)))
+
+pub cpu-layernorm_rows_bwd-loop-r-preserved {𝓁} : cpu-layernorm_rows_bwd-loop-r-preserved-goal {𝓁}
+cpu-layernorm_rows_bwd-loop-r-preserved known q c mu rs v q_lt c_lt mu_is rs_is v_is =
+    let n = known.args.cols in
+    let r = known.loop-r.r in
+    let L = known.loop-r.dx in
+    let S = known.start.result in
+    let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+    let lenL : length L ≡ known.args.rows * n = known.loop-r.dx-keeps_length ∙ known.requires.2 in
+    let rn : r * n + n ≤ known.args.rows * n = mul-suc-le r known.args.rows n known.loop-r-test.is in
+    let sE : S + n ≤ length L = omega only (rn, lenL, known.start.is) in
+    let lPold : length known.checked_subslice.result.old ≡ n =
+      ap length Pold ∙ grind (length-take_of_le, length-drop) in
+    let lP : length known.checked_subslice.result.new ≡ S + n - S =
+      known.checked_subslice.range-last_length ∙ omega only (lPold) in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let q_le : q < r + 1 = subst (λ k. q < k) (mod-eq_of_lt small) q_lt in
+    elim (dec_lt q r) [
+    | yes before ↦
+        let qn : q * n + n ≤ r * n = mul-suc-le q r n before in
+        let left : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? L (q * n + c) =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_left L known.checked_subslice.result.new S (S + n) (q * n + c) omega sE lP
+              (omega only (qn, c_lt, known.start.is)) in
+        known.loop-r.invariant q c mu rs v before c_lt mu_is rs_is (sym left ∙ v_is)
+    | no last ↦
+        let at_r : q ≡ r = omega only (q_le, last) in
+        let mid : get_elem? known.borrow-checked_subslice.new (q * n + c) ≡ get_elem? known.borrow.new c =
+          ap (λ w. get_elem? w (q * n + c)) Pnew
+          ∙ splice_mid L known.checked_subslice.result.new S (S + n) (q * n + c) omega sE lP
+              (subst (λ k. S ≤ k * n + c) (sym at_r) (omega only (known.start.is)))
+              (subst (λ k. k * n + c < S + n) (sym at_r) (omega only (known.start.is, c_lt)))
+          ∙ ap (λ w. get_elem? w (q * n + c - S)) known.end-value
+          ∙ ap (λ k. get_elem? known.borrow.new k) (subst (λ k. k * n + c - S ≡ c) (sym at_r) (omega only (known.start.is))) in
+        let el = known.layernorm_row_bwd.ensures.value c v (sym mid ∙ v_is) in
+        let mu_same : known.element-mean.value ≡ mu =
+          some_same _ _ (sym known.element-mean.is ∙ ap (λ k. get_elem? known.args.mean.now k) (sym at_r) ∙ mu_is) in
+        let rs_same : known.element-rstd.value ≡ rs =
+          some_same _ _ (sym known.element-rstd.is ∙ ap (λ k. get_elem? known.args.rstd.now k) (sym at_r) ∙ rs_is) in
+        let start_q : S ≡ q * n = known.start.is ∙ ap (λ k. k * n) (sym at_r) in
+        let drow_is : known.checked_subslice-drow.result.now ≡ between known.args.dout.now (q * n) (q * n + n) =
+          known.checked_subslice-drow.ensures.picks ∙ ap (λ s. between known.args.dout.now s (s + n)) start_q in
+        let row_is : known.checked_subslice-row.result.now ≡ between known.args.x.now (q * n) (q * n + n) =
+          known.checked_subslice-row.ensures.picks ∙ ap (λ s. between known.args.x.now s (s + n)) start_q in
+        subst (λ d. LayerNormBwdElement d (between known.args.x.now (q * n) (q * n + n)) mu rs n c v) drow_is
+          (subst (λ w. LayerNormBwdElement known.checked_subslice-drow.result.now w mu rs n c v) row_is
+            (subst (λ m. LayerNormBwdElement known.checked_subslice-drow.result.now known.checked_subslice-row.result.now m rs n c v) mu_same
+              (subst (λ s. LayerNormBwdElement known.checked_subslice-drow.result.now known.checked_subslice-row.result.now
+                  known.element-mean.value s n c v) rs_same el)))
+    ]
+
+pub cpu-layernorm_rows_bwd-returns {𝓁} : cpu-layernorm_rows_bwd-returns-goal {𝓁}
+cpu-layernorm_rows_bwd-returns known q c mu rs v c_lt mu_is rs_is v_is =
+    let n = known.args.cols in
+    let v_at : get_elem? known.loop-r.dx (q * n + c) ≡ Some v = sym (ap (λ l. get_elem? l (q * n + c)) known.end-dx) ∙ v_is in
+    let lenL : length known.loop-r.dx ≡ known.args.rows * n = known.loop-r.dx-keeps_length ∙ known.requires.2 in
+    elim (dec_lt q known.loop-r.r) [
+    | yes before ↦ known.loop-r.invariant q c mu rs v before c_lt mu_is rs_is v_at
+    | no past ↦
+        let big : known.args.rows * n ≤ q * n =
+          mul-le-mul_right n (omega only (past, known.loop-r-test.is, known.loop-r.is-between)) in
+        let beyond : length known.loop-r.dx ≤ q * n + c = omega only (big, lenL) in
+        let never : None ≡ Some v = sym (get_elem?-eq-none known.loop-r.dx beyond) ∙ v_at in
+        absurd (grind_qf only (never))
+    ]

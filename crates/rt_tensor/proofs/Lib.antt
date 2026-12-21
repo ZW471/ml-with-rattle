@@ -44,6 +44,20 @@ pub mod PowDerivative
 pub from Rattle.rt_tensor.crate.proofs.PowDerivative use cpu-un_deriv-returns-in-Pow
 pub mod CrossEntropyBwd
 pub from Rattle.rt_tensor.crate.proofs.CrossEntropyBwd use cpu-cross_entropy_bwd-loop-c-preserved
+pub mod Sums
+pub mod LayerNormErr
+pub mod LayerNormRow
+pub mod LayerNormBwd
+pub from Rattle.rt_tensor.crate.proofs.LayerNormBwd use
+    cpu-layernorm_row_bwd-loop-c-init, cpu-layernorm_row_bwd-loop-c-preserved, cpu-layernorm_row_bwd-loop-c-2-preserved,
+    cpu-layernorm_row_bwd-returns
+pub mod LayerNormRows
+pub from Rattle.rt_tensor.crate.proofs.LayerNormRows use cpu-layernorm_rows_bwd-loop-r-preserved, cpu-layernorm_rows_bwd-returns
+pub mod SoftmaxMath
+pub mod SoftmaxGrad
+pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
+    cpu-softmax_rows_bwd-loop-r-preserved, cpu-softmax_row_bwd-loop-c-init, cpu-softmax_row_bwd-loop-c-preserved,
+    cpu-softmax_row_bwd-loop-c-2-preserved, cpu-softmax_row_bwd-returns
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

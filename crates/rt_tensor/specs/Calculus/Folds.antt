@@ -1,0 +1,24 @@
+-- The folds the row kernels compute, as the clauses and their proofs name them: `fsum`, the sum of n
+-- floats as a left fold from +0 with one rounding per step; `qs`, the exact sum of n rationals; and
+-- `prods`, the rounded products of two rows term by term.
+from Prim.Native.Nat use suc, zero, ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use false
+
+-- s 0 = +0 and s (k + 1) = s k + x k, rounded to binary32: a sum as the kernels compute it
+unfoldable pub fsum : (ℕ → Float) → ℕ → Float
+fsum x zero = fin false 0 (pos 0)
+fsum x (suc k) = F.add binary32 (fsum x k) (x k)
+
+-- f 0 + … + f (n - 1), over ℚ
+unfoldable pub qs : (ℕ → ℚ) → ℕ → ℚ
+qs f zero = Q.𝟘
+qs f (suc k) = Q.◌+◌ (qs f k) (f k)
+
+-- the rounded products of two rows, term by term
+abbrev pub prods : (ℕ → Float) → (ℕ → Float) → ℕ → Float
+prods a b k = F.mul binary32 (a k) (b k)

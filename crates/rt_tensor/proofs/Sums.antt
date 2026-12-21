@@ -1,0 +1,374 @@
+-- The n-term binary32 sum as the kernels compute it: a left fold from +0.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+from native.Rat use nat-suc, nat_mono
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Proofs.FloatOps use add_val, mul_val, val-zero
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Value use IsFinite, fl, largest, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use false
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from native.Decide use dec_lt
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use real
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+
+unfoldable pub grow : ℕ → ℚ
+grow zero = 𝟙
+grow (suc k) = grow k * (𝟙 + unit_error binary32)
+
+pub grow_ge_one : (k : ℕ) → 𝟙 ≤ grow k
+unfolding grow
+grow_ge_one zero = lin tt (reify atom) unfold follows in tt
+grow_ge_one (suc k) =
+    let g : 𝟙 ≤ grow k = grow_ge_one k in
+    let r : 𝟙 ≤ grow k * (𝟙 + unit_error binary32) = lin g (reify atom) unfold follows in tt in
+    r
+
+-- n as a rational, by recursion
+unfoldable pub cnt : ℕ → ℚ
+cnt zero = 𝟘
+cnt (suc k) = cnt k + 𝟙
+
+pub cnt_nonneg : (k : ℕ) → 𝟘 ≤ cnt k
+unfolding cnt
+cnt_nonneg zero = lin tt (reify atom) unfold follows in tt
+cnt_nonneg (suc k) =
+    let c : 𝟘 ≤ cnt k = cnt_nonneg k in
+    let r : 𝟘 ≤ cnt k + 𝟙 = lin c (reify atom) unfold follows in tt in
+    r
+
+pub qs_nonneg : (f : ℕ → ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → 𝟘 ≤ f k) → 𝟘 ≤ qs f n
+unfolding qs
+qs_nonneg f zero _ = lin tt (reify atom) unfold follows in tt
+qs_nonneg f (suc k) h =
+    let a : 𝟘 ≤ qs f k = qs_nonneg f k λ j l. h j omega in
+    let b : 𝟘 ≤ f k = h k omega in
+    let r : 𝟘 ≤ qs f k + f k = lin (a & b) (reify atom) unfold follows in tt in
+    r
+
+pub abs_qs : (f : ℕ → ℚ) (n : ℕ) → abs (qs f n) ≤ qs (λ k. abs (f k)) n
+unfolding qs
+abs_qs f zero = Ord.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+abs_qs f (suc k) =
+    let a : abs (qs f k) ≤ qs (λ j. abs (f j)) k = abs_qs f k in
+    let t = Ord.abs-add ℚ_algebra (qs f k) (f k) in
+    let r : abs (qs f k + f k) ≤ qs (λ j. abs (f j)) k + abs (f k) = lin (a & t) (reify atom) unfold follows in tt in
+    r
+
+-- ---- The fold
+
+-- the fold `fsum` (s 0 = +0, s (k + 1) = s k + x k rounded to binary32) and `prods` are the spec's
+-- (`specs/Calculus/SoftmaxGrad.antt`), where the loop invariant of `cpu::softmax_row_bwd` names them
+
+-- the exact sum of the values, and the sum of their magnitudes
+abbrev pub qsum : (ℕ → Float) → ℕ → ℚ
+qsum x n = qs (λ k. val (x k)) n
+
+abbrev pub asum : (ℕ → Float) → ℕ → ℚ
+asum x n = qs (λ k. abs (val (x k))) n
+
+pub asum_nonneg : (x : ℕ → Float) (n : ℕ) → 𝟘 ≤ asum x n
+asum_nonneg x n = qs_nonneg _ n λ k _. Ord.abs_nonneg ℚ_algebra (val (x k))
+
+-- the invariant of the fold: finite, and the error at most (G - 1) A + G k η
+pub sum_inv : (x : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k))
+    → grow n * (asum x n + cnt n * underflow_error binary32) ≤ largest binary32
+    → IsFinite (fsum x n)
+      × (abs (val (fsum x n) - qsum x n)
+          ≤ (grow n - 𝟙) * asum x n + grow n * cnt n * underflow_error binary32)
+unfolding fsum qs grow cnt
+sum_inv x zero _ _ =
+    let vz : val (fin false 0 (pos 0)) ≡ 𝟘 = val-zero false (pos 0) in
+    let r : abs (val (fin false 0 (pos 0)) - 𝟘) ≤ (𝟙 - 𝟙) * 𝟘 + 𝟙 * 𝟘 * underflow_error binary32 =
+      Ord.abs-≤ ℚ_algebra _ _ (lin vz (reify atom) unfold follows in tt) (lin vz (reify atom) unfold follows in tt) in
+    (tt, r)
+sum_inv x (suc k) X H =
+    let s = fsum x k in
+    let v = val (x k) in
+    let A = asum x k in
+    let G = grow k in
+    let c = cnt k in
+    let η = underflow_error binary32 in
+    let u = unit_error binary32 in
+    let G1 : 𝟙 ≤ G = grow_ge_one k in
+    let A0 : 𝟘 ≤ A = asum_nonneg x k in
+    let C0 : 𝟘 ≤ c = cnt_nonneg k in
+    let V0 : 𝟘 ≤ abs v = Ord.abs_nonneg ℚ_algebra v in
+    let H' : G * (𝟙 + u) * ((A + abs v) + (c + 𝟙) * η) ≤ largest binary32 = H in
+    let Hk : G * (A + c * η) ≤ largest binary32 =
+      lin (H' & G1 & A0 & C0 & V0 & G1 ✕ A0 & G1 ✕ V0 & G1 ✕ C0) (reify atom) unfold follows in tt in
+    let (S, E) = sum_inv x k (λ j l. X j omega) Hk in
+    let Xk : IsFinite (x k) = X k omega in
+    let Qa : abs (qsum x k) ≤ A = abs_qs (λ j. val (x j)) k in
+    let d1 = Ord.≤-abs ℚ_algebra (val s - qsum x k) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (val s - qsum x k) in
+    let q1 = Ord.≤-abs ℚ_algebra (qsum x k) in
+    let q2 = Ord.neg-≤-abs ℚ_algebra (qsum x k) in
+    let sv : abs (val s) ≤ A + ((G - 𝟙) * A + G * c * η) =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (E & d1 & q1 & Qa) (reify atom) unfold follows in tt)
+        (lin (E & d2 & q2 & Qa) (reify atom) unfold follows in tt) in
+    let q = val s + v in
+    let tri : abs q ≤ abs (val s) + abs v = Ord.abs-add ℚ_algebra (val s) v in
+    let qs1 = Ord.≤-abs ℚ_algebra q in
+    let qs2 = Ord.neg-≤-abs ℚ_algebra q in
+    let range : (neg (largest binary32) ≤ q) × (q ≤ largest binary32) =
+      (lin (H' & tri & sv & qs2 & G1 & A0 & C0 & V0 & G1 ✕ A0 & G1 ✕ V0 & G1 ✕ C0) (reify atom) unfold follows in tt,
+        lin (H' & tri & sv & qs1 & G1 & A0 & C0 & V0 & G1 ✕ A0 & G1 ✕ V0 & G1 ✕ C0) (reify atom) unfold follows in tt) in
+    let hv = add_val binary32 s (x k) S Xk range in
+    let w : val (F.add binary32 s (x k)) ≡ fl binary32 q = hv.1 in
+    let (n1, n2) = fl_error binary32 q in
+    let r : abs (val (F.add binary32 s (x k)) - (qsum x k + v))
+        ≤ (G * (𝟙 + u) - 𝟙) * (A + abs v) + G * (𝟙 + u) * (c + 𝟙) * η =
+      Ord.abs-≤ ℚ_algebra _ _
+        (lin (w & n1 & n2 & E & d1 & tri & sv & G1 & V0 & G1 ✕ V0) (reify atom) unfold follows in tt)
+        (lin (w & n1 & n2 & E & d2 & tri & sv & G1 & V0 & G1 ✕ V0) (reify atom) unfold follows in tt) in
+    (hv.0, r)
+
+pub cnt_nat : (n : ℕ) → cnt n ≡ nat n
+unfolding cnt
+cnt_nat zero = refl
+cnt_nat (suc k) =
+    let e : cnt k ≡ nat k = cnt_nat k in
+    let f : nat (suc k) ≡ 𝟙 + nat k = nat-suc k in
+    let c : nat k + 𝟙 ≡ 𝟙 + nat k = SR.ring (reify atom) unfold SR.alike in tt in
+    let r : cnt k + 𝟙 ≡ nat (suc k) = ap (λ z. z + 𝟙) e ∙ c ∙ sym f in
+    r
+
+-- ---- 1 and 2: the sum is finite, and within ((1 + u) ^ n - 1) Σ |x k| + (1 + u) ^ n n η of the exact sum
+
+pub fsum_close : (x : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k))
+    → grow n * (asum x n + nat n * underflow_error binary32) ≤ largest binary32
+    → IsFinite (fsum x n)
+      × (abs (val (fsum x n) - qsum x n)
+          ≤ (grow n - 𝟙) * asum x n + grow n * nat n * underflow_error binary32)
+fsum_close x n X H =
+    let e = cnt_nat n in
+    subst (λ c. IsFinite (fsum x n)
+        × (abs (val (fsum x n) - qsum x n) ≤ (grow n - 𝟙) * asum x n + grow n * c * underflow_error binary32))
+      e (sum_inv x n X (subst (λ c. grow n * (asum x n + c * underflow_error binary32) ≤ largest binary32) (sym e) H))
+
+pub fsum_finite : (x : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k))
+    → grow n * (asum x n + nat n * underflow_error binary32) ≤ largest binary32
+    → IsFinite (fsum x n)
+      × (abs (val (fsum x n)) ≤ grow n * (asum x n + nat n * underflow_error binary32))
+fsum_finite x n X H =
+    let (S, E) = fsum_close x n X H in
+    let Qa : abs (qsum x n) ≤ asum x n = abs_qs (λ j. val (x j)) n in
+    let d1 = Ord.≤-abs ℚ_algebra (val (fsum x n) - qsum x n) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (val (fsum x n) - qsum x n) in
+    let q1 = Ord.≤-abs ℚ_algebra (qsum x n) in
+    let q2 = Ord.neg-≤-abs ℚ_algebra (qsum x n) in
+    (S, Ord.abs-≤ ℚ_algebra _ _ (lin (E & d1 & q1 & Qa) (reify atom) unfold follows in tt)
+        (lin (E & d2 & q2 & Qa) (reify atom) unfold follows in tt))
+
+-- ---- A simple sufficient hypothesis: n ≤ 2 ^ 20 terms of total magnitude at most 2 ^ 100
+
+pub grow_le : (k : ℕ) → cnt k * unit_error binary32 ≤ 1 // 2 → grow k ≤ 𝟙 + 2 // 1 * cnt k * unit_error binary32
+unfolding grow cnt
+grow_le zero _ = lin tt (reify atom) unfold follows in tt
+grow_le (suc k) h =
+    let h' : (cnt k + 𝟙) * unit_error binary32 ≤ 1 // 2 = h in
+    let hk : cnt k * unit_error binary32 ≤ 1 // 2 = lin h' (reify atom) unfold follows in tt in
+    let g : grow k ≤ 𝟙 + 2 // 1 * cnt k * unit_error binary32 = grow_le k hk in
+    let r : grow k * (𝟙 + unit_error binary32) ≤ 𝟙 + 2 // 1 * (cnt k + 𝟙) * unit_error binary32 =
+      lin (g & h') (reify atom) unfold follows in tt in
+    r
+
+pub grow_small : (n : ℕ) → n ≤ℕ 2 ^ℕ 20 → grow n ≤ 𝟙 + 2 // 1 * nat n * unit_error binary32
+grow_small n small =
+    let e : cnt n ≡ nat n = cnt_nat n in
+    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let h : cnt n * unit_error binary32 ≤ 1 // 2 = lin (e & m) (reify atom) unfold follows in tt in
+    let g = grow_le n h in
+    lin (g & e) (reify atom) unfold follows in tt
+
+pub fits_simple : (x : ℕ → Float) (n : ℕ)
+    → n ≤ℕ 2 ^ℕ 20
+    → asum x n ≤ nat (2 ^ℕ 100)
+    → grow n * (asum x n + nat n * underflow_error binary32) ≤ largest binary32
+fits_simple x n small total =
+    let g = grow_small n small in
+    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
+    let A0 = asum_nonneg x n in
+    let G1 = grow_ge_one n in
+    let G2 : grow n ≤ 2 // 1 = lin (g & m) (reify atom) unfold follows in tt in
+    let B : 𝟘 ≤ asum x n + nat n * underflow_error binary32 = lin (A0 & N0) (reify atom) unfold follows in tt in
+    lin (G2 ✕ B & total & m & G1) (reify atom) unfold follows in tt
+
+pub fsum_close_simple : (x : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k))
+    → n ≤ℕ 2 ^ℕ 20
+    → asum x n ≤ nat (2 ^ℕ 100)
+    → IsFinite (fsum x n)
+      × (abs (val (fsum x n)) ≤ 2 // 1 * (asum x n + nat n * underflow_error binary32))
+      × (abs (val (fsum x n) - qsum x n)
+          ≤ 2 // 1 * nat n * unit_error binary32 * asum x n + 2 // 1 * nat n * underflow_error binary32)
+fsum_close_simple x n X small total =
+    let H = fits_simple x n small total in
+    let (S, E) = fsum_close x n X H in
+    let (_, V) = fsum_finite x n X H in
+    let g = grow_small n small in
+    let m : nat n ≤ nat (2 ^ℕ 20) = nat_mono n (2 ^ℕ 20) small in
+    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
+    let A0 = asum_nonneg x n in
+    let G2 : grow n ≤ 2 // 1 = lin (g & m) (reify atom) unfold follows in tt in
+    let B : 𝟘 ≤ asum x n + nat n * underflow_error binary32 = lin (A0 & N0) (reify atom) unfold follows in tt in
+    (S, lin (V & G2 ✕ B) (reify atom) unfold follows in tt,
+      lin (E & g ✕ A0 & G2 ✕ N0) (reify atom) unfold follows in tt)
+
+-- ---- 3: the same over ℝ
+
+pub fsum_close_real : (x : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k))
+    → grow n * (asum x n + nat n * underflow_error binary32) ≤ largest binary32
+    → R.◌≤◌ (R.abs (R.◌-◌ (real (fsum x n)) (rat (qsum x n))))
+        (R.◌+◌ (R.◌*◌ (rat (grow n - 𝟙)) (rat (asum x n))) (rat (grow n * nat n * underflow_error binary32)))
+fsum_close_real x n X H =
+    let (_, E) = fsum_close x n X H in
+    subst₂ R.◌≤◌ (rat-abs ℝ_algebra _ ∙ ap R.abs (rat-sub _ _))
+      (rat-add _ _ ∙ ap (λ z. R.◌+◌ z (rat {R = ℝ} (grow n * nat n * underflow_error binary32))) (rat-mul _ _))
+      (rat_mono _ _ E)
+
+-- ---- 4: a sum of rounded products, as a dot product computes it
+
+-- a term of a sum of non-negative terms is at most the sum
+pub qs_term : (f : ℕ → ℚ) (n k : ℕ) → ((j : ℕ) → j <ℕ n → 𝟘 ≤ f j) → k <ℕ n → f k ≤ qs f n
+unfolding qs
+qs_term f zero k _ l = absurd omega
+qs_term f (suc m) k h l =
+    let a : 𝟘 ≤ qs f m = qs_nonneg f m λ j l. h j omega in
+    elim (dec_lt k m) [
+      | yes lt ↦
+          let b : f k ≤ qs f m = qs_term f m k (λ j l. h j omega) lt in
+          let fm : 𝟘 ≤ f m = h m omega in
+          let r : f k ≤ qs f m + f m = lin (b & fm) (reify atom) unfold follows in tt in
+          r
+      | no nlt ↦
+          let e : m ≡ k = omega in
+          let r : f m ≤ qs f m + f m = lin a (reify atom) unfold follows in tt in
+          subst (λ j. f j ≤ qs f m + f m) e r
+    ]
+
+-- terms each within u |g k| + η of g k: the sums and the sums of magnitudes
+pub qs_dev : (f g : ℕ → ℚ) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → abs (f k - g k) ≤ unit_error binary32 * abs (g k) + underflow_error binary32)
+    → (abs (qs f n - qs g n) ≤ unit_error binary32 * qs (λ k. abs (g k)) n + cnt n * underflow_error binary32)
+      × (qs (λ k. abs (f k)) n
+          ≤ (𝟙 + unit_error binary32) * qs (λ k. abs (g k)) n + cnt n * underflow_error binary32)
+unfolding qs cnt
+qs_dev f g zero _ =
+    (Ord.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt),
+      lin tt (reify atom) unfold follows in tt)
+qs_dev f g (suc m) h =
+    let (D, M) = qs_dev f g m λ j l. h j omega in
+    let t : abs (f m - g m) ≤ unit_error binary32 * abs (g m) + underflow_error binary32 = h m omega in
+    let t1 = Ord.≤-abs ℚ_algebra (f m - g m) in
+    let t2 = Ord.neg-≤-abs ℚ_algebra (f m - g m) in
+    let s1 = Ord.≤-abs ℚ_algebra (qs f m - qs g m) in
+    let s2 = Ord.neg-≤-abs ℚ_algebra (qs f m - qs g m) in
+    let f1 = Ord.≤-abs ℚ_algebra (f m) in
+    let f2 = Ord.neg-≤-abs ℚ_algebra (f m) in
+    let g1 = Ord.≤-abs ℚ_algebra (g m) in
+    let g2 = Ord.neg-≤-abs ℚ_algebra (g m) in
+    let fa : abs (f m) ≤ (𝟙 + unit_error binary32) * abs (g m) + underflow_error binary32 =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (t & t1 & g1 & g2) (reify atom) unfold follows in tt)
+        (lin (t & t2 & g1 & g2) (reify atom) unfold follows in tt) in
+    let d : abs (qs f m + f m - (qs g m + g m))
+        ≤ unit_error binary32 * (qs (λ k. abs (g k)) m + abs (g m)) + (cnt m + 𝟙) * underflow_error binary32 =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (D & t & t1 & s1) (reify atom) unfold follows in tt)
+        (lin (D & t & t2 & s2) (reify atom) unfold follows in tt) in
+    let a : qs (λ k. abs (f k)) m + abs (f m)
+        ≤ (𝟙 + unit_error binary32) * (qs (λ k. abs (g k)) m + abs (g m)) + (cnt m + 𝟙) * underflow_error binary32 =
+      lin (M & fa) (reify atom) unfold follows in tt in
+    (d, a)
+
+-- the rounded products of the terms, the exact products, and the sum of their magnitudes
+abbrev pub dsum : (ℕ → Float) → (ℕ → Float) → ℕ → ℚ
+dsum a b n = qs (λ k. val (a k) * val (b k)) n
+
+abbrev pub dabs : (ℕ → Float) → (ℕ → Float) → ℕ → ℚ
+dabs a b n = qs (λ k. abs (val (a k) * val (b k))) n
+
+pub dot_close : (a b : ℕ → Float) (n : ℕ)
+    → ((k : ℕ) → k <ℕ n → IsFinite (a k))
+    → ((k : ℕ) → k <ℕ n → IsFinite (b k))
+    → grow (suc n) * (dabs a b n + 2 // 1 * nat n * underflow_error binary32) ≤ largest binary32
+    → IsFinite (fsum (prods a b) n)
+      × (abs (val (fsum (prods a b) n) - dsum a b n)
+          ≤ (grow (suc n) - 𝟙) * dabs a b n + 2 // 1 * grow n * nat n * underflow_error binary32)
+unfolding grow
+dot_close a b n FA FB H =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let L = largest binary32 in
+    let P = dabs a b n in
+    let G = grow n in
+    let G1 : 𝟙 ≤ G = grow_ge_one n in
+    let N0 : 𝟘 ≤ nat n = nat_mono 0 n omega in
+    let P0 : 𝟘 ≤ P = qs_nonneg _ n λ k _. Ord.abs_nonneg ℚ_algebra (val (a k) * val (b k)) in
+    let H' : G * (𝟙 + u) * (P + 2 // 1 * nat n * η) ≤ L = H in
+    let PL : P ≤ L = lin (H' & G1 & P0 & N0 & G1 ✕ P0 & G1 ✕ N0) (reify atom) unfold follows in tt in
+    let term : (k : ℕ) → k <ℕ n
+        → IsFinite (F.mul binary32 (a k) (b k)) × (val (F.mul binary32 (a k) (b k)) ≡ fl binary32 (val (a k) * val (b k))) =
+      λ k l.
+        let p = val (a k) * val (b k) in
+        let pk : abs p ≤ P = qs_term (λ j. abs (val (a j) * val (b j))) n k (λ j _. Ord.abs_nonneg ℚ_algebra _) l in
+        let range : (neg L ≤ p) × (p ≤ L) =
+          (lin (pk & PL & Ord.neg-≤-abs ℚ_algebra p) (reify atom) unfold follows in tt,
+            lin (pk & PL & Ord.≤-abs ℚ_algebra p) (reify atom) unfold follows in tt) in
+        mul_val binary32 (a k) (b k) (FA k l) (FB k l) range in
+    let near : (k : ℕ) → k <ℕ n
+        → abs (val (F.mul binary32 (a k) (b k)) - val (a k) * val (b k))
+          ≤ u * abs (val (a k) * val (b k)) + η =
+      λ k l.
+        let p = val (a k) * val (b k) in
+        let w = (term k l).1 in
+        let (n1, n2) = fl_error binary32 p in
+        Ord.abs-≤ ℚ_algebra _ _ (lin (w & n1 & n2) (reify atom) unfold follows in tt)
+          (lin (w & n1 & n2) (reify atom) unfold follows in tt) in
+    let (D, M) = qs_dev (λ k. val (F.mul binary32 (a k) (b k))) (λ k. val (a k) * val (b k)) n near in
+    let e : cnt n ≡ nat n = cnt_nat n in
+    let At = asum (prods a b) n in
+    let M' : At ≤ (𝟙 + u) * P + cnt n * η = M in
+    let fits : G * (At + nat n * η) ≤ L =
+      lin (H' & M' & e & multiple G e & G1 & N0 & G1 ✕ M' & G1 ✕ N0) (reify atom) unfold follows in tt in
+    let (S, E) = fsum_close (prods a b) n (λ k l. (term k l).0) fits in
+    let Q = qsum (prods a b) n in
+    let D' : abs (Q - dsum a b n) ≤ u * P + cnt n * η = D in
+    let e1 = Ord.≤-abs ℚ_algebra (val (fsum (prods a b) n) - Q) in
+    let e2 = Ord.neg-≤-abs ℚ_algebra (val (fsum (prods a b) n) - Q) in
+    let d1 = Ord.≤-abs ℚ_algebra (Q - dsum a b n) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (Q - dsum a b n) in
+    let r : abs (val (fsum (prods a b) n) - dsum a b n) ≤ (G * (𝟙 + u) - 𝟙) * P + 2 // 1 * G * nat n * η =
+      Ord.abs-≤ ℚ_algebra _ _
+        (lin (E & e1 & D' & d1 & M' & e & multiple G e & G1 ✕ M' & G1 ✕ N0) (reify atom) unfold follows in tt)
+        (lin (E & e2 & D' & d2 & M' & e & multiple G e & G1 ✕ M' & G1 ✕ N0) (reify atom) unfold follows in tt) in
+    (S, r)
+
+-- the kernels' literal 0.0f32, as the goals write it, is +0, the start of the fold; the fold's two steps
+pub lit_zero : F.rounded binary32 (F.of_bits binary32 0) ≡ fin false 0 (pos 0)
+lit_zero = refl
+
+pub fsum-zero : (x : ℕ → Float) → fsum x 0 ≡ fin false 0 (pos 0)
+unfolding fsum
+fsum-zero x = refl
+
+pub fsum-suc : (x : ℕ → Float) (k : ℕ) → fsum x (suc k) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-suc x k = refl

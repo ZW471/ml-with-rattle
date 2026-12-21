@@ -1,0 +1,69 @@
+-- One row of `softmax_rows_bwd` against the real formula of its derivative, s y_c (g_c - Σ_j g_j y_j)
+-- (`Rows.softmax_vjp`). The kernel sums the products g_j y_j in order from +0, each product and each
+-- partial sum rounded once, then rounds g_c - dot, s y_c and their product. The difference can cancel,
+-- so the error is measured against the size of the terms before the cancellation:
+-- |s| |y_c| (|g_c| + Σ_j |g_j y_j|), plus an absolute part from the underflow of the roundings.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use drop, get_elem?, get_or, length, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from std.Bool use false
+from std.Path use ◌≡◌
+pub from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+
+-- the element k of a row, +0 past its end
+abbrev pub entry : List Float → ℕ → Float
+entry xs k = get_or xs k (fin false 0 (pos 0))
+
+-- The inputs of a row: at most 2 ^ 20 columns; the upstream gradients g and the scale s finite and at
+-- most 2 ^ 50 in magnitude; the softmax outputs y finite and at most 1 in magnitude (a softmax output is
+-- in [0, 1]). The bounds keep every intermediate value of the kernel inside binary32.
+abbrev pub SoftmaxRowHyp : List Float → List Float → Float → Type 0
+SoftmaxRowHyp g y s =
+    N.◌≤◌ (length g) (2 ^ 20)
+    × ((j : ℕ) (v : Float) → get_elem? g j ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 50)))
+    × ((j : ℕ) (v : Float) → get_elem? y j ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) Q.𝟙)
+    × IsFinite s × Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 50))
+
+-- Σ_j |g_j y_j| over the n columns, the size of the dot product
+abbrev pub dot_size : List Float → List Float → ℝ
+dot_size g y = sum (λ j. abs (real (entry g j) * real (entry y j))) (length g)
+
+-- The element c of the row's result: r is finite and within (n + 4) 2 ^ -23 of the size
+-- |s| |y_c| (|g_c| + Σ_j |g_j y_j|), plus 2 ^ -149 (1 + (2 n + 2) |s| + |g_c| + Σ_j |g_j y_j|), of
+-- s y_c (g_c - Σ_j g_j y_j), where n is the number of columns.
+abbrev pub SoftmaxGradElement : List Float → List Float → Float → ℕ → Float → Type 0
+SoftmaxGradElement g y s c r =
+    IsFinite r
+    × (abs (real r - real s * real (entry y c) * (real (entry g c) - sum (λ j. real (entry g j) * real (entry y j)) (length g)))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length g) 4)) (bit 23))
+            * (abs (real s) * abs (real (entry y c)) * (abs (real (entry g c)) + dot_size g y))
+          + rat (bit 149) * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 (length g)) 2)) * abs (real s) + abs (real (entry g c)) + dot_size g y))
+
+-- every element of the result row out is such an element
+abbrev pub SoftmaxRowGrad : List Float → List Float → Float → List Float → Type 0
+SoftmaxRowGrad g y s out = (c : ℕ) (r : Float) → get_elem? out c ≡ Some r → SoftmaxGradElement g y s c r
+
+-- the row r of a row-major list with cols columns, as the slice `&xs[r * cols..r * cols + cols]` gives it
+abbrev pub row_of : ℕ → List Float → ℕ → List Float
+row_of cols xs r = drop (N.◌*◌ r cols) (take (N.◌+◌ (N.◌*◌ r cols) cols) xs)
+
+-- the hypotheses on every row of a rows x cols softmax backward
+abbrev pub SoftmaxRowsHyp : ℕ → ℕ → List Float → List Float → Float → Type 0
+SoftmaxRowsHyp rows cols g y s = (r : ℕ) → N.◌<◌ r rows → SoftmaxRowHyp (row_of cols g r) (row_of cols y r) s
+
+-- the elements of the rows before `rows` of out are the gradient elements of their rows
+abbrev pub SoftmaxRowsGrad : ℕ → ℕ → List Float → List Float → Float → List Float → Type 0
+SoftmaxRowsGrad rows cols g y s out =
+    (r c : ℕ) (v : Float) → N.◌<◌ r rows → N.◌<◌ c cols → get_elem? out (N.◌+◌ (N.◌*◌ r cols) c) ≡ Some v
+    → SoftmaxGradElement (row_of cols g r) (row_of cols y r) s c v

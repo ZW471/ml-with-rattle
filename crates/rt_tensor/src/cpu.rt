@@ -18,6 +18,9 @@ ghost { from native.List use get_or as item_or };
 ghost { from native.List use get_elem? as item_at };
 ghost { from Rattle.rt_tensor.specs use Moderate, FromZeroTo, IsEpsilon, NonNegative, IsFinite, one, big, big_square, AllFinite, NotNan };
 ghost { from Rattle.rt_tensor.specs.Calculus use DerivModel, ForwardModel, BackwardElement, SigmoidModel, GluElement, CrossEntropyElement };
+ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement };
+ghost { from Rattle.core.specs.Sequences.Slice use between };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad };
 ghost { from RattleIeee.Float use Float };
 
 const LANES: usize = 8;
@@ -663,23 +666,37 @@ pub fn softmax_rows(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale:
     }
 }
 
-/// dx = scale * y * (dout - sum(dout * y)), per row
+/// dx = scale * y * (dout - sum(dout * y)), per row. The clause: when every row satisfies the
+/// hypotheses of `softmax_row_bwd`, every element of `dx` is that row's gradient element
+/// (`SoftmaxRowsGrad` in `specs/Calculus/SoftmaxGrad.antt`).
 #[never_panics]
 pub fn softmax_rows_bwd(dx: &mut [f32], dout: &[f32], y: &[f32], rows: usize, cols: usize, scale: f32)
     requires { (length y.now ≡ rows * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * cols) }
+    ensures { SoftmaxRowsHyp rows cols dout.now y.now scale → SoftmaxRowsGrad rows cols dout.now y.now scale dx.new }
 {
     for r in 0..rows {
         let start = r * cols;
-        let yrow = &y[start..start + cols];
-        let drow = &dout[start..start + cols];
-        let mut dot = 0.0f32;
-        for c in 0..cols {
-            dot += drow[c] * yrow[c];
-        }
-        let dxrow = &mut dx[start..start + cols];
-        for c in 0..cols {
-            dxrow[c] = scale * yrow[c] * (drow[c] - dot);
-        }
+        softmax_row_bwd(&mut dx[start..start + cols], &dout[start..start + cols], &y[start..start + cols], cols, scale);
+    }
+}
+
+/// One row of `softmax_rows_bwd`: dot = sum(dout * y) from 0.0 in column order, then
+/// dx[c] = (scale * y[c]) * (dout[c] - dot). The clause (`SoftmaxRowGrad` in
+/// `specs/Calculus/SoftmaxGrad.antt`): with at most 2^20 columns, finite gradients and scale of magnitude
+/// at most 2^50 and finite outputs y of magnitude at most 1, every element is finite and within
+/// (cols + 4) 2^-23 |s| |y_c| (|g_c| + sum_j |g_j y_j|) + 2^-149 (1 + (2 cols + 2) |s| + |g_c| + sum_j |g_j y_j|)
+/// of the derivative s y_c (g_c - sum_j g_j y_j) (`Rows.softmax_vjp`).
+#[never_panics]
+fn softmax_row_bwd(dxrow: &mut [f32], drow: &[f32], yrow: &[f32], cols: usize, scale: f32)
+    requires { (length yrow.now ≡ cols) × (length drow.now ≡ cols) × (length dxrow.old ≡ cols) }
+    ensures { SoftmaxRowHyp drow.now yrow.now scale → SoftmaxRowGrad drow.now yrow.now scale dxrow.new }
+{
+    let mut dot = 0.0f32;
+    for c in 0..cols {
+        dot += drow[c] * yrow[c];
+    }
+    for c in 0..cols {
+        dxrow[c] = scale * yrow[c] * (drow[c] - dot);
     }
 }
 
@@ -708,31 +725,42 @@ pub fn layernorm_rows(out: &mut [f32], mean: &mut [f32], rstd: &mut [f32], x: &[
     }
 }
 
-/// dx = rstd * (dout - mean(dout) - xhat * mean(dout * xhat)), per row
+/// One row of `layernorm_rows_bwd`: dxrow = rs * (drow - mean(drow) - xhat * mean(drow * xhat)) with
+/// xhat = (row - mu) * rs. The clause (`LayerNormBwdElement` in `specs/Calculus/LayerNormBwd.antt`) says
+/// that for a row of fewer than 2^20 finite inputs of magnitude at most 2^20 every element is finite and
+/// within (cols + 10) * 2^-23 of the size of its terms (plus a subnormal-sized part) of the exact formula.
+#[never_panics]
+fn layernorm_row_bwd(dxrow: &mut [f32], drow: &[f32], row: &[f32], mu: f32, rs: f32, cols: usize)
+    requires { (length drow.now ≡ cols) × (length row.now ≡ cols) × (length dxrow.old ≡ cols) }
+    ensures { (c : ℕ) (r : Float) → item_at dxrow.new c ≡ Some r → LayerNormBwdElement drow.now row.now mu rs cols c r }
+{
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    for c in 0..cols {
+        let xhat = (row[c] - mu) * rs;
+        s1 += drow[c];
+        s2 += drow[c] * xhat;
+    }
+    let m1 = s1 / cols as f32;
+    let m2 = s2 / cols as f32;
+    for c in 0..cols {
+        let xhat = (row[c] - mu) * rs;
+        dxrow[c] = rs * (drow[c] - m1 - xhat * m2);
+    }
+}
+
+/// dx = rstd * (dout - mean(dout) - xhat * mean(dout * xhat)), per row. The clause says that each element of
+/// row r has `layernorm_row_bwd`'s clause on that row's slices, with mean[r] and rstd[r].
 #[never_panics]
 pub fn layernorm_rows_bwd(dx: &mut [f32], dout: &[f32], x: &[f32], mean: &[f32], rstd: &[f32], rows: usize, cols: usize)
     requires { (length x.now ≡ rows * cols) × (length dout.now ≡ rows * cols) × (length dx.old ≡ rows * cols) × (length mean.now ≡ rows) × (length rstd.now ≡ rows) }
+    ensures { (r c : ℕ) (mu rs v : Float) → c < cols → item_at mean.now r ≡ Some mu → item_at rstd.now r ≡ Some rs → item_at dx.new (r * cols + c) ≡ Some v → LayerNormBwdElement (between dout.now (r * cols) (r * cols + cols)) (between x.now (r * cols) (r * cols + cols)) mu rs cols c v }
 {
     for r in 0..rows {
         let start = r * cols;
         let row = &x[start..start + cols];
         let drow = &dout[start..start + cols];
-        let mu = mean[r];
-        let rs = rstd[r];
-        let mut s1 = 0.0f32;
-        let mut s2 = 0.0f32;
-        for c in 0..cols {
-            let xhat = (row[c] - mu) * rs;
-            s1 += drow[c];
-            s2 += drow[c] * xhat;
-        }
-        let m1 = s1 / cols as f32;
-        let m2 = s2 / cols as f32;
-        let dxrow = &mut dx[start..start + cols];
-        for c in 0..cols {
-            let xhat = (row[c] - mu) * rs;
-            dxrow[c] = rs * (drow[c] - m1 - xhat * m2);
-        }
+        layernorm_row_bwd(&mut dx[start..start + cols], drow, row, mean[r], rstd[r], cols);
     }
 }
 

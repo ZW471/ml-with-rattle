@@ -108,7 +108,7 @@ write("get-started.html", "Get started | ml-with-rattle", "How to set up, run an
       "wrap page", [page_section(SECTIONS["get-started"])])
 write("examples.html", "Examples | ml-with-rattle", "The seven example programs of ml-with-rattle and their figures: a flow-matching ViT, an MLP classifier, a 2-d autoencoder, a character-level GPT, an autograd check and a benchmark.",
       "wrap page", [page_section(SECTIONS["examples"])])
-write("proofs.html", "Proofs | ml-with-rattle", "Why ml-with-rattle is proved and not only tested: what a bug does here and in PyTorch, how to read a verdict, and what is proved: the shapes, the CPU kernels, the autograd arena and two float clauses.",
+write("proofs.html", "Proofs | ml-with-rattle", "Why ml-with-rattle is proved and not only tested: what a bug does here and in PyTorch, how to read a verdict, and what is proved: the shapes, the CPU kernels, the autograd arena, the derivatives and the float clauses of the backward kernels.",
       "wrap page", [open(os.path.join(SITE, "proofs.tpl.html"), encoding="utf-8").read()])
 write("benchmarks.html", "Benchmarks | ml-with-rattle", "ml-with-rattle measured against PyTorch on one H100: wall time, throughput, peak memory and the final metric of every example.",
       "wrap page", [page_section(SECTIONS["versus-pytorch"])])

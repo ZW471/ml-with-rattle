@@ -1,0 +1,279 @@
+-- The error chain of one element of `cpu::softmax_row_bwd`: the dot product of the row (n terms, through
+-- `Sums.dot_close`), then t = fl (g_c - dot), p = fl (s y_c) and r = fl (p t), against the real
+-- s y_c (g_c - Σ_j g_j y_j). The difference g_c - dot can cancel, so the bound is mixed: a part
+-- (n + 4) 2 ^ -23 of the size |s| |y_c| (|g_c| + Σ_j |g_j y_j|), plus an absolute part from underflow.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.FloatOps use InRange
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use abs-sum, sum, sum_nonneg
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Path use ap, ap₂, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from native.Rat use nat-add, nat-mul, nat-suc, nat_mono
+from Rattle.rt_tensor.crate.proofs.Sums use abs_qs, cnt, cnt_nat, dabs, dot_close, dsum, grow, grow_le, grow_small, qs_nonneg
+from Rattle.rt_tensor.crate.proofs.Glue use err_fl, err_mul, err_size, err_sub
+from Rattle.rt_tensor.crate.proofs.Chains use zero_err
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+
+-- ---- the two abstract stages of the chain
+
+-- the error of fl (g - dot) against g - D, from the dot's error AD
+pub t_err : (n P Ga X sz e : ℝ)
+    → 𝟘 ≤ n → n ≤ rat (Q.nat (2 ^ 20)) → 𝟘 ≤ P → 𝟘 ≤ Ga
+    → X ≤ Ga + P
+    → sz ≤ X + (𝟘 + ((rat (2 Q.// 1) * n + rat (2 Q.// 1)) * rat (unit_error binary32) * P + rat (3 Q.// 1) * n * rat (underflow_error binary32)))
+    → e ≤ (𝟘 + ((rat (2 Q.// 1) * n + rat (2 Q.// 1)) * rat (unit_error binary32) * P + rat (3 Q.// 1) * n * rat (underflow_error binary32)))
+        + rat (unit_error binary32) * sz + rat (underflow_error binary32)
+    → e ≤ (rat (2 Q.// 1) * n + rat (4 Q.// 1)) * rat (unit_error binary32) * (Ga + P) + (rat (4 Q.// 1) * n + 𝟙) * rat (underflow_error binary32)
+t_err n P Ga X sz e N0 Nle P0 G0 XA hsz he =
+    lin (hsz & he & XA & N0 ✕ G0 & Nle ✕ P0 & N0 & Nle & P0 & G0) (reify atom) unfold follows in tt
+
+-- the error of fl (p * t) against S Y (G - D): B = |S| |Y|, X = |G - D|
+pub final_err : (n Sa B Ga P X sz e : ℝ)
+    → 𝟘 ≤ n → n ≤ rat (Q.nat (2 ^ 20)) → 𝟘 ≤ B → B ≤ Sa → 𝟘 ≤ Ga → 𝟘 ≤ P → 𝟘 ≤ X → X ≤ Ga + P
+    → sz ≤ B * X
+        + ((rat (unit_error binary32) * B + rat (underflow_error binary32)) * X
+          + B * ((rat (2 Q.// 1) * n + rat (4 Q.// 1)) * rat (unit_error binary32) * (Ga + P) + (rat (4 Q.// 1) * n + 𝟙) * rat (underflow_error binary32))
+          + (rat (unit_error binary32) * B + rat (underflow_error binary32))
+            * ((rat (2 Q.// 1) * n + rat (4 Q.// 1)) * rat (unit_error binary32) * (Ga + P) + (rat (4 Q.// 1) * n + 𝟙) * rat (underflow_error binary32)))
+    → e ≤ ((rat (unit_error binary32) * B + rat (underflow_error binary32)) * X
+          + B * ((rat (2 Q.// 1) * n + rat (4 Q.// 1)) * rat (unit_error binary32) * (Ga + P) + (rat (4 Q.// 1) * n + 𝟙) * rat (underflow_error binary32))
+          + (rat (unit_error binary32) * B + rat (underflow_error binary32))
+            * ((rat (2 Q.// 1) * n + rat (4 Q.// 1)) * rat (unit_error binary32) * (Ga + P) + (rat (4 Q.// 1) * n + 𝟙) * rat (underflow_error binary32)))
+        + rat (unit_error binary32) * sz + rat (underflow_error binary32)
+    → e ≤ (n + rat (4 Q.// 1)) * rat (bit 23) * (B * (Ga + P))
+        + rat (bit 149) * (𝟙 + (rat (2 Q.// 1) * n + rat (2 Q.// 1)) * Sa + Ga + P)
+final_err n Sa B Ga P X sz e N0 Nle B0 BS G0 P0 X0 XA hsz he =
+    let BG0 : 𝟘 ≤ B * Ga = lin (B0 ✕ G0) (reify atom) unfold follows in tt in
+    let BP0 : 𝟘 ≤ B * P = lin (B0 ✕ P0) (reify atom) unfold follows in tt in
+    lin (hsz & he & XA & XA ✕ B0 & Nle ✕ BG0 & Nle ✕ BP0 & BS ✕ N0 & Nle ✕ B0 & Nle ✕ G0 & Nle ✕ P0
+        & N0 ✕ BG0 & N0 ✕ BP0 & N0 ✕ G0 & N0 ✕ P0 & N0 ✕ B0 & BS & N0 & Nle & B0 & G0 & P0 & X0 & BG0 & BP0)
+      (reify atom) unfold follows in tt
+
+-- ---- sums over ℚ as sums over ℝ
+
+pub qs_rat_dot : (a b : ℕ → Float) (n : ℕ)
+    → rat (qs (λ k. Q.◌*◌ (val (a k)) (val (b k))) n) ≡ sum (λ k. real (a k) * real (b k)) n
+unfolding qs sum
+qs_rat_dot a b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_dot a b (suc k) = rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_dot a b k) (rat-mul _ _)
+
+pub qs_rat_abs : (a b : ℕ → Float) (n : ℕ)
+    → rat (qs (λ k. Q.abs (Q.◌*◌ (val (a k)) (val (b k)))) n) ≡ sum (λ k. abs (real (a k) * real (b k))) n
+unfolding qs sum
+qs_rat_abs a b zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+qs_rat_abs a b (suc k) =
+    rat-add _ _ ∙ ap₂ (λ x y. x + y) (qs_rat_abs a b k) (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _))
+
+-- a sum of n terms each at most c is at most n c
+pub qs_le : (f : ℕ → ℚ) (c : ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → Q.◌≤◌ (f k) c) → Q.◌≤◌ (qs f n) (Q.◌*◌ (Q.nat n) c)
+unfolding qs
+qs_le f c zero _ = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+qs_le f c (suc k) h =
+    let a = qs_le f c k λ j l. h j omega in
+    let b = h k omega in
+    SR.lin (a & b & SR.multiple c (nat-suc k)) (reify SR.atom) unfold SR.follows in tt
+
+-- ---- the dot product of a row, its error in the form the chain takes
+
+abbrev pub dot_err : ℕ → ℚ → ℚ
+dot_err m P =
+    Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat m)) (2 Q.// 1)) (unit_error binary32)) P)
+      (Q.◌*◌ (Q.◌*◌ (3 Q.// 1) (Q.nat m)) (underflow_error binary32))
+
+pub dot_row : (a b : ℕ → Float) (m : ℕ)
+    → m ≤ℕ 2 ^ 20
+    → ((k : ℕ) → k <ℕ m → IsFinite (a k) × Q.◌≤◌ (Q.abs (val (a k))) (Q.nat (2 ^ 50)))
+    → ((k : ℕ) → k <ℕ m → IsFinite (b k) × Q.◌≤◌ (Q.abs (val (b k))) Q.𝟙)
+    → IsFinite (fsum (prods a b) m)
+      × Q.◌≤◌ (Q.abs (Q.◌-◌ (val (fsum (prods a b) m)) (dsum a b m))) (dot_err m (dabs a b m))
+      × Q.◌≤◌ (Q.abs (val (fsum (prods a b) m))) (Q.nat (2 ^ 72))
+dot_row a b m small FA FB =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let P = dabs a b m in
+    let D = dsum a b m in
+    let term : (k : ℕ) → k <ℕ m → Q.◌≤◌ (Q.abs (Q.◌*◌ (val (a k)) (val (b k)))) (Q.nat (2 ^ 50)) =
+      λ k l.
+        let (_, ab) = FA k l in
+        let (_, bb) = FB k l in
+        SR.lin (Ord.abs-mul ℚ_algebra (val (a k)) (val (b k)) & ab ✕ Ord.abs_nonneg ℚ_algebra (val (b k)) & bb ✕ Ord.abs_nonneg ℚ_algebra (val (a k)) & bb)
+          (reify SR.atom) unfold SR.follows in tt in
+    let PB : Q.◌≤◌ P (Q.◌*◌ (Q.nat m) (Q.nat (2 ^ 50))) = qs_le _ _ m term in
+    let M : Q.◌≤◌ (Q.nat m) (Q.nat (2 ^ 20)) = nat_mono m (2 ^ 20) small in
+    let M0 : Q.◌≤◌ Q.𝟘 (Q.nat m) = nat_mono 0 m omega in
+    let P0 : Q.◌≤◌ Q.𝟘 P = qs_nonneg _ m λ k _. Ord.abs_nonneg ℚ_algebra _ in
+    let P70 : Q.◌≤◌ P (Q.nat (2 ^ 70)) = SR.lin (PB & M) (reify SR.atom) unfold SR.follows in tt in
+    let cs : cnt (suc m) ≡ Q.◌+◌ Q.𝟙 (Q.nat m) = cnt_nat (suc m) ∙ nat-suc m in
+    let G1 : Q.◌≤◌ (grow (suc m)) (Q.◌+◌ Q.𝟙 (Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (cnt (suc m))) u)) =
+      grow_le (suc m) (SR.lin (cs & M) (reify SR.atom) unfold SR.follows in tt) in
+    let G0 : Q.◌≤◌ (grow m) (Q.◌+◌ Q.𝟙 (Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (Q.nat m)) u)) = grow_small m small in
+    let H : Q.◌≤◌ (Q.◌*◌ (grow (suc m)) (Q.◌+◌ P (Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (Q.nat m)) η))) (largest binary32) =
+      let G2 : Q.◌≤◌ (grow (suc m)) (2 Q.// 1) = SR.lin (G1 & cs & M) (reify SR.atom) unfold SR.follows in tt in
+      let B0 : Q.◌≤◌ Q.𝟘 (Q.◌+◌ P (Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (Q.nat m)) η)) = SR.lin (P0 & M0) (reify SR.atom) unfold SR.follows in tt in
+      SR.lin (G2 ✕ B0 & P70 & M) (reify SR.atom) unfold SR.follows in tt in
+    let (S, E) = dot_close a b m (λ k l. (FA k l).0) (λ k l. (FB k l).0) H in
+    let err : Q.◌≤◌ (Q.abs (Q.◌-◌ (val (fsum (prods a b) m)) D)) (dot_err m P) =
+      let p1 : Q.◌≤◌ (Q.◌*◌ (Q.◌-◌ (grow (suc m)) Q.𝟙) P) (Q.◌*◌ (Q.◌*◌ (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat m)) (2 Q.// 1)) u) P) =
+        SR.lin (G1 ✕ P0 & SR.multiple P cs) (reify SR.atom) unfold SR.follows in tt in
+      let p2 : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.◌*◌ (2 Q.// 1) (grow m)) (Q.nat m)) η) (Q.◌*◌ (Q.◌*◌ (3 Q.// 1) (Q.nat m)) η) =
+        SR.lin (G0 ✕ M0 & M ✕ M0 & M0) (reify SR.atom) unfold SR.follows in tt in
+      SR.lin (E & p1 & p2) (reify SR.atom) unfold SR.follows in tt in
+    let DP : Q.◌≤◌ (Q.abs D) P = abs_qs (λ k. Q.◌*◌ (val (a k)) (val (b k))) m in
+    let v = val (fsum (prods a b) m) in
+    let size : Q.◌≤◌ (Q.abs v) (Q.nat (2 ^ 72)) =
+      Ord.abs-≤ ℚ_algebra _ _
+        (SR.lin (err & DP & P70 & M ✕ P0 & M & Ord.≤-abs ℚ_algebra (Q.◌-◌ v D) & Ord.≤-abs ℚ_algebra D) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (err & DP & P70 & M ✕ P0 & M & Ord.neg-≤-abs ℚ_algebra (Q.◌-◌ v D) & Ord.neg-≤-abs ℚ_algebra D) (reify SR.atom) unfold SR.follows in tt) in
+    (S, err, size)
+
+-- ---- the ranges of the three roundings of an element
+
+pub in_range : (x B : ℚ) → Q.◌≤◌ (Q.abs x) B → Q.◌≤◌ B (Q.nat (2 ^ 127)) → InRange binary32 x
+in_range x B h k =
+    (SR.lin (h & k & Ord.neg-≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt,
+      SR.lin (h & k & Ord.≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt)
+
+fl_bound : (q B : ℚ) → Q.◌≤◌ (Q.abs q) B → Q.◌≤◌ (Q.abs (fl binary32 q)) (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) B) Q.𝟙)
+fl_bound q B h =
+    let (n1, n2) = fl_error binary32 q in
+    Ord.abs-≤ ℚ_algebra _ _
+      (SR.lin (n1 & h & Ord.≤-abs ℚ_algebra q & Ord.abs_nonneg ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+      (SR.lin (n2 & h & Ord.neg-≤-abs ℚ_algebra q & Ord.abs_nonneg ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+
+pub sy_size : (s y : Float) → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val y)) Q.𝟙
+    → Q.◌≤◌ (Q.abs (Q.◌*◌ (val s) (val y))) (Q.nat (2 ^ 50))
+sy_size s y sb yb =
+    SR.lin (Ord.abs-mul ℚ_algebra (val s) (val y) & sb ✕ Ord.abs_nonneg ℚ_algebra (val y) & yb ✕ Ord.abs_nonneg ℚ_algebra (val s) & yb)
+      (reify SR.atom) unfold SR.follows in tt
+
+pub range_p : (s y : Float) → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val y)) Q.𝟙
+    → InRange binary32 (Q.◌*◌ (val s) (val y))
+range_p s y sb yb = in_range _ _ (sy_size s y sb yb) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+pub gd_size : (g d : Float) → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val d)) (Q.nat (2 ^ 72))
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (val g) (val d))) (Q.nat (2 ^ 73))
+gd_size g d gb db =
+    Ord.abs-≤ ℚ_algebra _ _
+      (SR.lin (gb & db & Ord.≤-abs ℚ_algebra (val g) & Ord.neg-≤-abs ℚ_algebra (val d)) (reify SR.atom) unfold SR.follows in tt)
+      (SR.lin (gb & db & Ord.neg-≤-abs ℚ_algebra (val g) & Ord.≤-abs ℚ_algebra (val d)) (reify SR.atom) unfold SR.follows in tt)
+
+pub range_t : (g d : Float) → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val d)) (Q.nat (2 ^ 72))
+    → InRange binary32 (Q.◌-◌ (val g) (val d))
+range_t g d gb db = in_range _ _ (gd_size g d gb db) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+pub range_r : (s y g d p t : Float) → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val y)) Q.𝟙
+    → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 50)) → Q.◌≤◌ (Q.abs (val d)) (Q.nat (2 ^ 72))
+    → HasVal p (fl binary32 (Q.◌*◌ (val s) (val y))) → HasVal t (fl binary32 (Q.◌-◌ (val g) (val d)))
+    → InRange binary32 (Q.◌*◌ (val p) (val t))
+range_r s y g d p t sb yb gb db P T =
+    let pb : Q.◌≤◌ (Q.abs (val p)) (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat (2 ^ 50))) Q.𝟙) =
+      subst (λ w. Q.◌≤◌ (Q.abs w) (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat (2 ^ 50))) Q.𝟙)) (sym P.1) (fl_bound _ _ (sy_size s y sb yb)) in
+    let tb : Q.◌≤◌ (Q.abs (val t)) (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat (2 ^ 73))) Q.𝟙) =
+      subst (λ w. Q.◌≤◌ (Q.abs w) (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat (2 ^ 73))) Q.𝟙)) (sym T.1) (fl_bound _ _ (gd_size g d gb db)) in
+    let size : Q.◌≤◌ (Q.abs (Q.◌*◌ (val p) (val t))) (Q.nat (2 ^ 126)) =
+      SR.lin (Ord.abs-mul ℚ_algebra (val p) (val t) & pb ✕ Ord.abs_nonneg ℚ_algebra (val t) & tb)
+        (reify SR.atom) unfold SR.follows in tt in
+    in_range _ _ size (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+
+-- ---- one element: r = fl (fl (s y_c) fl (g_c - dot)), against s y_c (g_c - Σ_j g_j y_j)
+
+pub element_err : (a b : ℕ → Float) (n c : ℕ) (s dot t p r : Float)
+    → n ≤ℕ 2 ^ 20
+    → Q.◌≤◌ (Q.abs (val (b c))) Q.𝟙
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ (val dot) (dsum a b n))) (dot_err n (dabs a b n))
+    → HasVal t (fl binary32 (Q.◌-◌ (val (a c)) (val dot)))
+    → HasVal p (fl binary32 (Q.◌*◌ (val s) (val (b c))))
+    → HasVal r (fl binary32 (Q.◌*◌ (val p) (val t)))
+    → IsFinite r
+      × (abs (real r - real s * real (b c) * (real (a c) - sum (λ j. real (a j) * real (b j)) n))
+          ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ n 4)) (bit 23))
+              * (abs (real s) * abs (real (b c)) * (abs (real (a c)) + sum (λ j. abs (real (a j) * real (b j))) n))
+            + rat (bit 149)
+              * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 n) 2)) * abs (real s) + abs (real (a c)) + sum (λ j. abs (real (a j) * real (b j))) n))
+element_err a b n c s dot t p r small yb dotE T Pp R =
+    let S = real s in
+    let Y = real (b c) in
+    let G = real (a c) in
+    let Dr = sum (λ j. real (a j) * real (b j)) n in
+    let Pr = sum (λ j. abs (real (a j) * real (b j))) n in
+    let nR = rat {R = ℝ} (Q.nat n) in
+    let AD = (rat (2 Q.// 1) * nR + rat (2 Q.// 1)) * rat (unit_error binary32) * Pr + rat (3 Q.// 1) * nR * rat (underflow_error binary32) in
+    let eqL : rat {R = ℝ} (Q.abs (Q.◌-◌ (val dot) (dsum a b n))) ≡ abs (real dot - Dr) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ w. real dot - w) (qs_rat_dot a b n)) in
+    let eqR : rat {R = ℝ} (dot_err n (dabs a b n)) ≡ AD =
+      rat-add _ _ ∙ ap₂ (λ x y. x + y)
+        (rat-mul _ _ ∙ ap₂ (λ x y. x * y)
+          (rat-mul _ _ ∙ ap (λ w. w * rat (unit_error binary32)) (rat-add _ _ ∙ ap (λ w. w + rat (2 Q.// 1)) (rat-mul _ _)))
+          (qs_rat_abs a b n))
+        (rat-mul _ _ ∙ ap (λ w. w * rat (underflow_error binary32)) (rat-mul _ _)) in
+    let ED : abs (real dot - Dr) ≤ AD = subst₂ ◌≤◌ eqL eqR (rat_mono _ _ dotE) in
+    let e1 = err_sub G Dr (val (a c)) (val dot) 𝟘 AD (zero_err (val (a c))) ED in
+    let e2 = err_fl binary32 (G - Dr) (Q.◌-◌ (val (a c)) (val dot)) (𝟘 + AD) e1 in
+    let sz1 = err_size (G - Dr) (Q.◌-◌ (val (a c)) (val dot)) (𝟘 + AD) e1 in
+    let e2' : abs (real t - (G - Dr))
+        ≤ (𝟘 + AD) + rat (unit_error binary32) * abs (rat {R = ℝ} (Q.◌-◌ (val (a c)) (val dot))) + rat (underflow_error binary32) =
+      subst (λ w. abs (rat {R = ℝ} w - (G - Dr))
+          ≤ (𝟘 + AD) + rat (unit_error binary32) * abs (rat {R = ℝ} (Q.◌-◌ (val (a c)) (val dot))) + rat (underflow_error binary32))
+        (sym T.1) e2 in
+    let N0 : 𝟘 ≤ nR = lin (rat_mono _ _ (nat_mono 0 n omega)) (reify atom) unfold follows in tt in
+    let Nle : nR ≤ rat (Q.nat (2 ^ 20)) = rat_mono _ _ (nat_mono n (2 ^ 20) small) in
+    let P0 : 𝟘 ≤ Pr = sum_nonneg _ n (λ k _. Ord.abs_nonneg ℝ_algebra _) in
+    let G0 : 𝟘 ≤ abs G = Ord.abs_nonneg ℝ_algebra G in
+    let AS : abs Dr ≤ Pr = abs-sum _ n in
+    let XA : abs (G - Dr) ≤ abs G + Pr =
+      Ord.abs-≤ ℝ_algebra _ _
+        (lin (Ord.≤-abs ℝ_algebra G & Ord.neg-≤-abs ℝ_algebra Dr & AS) (reify atom) unfold follows in tt)
+        (lin (Ord.neg-≤-abs ℝ_algebra G & Ord.≤-abs ℝ_algebra Dr & AS) (reify atom) unfold follows in tt) in
+    let X0 = Ord.abs_nonneg ℝ_algebra (G - Dr) in
+    let T2 = t_err nR Pr (abs G) (abs (G - Dr)) _ _ N0 Nle P0 G0 XA sz1 e2' in
+    let TB = (rat (2 Q.// 1) * nR + rat (4 Q.// 1)) * rat (unit_error binary32) * (abs G + Pr) + (rat (4 Q.// 1) * nR + 𝟙) * rat (underflow_error binary32) in
+    let B = abs S * abs Y in
+    let e3 = err_mul S Y (val s) (val (b c)) 𝟘 𝟘 (zero_err (val s)) (zero_err (val (b c))) in
+    let e4 = err_fl binary32 (S * Y) (Q.◌*◌ (val s) (val (b c))) _ e3 in
+    let SYeq : abs (rat {R = ℝ} (Q.◌*◌ (val s) (val (b c)))) ≡ B = ap abs (rat-mul _ _) ∙ Ord.abs-mul ℝ_algebra S Y in
+    let P4 : abs (real p - S * Y) ≤ rat (unit_error binary32) * B + rat (underflow_error binary32) =
+      subst (λ w. abs (rat {R = ℝ} w - S * Y) ≤ rat (unit_error binary32) * B + rat (underflow_error binary32)) (sym Pp.1)
+        (lin (e4 & of_≡ SYeq) (reify atom) unfold follows in tt) in
+    let a5 = rat (unit_error binary32) * B + rat (underflow_error binary32) in
+    let e5 = err_mul (S * Y) (G - Dr) (val p) (val t) a5 TB P4 T2 in
+    let e5' : abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t)) - S * Y * (G - Dr)) ≤ a5 * abs (G - Dr) + B * TB + a5 * TB =
+      subst (λ w. abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t)) - S * Y * (G - Dr)) ≤ a5 * abs (G - Dr) + w * TB + a5 * TB)
+        (Ord.abs-mul ℝ_algebra S Y) e5 in
+    let E5 = a5 * abs (G - Dr) + B * TB + a5 * TB in
+    let e6 = err_fl binary32 (S * Y * (G - Dr)) (Q.◌*◌ (val p) (val t)) E5 e5' in
+    let sz6 = err_size (S * Y * (G - Dr)) (Q.◌*◌ (val p) (val t)) E5 e5' in
+    let BX : abs (S * Y * (G - Dr)) ≡ B * abs (G - Dr) =
+      Ord.abs-mul ℝ_algebra (S * Y) (G - Dr) ∙ ap (λ w. w * abs (G - Dr)) (Ord.abs-mul ℝ_algebra S Y) in
+    let sz6' : abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t))) ≤ B * abs (G - Dr) + E5 =
+      subst (λ w. abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t))) ≤ w + E5) BX sz6 in
+    let e6' : abs (real r - S * Y * (G - Dr))
+        ≤ E5 + rat (unit_error binary32) * abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t))) + rat (underflow_error binary32) =
+      subst (λ w. abs (rat {R = ℝ} w - S * Y * (G - Dr))
+          ≤ E5 + rat (unit_error binary32) * abs (rat {R = ℝ} (Q.◌*◌ (val p) (val t))) + rat (underflow_error binary32))
+        (sym R.1) e6 in
+    let S0 = Ord.abs_nonneg ℝ_algebra S in
+    let Y0 = Ord.abs_nonneg ℝ_algebra Y in
+    let B0 : 𝟘 ≤ B = lin (S0 ✕ Y0) (reify atom) unfold follows in tt in
+    let YB : abs Y ≤ 𝟙 = lin (rat_mono _ _ yb & of_≡ (rat-abs ℝ_algebra (val (b c)))) (reify atom) unfold follows in tt in
+    let BS : B ≤ abs S = lin (YB ✕ S0) (reify atom) unfold follows in tt in
+    let F = final_err nR (abs S) B (abs G) Pr (abs (G - Dr)) _ _ N0 Nle B0 BS G0 P0 X0 XA sz6' e6' in
+    let eqK : rat {R = ℝ} (Q.◌*◌ (Q.nat (N.◌+◌ n 4)) (bit 23)) ≡ (nR + rat (Q.nat 4)) * rat (bit 23) =
+      rat-mul _ _ ∙ ap (λ w. w * rat (bit 23)) (ap rat (nat-add n 4) ∙ rat-add _ _) in
+    let eq2 : rat {R = ℝ} (Q.nat (N.◌+◌ (N.◌*◌ 2 n) 2)) ≡ rat (Q.nat 2) * nR + rat (Q.nat 2) =
+      ap rat (nat-add (N.◌*◌ 2 n) 2 ∙ ap (λ w. Q.◌+◌ w (Q.nat 2)) (nat-mul 2 n)) ∙ rat-add _ _
+        ∙ ap (λ w. w + rat (Q.nat 2)) (rat-mul _ _) in
+    (R.0, lin (F & multiple (B * (abs G + Pr)) (of_≡ eqK) & multiple (abs S) (of_≡ eq2)) (reify atom) unfold follows in tt)

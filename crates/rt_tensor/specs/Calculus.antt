@@ -36,6 +36,9 @@ pub mod Unary
 pub mod Rows
 pub mod LayerNorm
 pub mod Curves
+pub mod Folds
+pub mod LayerNormBwd
+pub mod SoftmaxGrad
 
 -- -1.0
 abbrev pub minus_one : Float

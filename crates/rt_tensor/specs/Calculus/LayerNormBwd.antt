@@ -1,0 +1,99 @@
+-- What one row of `layernorm_rows_bwd` computes, against the exact formula on the values of its inputs.
+-- The row holds n elements: upstream gradients g_j (`drow`) and inputs x_j (`row`); mu and rs are the
+-- saved mean and reciprocal deviation, taken as given numbers. The exact formula is
+--   dx_c = rs (g_c - M1 - X_c M2),  X_j = (x_j - mu) rs,  M1 = (sum_j g_j) / n,  M2 = (sum_j g_j X_j) / n,
+-- the derivative that `Calculus/LayerNorm.antt` proves. The kernel rounds every step: the two sums are
+-- left folds from +0 (`fsum`), and its xhat is rounded twice (`xh`).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleIntegers.Integer use pos
+from native.List use get_or
+from std.List use List
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use false
+from std.Path use ◌≡◌
+pub from Rattle.rt_tensor.specs.Calculus.Folds use fsum, qs
+
+-- the element j of a row, +0 past its end
+abbrev pub at : List Float → ℕ → Float
+at l j = get_or l j (fin false 0 (pos 0))
+
+-- the kernel's xhat, (x - mu) * rs with both steps rounded
+abbrev pub xh : Float → Float → Float → Float
+xh mu rs x = F.mul binary32 (F.sub binary32 x mu) rs
+
+-- the kernel's terms g_j * xhat_j
+abbrev pub gx : List Float → List Float → Float → Float → ℕ → Float
+gx drow row mu rs j = F.mul binary32 (at drow j) (xh mu rs (at row j))
+
+-- the element the kernel writes, from its gradient g, its input x and the two means m1 and m2
+abbrev pub dx_of : Float → Float → Float → Float → Float → Float → Float
+dx_of g x mu rs m1 m2 = F.mul binary32 rs (F.sub binary32 (F.sub binary32 g m1) (F.mul binary32 (xh mu rs x) m2))
+
+-- the two means are the two sums divided by n, as a float nf of value n
+abbrev pub Means : List Float → List Float → Float → Float → ℕ → Float → Float → Type 0
+Means drow row mu rs n m1 m2 =
+    (nf : Float) × HasVal nf (Q.nat n)
+    × (m1 ≡ F.div binary32 (fsum (λ j. at drow j) n) nf) × (m2 ≡ F.div binary32 (fsum (gx drow row mu rs) n) nf)
+
+-- a finite value of magnitude at most 2 ^ 20
+abbrev pub Fine : Float → Type 0
+Fine x = IsFinite x × Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 20))
+
+-- the hypotheses: fewer than 2 ^ 20 columns, and every input finite and at most 2 ^ 20 in magnitude
+abbrev pub RowFine : List Float → List Float → Float → Float → ℕ → Type 0
+RowFine drow row mu rs n = N.◌<◌ n (2 ^ 20) × Fine mu × Fine rs × ((j : ℕ) → N.◌<◌ j n → Fine (at drow j) × Fine (at row j))
+
+-- the exact quantities of the formula, on the values of the inputs
+abbrev pub ex : List Float → Float → Float → ℕ → ℚ
+ex row mu rs j = Q.◌*◌ (Q.◌-◌ (val (at row j)) (val mu)) (val rs)
+
+abbrev pub mean1 : List Float → ℕ → ℚ
+mean1 drow n = Q.◌/◌ (qs (λ j. val (at drow j)) n) (Q.nat n)
+
+abbrev pub mean2 : List Float → List Float → Float → Float → ℕ → ℚ
+mean2 drow row mu rs n = Q.◌/◌ (qs (λ j. Q.◌*◌ (val (at drow j)) (ex row mu rs j)) n) (Q.nat n)
+
+-- the means of the magnitudes, |g_j| and |g_j X_j|
+abbrev pub size1 : List Float → ℕ → ℚ
+size1 drow n = Q.◌/◌ (qs (λ j. Q.abs (val (at drow j))) n) (Q.nat n)
+
+abbrev pub size2 : List Float → List Float → Float → Float → ℕ → ℚ
+size2 drow row mu rs n = Q.◌/◌ (qs (λ j. Q.abs (Q.◌*◌ (val (at drow j)) (ex row mu rs j))) n) (Q.nat n)
+
+-- the relative part ε = (n + 10) 2 ^ -23 and the absolute part τ = 2 ^ -120 (1 + |rs|) (1 + |X_c|) (1 + A + B),
+-- with A and B the two means of magnitudes: τ only matters where the values reach the subnormal range
+abbrev pub eps_rel : ℕ → ℚ
+eps_rel n = Q.◌*◌ (Q.nat (N.◌+◌ n 10)) (bit 23)
+
+abbrev pub tau_abs : List Float → List Float → Float → Float → ℕ → ℕ → ℚ
+tau_abs drow row mu rs n c =
+    Q.◌*◌ (bit 120)
+      (Q.◌*◌ (Q.◌*◌ (Q.◌+◌ Q.𝟙 (Q.abs (val rs))) (Q.◌+◌ Q.𝟙 (Q.abs (ex row mu rs c))))
+        (Q.◌+◌ (Q.◌+◌ Q.𝟙 (size1 drow n)) (size2 drow row mu rs n)))
+
+-- the exact element and the size of its terms before the two cancellations
+abbrev pub exact_dx : List Float → List Float → Float → Float → ℕ → ℕ → ℚ
+exact_dx drow row mu rs n c =
+    Q.◌*◌ (val rs) (Q.◌-◌ (Q.◌-◌ (val (at drow c)) (mean1 drow n)) (Q.◌*◌ (ex row mu rs c) (mean2 drow row mu rs n)))
+
+abbrev pub size_dx : List Float → List Float → Float → Float → ℕ → ℕ → ℚ
+size_dx drow row mu rs n c =
+    Q.◌*◌ (Q.abs (val rs))
+      (Q.◌+◌ (Q.◌+◌ (Q.abs (val (at drow c))) (size1 drow n)) (Q.◌*◌ (Q.abs (ex row mu rs c)) (size2 drow row mu rs n)))
+
+-- r is finite, and within ε of the size of the terms, plus τ, of the exact element c
+abbrev pub ElementBound : List Float → List Float → Float → Float → ℕ → ℕ → Float → Type 0
+ElementBound drow row mu rs n c r =
+    IsFinite r
+    × Q.◌≤◌ (Q.abs (Q.◌-◌ (val r) (exact_dx drow row mu rs n c)))
+        (Q.◌+◌ (Q.◌*◌ (eps_rel n) (size_dx drow row mu rs n c)) (tau_abs drow row mu rs n c))
+
+-- The element c of the row that the kernel writes, for a row whose inputs are in range.
+abbrev pub LayerNormBwdElement : List Float → List Float → Float → Float → ℕ → ℕ → Float → Type 0
+LayerNormBwdElement drow row mu rs n c r = RowFine drow row mu rs n → N.◌<◌ c n → ElementBound drow row mu rs n c r

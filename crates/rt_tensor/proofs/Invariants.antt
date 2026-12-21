@@ -1,11 +1,16 @@
 from RattleGenerated.Prelude use ThisTarget
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
 from RattleIeee.Float use Float
 
-from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given
+from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
 from Rattle.rt_tensor.specs use product, AllFinite, IsFinite, Plus
 from RattleIeee.Float use inf
+from RattleFloats.Ieee use binary32, rounded
 from std.Bool use true
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from native.List use length, take, get_or, get_elem?
@@ -121,4 +126,48 @@ cpu-cross_entropy_bwd = record {
     × ((c : ℕ) (l : ℤ) (p g : Float) → c < now.c → get_elem? now.labels.now now.r ≡ Some l
       → get_elem? now.probs.now (now.r * now.cols + c) ≡ Some p → get_elem? now.dx.old (now.r * now.cols + c) ≡ Some g
       → CrossEntropyElement now.dout now.rows l c p g);
+}
+
+-- layernorm_row_bwd sums the gradients and the products of the gradients with xhat in one pass, then
+-- writes the elements. With the row's inputs in range (`RowFine`), the two running sums are the folds
+-- `fsum` of their terms so far, and the elements before c are `dx_of` of their inputs and the two means.
+abbrev pub cpu-layernorm_row_bwd {𝓁} : cpu-layernorm_row_bwd-given {𝓁, _}
+cpu-layernorm_row_bwd = record {
+  loop-c = λ now. RowFine now.args.drow.now now.args.row.now now.args.mu now.args.rs now.args.cols
+      → (now.s1 ≡ fsum (λ j. at now.args.drow.now j) now.c)
+        × (now.s2 ≡ fsum (gx now.args.drow.now now.args.row.now now.args.mu now.args.rs) now.c);
+  loop-c-2 = λ now. RowFine now.args.drow.now now.args.row.now now.args.mu now.args.rs now.args.cols
+      → Means now.args.drow.now now.args.row.now now.args.mu now.args.rs now.args.cols now.m1 now.m2
+      → (j : ℕ) (r : Float) → j < now.c → get_elem? now.dxrow.old j ≡ Some r
+      → r ≡ dx_of (at now.args.drow.now j) (at now.args.row.now j) now.args.mu now.args.rs now.m1 now.m2;
+}
+
+-- layernorm_rows_bwd hands each row to layernorm_row_bwd; the rows before r hold its elements.
+abbrev pub cpu-layernorm_rows_bwd {𝓁} : cpu-layernorm_rows_bwd-given {𝓁, _}
+cpu-layernorm_rows_bwd = record {
+  loop-r = λ now. (q c : ℕ) (mu rs v : Float) → q < now.r → c < now.args.cols
+      → get_elem? now.args.mean.now q ≡ Some mu → get_elem? now.args.rstd.now q ≡ Some rs
+      → get_elem? now.dx.old (q * now.args.cols + c) ≡ Some v
+      → LayerNormBwdElement (between now.args.dout.now (q * now.args.cols) (q * now.args.cols + now.args.cols))
+          (between now.args.x.now (q * now.args.cols) (q * now.args.cols + now.args.cols)) mu rs now.args.cols c v;
+}
+
+-- softmax_row_bwd: under the row's hypotheses, the first loop's dot is the rounded sum of the rounded
+-- products so far (as an operand: the literal 0.0 is +0 once rounded); in the second it is the whole
+-- sum, and the elements before c are the row's gradient elements.
+abbrev pub cpu-softmax_row_bwd {𝓁} : cpu-softmax_row_bwd-given {𝓁, _}
+cpu-softmax_row_bwd = record {
+  loop-c = λ now. SoftmaxRowHyp now.drow.now now.yrow.now now.scale
+      → rounded binary32 now.dot ≡ fsum (prods (entry now.drow.now) (entry now.yrow.now)) now.c;
+  loop-c-2 = λ now. SoftmaxRowHyp now.drow.now now.yrow.now now.scale
+      → (rounded binary32 now.dot ≡ fsum (prods (entry now.drow.now) (entry now.yrow.now)) (length now.drow.now))
+        × ((j : ℕ) (r : Float) → j < now.c → get_elem? now.dxrow.old j ≡ Some r
+            → SoftmaxGradElement now.drow.now now.yrow.now now.scale j r);
+}
+
+-- softmax_rows_bwd: the rows before r are done.
+abbrev pub cpu-softmax_rows_bwd {𝓁} : cpu-softmax_rows_bwd-given {𝓁, _}
+cpu-softmax_rows_bwd = record {
+  loop-r = λ now. SoftmaxRowsHyp now.rows now.cols now.dout.now now.y.now now.scale
+      → SoftmaxRowsGrad now.r now.cols now.dout.now now.y.now now.scale now.dx.old;
 }

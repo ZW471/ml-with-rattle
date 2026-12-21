@@ -49,7 +49,7 @@ to return valid values of its types, and not to exit.
 | No NaN out of finite inputs for cross-entropy and Adam | **Proved** for one element of Adam and one row of the loss, under stated ranges for Adam | `cpu::adam_step`, one element of Adam: with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], a second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss`, one row of the cross-entropy: with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Both are hand-written proofs in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
 | The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; the build checks these theorems |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
-| The GLU and cross-entropy backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd` and `cross_entropy_bwd` carry clauses (`GluElement`, `CrossEntropyElement`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; proved through loop invariants over the rows and columns |
+| The GLU, cross-entropy, softmax and LayerNorm backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd` and `layernorm_rows_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; proved through loop invariants over the rows and columns and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`) |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -59,8 +59,8 @@ rule is a compile-time obligation on every call the compiler sees, the autograd 
 proved invariant, two numeric facts hold of the reference kernels (an Adam step on inputs in stated
 ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN), the backward
 formulas of the unary ops, GLU, softmax, cross-entropy and LayerNorm are proved to be the derivatives of
-their forward formulas over the reals, and the unary, GLU and cross-entropy backward kernels are proved
-to compute those formulas to within a stated rounding error, element by element.*
+their forward formulas over the reals, and the unary, GLU, cross-entropy, softmax and LayerNorm backward
+kernels are proved to compute those formulas to within a stated rounding error, element by element.*
 
 ## What is proved, in detail
 
@@ -253,6 +253,30 @@ relation between each kernel's f32 result and its real formula. Both are checked
   is the rounding of a rational within a part in `2^22` of `dout / rows * (p - t)`, with `t = 1` in the
   label's column and `0` elsewhere, for a label that is not negative (`proofs/CrossEntropyBwd.antt`,
   invariants over both loops).
+- **The two row kernels that sum.** `softmax_rows_bwd` and `layernorm_rows_bwd` sum `n` rounded terms
+  before the per-element formula, so their clauses carry the sum's error. Each kernel's row body is a
+  helper (`softmax_row_bwd`, `layernorm_row_bwd`), the same operations in the same order, and the sum
+  is stated as the fold `fsum` of `specs/Calculus/Folds.antt` (`+0`, then one rounded addition per
+  term). `proofs/Sums.antt` proves, by one induction over ℚ, that the fold of `n` finite floats is
+  finite and within `((1 + u)^n - 1) Σ|x_k| + (1 + u)^n n 2^-150` of the exact sum, with `u = 2^-24`
+  (`fsum_close`), and the same for a sum of rounded products (`dot_close`); for `n ≤ 2^20` terms of total
+  magnitude at most `2^100` that is `2 n u Σ|x_k| + 2 n 2^-150` (`fsum_close_simple`). A softmax row's
+  clause (`SoftmaxRowGrad`, `specs/Calculus/SoftmaxGrad.antt`) says that for `n ≤ 2^20` columns, finite
+  `g_j` and scale `s` of magnitude at most `2^50` and finite `y_j` of magnitude at most 1 (a softmax
+  output), every element is finite and within `(n + 4) 2^-23 |s| |y_c| (|g_c| + Σ_j |g_j y_j|) +
+  2^-149 (1 + (2n + 2) |s| + |g_c| + Σ_j |g_j y_j|)` of `s y_c (g_c - Σ_j g_j y_j)`, the formula of
+  `softmax_vjp` over the reals; the difference `g_c - dot` can cancel, so the error is measured against
+  the size of the terms before the cancellation. A LayerNorm row's clause (`LayerNormBwdElement`,
+  `specs/Calculus/LayerNormBwd.antt`), stated on the rational values, says that for `n < 2^20` columns
+  and `mu`, `rs`, `g_j`, `x_j` finite and at most `2^20` in magnitude, every element is finite and
+  within `(n + 10) 2^-23 C + τ` of `rs ((g_c - M1) - X_c M2)` with `X_j = (x_j - mu) rs`, `M1 = Σ g_j /
+  n`, `M2 = Σ g_j X_j / n`, the formula of `layernorm_core`, where `C = |rs| (|g_c| + A + |X_c| B)` is
+  the size of the terms before the two cancellations (`A`, `B` the means of `|g_j|` and `|g_j X_j|`) and
+  `τ = 2^-120 (1 + |rs|) (1 + |X_c|) (1 + A + B)` matters only near the subnormal range. Both kernels
+  are proved to write such elements in every row: the row's two loops carry the fold so far and the
+  elements so far as invariants (`proofs/Invariants.antt`), and the kernel's loop over rows lifts the
+  row's clause through the mutable subslice's facts (`proofs/SoftmaxMath.antt`, `SoftmaxGrad.antt`;
+  `LayerNormErr.antt`, `LayerNormRow.antt`, `LayerNormBwd.antt`, `LayerNormRows.antt`).
 - **Along a curve.** `specs/Calculus/Curves.antt` restates every op's theorem for inputs that all move
   at once: each input is a curve `t ↦ x t` with a velocity `v` at `t0`, and the op's output has, at
   `t0`, the derivative that the backward formula dotted with the velocities gives (`curve_exp`,
@@ -271,16 +295,15 @@ relation between each kernel's f32 result and its real formula. Both are checked
 
 ## What is not proved yet, and how it is covered instead
 
-- **The softmax, LayerNorm and attention backward kernels' floats.** `softmax_rows_bwd`,
-  `layernorm_rows_bwd` and `attention_bwd` sum many rounded terms before the per-element formula. Their
-  real formulas are proved to be derivatives (above), and the per-element pieces have the same shape as
-  the clauses already proved, but a clause on them needs a bound on an n-term float sum carried through
-  the row's loop as an invariant; that is in progress and not in this build. The finite-difference
-  tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU parity test cover these kernels in the
-  meantime. `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's rounded
-  exponent, not the proof, is what limits it.
-- **Attention.** Its backward is the softmax theorem composed with two bilinear maps; the composition is
-  not written out. Tests cover it.
+- **Attention.** `attention_bwd` is the one backward kernel without a clause on its values. Over the
+  reals its backward is the softmax theorem composed with two bilinear maps over the heads, and that
+  composition is not written out; in floats it sums rounded terms as the row kernels do, so a clause
+  would follow the same plan (a per-row helper, the fold `fsum`, the bound of `proofs/Sums.antt`). The
+  finite-difference tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU parity test cover it.
+  `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's rounded exponent, not
+  the proof, is what limits it. The row kernels' clauses hold under stated ranges (at most `2^20`
+  columns, inputs below `2^50` for softmax and `2^20` for LayerNorm), which every model here meets by a
+  wide margin; outside them nothing is claimed.
 - **The whole graph.** That `backward` computes the gradient of the loss along any curve of the
   parameters needs each op in curve form (now proved, `specs/Calculus/Curves.antt`) plus curve lemmas
   for the linear ops, attention and the modulation, a real-valued model of every node, and an
@@ -321,8 +344,11 @@ relation between each kernel's f32 result and its real formula. Both are checked
   under `specs/`. A kernel's clause about a real formula is a `Type 0` relation on the f32 result
   (`Rounds`, `RoundsWithin`, or an equation on `val`), never an equation between reals, which is `Type
   1`; an explicit `return` in a `match` arm gives that arm its own goal, so a hand proof covers only the
-  arms that need one. `docs/rattle_notes/11_contracts_and_proofs.md` ("Derivatives and the reals") has
-  the details and the pitfalls.
+  arms that need one. A row kernel's clause goes on a per-row helper with the same operations in the
+  same order, proved through invariants on the row's loops (the fold so far, the elements so far), and
+  the kernel's own clause lifts it through the mutable subslice's facts (`proofs/SoftmaxGrad.antt`,
+  `LayerNormRows.antt`). `docs/rattle_notes/11_contracts_and_proofs.md` ("Derivatives and the reals")
+  has the details and the pitfalls.
 - Never pass a build by weakening a contract, strengthening a `requires` or adding `proved = False`.
   If a goal cannot be closed, the status table above says so.
 - The `_o3` binaries are the measured ones. Proving adds proof steps beside the same compile steps and
