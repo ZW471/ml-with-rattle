@@ -1,0 +1,467 @@
+-- The forward residuals of the matrix products (`NodesMatMul.antt`): the clauses `GemmClose` and `BatchClose`
+-- of `cpu::gemm` and `cpu::gemm_batched` (`Gemm.antt`), as the op layer calls them (alpha = 1, beta = 0, so the
+-- old output is not read), turned into `FwdRes` of `Residual.antt` for `matmul_sem` in its four layouts and for
+-- `matmul_batched_sem` with a shared or a batched second operand. On finite operands at most B in magnitude,
+-- for K <= 2^20 terms with K B^2 <= 2^120, every output element (a sum of K products) is within
+--     mm_kappa K B = (K + 1) 2^-23 K B^2 + 2^-149 (K + 1 + K B)
+-- of its exact value: the clause's relative bound (K + 1) 2^-23 on the size of the terms, at most K B^2, plus its
+-- underflow term 2^-149 (K + 1 + Σ |b_p|). A bound on the real values does not make a float finite (an infinity's
+-- value is 0), so the operands' finiteness is a hypothesis of its own. The clause's rational bounds A0 and B0 are
+-- the largest magnitudes of the element's terms (`qmax`), which are at most B; its C0 is 0, since beta is 0.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌
+from native.Nat use div-add-mod'
+from RattleGenerated.Prelude use List, Some
+from native.List use get_elem?, get_elem?-eq-get_or, length
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat-mul, rat_nonneg, rat_reflects, rat_mono
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, multiple, of_≡, square, to_≡, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use max-eq_left, max-eq_right, mul-one, mul_comm, total, ℚ_algebra, ≤_dec, ≤_trans
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Size use whole_mono, whole_nonneg
+from reals.Field.Sum use sum, sum-const, sum_mono
+use reals.Solver.Order as Ord
+from Rattle.rt_tensor.specs.Calculus.Arena use le_or_lt, zero_or_pos
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, bmm_fwd, boff, boff-lt, lay_at, lay-lt, mm_fwd, out-col-lt, out-row-lt
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem, matmul_batched_sem-ar, matmul_batched_sem-fwd, matmul_batched_sem-n, matmul_batched_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_sem, matmul_sem-ar, matmul_sem-fwd, matmul_sem-n, matmul_sem-nin
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, CellClose, CellHyp, GemmClose
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. the largest of finitely many rationals: the clause's bounds A0 and B0
+
+unfoldable pub qmax : (ℕ → ℚ) → ℕ → ℚ
+qmax f zero = Q.𝟘
+qmax f (suc n) = Q.max (qmax f n) (f n)
+
+-- the larger of two rationals is one of them, and at least the other
+pub max_cases : (x y : ℚ) → ((Q.max x y ≡ y) × Q.◌≤◌ x y) ⊎ ((Q.max x y ≡ x) × Q.◌≤◌ y x)
+max_cases x y = elim (≤_dec x y) [
+  | inl h ↦ inl (max-eq_right x y h, h)
+  | inr n ↦ inr (max-eq_left x y (total x y n), total x y n)
+  ]
+
+pub qmax_nonneg : (f : ℕ → ℚ) (n : ℕ) → Q.◌≤◌ Q.𝟘 (qmax f n)
+unfolding qmax
+qmax_nonneg f zero = rat_reflects _ _ (lin tt (reify atom) unfold follows in tt)
+qmax_nonneg f (suc n) = elim (max_cases (qmax f n) (f n)) [
+  | inl h ↦ subst (λ z. Q.◌≤◌ Q.𝟘 z) (sym h.0) (≤_trans _ _ _ (qmax_nonneg f n) h.1)
+  | inr h ↦ subst (λ z. Q.◌≤◌ Q.𝟘 z) (sym h.0) (qmax_nonneg f n)
+  ]
+
+pub qmax_ge : (f : ℕ → ℚ) (n p : ℕ) → p <ℕ n → Q.◌≤◌ (f p) (qmax f n)
+unfolding qmax
+qmax_ge f zero p l = absurd (omega)
+qmax_ge f (suc n) p l =
+    let top : Q.◌≤◌ (f n) (Q.max (qmax f n) (f n)) = elim (max_cases (qmax f n) (f n)) [
+      | inl h ↦ subst (λ z. Q.◌≤◌ (f n) z) (sym h.0) (rat_reflects _ _ (lin tt (reify atom) unfold follows in tt))
+      | inr h ↦ subst (λ z. Q.◌≤◌ (f n) z) (sym h.0) h.1
+      ] in
+    let rest : Q.◌≤◌ (qmax f n) (Q.max (qmax f n) (f n)) = elim (max_cases (qmax f n) (f n)) [
+      | inl h ↦ subst (λ z. Q.◌≤◌ (qmax f n) z) (sym h.0) h.1
+      | inr h ↦ subst (λ z. Q.◌≤◌ (qmax f n) z) (sym h.0) (rat_reflects _ _ (lin tt (reify atom) unfold follows in tt))
+      ] in
+    elim (le_or_lt n p) [
+      | inl ge ↦ let e : p ≡ n = omega in subst (λ k. Q.◌≤◌ (f k) (Q.max (qmax f n) (f n))) (sym e) top
+      | inr lt ↦ ≤_trans _ _ _ (qmax_ge f n p lt) rest
+      ]
+
+-- every term at most B (and B not negative): so is their largest
+pub qmax_le_real : (f : ℕ → ℚ) (n : ℕ) (B : ℝ) → 𝟘 ≤ B → ((p : ℕ) → p <ℕ n → rat (f p) ≤ B) → rat (qmax f n) ≤ B
+unfolding qmax
+qmax_le_real f zero B h0 h = lin h0 (reify atom) unfold follows in tt
+qmax_le_real f (suc n) B h0 h = elim (max_cases (qmax f n) (f n)) [
+  | inl e ↦ subst (λ z. rat z ≤ B) (sym e.0) (h n omega)
+  | inr e ↦ subst (λ z. rat z ≤ B) (sym e.0) (qmax_le_real f n B h0 (λ p l. h p omega))
+  ]
+
+pub qmax_le : (f : ℕ → ℚ) (n : ℕ) (b : ℚ) → Q.◌≤◌ Q.𝟘 b → ((p : ℕ) → p <ℕ n → Q.◌≤◌ (f p) b) → Q.◌≤◌ (qmax f n) b
+qmax_le f n b h0 h = rat_reflects _ _ (qmax_le_real f n (rat b) (rat_nonneg b h0) (λ p l. rat_mono _ _ (h p l)))
+
+-- ---- 2. the clause's hypotheses from the bounds on the real values
+
+-- 2 ^ 120 as a rational, the clause's cap
+abbrev pub cap120 : ℚ
+cap120 = Q.nat (2 ^ℕ 120)
+
+pub cap_nonneg : Q.◌≤◌ Q.𝟘 cap120
+cap_nonneg = rat_reflects _ _ (lin tt (reify atom) unfold follows in tt)
+
+-- a magnitude x at most B, with at least one term and K B² at most 2 ^ 120, is at most 2 ^ 120
+-- (x² ≤ B² ≤ K B² ≤ 2 ^ 120, and 2 x ≤ x² + 1)
+pub elem_small : (x B : ℝ) (K : ℕ) → 𝟘 ≤ x → x ≤ B → 0 <ℕ K → whole K * (B * B) ≤ rat cap120 → x ≤ rat cap120
+elem_small x B K h0 h1 hK hs =
+    let b0 : 𝟘 ≤ B = lin (h0 & h1) (reify atom) unfold follows in tt in
+    let k1 : whole 1 ≤ whole K = whole_mono ℝ 1 K hK in
+    lin (hs & square (x - 𝟙) & h1 ✕ h0 & h1 ✕ b0 & k1 ✕ (b0 ✕ b0)) (reify atom) unfold follows in tt
+
+pub elem_small_q : (a : ℚ) (B : ℝ) (K : ℕ) → Q.◌≤◌ Q.𝟘 a → rat a ≤ B → 0 <ℕ K → whole K * (B * B) ≤ rat cap120
+    → Q.◌≤◌ a cap120
+elem_small_q a B K h0 h1 hK hs = rat_reflects _ _ (elem_small (rat a) B K (rat_nonneg a h0) h1 hK hs)
+
+-- K a b at most 2 ^ 120, for a and b the largest magnitudes of the terms (at most B when there is a term)
+pub prod_small : (K : ℕ) (a b : ℚ) (B : ℝ) → Q.◌≤◌ Q.𝟘 a → Q.◌≤◌ Q.𝟘 b → rat a ≤ B → rat b ≤ B
+    → whole K * (B * B) ≤ rat cap120 → Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat K) a) b) cap120
+prod_small K a b B a0 b0 ha hb hs =
+    let e : rat (Q.◌*◌ (Q.◌*◌ (Q.nat K) a) b) ≡ whole K * rat a * rat b =
+      rat-mul (Q.◌*◌ (Q.nat K) a) b ∙ ap (λ z. z * rat b) (rat-mul (Q.nat K) a) in
+    let ra0 : 𝟘 ≤ rat a = rat_nonneg a a0 in
+    let rb0 : 𝟘 ≤ rat b = rat_nonneg b b0 in
+    let bB : 𝟘 ≤ B = lin (ra0 & ha) (reify atom) unfold follows in tt in
+    let k0 : 𝟘 ≤ whole K = whole_nonneg ℝ K in
+    rat_reflects _ _ (lin (of_≡ e & hs & k0 ✕ (ha ✕ rb0) & k0 ✕ (bB ✕ hb)) (reify atom) unfold follows in tt)
+
+pub prod_ok : (K : ℕ) (a b : ℚ) (B : ℝ) → Q.◌≤◌ Q.𝟘 a → Q.◌≤◌ Q.𝟘 b → (0 <ℕ K → (rat a ≤ B) × (rat b ≤ B))
+    → whole K * (B * B) ≤ rat cap120 → Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat K) a) b) cap120
+prod_ok K a b B a0 b0 h hs = elim (zero_or_pos K) [
+  | inl z ↦ subst (λ k. Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) a) b) cap120) (sym z) (zero_case a b)
+  | inr p ↦ prod_small K a b B a0 b0 (h p).0 (h p).1 hs
+  ]
+  where
+    zero_case : (a b : ℚ) → Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat zero) a) b) cap120
+    zero_case a b =
+      let e : rat (Q.◌*◌ (Q.◌*◌ (Q.nat zero) a) b) ≡ whole zero * rat a * rat b =
+        rat-mul (Q.◌*◌ (Q.nat zero) a) b ∙ ap (λ z. z * rat b) (rat-mul (Q.nat zero) a) in
+      rat_reflects _ _ (lin (of_≡ e) (reify atom) unfold follows in tt)
+
+-- 1 a = a in ℚ
+pub one_mul_q : (x : ℚ) → Q.◌*◌ Q.𝟙 x ≡ x
+one_mul_q x = mul_comm Q.𝟙 x ∙ mul-one x
+
+-- The clause's hypotheses for one element with alpha = 1 and beta = 0: K ≤ 2 ^ 20 finite terms a p, b p at most
+-- B in magnitude with K B² ≤ 2 ^ 120. A0 and B0 are the largest magnitudes of the terms, C0 is 0.
+pub cell_hyp : (alpha beta c : Float) (a b : ℕ → Float) (K : ℕ) (B : ℝ)
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((p : ℕ) → p <ℕ K → IsFinite (a p)) → ((p : ℕ) → p <ℕ K → IsFinite (b p))
+    → ((p : ℕ) → p <ℕ K → abs (real (a p)) ≤ B) → ((p : ℕ) → p <ℕ K → abs (real (b p)) ≤ B)
+    → whole K * (B * B) ≤ rat cap120
+    → CellHyp (qmax (λ p. Q.abs (val (a p))) K) (qmax (λ p. Q.abs (val (b p))) K) Q.𝟘 alpha beta c a b K
+cell_hyp alpha beta c a b K B fal eal fbe ebe hk fa fb wa wb hs =
+    let fA = λ (p : ℕ). Q.abs (val (a p)) in
+    let fB = λ (p : ℕ). Q.abs (val (b p)) in
+    let ra : (p : ℕ) → p <ℕ K → rat (fA p) ≤ B = λ p l. subst (λ z. z ≤ B) (sym (rat-abs ℝ_algebra (val (a p)))) (wa p l) in
+    let rb : (p : ℕ) → p <ℕ K → rat (fB p) ≤ B = λ p l. subst (λ z. z ≤ B) (sym (rat-abs ℝ_algebra (val (b p)))) (wb p l) in
+    let bounds : 0 <ℕ K → (rat (qmax fA K) ≤ B) × (rat (qmax fB K) ≤ B) = λ kp.
+      let hB : 𝟘 ≤ B = lin (wa 0 kp & Ord.abs_nonneg ℝ_algebra (real (a 0))) (reify atom) unfold follows in tt in
+      (qmax_le_real fA K B hB ra, qmax_le_real fB K B hB rb) in
+    let smallA : Q.◌≤◌ (qmax fA K) cap120 =
+      qmax_le fA K cap120 cap_nonneg (λ p l. elem_small_q (fA p) B K (Ord.abs_nonneg ℚ_algebra (val (a p))) (ra p l) omega hs) in
+    let smallB : Q.◌≤◌ (qmax fB K) cap120 =
+      qmax_le fB K cap120 cap_nonneg (λ p l. elem_small_q (fB p) B K (Ord.abs_nonneg ℚ_algebra (val (b p))) (rb p l) omega hs) in
+    let termA : (p : ℕ) → p <ℕ K → IsFinite (a p) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val alpha) (val (a p)))) (qmax fA K) = λ p l.
+      (fa p l, subst (λ z. Q.◌≤◌ (Q.abs (Q.◌*◌ z (val (a p)))) (qmax fA K)) (sym eal)
+        (subst (λ z. Q.◌≤◌ (Q.abs z) (qmax fA K)) (sym (one_mul_q (val (a p)))) (qmax_ge fA K p l))) in
+    (hk, qmax_nonneg fA K, qmax_nonneg fB K, rat_reflects _ _ (lin tt (reify atom) unfold follows in tt), smallA, smallB, cap_nonneg,
+      prod_ok K (qmax fA K) (qmax fB K) B (qmax_nonneg fA K) (qmax_nonneg fB K) bounds hs,
+      fal, fbe, (λ nz. absurd (nz ebe)), termA, (λ p l. (fb p l, qmax_ge fB K p l)))
+
+-- ---- 3. one element: the clause's bound with alpha = 1, beta = 0 and terms at most B
+
+-- the residual constant of a sum of K products of terms at most B in magnitude:
+-- (K + 1) 2 ^ -23 K B² + 2 ^ -149 (K + 1 + K B), written as the clause writes its factors
+abbrev pub mm_kappa : ℕ → ℝ → ℝ
+mm_kappa K B = rat (Q.◌*◌ (Q.nat (K +ℕ 1)) (bit 23)) * (whole K * (B * B)) + rat (bit 149) * (rat (Q.nat (K +ℕ 1)) + whole K * B)
+
+-- the constant grows with the bound
+pub mm_kappa_mono : (K : ℕ) (B B' : ℝ) → 𝟘 ≤ B → B ≤ B' → mm_kappa K B ≤ mm_kappa K B'
+mm_kappa_mono K B B' h0 h =
+    let q0 : ◌≤◌ {R = ℝ} 𝟘 (rat (Q.◌*◌ (Q.nat (K +ℕ 1)) (bit 23))) =
+      lin (of_≡ (rat-mul (Q.nat (K +ℕ 1)) (bit 23)) & whole_nonneg ℝ (K +ℕ 1)) (reify atom) unfold follows in tt in
+    let t0 : ◌≤◌ {R = ℝ} 𝟘 (rat (bit 149)) = lin tt (reify atom) unfold follows in tt in
+    let k0 : 𝟘 ≤ whole K = whole_nonneg ℝ K in
+    let s0 : 𝟘 ≤ B + B' = lin (h0 & h) (reify atom) unfold follows in tt in
+    lin (q0 ✕ (k0 ✕ (h ✕ s0)) & t0 ✕ (k0 ✕ h)) (reify atom) unfold follows in tt
+
+-- a product of two magnitudes at most B
+pub mul_le_sq : (x y B : ℝ) → abs x ≤ B → abs y ≤ B → abs (x * y) ≤ B * B
+mul_le_sq x y B hx hy =
+    let e : abs (x * y) ≡ abs x * abs y = Ord.abs-mul ℝ_algebra x y in
+    let x0 = Ord.abs_nonneg ℝ_algebra x in
+    let y0 = Ord.abs_nonneg ℝ_algebra y in
+    lin (of_≡ e & hx ✕ hy & x0 ✕ hy & hx ✕ y0) (reify atom) unfold follows in tt
+
+-- the sizes of the terms: Σ |a_p b_p| ≤ K B² and Σ |b_p| ≤ K B
+pub sum_sq_le : (a b : ℕ → Float) (K : ℕ) (B : ℝ) → ((p : ℕ) → p <ℕ K → abs (real (a p)) ≤ B)
+    → ((p : ℕ) → p <ℕ K → abs (real (b p)) ≤ B) → sum (λ p. abs (real (a p) * real (b p))) K ≤ whole K * (B * B)
+sum_sq_le a b K B wa wb =
+    let s = sum_mono (λ p. abs (real (a p) * real (b p))) (λ p. B * B) K (λ p l. mul_le_sq (real (a p)) (real (b p)) B (wa p l) (wb p l)) in
+    lin (s & of_≡ (sum-const (B * B) K)) (reify atom) unfold follows in tt
+
+pub sum_abs_le : (b : ℕ → Float) (K : ℕ) (B : ℝ) → ((p : ℕ) → p <ℕ K → abs (real (b p)) ≤ B)
+    → sum (λ p. abs (real (b p))) K ≤ whole K * B
+sum_abs_le b K B wb =
+    let s = sum_mono (λ p. abs (real (b p))) (λ p. B) K wb in
+    lin (s & of_≡ (sum-const B K)) (reify atom) unfold follows in tt
+
+-- the element r of a cell whose clause holds, for alpha of value 1 and beta of value 0, is within mm_kappa K B
+-- of its exact sum
+pub cell_res : (alpha beta c r : Float) (a b : ℕ → Float) (K : ℕ) (B : ℝ)
+    → val alpha ≡ Q.𝟙 → val beta ≡ Q.𝟘
+    → ((p : ℕ) → p <ℕ K → abs (real (a p)) ≤ B) → ((p : ℕ) → p <ℕ K → abs (real (b p)) ≤ B)
+    → CellClose alpha beta c a b K r
+    → abs (real r - sum (λ p. real (a p) * real (b p)) K) ≤ mm_kappa K B
+cell_res alpha beta c r a b K B eal ebe wa wb cl =
+    let S = sum (λ p. real (a p) * real (b p)) K in
+    let S1 = sum (λ p. abs (real (a p) * real (b p))) K in
+    let q = rat (Q.◌*◌ (Q.nat (K +ℕ 1)) (bit 23)) in
+    let ra : real alpha ≡ 𝟙 = to_≡ (lin (of_≡ (ap rat eal)) (reify atom) unfold follows in tt) in
+    let rb : real beta ≡ 𝟘 = to_≡ (lin (of_≡ (ap rat ebe)) (reify atom) unfold follows in tt) in
+    let z : real beta * real c ≡ 𝟘 = to_≡ (lin (multiple (real c) (of_≡ rb)) (reify atom) unfold follows in tt) in
+    let e1 : real beta * real c + real alpha * S ≡ S = to_≡ (lin (of_≡ z & multiple S (of_≡ ra)) (reify atom) unfold follows in tt) in
+    let e2 : abs (real beta * real c) ≡ 𝟘 =
+      ap abs z ∙ Ord.abs_of_nonneg ℝ_algebra 𝟘 (lin tt (reify atom) unfold follows in tt) in
+    let e3 : abs (real alpha) ≡ 𝟙 = ap abs ra ∙ Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let q0 : 𝟘 ≤ q = lin (of_≡ (rat-mul (Q.nat (K +ℕ 1)) (bit 23)) & whole_nonneg ℝ (K +ℕ 1)) (reify atom) unfold follows in tt in
+    let t0 : ◌≤◌ {R = ℝ} 𝟘 (rat (bit 149)) = lin tt (reify atom) unfold follows in tt in
+    let s1 = sum_sq_le a b K B wa wb in
+    let s2 = sum_abs_le b K B wb in
+    lin (cl.1 & of_≡ (ap (λ w. abs (real r - w)) e1) & multiple q (of_≡ e2) & multiple (q * S1) (of_≡ e3) & q0 ✕ s1 & t0 ✕ s2)
+      (reify atom) unfold follows in tt
+
+-- ---- 4. the product's output list against `matmul_sem`
+
+-- an element of a list below its length, as the clauses read it (`get_elem?`) and as `vals` reads it (`entry`)
+pub at_entry : (xs : List Float) (c : ℕ) → c <ℕ length xs → get_elem? xs c ≡ Some (entry xs c)
+at_entry xs c l = get_elem?-eq-get_or xs (fin false 0 (pos 0)) l
+
+-- Output element x of a product C [M, N] = op(A) op(B), as `cpu::gemm` computes it with alpha of value 1 and beta
+-- of value 0 (the old output c0 is not read), on finite operands at most B in magnitude: finite, and within
+-- mm_kappa K B of the product's formula at x.
+pub matmul_at : (ta tb : Bool) (M K N : ℕ) (alpha beta : Float) (ls : ℕ → List Float) (c0 os : List Float)
+    → GemmClose ta tb alpha beta (ls 0) (ls 1) c0 os M N K
+    → length os ≡ M *ℕ N
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ M *ℕ K → IsFinite (entry (ls 0) x)) → ((x : ℕ) → x <ℕ K *ℕ N → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (M *ℕ K) B → Within (ins_of ls 1) (K *ℕ N) B
+    → whole K * (B * B) ≤ rat cap120
+    → (x : ℕ) → x <ℕ M *ℕ N
+    → IsFinite (entry os x) × (abs (vals os x - mm_fwd ta tb M K N (ins_of ls 0) (ins_of ls 1) x) ≤ mm_kappa K B)
+matmul_at ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fa fb B wa wb hs x lx =
+    let i = x /ℕ N in
+    let j = x %ℕ N in
+    let li : i <ℕ M = out-row-lt x M N lx in
+    let lj : j <ℕ N = out-col-lt x M N lx in
+    let r = entry os x in
+    let lo : x <ℕ length os = subst (λ z. x <ℕ z) (sym len) lx in
+    let got : get_elem? os (i *ℕ N +ℕ j) ≡ Some r = subst (λ z. get_elem? os z ≡ Some r) (sym (div-add-mod' x N)) (at_entry os x lo) in
+    let ca = λ (p : ℕ). entry (ls 0) (lay_at ta M K i p) in
+    let cb = λ (p : ℕ). entry (ls 1) (lay_at tb K N p j) in
+    let la : (p : ℕ) → p <ℕ K → lay_at ta M K i p <ℕ M *ℕ K = λ p l. lay-lt ta M K i p li l in
+    let lb : (p : ℕ) → p <ℕ K → lay_at tb K N p j <ℕ K *ℕ N = λ p l. lay-lt tb K N p j l lj in
+    let ha : (p : ℕ) → p <ℕ K → abs (real (ca p)) ≤ B = λ p l. wa (lay_at ta M K i p) (la p l) in
+    let hb : (p : ℕ) → p <ℕ K → abs (real (cb p)) ≤ B = λ p l. wb (lay_at tb K N p j) (lb p l) in
+    let c0e = entry c0 (i *ℕ N +ℕ j) in
+    let hyp = cell_hyp alpha beta c0e ca cb K B fal eal fbe ebe hk (λ p l. fa (lay_at ta M K i p) (la p l))
+        (λ p l. fb (lay_at tb K N p j) (lb p l)) ha hb hs in
+    let cc : CellClose alpha beta c0e ca cb K r =
+      cl i j r li lj got (qmax (λ p. Q.abs (val (ca p))) K) (qmax (λ p. Q.abs (val (cb p))) K) Q.𝟘 hyp in
+    (cc.0, cell_res alpha beta c0e r ca cb K B eal ebe ha hb cc)
+
+-- The forward residual of `matmul_sem a b ta tb M K N` (`Op::MatMul`, any of the four layouts) from the clause
+-- `GemmClose` of `cpu::gemm` on the input lists ls 0 (a [M, K], or [K, M] when ta) and ls 1 (b [K, N], or [N, K]
+-- when tb) and the output list os [M, N], with alpha of value 1 and beta of value 0 as the op layer passes them:
+-- for K ≤ 2 ^ 20, finite operands at most B in magnitude and K B² ≤ 2 ^ 120, the constant is mm_kappa K B.
+pub matmul_fwd_res : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (alpha beta : Float) (ls : ℕ → List Float) (c0 os : List Float)
+    → GemmClose ta tb alpha beta (ls 0) (ls 1) c0 os M N K
+    → length os ≡ M *ℕ N
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ M *ℕ K → IsFinite (entry (ls 0) x)) → ((x : ℕ) → x <ℕ K *ℕ N → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (M *ℕ K) B → Within (ins_of ls 1) (K *ℕ N) B
+    → whole K * (B * B) ≤ rat cap120
+    → FwdRes (matmul_sem a b ta tb M K N) ls os (mm_kappa K B)
+matmul_fwd_res a b ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fa fb B wa wb hs d x lx =
+    let lx' : x <ℕ M *ℕ N = subst (λ z. x <ℕ z) (matmul_sem-n a b ta tb M K N) lx in
+    subst (λ z. abs (vals os x - z) ≤ mm_kappa K B) (sym (matmul_sem-fwd a b ta tb M K N (ins_of ls) d x))
+      (matmul_at ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fa fb B wa wb hs x lx').1
+
+-- and every element of the output is finite (the next node's operands)
+pub matmul_out_finite : (ta tb : Bool) (M K N : ℕ) (alpha beta : Float) (ls : ℕ → List Float) (c0 os : List Float)
+    → GemmClose ta tb alpha beta (ls 0) (ls 1) c0 os M N K
+    → length os ≡ M *ℕ N
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ M *ℕ K → IsFinite (entry (ls 0) x)) → ((x : ℕ) → x <ℕ K *ℕ N → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (M *ℕ K) B → Within (ins_of ls 1) (K *ℕ N) B
+    → whole K * (B * B) ≤ rat cap120
+    → (x : ℕ) → x <ℕ M *ℕ N → IsFinite (entry os x)
+matmul_out_finite ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fa fb B wa wb hs x lx =
+    (matmul_at ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fa fb B wa wb hs x lx).0
+
+-- ---- 5. the batched product's output list against `matmul_batched_sem`
+
+-- the stride of the second operand between batch items: 0 when it is shared, one item's K N entries when not
+abbrev pub bstride : Bool → ℕ → ℕ
+bstride true S = 0
+bstride false S = S
+
+-- the kernel's offset q stride + x of an entry of batch item q is where `boff` places it
+pub boff_stride : (sh : Bool) (S q x : ℕ) → q *ℕ bstride sh S +ℕ x ≡ boff sh S q x
+boff_stride true S q x = omega
+boff_stride false S q x = refl
+
+-- Output element x of a batched product C [Bn, M, N], item by item op(A_q) op(B_q) with B_q = B when shared, as
+-- `cpu::gemm_batched` computes it with alpha of value 1 and beta of value 0 and the strides sa = M K, sb (0 when
+-- shared, K N when not) and sc = M N: finite, and within mm_kappa K B of the batched formula at x.
+pub matmul_batched_at : (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (alpha beta : Float) (ls : ℕ → List Float)
+    (c0 os : List Float) (sa sb sc : ℕ)
+    → BatchClose ta tb alpha beta (ls 0) sa (ls 1) sb c0 os sc M N K Bn
+    → sa ≡ M *ℕ K → sb ≡ bstride shared (K *ℕ N) → sc ≡ M *ℕ N
+    → length os ≡ Bn *ℕ (M *ℕ N)
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ Bn *ℕ (M *ℕ K) → IsFinite (entry (ls 0) x))
+    → ((x : ℕ) → x <ℕ bcount shared Bn (K *ℕ N) → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (Bn *ℕ (M *ℕ K)) B → Within (ins_of ls 1) (bcount shared Bn (K *ℕ N)) B
+    → whole K * (B * B) ≤ rat cap120
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ N)
+    → IsFinite (entry os x) × (abs (vals os x - bmm_fwd ta tb shared M K N (ins_of ls 0) (ins_of ls 1) x) ≤ mm_kappa K B)
+matmul_batched_at ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fa fb B wa wb hs x lx =
+    let q = x /ℕ (M *ℕ N) in
+    let rr = x %ℕ (M *ℕ N) in
+    let lq : q <ℕ Bn = out-row-lt x Bn (M *ℕ N) lx in
+    let lr : rr <ℕ M *ℕ N = out-col-lt x Bn (M *ℕ N) lx in
+    let i = rr /ℕ N in
+    let j = rr %ℕ N in
+    let li : i <ℕ M = out-row-lt rr M N lr in
+    let lj : j <ℕ N = out-col-lt rr M N lr in
+    let r = entry os x in
+    let lo : x <ℕ length os = subst (λ z. x <ℕ z) (sym len) lx in
+    let idx : q *ℕ sc +ℕ (i *ℕ N +ℕ j) ≡ x =
+      ap (λ s. q *ℕ s +ℕ (i *ℕ N +ℕ j)) esc ∙ ap (λ z. q *ℕ (M *ℕ N) +ℕ z) (div-add-mod' rr N) ∙ div-add-mod' x (M *ℕ N) in
+    let got : get_elem? os (q *ℕ sc +ℕ (i *ℕ N +ℕ j)) ≡ Some r = subst (λ z. get_elem? os z ≡ Some r) (sym idx) (at_entry os x lo) in
+    let ia : (p : ℕ) → q *ℕ sa +ℕ lay_at ta M K i p ≡ boff false (M *ℕ K) q (lay_at ta M K i p) =
+      λ p. ap (λ s. q *ℕ s +ℕ lay_at ta M K i p) esa in
+    let ib : (p : ℕ) → q *ℕ sb +ℕ lay_at tb K N p j ≡ boff shared (K *ℕ N) q (lay_at tb K N p j) =
+      λ p. ap (λ s. q *ℕ s +ℕ lay_at tb K N p j) esb ∙ boff_stride shared (K *ℕ N) q (lay_at tb K N p j) in
+    let ca = λ (p : ℕ). entry (ls 0) (q *ℕ sa +ℕ lay_at ta M K i p) in
+    let cb = λ (p : ℕ). entry (ls 1) (q *ℕ sb +ℕ lay_at tb K N p j) in
+    let la : (p : ℕ) → p <ℕ K → q *ℕ sa +ℕ lay_at ta M K i p <ℕ Bn *ℕ (M *ℕ K) = λ p l.
+      subst (λ z. z <ℕ Bn *ℕ (M *ℕ K)) (sym (ia p)) (boff-lt false Bn (M *ℕ K) q (lay_at ta M K i p) lq (lay-lt ta M K i p li l)) in
+    let lb : (p : ℕ) → p <ℕ K → q *ℕ sb +ℕ lay_at tb K N p j <ℕ bcount shared Bn (K *ℕ N) = λ p l.
+      subst (λ z. z <ℕ bcount shared Bn (K *ℕ N)) (sym (ib p))
+        (boff-lt shared Bn (K *ℕ N) q (lay_at tb K N p j) lq (lay-lt tb K N p j l lj)) in
+    let ha : (p : ℕ) → p <ℕ K → abs (real (ca p)) ≤ B = λ p l. wa (q *ℕ sa +ℕ lay_at ta M K i p) (la p l) in
+    let hb : (p : ℕ) → p <ℕ K → abs (real (cb p)) ≤ B = λ p l. wb (q *ℕ sb +ℕ lay_at tb K N p j) (lb p l) in
+    let c0e = entry c0 (q *ℕ sc +ℕ (i *ℕ N +ℕ j)) in
+    let hyp = cell_hyp alpha beta c0e ca cb K B fal eal fbe ebe hk (λ p l. fa (q *ℕ sa +ℕ lay_at ta M K i p) (la p l))
+        (λ p l. fb (q *ℕ sb +ℕ lay_at tb K N p j) (lb p l)) ha hb hs in
+    let cc : CellClose alpha beta c0e ca cb K r =
+      cl q i j r lq li lj got (qmax (λ p. Q.abs (val (ca p))) K) (qmax (λ p. Q.abs (val (cb p))) K) Q.𝟘 hyp in
+    let es : sum (λ p. real (ca p) * real (cb p)) K ≡ bmm_fwd ta tb shared M K N (ins_of ls 0) (ins_of ls 1) x =
+      sum-ext _ _ K (λ p. ap₂ (λ u v. real (entry (ls 0) u) * real (entry (ls 1) v)) (ia p) (ib p)) in
+    (cc.0, subst (λ z. abs (vals os x - z) ≤ mm_kappa K B) es (cell_res alpha beta c0e r ca cb K B eal ebe ha hb cc))
+
+-- The forward residual of `matmul_batched_sem a b ta tb Bn M K N shared` (`Op::MatMulBatched`, any layout, b shared
+-- or batched) from the clause `BatchClose` of `cpu::gemm_batched` on the input lists ls 0 (a [Bn, M, K], or
+-- [Bn, K, M] when ta) and ls 1 (b [Bn, K, N] or [Bn, N, K], or a shared [K, N] or [N, K]) and the output list os
+-- [Bn, M, N], with the op layer's alpha of value 1, beta of value 0 and strides sa = M K, sb (bstride) and sc = M N:
+-- for K ≤ 2 ^ 20, finite operands at most B in magnitude and K B² ≤ 2 ^ 120, the constant is mm_kappa K B.
+pub matmul_batched_fwd_res : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (alpha beta : Float)
+    (ls : ℕ → List Float) (c0 os : List Float) (sa sb sc : ℕ)
+    → BatchClose ta tb alpha beta (ls 0) sa (ls 1) sb c0 os sc M N K Bn
+    → sa ≡ M *ℕ K → sb ≡ bstride shared (K *ℕ N) → sc ≡ M *ℕ N
+    → length os ≡ Bn *ℕ (M *ℕ N)
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ Bn *ℕ (M *ℕ K) → IsFinite (entry (ls 0) x))
+    → ((x : ℕ) → x <ℕ bcount shared Bn (K *ℕ N) → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (Bn *ℕ (M *ℕ K)) B → Within (ins_of ls 1) (bcount shared Bn (K *ℕ N)) B
+    → whole K * (B * B) ≤ rat cap120
+    → FwdRes (matmul_batched_sem a b ta tb Bn M K N shared) ls os (mm_kappa K B)
+matmul_batched_fwd_res a b ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fa fb B wa wb hs d x lx =
+    let lx' : x <ℕ Bn *ℕ (M *ℕ N) = subst (λ z. x <ℕ z) (matmul_batched_sem-n a b ta tb Bn M K N shared) lx in
+    subst (λ z. abs (vals os x - z) ≤ mm_kappa K B) (sym (matmul_batched_sem-fwd a b ta tb Bn M K N shared (ins_of ls) d x))
+      (matmul_batched_at ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fa fb B wa wb hs x lx').1
+
+-- and every element of the output is finite
+pub matmul_batched_out_finite : (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (alpha beta : Float) (ls : ℕ → List Float)
+    (c0 os : List Float) (sa sb sc : ℕ)
+    → BatchClose ta tb alpha beta (ls 0) sa (ls 1) sb c0 os sc M N K Bn
+    → sa ≡ M *ℕ K → sb ≡ bstride shared (K *ℕ N) → sc ≡ M *ℕ N
+    → length os ≡ Bn *ℕ (M *ℕ N)
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((x : ℕ) → x <ℕ Bn *ℕ (M *ℕ K) → IsFinite (entry (ls 0) x))
+    → ((x : ℕ) → x <ℕ bcount shared Bn (K *ℕ N) → IsFinite (entry (ls 1) x))
+    → (B : ℝ) → Within (ins_of ls 0) (Bn *ℕ (M *ℕ K)) B → Within (ins_of ls 1) (bcount shared Bn (K *ℕ N)) B
+    → whole K * (B * B) ≤ rat cap120
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ N) → IsFinite (entry os x)
+matmul_batched_out_finite ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fa fb B wa wb hs x lx =
+    (matmul_batched_at ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fa fb B wa wb hs x lx).0
+
+-- ---- 6. the op layer's scalars: the literals 1.0 and 0.0 as a goal states a literal argument (converted to
+-- `MaybeNan`), and as the kernels' tests compare with them (`one32`, `zero32`)
+
+pub lit_one : IsFinite (F.rounded binary32 (F.of_bits binary32 1065353216))
+    × (val (F.rounded binary32 (F.of_bits binary32 1065353216)) ≡ Q.𝟙)
+unfolding val
+lit_one = (tt, refl)
+
+pub lit_zero : IsFinite (F.rounded binary32 (F.of_bits binary32 0)) × (val (F.rounded binary32 (F.of_bits binary32 0)) ≡ Q.𝟘)
+unfolding val
+lit_zero = (tt, refl)
+
+pub bits_one : IsFinite (F.of_bits binary32 1065353216) × (val (F.of_bits binary32 1065353216) ≡ Q.𝟙)
+unfolding val
+bits_one = (tt, refl)
+
+pub bits_zero : IsFinite (F.of_bits binary32 0) × (val (F.of_bits binary32 0) ≡ Q.𝟘)
+unfolding val
+bits_zero = (tt, refl)
+
+-- ---- 7. the same with the sizes, the operands' finiteness and their bounds stated on the node's semantics,
+-- input position by input position (as a dispatch over the nodes states them)
+
+pub matmul_fwd_res_sem : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (alpha beta : Float) (ls : ℕ → List Float) (c0 os : List Float)
+    → GemmClose ta tb alpha beta (ls 0) (ls 1) c0 os M N K
+    → length os ≡ (matmul_sem a b ta tb M K N).n
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((p : ℕ) → p <ℕ (matmul_sem a b ta tb M K N).ar → (x : ℕ) → x <ℕ (matmul_sem a b ta tb M K N).nin p
+        → IsFinite (entry (ls p) x))
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (matmul_sem a b ta tb M K N).ar → Within (ins_of ls p) ((matmul_sem a b ta tb M K N).nin p) B)
+    → whole K * (B * B) ≤ rat cap120
+    → FwdRes (matmul_sem a b ta tb M K N) ls os (mm_kappa K B)
+matmul_fwd_res_sem a b ta tb M K N alpha beta ls c0 os cl len fal eal fbe ebe hk fins B w hs =
+    let ar : (p : ℕ) → p <ℕ 2 → p <ℕ (matmul_sem a b ta tb M K N).ar =
+      λ p l. subst (λ z. p <ℕ z) (sym (matmul_sem-ar a b ta tb M K N)) l in
+    let n0 = matmul_sem-nin a b ta tb M K N 0 in
+    let n1 = matmul_sem-nin a b ta tb M K N 1 in
+    matmul_fwd_res a b ta tb M K N alpha beta ls c0 os cl (len ∙ matmul_sem-n a b ta tb M K N) fal eal fbe ebe hk
+      (λ x l. fins 0 (ar 0 omega) x (subst (λ z. x <ℕ z) (sym n0) l))
+      (λ x l. fins 1 (ar 1 omega) x (subst (λ z. x <ℕ z) (sym n1) l))
+      B (subst (λ z. Within (ins_of ls 0) z B) n0 (w 0 (ar 0 omega))) (subst (λ z. Within (ins_of ls 1) z B) n1 (w 1 (ar 1 omega)))
+      hs
+
+pub matmul_batched_fwd_res_sem : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (alpha beta : Float)
+    (ls : ℕ → List Float) (c0 os : List Float) (sa sb sc : ℕ)
+    → BatchClose ta tb alpha beta (ls 0) sa (ls 1) sb c0 os sc M N K Bn
+    → sa ≡ M *ℕ K → sb ≡ bstride shared (K *ℕ N) → sc ≡ M *ℕ N
+    → length os ≡ (matmul_batched_sem a b ta tb Bn M K N shared).n
+    → IsFinite alpha → val alpha ≡ Q.𝟙 → IsFinite beta → val beta ≡ Q.𝟘 → K ≤ℕ 2 ^ℕ 20
+    → ((p : ℕ) → p <ℕ (matmul_batched_sem a b ta tb Bn M K N shared).ar → (x : ℕ)
+        → x <ℕ (matmul_batched_sem a b ta tb Bn M K N shared).nin p → IsFinite (entry (ls p) x))
+    → (B : ℝ) → ((p : ℕ) → p <ℕ (matmul_batched_sem a b ta tb Bn M K N shared).ar
+        → Within (ins_of ls p) ((matmul_batched_sem a b ta tb Bn M K N shared).nin p) B)
+    → whole K * (B * B) ≤ rat cap120
+    → FwdRes (matmul_batched_sem a b ta tb Bn M K N shared) ls os (mm_kappa K B)
+matmul_batched_fwd_res_sem a b ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc len fal eal fbe ebe hk fins B w hs =
+    let ar : (p : ℕ) → p <ℕ 2 → p <ℕ (matmul_batched_sem a b ta tb Bn M K N shared).ar =
+      λ p l. subst (λ z. p <ℕ z) (sym (matmul_batched_sem-ar a b ta tb Bn M K N shared)) l in
+    let n0 = matmul_batched_sem-nin a b ta tb Bn M K N shared 0 in
+    let n1 = matmul_batched_sem-nin a b ta tb Bn M K N shared 1 in
+    matmul_batched_fwd_res a b ta tb Bn M K N shared alpha beta ls c0 os sa sb sc cl esa esb esc
+      (len ∙ matmul_batched_sem-n a b ta tb Bn M K N shared) fal eal fbe ebe hk
+      (λ x l. fins 0 (ar 0 omega) x (subst (λ z. x <ℕ z) (sym n0) l))
+      (λ x l. fins 1 (ar 1 omega) x (subst (λ z. x <ℕ z) (sym n1) l))
+      B (subst (λ z. Within (ins_of ls 0) z B) n0 (w 0 (ar 0 omega))) (subst (λ z. Within (ins_of ls 1) z B) n1 (w 1 (ar 1 omega)))
+      hs
