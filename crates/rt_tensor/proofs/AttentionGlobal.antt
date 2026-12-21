@@ -1,0 +1,81 @@
+-- The row helper's folds, on the slices the kernel hands it, are the kernel's folds on its own lists: an
+-- entry of a range is the list's entry at the offset, so term by term the folds agree.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from native.List use drop, take
+from std.List use List
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use
+    Gv, Kv, Qv, Vv, Wv, dQfold, dQv, dSg, dSv, dotg, dotv, kv, qv, sP, sPg, vv
+from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use entry_between
+
+-- The slices of (batch item bi, head hi, row i): tok is the batch item's tokens, wrow the head's weights
+-- of row i (cut from the head's square wH), y the head's columns of the output gradient of row i (cut
+-- from the row's d columns outtok of the batch item's douts).
+mod _ (qkv w g : List Float) (d t h dh : ℕ) (scale : Float) (bi hi i : ℕ) (tok wH wrow douts outtok y : List Float)
+    (tok_is : tok ≡ drop (bi * (t * (3 * d))) (take ((bi + 1) * (t * (3 * d))) qkv))
+    (wH_is : wH ≡ drop ((bi * h + hi) * (t * t)) (take ((bi * h + hi + 1) * (t * t)) w))
+    (wrow_is : wrow ≡ drop (i * t) (take ((i + 1) * t) wH))
+    (douts_is : douts ≡ drop (bi * (t * d)) (take ((bi + 1) * (t * d)) g))
+    (outtok_is : outtok ≡ drop (i * d) (take ((i + 1) * d) douts))
+    (y_is : y ≡ drop (hi * dh) (take (hi * dh + dh) outtok))
+    (it : i < t) (hd : hi * dh + dh ≤ d) where
+
+  -- the weights of row i
+  pub w_entry : (j : ℕ) → j < t → entry wrow j ≡ Wv w h t bi hi i j
+  w_entry j jt =
+      ap (λ l. entry l j) wrow_is ∙ entry_between wH (i * t) ((i + 1) * t) j (omega only (mul-suc-le i (i + 1) t omega, jt))
+      ∙ ap (λ l. entry l (i * t + j)) wH_is
+      ∙ entry_between w ((bi * h + hi) * (t * t)) ((bi * h + hi + 1) * (t * t)) (i * t + j)
+          (omega only (mul-suc-le (bi * h + hi) (bi * h + hi + 1) (t * t) omega, mul-suc-le i t t it, jt))
+      ∙ ap (λ m. entry w m) omega
+
+  -- the output gradient of row i, in the head's columns
+  pub g_entry : (e : ℕ) → e < dh → entry y e ≡ Gv g d t bi i (hi * dh + e)
+  g_entry e el =
+      ap (λ l. entry l e) y_is ∙ entry_between outtok (hi * dh) (hi * dh + dh) e (omega only (el))
+      ∙ ap (λ l. entry l (hi * dh + e)) outtok_is ∙ entry_between douts (i * d) ((i + 1) * d) (hi * dh + e) (omega only (mul-suc-le i (i + 1) d omega, el, hd))
+      ∙ ap (λ l. entry l (i * d + (hi * dh + e))) douts_is
+      ∙ entry_between g (bi * (t * d)) ((bi + 1) * (t * d)) (i * d + (hi * dh + e))
+          (omega only (mul-suc-le bi (bi + 1) (t * d) omega, mul-suc-le i t d it, el, hd))
+      ∙ ap (λ m. entry g m) omega
+
+  -- a token's coordinates: its block of the batch item is the block of the whole
+  tok_entry : (k : ℕ) → k < t * (3 * d) → entry tok k ≡ entry qkv (bi * (t * (3 * d)) + k)
+  tok_entry k kl =
+      ap (λ l. entry l k) tok_is
+      ∙ entry_between qkv (bi * (t * (3 * d))) ((bi + 1) * (t * (3 * d))) k (omega only (mul-suc-le bi (bi + 1) (t * (3 * d)) omega, kl))
+
+  pub v_entry : (j e : ℕ) → j < t → e < dh → vv tok d (hi * dh) j e ≡ Vv qkv d t bi j (hi * dh + e)
+  v_entry j e jt el =
+      tok_entry (j * (3 * d) + 2 * d + hi * dh + e) (omega only (mul-suc-le j t (3 * d) jt, el, hd))
+      ∙ ap (λ m. entry qkv m) omega
+
+  pub k_entry : (j e : ℕ) → j < t → e < dh → kv tok d (hi * dh) j e ≡ Kv qkv d t bi j (hi * dh + e)
+  k_entry j e jt el =
+      tok_entry (j * (3 * d) + d + hi * dh + e) (omega only (mul-suc-le j t (3 * d) jt, el, hd))
+      ∙ ap (λ m. entry qkv m) omega
+
+  pub q_entry : (e : ℕ) → e < dh → qv tok d (hi * dh) i e ≡ Qv qkv d t bi i (hi * dh + e)
+  q_entry e el =
+      tok_entry (i * (3 * d) + hi * dh + e) (omega only (mul-suc-le i t (3 * d) it, el, hd))
+      ∙ ap (λ m. entry qkv m) omega
+
+  -- the folds
+  pub sP_global : (j : ℕ) → j < t → sP tok y d (hi * dh) dh j ≡ sPg qkv g d t dh bi hi i j
+  sP_global j jt = fsum_ext _ _ dh (λ e el. ap₂ (F.mul binary32) (g_entry e el) (v_entry j e jt el))
+
+  pub dot_global : dotv tok y wrow d (hi * dh) dh t ≡ dotg qkv w g d t h dh bi hi i
+  dot_global = fsum_ext _ _ t (λ j jt. ap₂ (F.mul binary32) (sP_global j jt) (w_entry j jt))
+
+  pub dS_global : (j : ℕ) → j < t → dSv tok y wrow d (hi * dh) dh t scale j ≡ dSg qkv w g d t h dh scale bi hi i j
+  dS_global j jt =
+      ap₂ (F.mul binary32) (ap (F.mul binary32 scale) (w_entry j jt)) (ap₂ (F.sub binary32) (sP_global j jt) dot_global)
+
+  pub dQ_global : (c : ℕ) → c < dh → dQv tok y wrow d (hi * dh) dh t scale c ≡ dQfold qkv w g d t h dh scale bi hi i c
+  dQ_global c cl = fsum_ext _ _ t (λ j jt. ap₂ (F.mul binary32) (dS_global j jt) (k_entry j c jt cl))

@@ -202,4 +202,7 @@ the bias folded into the GEMM epilogue, one batched GEMM over all heads instead 
 multi-tensor Adam. Everything is proved memory-safe, the CPU kernels carry contracts and are proved in
 bounds (all but `permute4`), and the arena's discipline is a type invariant (`PROVING.md`); of the float
 numerics, two clauses are proved (one Adam element is finite on bounded inputs, one cross-entropy row is
-not NaN) and nothing else.
+not NaN), and the unary and backward kernels (unary ops, GLU, cross-entropy, softmax, LayerNorm, attention)
+are proved to compute their real formulas to within stated rounding errors; nothing else is claimed about
+floats. Over the reals, every backward formula is proved to be a derivative, and `backward` is proved to
+compute the gradient of the loss, for every operation but a causal softmax row and a general `permute4`.

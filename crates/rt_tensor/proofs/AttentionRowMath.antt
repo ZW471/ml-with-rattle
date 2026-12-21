@@ -1,0 +1,175 @@
+-- One query row of attention's backward, on ℚ: under the row's hypotheses every fold is finite and bounded
+-- (d weights by 2 ^ 51, the dot by 2 ^ 72, d scores by 2 ^ 86, the query fold by 2 ^ 123), the entries of
+-- a range of a bounded list are bounded, and the kernel's test `ds == 0.0` reads the value of d scores.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Proofs.FloatOps use eq_iff, sub_val, val-zero
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from native.Rat use nat_mono
+from std.Bool use false, true
+from std.List use List
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use Bounded, RowHypIn, dQv, dSv, dotv, kv, qv, sP, vv
+from Rattle.rt_tensor.crate.proofs.AttentionSums use dot_gen, prod_val
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le
+from Rattle.rt_tensor.crate.proofs.Numerics use fl_zero
+
+-- ---- entries of bounded lists and of their ranges
+
+pub bounded_at : (B : Q.ℚ) (xs : List Float) → Bounded B xs → (k : ℕ) → k < length xs
+    → IsFinite (entry xs k) × Q.◌≤◌ (Q.abs (val (entry xs k))) B
+bounded_at B xs bd k inside = bd k (entry xs k) (get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside)
+
+-- an entry of a range is the list's entry at the offset
+pub entry_between : (L : List Float) (S E k : ℕ) → S + k < E → entry (drop S (take E L)) k ≡ entry L (S + k)
+entry_between L S E k lt = get_or-drop S (take E L) k (fin false 0 (pos 0)) ∙ get_or-take E L (S + k) (fin false 0 (pos 0)) lt
+
+-- a range of a bounded list is bounded
+pub bounded_between : (B : Q.ℚ) (L : List Float) (S E : ℕ) → E ≤ length L → Bounded B L → Bounded B (drop S (take E L))
+bounded_between B L S E el bd k v is =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lD : length (drop S (take E L)) ≡ E - S = length-drop S (take E L) ∙ ap (λ m. m - S) lE in
+    elim (dec_lt k (length (drop S (take E L)))) [
+    | yes inside ↦
+        let at : get_elem? (drop S (take E L)) k ≡ some (entry L (S + k)) =
+          get_elem?-eq-get_or _ (fin false 0 (pos 0)) inside ∙ ap some (entry_between L S E k (omega only (inside, lD))) in
+        let v_is : v ≡ entry L (S + k) = grind_qf only (sym is ∙ at) in
+        subst (λ u. IsFinite u × Q.◌≤◌ (Q.abs (val u)) B) (sym v_is)
+          (bounded_at B L bd (S + k) (omega only (inside, lD, el)))
+    | no outside ↦
+        let never : get_elem? (drop S (take E L)) k ≡ some v = is in
+        absurd (grind_qf only (sym (get_elem?-eq-none (drop S (take E L)) {n = k} (omega only (outside))) ∙ never))
+    ]
+
+-- ---- the positions of a head's coordinates within a batch item
+
+pub qv_index : (t d head dh i e : ℕ) → i < t → e < dh → head + dh ≤ d → i * (3 * d) + head + e < t * (3 * d)
+qv_index t d head dh i e it e_lt hd = omega only (mul-suc-le i t (3 * d) it, e_lt, hd)
+
+pub kv_index : (t d head dh j e : ℕ) → j < t → e < dh → head + dh ≤ d → j * (3 * d) + d + head + e < t * (3 * d)
+kv_index t d head dh j e jt e_lt hd = omega only (mul-suc-le j t (3 * d) jt, e_lt, hd)
+
+pub vv_index : (t d head dh j e : ℕ) → j < t → e < dh → head + dh ≤ d → j * (3 * d) + 2 * d + head + e < t * (3 * d)
+vv_index t d head dh j e jt e_lt hd = omega only (mul-suc-le j t (3 * d) jt, e_lt, hd)
+
+-- ---- the folds of a row
+
+-- the sizes of the row's hypotheses, as the solver reads them
+mod _ (tok w y : List Float) (t d head dh : ℕ) (s : Float) (hyp : RowHypIn t d dh tok w y s)
+    (ltok : length tok ≡ t * (3 * d)) (lw : length w ≡ t) (ly : length y ≡ dh) (hd : head + dh ≤ d) where
+
+  dh20 : dh ≤ 2 ^ 20
+  dh20 = omega only (hyp.3, hyp.1)
+
+  t20 : t ≤ 2 ^ 20
+  t20 = hyp.0
+
+  -- d weights[i, j], the dot of y with v_j over dh columns: finite and at most 2 ^ 51
+  pub sP_ok : (j : ℕ) → j < t → IsFinite (sP tok y d head dh j) × Q.◌≤◌ (Q.abs (val (sP tok y d head dh j))) (Q.nat (2 ^ 51))
+  sP_ok j jt =
+      let FA : (k : ℕ) → k < dh → IsFinite (entry y k) × Q.◌≤◌ (Q.abs (val (entry y k))) (Q.nat (2 ^ 15)) =
+        λ k l. bounded_at _ y hyp.6 k (omega only (l, ly)) in
+      let FB : (k : ℕ) → k < dh → IsFinite (vv tok d head j k) × Q.◌≤◌ (Q.abs (val (vv tok d head j k))) (Q.nat (2 ^ 15)) =
+        λ k l. bounded_at _ tok hyp.4 _ (omega only (vv_index t d head dh j k jt l hd, ltok)) in
+      let M : Q.◌≤◌ (Q.nat dh) (Q.nat (2 ^ 20)) = nat_mono dh (2 ^ 20) dh20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat dh) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (entry y) (vv tok d head j) dh (Q.nat (2 ^ 15)) (Q.nat (2 ^ 15)) dh20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cap FA FB in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- the dot of the row, Σ_j d weights[i, j] weights[i, j]: finite and at most 2 ^ 72
+  pub dot_ok : IsFinite (dotv tok y w d head dh t) × Q.◌≤◌ (Q.abs (val (dotv tok y w d head dh t))) (Q.nat (2 ^ 72))
+  dot_ok =
+      let FA : (k : ℕ) → k < t → IsFinite (sP tok y d head dh k) × Q.◌≤◌ (Q.abs (val (sP tok y d head dh k))) (Q.nat (2 ^ 51)) =
+        λ k l. sP_ok k l in
+      let FB : (k : ℕ) → k < t → IsFinite (entry w k) × Q.◌≤◌ (Q.abs (val (entry w k))) Q.𝟙 =
+        λ k l. bounded_at _ w hyp.5 k (omega only (l, lw)) in
+      let M : Q.◌≤◌ (Q.nat t) (Q.nat (2 ^ 20)) = nat_mono t (2 ^ 20) t20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat t) (Q.nat (2 ^ 51))) Q.𝟙) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (sP tok y d head dh) (entry w) t (Q.nat (2 ^ 51)) Q.𝟙 t20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cap FA FB in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- d scores[i, j]: its two factors and itself are finite, with the values of the rounded operations, and
+  -- it is at most 2 ^ 86
+  pub dS_ok : (j : ℕ) → j < t
+      → HasVal (F.mul binary32 s (entry w j)) (fl binary32 (Q.◌*◌ (val s) (val (entry w j))))
+        × HasVal (F.sub binary32 (sP tok y d head dh j) (dotv tok y w d head dh t))
+            (fl binary32 (Q.◌-◌ (val (sP tok y d head dh j)) (val (dotv tok y w d head dh t))))
+        × IsFinite (dSv tok y w d head dh t s j) × Q.◌≤◌ (Q.abs (val (dSv tok y w d head dh t s j))) (Q.nat (2 ^ 86))
+  dS_ok j jt =
+      let (wF, wB) = bounded_at _ w hyp.5 j (omega only (jt, lw)) in
+      let (pF, pB) = sP_ok j jt in
+      let (dF, dB) = dot_ok in
+      let sw : Q.◌≤◌ (Q.abs (Q.◌*◌ (val s) (val (entry w j)))) (Q.nat (2 ^ 10)) =
+        SR.lin (mul_le (val s) (val (entry w j)) _ _ hyp.8 wB) (reify SR.atom) unfold SR.follows in tt in
+      let P1 = prod_val s (entry w j) hyp.7 wF (SR.lin sw (reify SR.atom) unfold SR.follows in tt) in
+      let p1b : Q.◌≤◌ (Q.abs (val (F.mul binary32 s (entry w j)))) (Q.nat (2 ^ 11)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 11))) (sym P1.1) (SR.lin (fl_le _ _ sw) (reify SR.atom) unfold SR.follows in tt) in
+      let diff = Q.◌-◌ (val (sP tok y d head dh j)) (val (dotv tok y w d head dh t)) in
+      let turn : diff ≡ Q.◌+◌ (val (sP tok y d head dh j)) (Q.neg (val (dotv tok y w d head dh t))) =
+        SR.ring (reify SR.atom) unfold SR.alike in tt in
+      let db : Q.◌≤◌ (Q.abs diff) (Q.nat (2 ^ 73)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 73))) (sym turn)
+          (SR.lin (Ord.abs-add ℚ_algebra (val (sP tok y d head dh j)) (Q.neg (val (dotv tok y w d head dh t)))
+              & Ord.abs-neg ℚ_algebra (val (dotv tok y w d head dh t)) & pB & dB) (reify SR.atom) unfold SR.follows in tt) in
+      let S2 = sub_val binary32 (sP tok y d head dh j) (dotv tok y w d head dh t) pF dF
+          (in_range _ (SR.lin db (reify SR.atom) unfold SR.follows in tt)) in
+      let s2b : Q.◌≤◌ (Q.abs (val (F.sub binary32 (sP tok y d head dh j) (dotv tok y w d head dh t)))) (Q.nat (2 ^ 74)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 74))) (sym S2.1) (SR.lin (fl_le _ _ db) (reify SR.atom) unfold SR.follows in tt) in
+      let pr : Q.◌≤◌ (Q.abs (Q.◌*◌ (val (F.mul binary32 s (entry w j))) (val (F.sub binary32 (sP tok y d head dh j) (dotv tok y w d head dh t))))) (Q.nat (2 ^ 85)) =
+        SR.lin (mul_le _ _ _ _ p1b s2b) (reify SR.atom) unfold SR.follows in tt in
+      let P3 = prod_val _ _ P1.0 S2.0 (SR.lin pr (reify SR.atom) unfold SR.follows in tt) in
+      let p3b : Q.◌≤◌ (Q.abs (val (dSv tok y w d head dh t s j))) (Q.nat (2 ^ 86)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 86))) (sym P3.1) (SR.lin (fl_le _ _ pr) (reify SR.atom) unfold SR.follows in tt) in
+      (P1, S2, P3.0, p3b)
+
+  -- the first k terms of row i's query fold in column c: finite and at most 2 ^ 123
+  pub dQ_prefix : (c k : ℕ) → c < dh → k ≤ t
+      → IsFinite (fsum (λ j. F.mul binary32 (dSv tok y w d head dh t s j) (kv tok d head j c)) k)
+        × Q.◌≤◌ (Q.abs (val (fsum (λ j. F.mul binary32 (dSv tok y w d head dh t s j) (kv tok d head j c)) k))) (Q.nat (2 ^ 123))
+  dQ_prefix c k cd kt =
+      let FA : (j : ℕ) → j < k → IsFinite (dSv tok y w d head dh t s j) × Q.◌≤◌ (Q.abs (val (dSv tok y w d head dh t s j))) (Q.nat (2 ^ 86)) =
+        λ j l. let (_, _, F3, b3) = dS_ok j (omega only (l, kt)) in (F3, b3) in
+      let FB : (j : ℕ) → j < k → IsFinite (kv tok d head j c) × Q.◌≤◌ (Q.abs (val (kv tok d head j c))) (Q.nat (2 ^ 15)) =
+        λ j l. bounded_at _ tok hyp.4 _ (omega only (kv_index t d head dh j c (omega only (l, kt)) cd hd, ltok)) in
+      let k20 : k ≤ 2 ^ 20 = omega only (kt, t20) in
+      let M : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) k20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) (Q.nat (2 ^ 86))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (dSv tok y w d head dh t s) (λ j. kv tok d head j c) k (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) k20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cap FA FB in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+-- ---- the kernel's test: `ds == 0.0` is true exactly when the value of ds is 0
+
+-- the literal 0.0 is finite, with the value 0
+pub lit_zero_finite : IsFinite (F.of_bits binary32 0)
+lit_zero_finite = tt
+
+pub lit_zero_val : val (F.of_bits binary32 0) ≡ Q.𝟘
+unfolding val
+lit_zero_val = SR.ring (reify SR.atom) unfold SR.alike in tt
+
+pub zero_of_eq : (x : Float) → IsFinite x → F.eq x (F.of_bits binary32 0) ≡ true → val x ≡ Q.𝟘
+zero_of_eq x X is = (eq_iff x (F.of_bits binary32 0) X lit_zero_finite).0 (subst T (sym is) tt) ∙ lit_zero_val
+
+pub nonzero_of_ne : (x : Float) → IsFinite x → F.eq x (F.of_bits binary32 0) ≡ false → ¬ (val x ≡ Q.𝟘)
+nonzero_of_ne x X is z = subst T is ((eq_iff x (F.of_bits binary32 0) X lit_zero_finite).1 (z ∙ sym lit_zero_val))

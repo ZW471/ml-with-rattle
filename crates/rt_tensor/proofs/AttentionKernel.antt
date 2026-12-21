@@ -1,0 +1,458 @@
+-- The goals of `cpu::attention_bwd`: after `fill` every gradient is 0; each batch item is lent to the loop
+-- over heads, each head to the loop over rows, and each row to `attention_row_bwd`, whose clause moves the
+-- head's windows one row on (the row's folds on its slices are the kernel's folds on its own lists) and
+-- leaves the other heads' windows alone; the batch item goes back where it was lent from.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, ◌++◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+mod AttentionKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-attention_bwd-loop-bi-init-goal, cpu-attention_bwd-loop-hi-init-goal, cpu-attention_bwd-loop-i-init-goal,
+    cpu-attention_bwd-loop-i-preserved-goal, cpu-attention_bwd-loop-bi-preserved-goal, cpu-attention_bwd-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use
+    AttnHyp, AxpyElement, BatchDone, BatchZero, Bounded, Gv, HeadDone, HeadPart, HeadZero, Kv, Qv, RowHyp, RowHypIn, RowState,
+    Untouched, Vv, WindowsIn, Wv, dKacc, dQfold, dQv, dSg, dSv, dVacc, kv, posK, posQ, posV, qv
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.crate.proofs.AttentionSums use axpy_fold, fsum_skip, prod_val
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_between, lit_zero_finite, lit_zero_val
+from Rattle.rt_tensor.crate.proofs.AttentionGlobal use dQ_global, dS_global, g_entry, q_entry, w_entry
+from Rattle.rt_tensor.crate.proofs.AttentionErr use withinK, withinQ, withinV
+from Rattle.rt_tensor.crate.proofs.AttentionKernelMath use
+    dKacc_bd, dSg_bd, dVacc_bd, gv_bd, head_col, posK_lt, posQ_lt, posV_lt, qv_bd, untouched_otherK, untouched_otherQ,
+    untouched_otherV, untouched_rowQ, wv_bd, zero_or_not
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid, splice_right
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use mul_le
+from Rattle.rt_tensor.crate.proofs.Numerics use fl_zero
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleFloats.Proofs.FloatOps use val-zero
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, length, take
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+at_entry : (xs : List Float) (k : ℕ) → k < length xs → get_elem? xs k ≡ Some (entry xs k)
+at_entry xs k lt = get_elem?-eq-get_or xs (fin false 0 (pos 0)) lt
+
+-- a value carried along an equal float
+hasval_along : (r r' : Float) (q : Q.ℚ) → r ≡ r' → HasVal r' q → HasVal r q
+hasval_along r r' q e (F, v) = (subst IsFinite (sym e) F, ap val e ∙ v)
+
+-- ---- after fill: every gradient is the literal 0, so every batch item is 0
+
+pub cpu-attention_bwd-loop-bi-init {𝓁} : cpu-attention_bwd-loop-bi-init-goal {𝓁}
+cpu-attention_bwd-loop-bi-init known hyp =
+    let (_, fval) = known.fill.ensures.value in
+    let zero_at : (k : ℕ) (r : Float) → get_elem? known.borrow-fill.new k ≡ Some r → HasVal r Q.𝟘 =
+      λ k r is.
+        let e : r ≡ F.of_bits binary32 0 = fval k r is in
+        (subst IsFinite (sym e) lit_zero_finite, ap val e ∙ lit_zero_val) in
+    (λ bi lt. absurd (omega only (lt)),
+      λ bi _ _ hi _. (λ j c r _ _ is. zero_at _ r is, λ j c r _ _ is. zero_at _ r is, λ j c r _ _ is. zero_at _ r is))
+
+-- ---- a batch item is lent: its heads are all 0
+
+pub cpu-attention_bwd-loop-hi-init {𝓁} : cpu-attention_bwd-loop-hi-init-goal {𝓁}
+cpu-attention_bwd-loop-hi-init known hyp =
+    let b = known.args.b in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let DH = d / h in
+    let (hpos, hdh, lqkv, ldqkv, ldout, lw) = known.requires in
+    let str_is : known.stride.result ≡ t * (3 * d) = known.stride.is ∙ ap (λ m. t * m) known.width.is in
+    let BI = known.loop-bi.bi in
+    let BIb : BI < b = known.loop-bi-test.is in
+    let (_, zero) = known.loop-bi.invariant hyp in
+    let Z = zero BI omega BIb in
+    let L = known.loop-bi.dqkv in
+    let dt = known.checked_subslice-dtokens.result in
+    let (dt_old, _) = known.checked_subslice-dtokens.ensures.picks in
+    let (se, eL) = known.checked_subslice-dtokens.ensures.fits in
+    let S = BI * known.stride.result in
+    let E = (BI + 1) * known.stride.result in
+    let s_is : S ≡ BI * (t * (3 * d)) = ap (λ m. BI * m) str_is in
+    let e_is : E ≡ BI * (t * (3 * d)) + t * (3 * d) =
+      ap (λ m. (BI + 1) * m) str_is ∙ add-mul BI 1 (t * (3 * d)) ∙ ap (λ m. BI * (t * (3 * d)) + m) (one-mul (t * (3 * d))) in
+    let shift : (p : ℕ) → p < t * (3 * d) → get_elem? dt.old p ≡ get_elem? L (S + p) =
+      λ p pl. ap (λ l. get_elem? l p) dt_old ∙ at_between L S E p (omega only (pl, s_is, e_is)) eL in
+    (λ hi lt. absurd (omega only (lt)),
+      λ hi _ hih.
+        let (zq, zk, zv) = Z hi hih in
+        (λ j c r jt cl is.
+            let fix : S + posQ 0 d DH hi j c ≡ posQ (BI * (t * (3 * d))) d DH hi j c = omega only (s_is) in
+            zq j c r jt cl (sym (shift _ (posQ_lt d t DH h hi j c jt hih cl hdh) ∙ ap (λ m. get_elem? L m) fix) ∙ is),
+          λ j c r jt cl is.
+            let fix : S + posK 0 d DH hi j c ≡ posK (BI * (t * (3 * d))) d DH hi j c = omega only (s_is) in
+            zk j c r jt cl (sym (shift _ (posK_lt d t DH h hi j c jt hih cl hdh) ∙ ap (λ m. get_elem? L m) fix) ∙ is),
+          λ j c r jt cl is.
+            let fix : S + posV 0 d DH hi j c ≡ posV (BI * (t * (3 * d))) d DH hi j c = omega only (s_is) in
+            zv j c r jt cl (sym (shift _ (posV_lt d t DH h hi j c jt hih cl hdh) ∙ ap (λ m. get_elem? L m) fix) ∙ is)))
+
+-- ---- a head starts: its rows are all to come, so its key and value folds are empty
+
+pub cpu-attention_bwd-loop-i-init {𝓁} : cpu-attention_bwd-loop-i-init-goal {𝓁}
+unfolding fsum
+cpu-attention_bwd-loop-i-init known hyp =
+    let (doneH, zeroH) = known.loop-hi.invariant hyp in
+    let HI = known.loop-hi.hi in
+    let HIh : HI < known.args.h = known.loop-hi-test.is in
+    let (zq, zk, zv) = zeroH HI omega HIh in
+    (doneH,
+      λ hi lt hih. zeroH hi (omega only (lt)) hih,
+      (λ j c r jl. absurd (omega only (jl)),
+        λ j c r _ jt cl is. zq j c r jt cl is,
+        λ j c r jt cl is. let (F, v) = zk j c r jt cl is in (F, v ∙ sym (val-zero false (pos 0))),
+        λ j c r jt cl is. let (F, v) = zv j c r jt cl is in (F, v ∙ sym (val-zero false (pos 0)))))
+
+-- ---- a row of a head: the row helper moves the head's windows one row on
+
+pub cpu-attention_bwd-loop-i-preserved {𝓁} : cpu-attention_bwd-loop-i-preserved-goal {𝓁}
+cpu-attention_bwd-loop-i-preserved known hyp =
+    let qkv = known.args.qkv.now in
+    let w = known.args.weights.now in
+    let g = known.args.dout.now in
+    let s = known.args.scale in
+    let b = known.args.b in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let DH = d / h in
+    let dh_is : known.dh.result ≡ DH = known.dh.is in
+    let (hpos, hdh, lqkv, ldqkv, ldout, lw) = known.requires in
+    let (tsm, dsm, bq, bw, bg, sF, sB) = hyp in
+    let str_is : known.stride.result ≡ t * (3 * d) = known.stride.is ∙ ap (λ m. t * m) known.width.is in
+    let ost_is : known.ostride.result ≡ t * d = known.ostride.is in
+    let sq_is : known.square.result ≡ t * t = known.square.is in
+    let BI = known.loop-bi.bi in
+    let BIb : BI < b = known.loop-bi-test.is in
+    let HI = known.loop-hi.hi in
+    let HIh : HI < h = known.loop-hi-test.is in
+    let I = known.loop-i.i in
+    let It : I < t = known.loop-i-test.is in
+    let A = address_space known.target in
+    let small : I + 1 < A = omega only (It, known.ranges.t) in
+    let I1 : (I + 1) % A ≡ I + 1 = mod-eq_of_lt small in
+    let sI : suc I ≡ I + 1 = omega in
+    let head = known.head_range-head.result.0 in
+    let he = known.head_range-head.result.1 in
+    let (head_dh, he_is, he_le) = known.head_range-head.ensures.value in
+    let headDH : head ≡ HI * DH = head_dh ∙ ap (λ m. HI * m) dh_is in
+    let dh' : he - head ≡ DH = omega only (he_is, dh_is) in
+    let hd : HI * DH + DH ≤ d = omega only (he_le, he_is, headDH, dh_is) in
+    let Lold = known.loop-i.dtokens in
+    let Lnew = known.borrow-attention_row_bwd.new in
+    let (done, zero, part) = known.loop-i.invariant hyp in
+    let (pq, pz, pk, pv) = part in
+    let lenOld : length Lold ≡ t * (3 * d) =
+      known.loop-i.dtokens-keeps_length ∙ known.loop-hi.dtokens-keeps_length
+      ∙ ap length (known.checked_subslice-dtokens.ensures.picks).0
+      ∙ length_between known.loop-bi.dqkv _ _ (known.checked_subslice-dtokens.ensures.fits).0 (known.checked_subslice-dtokens.ensures.fits).1
+      ∙ omega only (add-mul BI 1 known.stride.result, one-mul known.stride.result, str_is) in
+    -- the slices the row helper reads
+    let tok = known.checked_subslice-tokens.result.now in
+    let tok_is : tok ≡ drop (BI * (t * (3 * d))) (take ((BI + 1) * (t * (3 * d))) qkv) =
+      known.checked_subslice-tokens.ensures.picks ∙ ap₂ (λ a e. drop a (take e qkv)) (ap (λ m. BI * m) str_is) (ap (λ m. (BI + 1) * m) str_is) in
+    let wH = known.checked_subslice-w.result.now in
+    let wH_is : wH ≡ drop ((BI * h + HI) * (t * t)) (take ((BI * h + HI + 1) * (t * t)) w) =
+      known.checked_subslice-w.ensures.picks ∙ ap₂ (λ a e. drop a (take e w)) (ap (λ m. (BI * h + HI) * m) sq_is) (ap (λ m. (BI * h + HI + 1) * m) sq_is) in
+    let wrow = known.checked_subslice-wrow.result.now in
+    let wrow_is : wrow ≡ drop (I * t) (take ((I + 1) * t) wH) = known.checked_subslice-wrow.ensures.picks in
+    let douts = known.checked_subslice-douts.result.now in
+    let douts_is : douts ≡ drop (BI * (t * d)) (take ((BI + 1) * (t * d)) g) =
+      known.checked_subslice-douts.ensures.picks ∙ ap₂ (λ a e. drop a (take e g)) (ap (λ m. BI * m) ost_is) (ap (λ m. (BI + 1) * m) ost_is) in
+    let outtok = known.checked_subslice-out_token.result.now in
+    let outtok_is : outtok ≡ drop (I * d) (take ((I + 1) * d) douts) = known.checked_subslice-out_token.ensures.picks in
+    let y = known.checked_subslice-y.result.now in
+    let he_DH : he ≡ HI * DH + DH = he_is ∙ ap₂ (λ a m. a + m) headDH dh_is in
+    let y_is : y ≡ drop (HI * DH) (take (HI * DH + DH) outtok) =
+      known.checked_subslice-y.ensures.picks ∙ ap₂ (λ a e. drop a (take e outtok)) headDH he_DH in
+    elim (dec_lt 0 DH) [
+    | no dh0 ↦
+        -- a head of no columns: nothing to show
+        (λ hi _. (λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ cl _. absurd (omega only (cl, dh0))),
+          λ hi _ _. (λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ cl _. absurd (omega only (cl, dh0))),
+          (λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ _ cl _. absurd (omega only (cl, dh0)),
+            λ j c r _ cl _. absurd (omega only (cl, dh0)), λ j c r _ cl _. absurd (omega only (cl, dh0))))
+    | yes dhpos ↦
+        -- the row's hypotheses
+        let btok : Bounded (Q.nat (2 ^ 15)) tok =
+          subst (Bounded (Q.nat (2 ^ 15))) (sym known.checked_subslice-tokens.ensures.picks)
+            (bounded_between _ qkv _ _ (known.checked_subslice-tokens.ensures.fits).1 bq) in
+        let bwH : Bounded Q.𝟙 wH =
+          subst (Bounded Q.𝟙) (sym known.checked_subslice-w.ensures.picks) (bounded_between _ w _ _ (known.checked_subslice-w.ensures.fits).1 bw) in
+        let bwrow : Bounded Q.𝟙 wrow = subst (Bounded Q.𝟙) (sym wrow_is) (bounded_between _ wH _ _ (known.checked_subslice-wrow.ensures.fits).1 bwH) in
+        let bdouts : Bounded (Q.nat (2 ^ 15)) douts =
+          subst (Bounded (Q.nat (2 ^ 15))) (sym known.checked_subslice-douts.ensures.picks)
+            (bounded_between _ g _ _ (known.checked_subslice-douts.ensures.fits).1 bg) in
+        let bout : Bounded (Q.nat (2 ^ 15)) outtok =
+          subst (Bounded (Q.nat (2 ^ 15))) (sym outtok_is) (bounded_between _ douts _ _ (known.checked_subslice-out_token.ensures.fits).1 bdouts) in
+        let by : Bounded (Q.nat (2 ^ 15)) y =
+          subst (Bounded (Q.nat (2 ^ 15))) (sym known.checked_subslice-y.ensures.picks)
+            (bounded_between _ outtok _ _ (known.checked_subslice-y.ensures.fits).1 bout) in
+        let hin : RowHypIn t d (he - head) tok wrow y s =
+          (tsm, dsm, omega only (dhpos, dh'), omega only (he_le, he_is), btok, bwrow, by, sF, sB) in
+        let kb = λ (i j : ℕ). dSg_bd qkv w g d t h DH s hyp hdh hpos BI HI i j in
+        let vwin : (j c : ℕ) (o : Float) → j < t → c < he - head
+            → get_elem? Lold (j * (3 * d) + 2 * d + head + c) ≡ Some o → IsFinite o × Q.◌≤◌ (Q.abs (val o)) (Q.nat (2 ^ 124)) =
+          λ j c o jt cl is.
+            let fix : posV 0 d DH HI j c ≡ j * (3 * d) + 2 * d + head + c = omega only (headDH) in
+            let (Fo, vo) = pv j c o jt (omega only (cl, dh')) (ap (λ m. get_elem? Lold m) fix ∙ is) in
+            let (_, bnd) = dVacc_bd qkv w g d t h DH s hyp hdh hpos BI HI j c I (omega only (It)) in
+            (Fo, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 124))) (sym vo) (SR.lin bnd (reify SR.atom) unfold SR.follows in tt)) in
+        let kwin : (j c : ℕ) (o : Float) → j < t → c < he - head
+            → get_elem? Lold (j * (3 * d) + d + head + c) ≡ Some o → IsFinite o × Q.◌≤◌ (Q.abs (val o)) (Q.nat (2 ^ 124)) =
+          λ j c o jt cl is.
+            let fix : posK 0 d DH HI j c ≡ j * (3 * d) + d + head + c = omega only (headDH) in
+            let (Fo, vo) = pk j c o jt (omega only (cl, dh')) (ap (λ m. get_elem? Lold m) fix ∙ is) in
+            let (_, bnd) = dKacc_bd qkv w g d t h DH s hyp hdh hpos BI HI j c I (omega only (It)) in
+            (Fo, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 124))) (sym vo) (SR.lin bnd (reify SR.atom) unfold SR.follows in tt)) in
+        let qwin : (c : ℕ) (o : Float) → c < he - head → get_elem? Lold (I * (3 * d) + head + c) ≡ Some o → HasVal o Q.𝟘 =
+          λ c o cl is.
+            let fix : posQ 0 d DH HI I c ≡ I * (3 * d) + head + c = omega only (headDH) in
+            pz I c o omega It (omega only (cl, dh')) (ap (λ m. get_elem? Lold m) fix ∙ is) in
+        let rh : RowHyp t d head (he - head) I tok wrow y s Lold = (hin, (vwin, kwin, qwin)) in
+        let out : RowState t d (HI * DH) DH tok wrow y s I t t true Lold Lnew =
+          subst₂ (λ a e. RowState t d a e tok wrow y s I t t true Lold Lnew) headDH dh' (known.attention_row_bwd.ensures.value rh) in
+        let (lenR, dvR, dkR, dqR, unR) = out in
+        -- the row's folds are the kernel's
+        let wE = λ (j : ℕ) (jt : j < t). w_entry qkv w g d t h DH s BI HI I tok wH wrow douts outtok y tok_is wH_is wrow_is douts_is outtok_is y_is It hd j jt in
+        let gE = λ (c : ℕ) (cl : c < DH). g_entry qkv w g d t h DH s BI HI I tok wH wrow douts outtok y tok_is wH_is wrow_is douts_is outtok_is y_is It hd c cl in
+        let qE = λ (c : ℕ) (cl : c < DH). q_entry qkv w g d t h DH s BI HI I tok wH wrow douts outtok y tok_is wH_is wrow_is douts_is outtok_is y_is It hd c cl in
+        let dSE = λ (j : ℕ) (jt : j < t). dS_global qkv w g d t h DH s BI HI I tok wH wrow douts outtok y tok_is wH_is wrow_is douts_is outtok_is y_is It hd j jt in
+        let dQE = λ (c : ℕ) (cl : c < DH). dQ_global qkv w g d t h DH s BI HI I tok wH wrow douts outtok y tok_is wH_is wrow_is douts_is outtok_is y_is It hd c cl in
+        -- an untouched position keeps its value
+        let keep : (p col j : ℕ) (r : Float) → j < t → col < 3 * d → p ≡ j * (3 * d) + col → p < t * (3 * d)
+            → Untouched d (HI * DH) DH I t t true j col → get_elem? Lnew p ≡ Some r → r ≡ entry Lold p =
+          λ p col j r jt cl p_is pl unt is.
+            unR j col (entry Lold p) r jt cl unt (ap (λ m. get_elem? Lold m) (sym p_is) ∙ at_entry Lold p (omega only (pl, lenOld)))
+              (ap (λ m. get_elem? Lnew m) (sym p_is) ∙ is) in
+        -- another head's windows
+        let otherQ = λ (hi : ℕ) (hih : hi < h) (ne : hi ≢ HI) (j c : ℕ) (r : Float) (jt : j < t) (cl : c < DH) (is : get_elem? Lnew (posQ 0 d DH hi j c) ≡ Some r).
+          keep (posQ 0 d DH hi j c) (hi * DH + c) j r jt (omega only (head_col d DH h hi c hih cl hdh)) omega (posQ_lt d t DH h hi j c jt hih cl hdh)
+            (untouched_otherQ d DH h HI hi I j c t ne HIh hih cl hdh) is in
+        let otherK = λ (hi : ℕ) (hih : hi < h) (ne : hi ≢ HI) (j c : ℕ) (r : Float) (jt : j < t) (cl : c < DH) (is : get_elem? Lnew (posK 0 d DH hi j c) ≡ Some r).
+          keep (posK 0 d DH hi j c) (d + hi * DH + c) j r jt (omega only (head_col d DH h hi c hih cl hdh)) omega (posK_lt d t DH h hi j c jt hih cl hdh)
+            (untouched_otherK d DH h HI hi I j c t ne HIh hih cl hdh) is in
+        let otherV = λ (hi : ℕ) (hih : hi < h) (ne : hi ≢ HI) (j c : ℕ) (r : Float) (jt : j < t) (cl : c < DH) (is : get_elem? Lnew (posV 0 d DH hi j c) ≡ Some r).
+          keep (posV 0 d DH hi j c) (2 * d + hi * DH + c) j r jt (omega only (head_col d DH h hi c hih cl hdh)) omega (posV_lt d t DH h hi j c jt hih cl hdh)
+            (untouched_otherV d DH h HI hi I j c t ne HIh hih cl hdh) is in
+        let done' : (hi : ℕ) → hi < HI → HeadDone qkv w g d t h DH s BI hi 0 Lnew =
+          λ hi lt.
+            let hih : hi < h = omega only (lt, HIh) in
+            let ne : hi ≢ HI = λ e. omega only (e, lt) in
+            let (dq, dk, dv) = done hi lt in
+            (λ j c r jt cl is. hasval_along r _ _ (otherQ hi hih ne j c r jt cl is) (dq j c _ jt cl (at_entry Lold _ (omega only (posQ_lt d t DH h hi j c jt hih cl hdh, lenOld)))),
+              λ j c r jt cl is. hasval_along r _ _ (otherK hi hih ne j c r jt cl is) (dk j c _ jt cl (at_entry Lold _ (omega only (posK_lt d t DH h hi j c jt hih cl hdh, lenOld)))),
+              λ j c r jt cl is. hasval_along r _ _ (otherV hi hih ne j c r jt cl is) (dv j c _ jt cl (at_entry Lold _ (omega only (posV_lt d t DH h hi j c jt hih cl hdh, lenOld))))) in
+        let zero' : (hi : ℕ) → HI < hi → hi < h → HeadZero d t DH hi 0 Lnew =
+          λ hi lt hih.
+            let ne : hi ≢ HI = λ e. omega only (e, lt) in
+            let (zq, zk, zv) = zero hi lt hih in
+            (λ j c r jt cl is. hasval_along r _ _ (otherQ hi hih ne j c r jt cl is) (zq j c _ jt cl (at_entry Lold _ (omega only (posQ_lt d t DH h hi j c jt hih cl hdh, lenOld)))),
+              λ j c r jt cl is. hasval_along r _ _ (otherK hi hih ne j c r jt cl is) (zk j c _ jt cl (at_entry Lold _ (omega only (posK_lt d t DH h hi j c jt hih cl hdh, lenOld)))),
+              λ j c r jt cl is. hasval_along r _ _ (otherV hi hih ne j c r jt cl is) (zv j c _ jt cl (at_entry Lold _ (omega only (posV_lt d t DH h hi j c jt hih cl hdh, lenOld))))) in
+        -- this head's windows, one row on
+        let pq' : (j c : ℕ) (r : Float) → j < I + 1 → c < DH → get_elem? Lnew (posQ 0 d DH HI j c) ≡ Some r → HasVal r (val (dQfold qkv w g d t h DH s BI HI j c)) =
+          λ j c r jl cl is.
+            elim (dec_lt j I) [
+            | yes earlier ↦
+                let ne : j ≢ I = λ e. omega only (e, earlier) in
+                hasval_along r _ _
+                  (keep (posQ 0 d DH HI j c) (HI * DH + c) j r (omega only (earlier, It)) (omega only (head_col d DH h HI c HIh cl hdh)) omega
+                    (posQ_lt d t DH h HI j c (omega only (earlier, It)) HIh cl hdh) (untouched_rowQ d DH h HI I j c t ne HIh cl hdh) is)
+                  (pq j c _ earlier cl (at_entry Lold _ (omega only (posQ_lt d t DH h HI j c (omega only (earlier, It)) HIh cl hdh, lenOld))))
+            | no last ↦
+                let at_I : j ≡ I = omega only (jl, last) in
+                let fix : posQ 0 d DH HI I c ≡ I * (3 * d) + HI * DH + c = omega in
+                let (Fr, vr) = dqR refl c r cl (ap (λ m. get_elem? Lnew m) (sym (ap (λ m. posQ 0 d DH HI m c) at_I ∙ fix)) ∙ is) in
+                subst (λ m. HasVal r (val (dQfold qkv w g d t h DH s BI HI m c))) (sym at_I) (Fr, vr ∙ ap val (dQE c cl))
+            ] in
+        let pz' : (j c : ℕ) (r : Float) → I + 1 ≤ j → j < t → c < DH → get_elem? Lnew (posQ 0 d DH HI j c) ≡ Some r → HasVal r Q.𝟘 =
+          λ j c r ge jt cl is.
+            let ne : j ≢ I = λ e. omega only (e, ge) in
+            hasval_along r _ _
+              (keep (posQ 0 d DH HI j c) (HI * DH + c) j r jt (omega only (head_col d DH h HI c HIh cl hdh)) omega
+                (posQ_lt d t DH h HI j c jt HIh cl hdh) (untouched_rowQ d DH h HI I j c t ne HIh cl hdh) is)
+              (pz j c _ (omega only (ge)) jt cl (at_entry Lold _ (omega only (posQ_lt d t DH h HI j c jt HIh cl hdh, lenOld)))) in
+        let pk' : (j c : ℕ) (r : Float) → j < t → c < DH → get_elem? Lnew (posK 0 d DH HI j c) ≡ Some r → HasVal r (val (dKacc qkv w g d t h DH s BI HI j c (I + 1))) =
+          λ j c r jt cl is.
+            let x = λ (i : ℕ). F.mul binary32 (dSg qkv w g d t h DH s BI HI i j) (Qv qkv d t BI i (HI * DH + c)) in
+            let p = posK 0 d DH HI j c in
+            let pL : p < length Lold = omega only (posK_lt d t DH h HI j c jt HIh cl hdh, lenOld) in
+            let o = entry Lold p in
+            let (Fo, vo) = pk j c o jt cl (at_entry Lold p pL) in
+            let fix : p ≡ j * (3 * d) + d + HI * DH + c = omega in
+            let (step_nz, step_z) = dkR j c o r jt cl (ap (λ m. get_elem? Lold m) (sym fix) ∙ at_entry Lold p pL) (ap (λ m. get_elem? Lnew m) (sym fix) ∙ is) in
+            let (SI, bI) = dKacc_bd qkv w g d t h DH s hyp hdh hpos BI HI j c I (omega only (It)) in
+            let (_, _, dP3, dB) = kb I j in
+            let dF = dP3.0 in
+            let (qF, qB) = qv_bd qkv w g d t h DH s hyp hdh hpos BI HI I (HI * DH + c) in
+            let xI : HasVal (x I) (fl binary32 (Q.◌*◌ (val (dSg qkv w g d t h DH s BI HI I j)) (val (Qv qkv d t BI I (HI * DH + c))))) =
+              prod_val _ _ dF qF (SR.lin (mul_le (val (dSg qkv w g d t h DH s BI HI I j)) (val (Qv qkv d t BI I (HI * DH + c))) _ _ dB qB) (reify SR.atom) unfold SR.follows in tt) in
+            let result : HasVal r (val (fsum x (suc I))) =
+              elim (zero_or_not (val (dSg qkv w g d t h DH s BI HI I j))) [
+              | inl z ↦
+                  let same : r ≡ o = step_z (ap val (dSE j jt) ∙ z) in
+                  let xz : val (x I) ≡ Q.𝟘 =
+                    xI.1 ∙ ap (λ q. fl binary32 (Q.◌*◌ q (val (Qv qkv d t BI I (HI * DH + c))))) z ∙ ap (fl binary32) (SR.ring (reify SR.atom) unfold SR.alike in tt) ∙ fl_zero in
+                  let step = fsum_skip x I SI (SR.lin bI (reify SR.atom) unfold SR.follows in tt) xI.0 xz in
+                  (subst IsFinite (sym same) Fo, ap val same ∙ vo ∙ sym step.1)
+              | inr nz ↦
+                  let el : AxpyElement (dSg qkv w g d t h DH s BI HI I j) o (Qv qkv d t BI I (HI * DH + c)) r =
+                    subst (λ u. AxpyElement u o (Qv qkv d t BI I (HI * DH + c)) r) (dSE j jt)
+                      (subst (λ u. AxpyElement (dSv tok y wrow d (HI * DH) DH t s j) o u r) (qE c cl) (step_nz (λ e. nz (sym (ap val (dSE j jt)) ∙ e)))) in
+                  axpy_fold x I (dSg qkv w g d t h DH s BI HI I j) (Qv qkv d t BI I (HI * DH + c)) o r refl dF qF
+                    (SR.lin (mul_le (val (dSg qkv w g d t h DH s BI HI I j)) (val (Qv qkv d t BI I (HI * DH + c))) _ _ dB qB) (reify SR.atom) unfold SR.follows in tt)
+                    SI (SR.lin bI (reify SR.atom) unfold SR.follows in tt) vo el
+              ] in
+            (result.0, result.1 ∙ ap (λ n. val (fsum x n)) sI) in
+        let pv' : (j c : ℕ) (r : Float) → j < t → c < DH → get_elem? Lnew (posV 0 d DH HI j c) ≡ Some r → HasVal r (val (dVacc w g d t h DH BI HI j c (I + 1))) =
+          λ j c r jt cl is.
+            let x = λ (i : ℕ). F.mul binary32 (Wv w h t BI HI i j) (Gv g d t BI i (HI * DH + c)) in
+            let p = posV 0 d DH HI j c in
+            let pL : p < length Lold = omega only (posV_lt d t DH h HI j c jt HIh cl hdh, lenOld) in
+            let o = entry Lold p in
+            let (Fo, vo) = pv j c o jt cl (at_entry Lold p pL) in
+            let fix : p ≡ j * (3 * d) + 2 * d + HI * DH + c = omega in
+            let el0 = dvR j c o r jt cl (ap (λ m. get_elem? Lold m) (sym fix) ∙ at_entry Lold p pL) (ap (λ m. get_elem? Lnew m) (sym fix) ∙ is) in
+            let el : AxpyElement (Wv w h t BI HI I j) o (Gv g d t BI I (HI * DH + c)) r =
+              subst (λ u. AxpyElement u o (Gv g d t BI I (HI * DH + c)) r) (wE j jt) (subst (λ u. AxpyElement (entry wrow j) o u r) (gE c cl) el0) in
+            let (SI, bI) = dVacc_bd qkv w g d t h DH s hyp hdh hpos BI HI j c I (omega only (It)) in
+            let (wF, wB) = wv_bd qkv w g d t h DH s hyp hdh hpos BI HI I j in
+            let (gF, gB) = gv_bd qkv w g d t h DH s hyp hdh hpos BI HI I (HI * DH + c) in
+            let result = axpy_fold x I (Wv w h t BI HI I j) (Gv g d t BI I (HI * DH + c)) o r refl wF gF
+                (SR.lin (mul_le (val (Wv w h t BI HI I j)) (val (Gv g d t BI I (HI * DH + c))) _ _ wB gB) (reify SR.atom) unfold SR.follows in tt)
+                SI (SR.lin bI (reify SR.atom) unfold SR.follows in tt) vo el in
+            (result.0, result.1 ∙ ap (λ n. val (fsum x n)) sI) in
+        subst (λ n. ((hi : ℕ) → hi < HI → HeadDone qkv w g d t h DH s BI hi 0 Lnew)
+                    × ((hi : ℕ) → HI < hi → hi < h → HeadZero d t DH hi 0 Lnew)
+                    × HeadPart qkv w g d t h DH s BI HI n 0 Lnew) (sym I1)
+          (done', zero', (pq', pz', pk', pv'))
+    ]
+
+-- ---- a batch item goes back: its heads are done, the other batch items are as they were
+
+pub cpu-attention_bwd-loop-bi-preserved {𝓁} : cpu-attention_bwd-loop-bi-preserved-goal {𝓁}
+cpu-attention_bwd-loop-bi-preserved known hyp =
+    let qkv = known.args.qkv.now in
+    let w = known.args.weights.now in
+    let g = known.args.dout.now in
+    let s = known.args.scale in
+    let b = known.args.b in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let DH = d / h in
+    let (hpos, hdh, lqkv, ldqkv, ldout, lw) = known.requires in
+    let str_is : known.stride.result ≡ t * (3 * d) = known.stride.is ∙ ap (λ m. t * m) known.width.is in
+    let BI = known.loop-bi.bi in
+    let BIb : BI < b = known.loop-bi-test.is in
+    let A = address_space known.target in
+    let small : BI + 1 < A = omega only (BIb, known.ranges.b) in
+    let L = known.loop-bi.dqkv in
+    let Lnew = known.borrow-checked_subslice.new in
+    let (done, zero) = known.loop-bi.invariant hyp in
+    let dt = known.checked_subslice-dtokens.result in
+    let (dt_old, Lnew_is) = known.checked_subslice-dtokens.ensures.picks in
+    let (se, eL) = known.checked_subslice-dtokens.ensures.fits in
+    let S = BI * known.stride.result in
+    let E = (BI + 1) * known.stride.result in
+    let s_is : S ≡ BI * (t * (3 * d)) = ap (λ m. BI * m) str_is in
+    let e_is : E ≡ BI * (t * (3 * d)) + t * (3 * d) =
+      ap (λ m. (BI + 1) * m) str_is ∙ add-mul BI 1 (t * (3 * d)) ∙ ap (λ m. BI * (t * (3 * d)) + m) (one-mul (t * (3 * d))) in
+    let lenP : length dt.new ≡ E - S = known.checked_subslice-dtokens.range-last_length ∙ ap length dt_old ∙ length_between L S E se eL in
+    let dt_new : dt.new ≡ known.loop-hi.dtokens = known.end-dtokens in
+    let (doneH, _) = known.loop-hi.invariant hyp in
+    let hiEnd : known.loop-hi.hi ≡ h = omega only (known.loop-hi-test.is, known.loop-hi.is-between) in
+    -- the three ways a position of Lnew reads
+    let left : (p : ℕ) → p < S → get_elem? Lnew p ≡ get_elem? L p =
+      λ p pl. ap (λ l. get_elem? l p) Lnew_is ∙ splice_left L dt.new S E p se eL lenP pl in
+    let right : (p : ℕ) → E ≤ p → get_elem? Lnew p ≡ get_elem? L p =
+      λ p pl. ap (λ l. get_elem? l p) Lnew_is ∙ splice_right L dt.new S E p se eL lenP pl in
+    let mid : (p : ℕ) → p < t * (3 * d) → get_elem? Lnew (S + p) ≡ get_elem? known.loop-hi.dtokens p =
+      λ p pl.
+        let off : S + p - S ≡ p = omega in
+        ap (λ l. get_elem? l (S + p)) Lnew_is ∙ splice_mid L dt.new S E (S + p) se eL lenP omega (omega only (pl, s_is, e_is))
+        ∙ ap (λ m. get_elem? dt.new m) off ∙ ap (λ l. get_elem? l p) dt_new in
+    (λ bi' lt.
+        let lt' : bi' < BI + 1 = subst (λ m. bi' < m) (mod-eq_of_lt small) lt in
+        elim (dec_lt bi' BI) [
+        | yes before ↦ λ hi hih.
+            let (dq, dk, dv) = done bi' before hi hih in
+            let below : (p : ℕ) → p < t * (3 * d) → bi' * (t * (3 * d)) + p < S =
+              λ p pl. omega only (pl, mul-suc-le bi' BI (t * (3 * d)) before, s_is) in
+            (λ j c r jt cl is.
+                let fix : posQ (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posQ 0 d DH hi j c = omega in
+                dq j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ left _ (below _ (posQ_lt d t DH h hi j c jt hih cl hdh)) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is),
+              λ j c r jt cl is.
+                let fix : posK (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posK 0 d DH hi j c = omega in
+                dk j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ left _ (below _ (posK_lt d t DH h hi j c jt hih cl hdh)) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is),
+              λ j c r jt cl is.
+                let fix : posV (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posV 0 d DH hi j c = omega in
+                dv j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ left _ (below _ (posV_lt d t DH h hi j c jt hih cl hdh)) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is))
+        | no last ↦
+            let at_BI : bi' ≡ BI = omega only (lt', last) in
+            subst (λ m. BatchDone qkv w g d t h DH s m (m * (t * (3 * d))) Lnew) (sym at_BI)
+              (λ hi hih.
+                let (dq, dk, dv) = doneH hi (omega only (hih, hiEnd)) in
+                (λ j c r jt cl is.
+                    let fix : posQ (BI * (t * (3 * d))) d DH hi j c ≡ S + posQ 0 d DH hi j c = omega only (s_is) in
+                    dq j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ mid _ (posQ_lt d t DH h hi j c jt hih cl hdh)) ∙ is),
+                  λ j c r jt cl is.
+                    let fix : posK (BI * (t * (3 * d))) d DH hi j c ≡ S + posK 0 d DH hi j c = omega only (s_is) in
+                    dk j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ mid _ (posK_lt d t DH h hi j c jt hih cl hdh)) ∙ is),
+                  λ j c r jt cl is.
+                    let fix : posV (BI * (t * (3 * d))) d DH hi j c ≡ S + posV 0 d DH hi j c = omega only (s_is) in
+                    dv j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ mid _ (posV_lt d t DH h hi j c jt hih cl hdh)) ∙ is)))
+        ],
+      λ bi' ge lt.
+        let ge' : BI + 1 ≤ bi' = subst (λ m. m ≤ bi') (mod-eq_of_lt small) ge in
+        λ hi hih.
+          let (zq, zk, zv) = zero bi' (omega only (ge')) lt hi hih in
+          let gt : BI < bi' = omega only (ge') in
+          let above : (p : ℕ) → E ≤ bi' * (t * (3 * d)) + p = λ p. omega only (mul-suc-le BI bi' (t * (3 * d)) gt, e_is) in
+          (λ j c r jt cl is.
+              let fix : posQ (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posQ 0 d DH hi j c = omega in
+              zq j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ right _ (above _) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is),
+            λ j c r jt cl is.
+              let fix : posK (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posK 0 d DH hi j c = omega in
+              zk j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ right _ (above _) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is),
+            λ j c r jt cl is.
+              let fix : posV (bi' * (t * (3 * d))) d DH hi j c ≡ bi' * (t * (3 * d)) + posV 0 d DH hi j c = omega in
+              zv j c r jt cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ right _ (above _) ∙ ap (λ m. get_elem? L m) (sym fix)) ∙ is)))
+
+-- ---- the end: every batch item is done, and the folds are within the stated error of the exact formulas
+
+pub cpu-attention_bwd-returns {𝓁} : cpu-attention_bwd-returns-goal {𝓁}
+cpu-attention_bwd-returns known hyp bi hi bib hih =
+    let qkv = known.args.qkv.now in
+    let w = known.args.weights.now in
+    let g = known.args.dout.now in
+    let s = known.args.scale in
+    let b = known.args.b in
+    let t = known.args.t in
+    let d = known.args.d in
+    let h = known.args.h in
+    let DH = d / h in
+    let (hpos, hdh, lqkv, ldqkv, ldout, lw) = known.requires in
+    let (done, _) = known.loop-bi.invariant hyp in
+    let biEnd : known.loop-bi.bi ≡ b = omega only (known.loop-bi-test.is, known.loop-bi.is-between) in
+    let (dq, dk, dv) = done bi (omega only (bib, biEnd)) hi hih in
+    let same : (p : ℕ) → get_elem? known.args.dqkv.new p ≡ get_elem? known.loop-bi.dqkv p = λ p. ap (λ l. get_elem? l p) known.end-dqkv in
+    (λ j c r jt cl is. let hv = dq j c r jt cl (sym (same _) ∙ is) in (hv, withinQ qkv w g d t h DH s hyp hdh hpos bi hi j c r hv),
+      λ j c r jt cl is. let hv = dk j c r jt cl (sym (same _) ∙ is) in (hv, withinK qkv w g d t h DH s hyp hdh hpos bi hi j c r hv),
+      λ j c r jt cl is. let hv = dv j c r jt cl (sym (same _) ∙ is) in (hv, withinV qkv w g d t h DH s hyp hdh hpos bi hi j c r hv))

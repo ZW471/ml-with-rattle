@@ -1,0 +1,858 @@
+-- The goals of `cpu::attention_row_bwd`, one query row of one head. The first loop fills dw with the folds
+-- sP and adds weights[i, j] y into the value windows (two levels of lending: the token's block, the head's
+-- window inside it); the second turns dw into d scores, exactly; the third folds d scores[i, j] k_j into
+-- row i's query window, skipping the zero scores, whose terms have the value 0; the fourth adds
+-- d scores[i, j] q_i into the key windows, skipping the zero scores, whose windows keep their floats.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, ◌++◌
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+mod AttentionLoops ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-attention_row_bwd-loop-j-preserved-goal, cpu-attention_row_bwd-loop-j-2-init-goal,
+    cpu-attention_row_bwd-loop-j-2-preserved-goal, cpu-attention_row_bwd-loop-j-3-init-goal,
+    cpu-attention_row_bwd-loop-j-3-preserved-goal, cpu-attention_row_bwd-loop-j-3-preserved-2-goal,
+    cpu-attention_row_bwd-loop-j-4-init-goal, cpu-attention_row_bwd-loop-j-4-preserved-goal,
+    cpu-attention_row_bwd-loop-j-4-preserved-2-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use
+    AxpyElement, AxpyHyp, Bounded, DotHyp, RowHyp, RowHypIn, RowState, Untouched, dQv, dSv, dotv, kv, qv, sP, vv
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.crate.proofs.AttentionSums use axpy_fold, fsum_ext, fsum_skip, prod_val
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use
+    bounded_at, bounded_between, dQ_prefix, dS_ok, dot_ok, entry_between, kv_index, nonzero_of_ne, qv_index, sP_ok,
+    vv_index, zero_of_eq
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, lend2_in, lend2_same, length_between
+from Rattle.rt_tensor.crate.proofs.Steps use mul_no_nan
+from Rattle.rt_tensor.crate.proofs.Loss use finite_no_nan, result_of_number, sub_no_nan
+from Rattle.rt_tensor.crate.proofs.Numerics use fl_zero, operand_of
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use mul_le
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleFloats.Proofs.FloatOps use val-zero
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from native.Rat use nat_mono
+from std.Bool use false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- lists
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+at_entry : (xs : List Float) (k : ℕ) → k < length xs → get_elem? xs k ≡ Some (entry xs k)
+at_entry xs k lt = get_elem?-eq-get_or xs (fin false 0 (pos 0)) lt
+
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ at_entry xs k inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs {n = k} (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- an element of a list that is the same at two positions of two lists
+same_at : (L L' : List Float) (p p' : ℕ) (o r : Float) → get_elem? L' p' ≡ get_elem? L p → get_elem? L p ≡ Some o
+    → get_elem? L' p' ≡ Some r → r ≡ o
+same_at L L' p p' o r same o_is r_is = some_same _ _ (sym r_is ∙ same ∙ o_is)
+
+-- ---- the blocks of the tokens: a position of token j' lies below token J's block, or at or past its end
+
+block_below : (j' J W col : ℕ) → j' < J → col < W → j' * W + col < J * W
+block_below j' J W col lt cw = omega only (mul-suc-le j' J W lt, cw)
+
+block_above : (j' J W col : ℕ) → J < j' → (J + 1) * W ≤ j' * W + col
+block_above j' J W col lt = omega only (mul-suc-le J j' W lt, add-mul J 1 W, one-mul W)
+
+-- a position inside token J's block is a position of token J
+block_which : (j' J W col : ℕ) → col < W → J * W ≤ j' * W + col → j' * W + col < (J + 1) * W → j' ≡ J
+block_which j' J W col cw lo hi =
+    elim (dec_lt j' J) [
+    | yes lt ↦ absurd (omega only (block_below j' J W col lt cw, lo))
+    | no nlt ↦ elim (dec_lt J j') [
+        | yes gt ↦ absurd (omega only (block_above j' J W col gt, hi))
+        | no ngt ↦ omega only (nlt, ngt)
+        ]
+    ]
+
+-- ---- 1. the first loop: dw[J] = sP J, and token J's value window gains weights[i, J] y
+
+pub cpu-attention_row_bwd-loop-j-preserved {𝓁} : cpu-attention_row_bwd-loop-j-preserved-goal {𝓁}
+cpu-attention_row_bwd-loop-j-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let D0 = known.args.dtokens.old in
+    let i = known.args.i in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let (tsm, dsm, dhpos, dhle, btok, bw, by, sF, sB) = hin in
+    let J = known.loop-j.j in
+    let Jt : J < t = known.loop-j-test.is in
+    let Lold = known.loop-j.dtokens in
+    let Lnew = known.borrow-checked_subslice.new in
+    let (dwpre, st) = known.loop-j.invariant hyp in
+    let (lenSt, dvSt, dkSt, dqSt, unSt) = st in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let lenOld : length Lold ≡ t * (3 * d) = known.loop-j.dtokens-keeps_length ∙ ldt in
+    let zf = fin false 0 (pos 0) in
+    -- token J's block and its value window
+    let S1 = J * W in
+    let E1 = (J + 1) * W in
+    let s1 : S1 ≡ J * (3 * d) = ap (λ m. J * m) w3 in
+    let e1 : E1 ≡ J * (3 * d) + 3 * d = ap (λ m. (J + 1) * m) w3 ∙ add-mul J 1 (3 * d) ∙ ap (λ m. J * (3 * d) + m) (one-mul (3 * d)) in
+    let S2 = 2 * d + head in
+    let E2 = 2 * d + he in
+    let tj = known.checked_subslice-token_j.result.now in
+    let vj = known.checked_subslice-v_j.result.now in
+    let tj_is : tj ≡ drop S1 (take E1 tok) = known.checked_subslice-token_j.ensures.picks in
+    let vj_is : vj ≡ drop S2 (take E2 tj) = known.checked_subslice-v_j.ensures.picks in
+    let (_, e1tok) = known.checked_subslice-token_j.ensures.fits in
+    let (_, e2tj) = known.checked_subslice-v_j.ensures.fits in
+    let vv_is : (e : ℕ) → e < dh → entry vj e ≡ vv tok d head J e =
+      λ e el.
+        ap (λ l. entry l e) vj_is ∙ entry_between tj S2 E2 e (omega only (el))
+        ∙ ap (λ l. entry l (S2 + e)) tj_is ∙ entry_between tok S1 E1 (S2 + e) (omega only (el, e1, s1, hd))
+        ∙ ap (λ m. entry tok m) (omega only (s1)) in
+    -- dw[J] is the fold sP J
+    let rd = known.row_dot-dw.result in
+    let tjB : Bounded (Q.nat (2 ^ 15)) tj = subst (Bounded (Q.nat (2 ^ 15))) (sym tj_is) (bounded_between _ tok S1 E1 e1tok btok) in
+    let vjB : Bounded (Q.nat (2 ^ 15)) vj = subst (Bounded (Q.nat (2 ^ 15))) (sym vj_is) (bounded_between _ tj S2 E2 e2tj tjB) in
+    let ly20 : length y ≤ 2 ^ 20 = omega only (ly, dhle, dsm) in
+    let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length y)) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+      SR.lin (nat_mono (length y) (2 ^ 20) ly20) (reify SR.atom) unfold SR.follows in tt in
+    let dothyp : DotHyp (Q.nat (2 ^ 15)) (Q.nat (2 ^ 15)) y vj =
+      (ly20, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt, cap, by, vjB) in
+    let rd_is : rd ≡ sP tok y d head dh J =
+      (known.row_dot-dw.ensures.value _ _ dothyp).0 (omega only (ly, dhpos))
+        ∙ ap (λ n. fsum (prods (entry y) (entry vj)) n) ly
+        ∙ fsum_ext _ _ dh (λ e el. ap (λ u. F.mul binary32 (entry y e) u) (vv_is e el)) in
+    let dwJ : J < length known.loop-j.dw = known.check_bound.ensures.value in
+    let dw_part : (j' : ℕ) → j' < (J + 1) % A → entry (set known.loop-j.dw J rd) j' ≡ sP tok y d head dh j' =
+      λ j' lt.
+        let lt' : j' < J + 1 = subst (λ m. j' < m) (mod-eq_of_lt small) lt in
+        elim (dec_lt j' J) [
+        | yes earlier ↦ get_or-set-ne known.loop-j.dw J j' rd zf (λ e. omega only (e, earlier)) ∙ dwpre j' earlier
+        | no last ↦
+            let at_J : j' ≡ J = omega only (lt', last) in
+            subst (λ m. entry (set known.loop-j.dw J rd) m ≡ sP tok y d head dh m) (sym at_J)
+              (get_or-set_same known.loop-j.dw J rd zf dwJ ∙ rd_is)
+        ] in
+    -- the two levels of lending
+    let dtj = known.checked_subslice-dtoken_j.result in
+    let dvj = known.checked_subslice-dv_j.result in
+    let (dtj_old, Lnew_is) = known.checked_subslice-dtoken_j.ensures.picks in
+    let (s1e1, e1L) = known.checked_subslice-dtoken_j.ensures.fits in
+    let (dvj_old, b2_is) = known.checked_subslice-dv_j.ensures.picks in
+    let (s2e2, e2B) = known.checked_subslice-dv_j.ensures.fits in
+    let dtj_new : dtj.new ≡ (take S2 (take E2 dtj.old) ++ dvj.new) ++ drop E2 dtj.old = known.end-dtoken_j ∙ b2_is in
+    let dvj_new : dvj.new ≡ known.borrow-axpy_into.new = known.end-dv_j in
+    let lpn : length dvj.new ≡ length dvj.old = ap length dvj_new ∙ known.borrow-axpy_into.length in
+    let lbn : length dtj.new ≡ length dtj.old = ap length known.end-dtoken_j ∙ known.borrow-checked_subslice-2.length in
+    let lend_same = λ (p : ℕ) (outside : S1 ≤ p → p < E1 → S1 + S2 ≤ p → p < S1 + E2 → ⊥).
+      lend2_same Lold Lnew dtj.old dtj.new dvj.old dvj.new S1 E1 S2 E2 p s1e1 e1L dtj_old Lnew_is s2e2 e2B dvj_old dtj_new lpn lbn outside in
+    let lend_in = λ (c : ℕ) (cl : c < dh).
+      lend2_in Lold Lnew dtj.old dtj.new dvj.old dvj.new S1 E1 S2 E2 c s1e1 e1L dtj_old Lnew_is s2e2 e2B dvj_old dtj_new lpn lbn (omega only (cl)) in
+    -- the window's old elements are the original gradients: untouched so far
+    let old_here : (c : ℕ) → c < dh → get_elem? Lold (S1 + S2 + c) ≡ get_elem? D0 (J * (3 * d) + 2 * d + head + c) =
+      λ c cl.
+        let col = 2 * d + head + c in
+        let p = J * (3 * d) + col in
+        let pL : p < length D0 = omega only (vv_index t d head dh J c Jt cl hd, ldt) in
+        let unt : Untouched d head dh i J 0 false J col = (λ _ _ _. refl, λ _ _. omega, λ _ _. omega) in
+        let same : entry Lold p ≡ entry D0 p =
+          unSt J col (entry D0 p) (entry Lold p) Jt (omega only (cl, hd)) unt (at_entry D0 p pL) (at_entry Lold p (omega only (pL, lenOld, ldt))) in
+        let pos_is : S1 + S2 + c ≡ p = omega only (s1) in
+        let pos_is' : p ≡ J * (3 * d) + 2 * d + head + c = omega in
+        ap (λ m. get_elem? Lold m) pos_is ∙ at_entry Lold p (omega only (pL, lenOld, ldt)) ∙ ap Some same
+        ∙ sym (at_entry D0 p pL) ∙ ap (λ m. get_elem? D0 m) pos_is' in
+    let ldvj : length dvj.old ≡ dh = ap length dvj_old ∙ length_between dtj.old S2 E2 s2e2 e2B ∙ omega in
+    let dvjB : Bounded (Q.nat (2 ^ 124)) dvj.old =
+      λ k v is.
+        let kl : k < dh = omega only ((entry_of dvj.old k v is).0, ldvj) in
+        let (_, oldc) = lend_in k kl in
+        let p = J * (3 * d) + 2 * d + head + k in
+        let pL : p < length D0 = omega only (vv_index t d head dh J k Jt kl hd, ldt) in
+        let v_is : v ≡ entry D0 p =
+          some_same _ _ (sym is ∙ sym oldc ∙ old_here k kl ∙ at_entry D0 p pL) in
+        subst (λ u. IsFinite u × Q.◌≤◌ (Q.abs (val u)) (Q.nat (2 ^ 124))) (sym v_is) (vwin J k (entry D0 p) Jt kl (at_entry D0 p pL)) in
+    -- the call of axpy_into
+    let wj = known.element-wrow.value in
+    let (_, wj_is) = entry_of w J wj known.element-wrow.is in
+    let (wjF, wjB) = bw J wj known.element-wrow.is in
+    let ahyp : AxpyHyp Q.𝟙 (Q.nat (2 ^ 15)) (Q.nat (2 ^ 124)) wj y dvj.old =
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+        SR.lin tt (reify SR.atom) unfold SR.follows in tt, wjF, wjB, by, dvjB, SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let (_, ael) = known.axpy_into.ensures.value Q.𝟙 (Q.nat (2 ^ 15)) (Q.nat (2 ^ 124)) ahyp in
+    -- the new state
+    let len_new : length Lnew ≡ length D0 = known.borrow-checked_subslice.length ∙ lenSt in
+    let dv_part : (j' c : ℕ) (o r : Float) → j' < (J + 1) % A → c < dh
+        → get_elem? D0 (j' * (3 * d) + 2 * d + head + c) ≡ Some o → get_elem? Lnew (j' * (3 * d) + 2 * d + head + c) ≡ Some r
+        → AxpyElement (entry w j') o (entry y c) r =
+      λ j' c o r jl cl o_is r_is.
+      let jl' : j' < J + 1 = subst (λ m. j' < m) (mod-eq_of_lt small) jl in
+      let p = j' * (3 * d) + 2 * d + head + c in
+      elim (dec_lt j' J) [
+      | yes earlier ↦
+          let below : p < S1 = omega only (block_below j' J (3 * d) (2 * d + head + c) earlier (omega only (cl, hd)), s1) in
+          let same : get_elem? Lnew p ≡ get_elem? Lold p = lend_same p (λ a _ _ _. omega only (a, below)) in
+          dvSt j' c o r earlier cl o_is (sym same ∙ r_is)
+      | no last ↦
+          let at_J : j' ≡ J = omega only (jl', last) in
+          let pj : j' * (3 * d) ≡ J * (3 * d) = ap (λ m. m * (3 * d)) at_J in
+          let (newc, oldc) = lend_in c cl in
+          let pos_is : p ≡ S1 + S2 + c = omega only (s1, pj) in
+          let r_ax : get_elem? known.borrow-axpy_into.new c ≡ Some r =
+            ap (λ l. get_elem? l c) (sym dvj_new) ∙ sym newc ∙ ap (λ m. get_elem? Lnew m) (sym pos_is) ∙ r_is in
+          let pJ : J * (3 * d) + 2 * d + head + c ≡ p = omega only (pj) in
+          let o_in : get_elem? dvj.old c ≡ Some o = sym oldc ∙ old_here c cl ∙ ap (λ m. get_elem? D0 m) pJ ∙ o_is in
+          let el : AxpyElement wj o (entry y c) r = ael c o (entry y c) r o_in (at_entry y c (omega only (cl, ly))) r_ax in
+          subst (λ m. AxpyElement (entry w m) o (entry y c) r) (sym at_J) (subst (λ u. AxpyElement u o (entry y c) r) wj_is el)
+      ] in
+    let dk_part = λ (j' c : ℕ) (o r : Float) (jl : j' < 0). absurd (omega only (jl)) in
+    let dq_part = λ (qd : false ≡ true). absurd (grind_qf only (qd)) in
+    let un_part = λ (j' col : ℕ) (o r : Float) (jl : j' < t) (cl : col < 3 * d) (unt : Untouched d head dh i ((J + 1) % A) 0 false j' col)
+        (o_is : get_elem? D0 (j' * (3 * d) + col) ≡ Some o) (r_is : get_elem? Lnew (j' * (3 * d) + col) ≡ Some r).
+      let (uq, uk, uv) = unt in
+      let p = j' * (3 * d) + col in
+      let outside : S1 ≤ p → p < E1 → S1 + S2 ≤ p → p < S1 + E2 → ⊥ =
+        λ lo hi lo2 hi2.
+          let at_J : j' ≡ J = block_which j' J (3 * d) col cl (omega only (lo, s1)) (omega only (hi, e1)) in
+          let pj : j' * (3 * d) ≡ J * (3 * d) = ap (λ m. m * (3 * d)) at_J in
+          let inwin : J + 1 ≤ j' = subst (λ m. m ≤ j') (mod-eq_of_lt small) (uv (omega only (lo2, s1, pj)) (omega only (hi2, s1, pj))) in
+          omega only (inwin, at_J) in
+      let same : get_elem? Lnew p ≡ get_elem? Lold p = lend_same p outside in
+      let unt' : Untouched d head dh i J 0 false j' col =
+        (uq, uk, λ a b. omega only (subst (λ m. m ≤ j') (mod-eq_of_lt small) (uv a b))) in
+      unSt j' col o r jl cl unt' o_is (sym same ∙ r_is) in
+    (dw_part, (len_new, dv_part, dk_part, dq_part, un_part))
+
+-- ---- 2. the second loop: dot is the fold dotv, and dw[J] becomes d scores[i, J], exactly
+
+-- the facts the second loop's goals share: dot is the fold, and the hypotheses on d scores
+mod _ where
+  dot_is_fold : (tok w y : List Float) (t d head dh : ℕ) (s : Float) (dw : List Float) (dot : Float)
+      → RowHypIn t d dh tok w y s → length tok ≡ t * (3 * d) → length w ≡ t → length y ≡ dh → head + dh ≤ d
+      → length dw ≡ t → 0 < t
+      → ((j : ℕ) → j < t → entry dw j ≡ sP tok y d head dh j)
+      → ((A B : Q.ℚ) → DotHyp A B dw w → (0 < length dw → dot ≡ fsum (prods (entry dw) (entry w)) (length dw))
+          × (F.rounded binary32 dot ≡ fsum (prods (entry dw) (entry w)) (length dw)))
+      → dot ≡ dotv tok y w d head dh t
+  dot_is_fold tok w y t d head dh s dw dot hin ltok lw ly hd ldw tpos dwpre clause =
+      let (tsm, dsm, dhpos, dhle, btok, bw, by, sF, sB) = hin in
+      let dwB : Bounded (Q.nat (2 ^ 51)) dw =
+        λ k v is.
+          let (kl, v_is) = entry_of dw k v is in
+          let (S, B) = sP_ok tok w y t d head dh s hin ltok lw ly hd k (omega only (kl, ldw)) in
+          subst (λ u. IsFinite u × Q.◌≤◌ (Q.abs (val u)) (Q.nat (2 ^ 51))) (sym (v_is ∙ dwpre k (omega only (kl, ldw)))) (S, B) in
+      let t20 : length dw ≤ 2 ^ 20 = omega only (ldw, tsm) in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length dw)) (Q.nat (2 ^ 51))) Q.𝟙) (Q.nat (2 ^ 123)) =
+        SR.lin (nat_mono (length dw) (2 ^ 20) t20) (reify SR.atom) unfold SR.follows in tt in
+      let dothyp : DotHyp (Q.nat (2 ^ 51)) Q.𝟙 dw w =
+        (t20, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt, cap, dwB, bw) in
+      (clause _ _ dothyp).0 (omega only (ldw, tpos))
+        ∙ ap (λ n. fsum (prods (entry dw) (entry w)) n) ldw
+        ∙ fsum_ext _ _ t (λ j jt. ap (λ u. F.mul binary32 u (entry w j)) (dwpre j jt))
+
+pub cpu-attention_row_bwd-loop-j-2-init {𝓁} : cpu-attention_row_bwd-loop-j-2-init-goal {𝓁}
+cpu-attention_row_bwd-loop-j-2-init known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let (dwpre, st) = known.loop-j.invariant hyp in
+    let jt : known.loop-j.j ≡ t = omega only (known.loop-j-test.is, known.loop-j.is-between) in
+    let dwpre' : (j : ℕ) → j < t → entry known.loop-j.dw j ≡ sP tok y d head dh j = λ j l. dwpre j (omega only (l, jt)) in
+    let ldw' : length known.loop-j.dw ≡ t = known.loop-j.dw-keeps_length ∙ ldw in
+    let dot_is = dot_is_fold tok w y t d head dh s known.loop-j.dw known.row_dot-dot.result hin ltok lw ly hd ldw' (omega only (ilt)) dwpre'
+        (λ A B dh'. known.row_dot-dot.ensures.value A B dh') in
+    (dot_is, λ j jl. absurd (omega only (jl)), λ j _ jt'. dwpre' j jt')
+
+pub cpu-attention_row_bwd-loop-j-2-preserved {𝓁} : cpu-attention_row_bwd-loop-j-2-preserved-goal {𝓁}
+cpu-attention_row_bwd-loop-j-2-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let (tsm, dsm, dhpos, dhle, btok, bw, by, sF, sB) = hin in
+    let J = known.loop-j-2.j in
+    let Jt : J < t = known.loop-j-2-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let dw = known.loop-j-2.dw in
+    let dot = known.row_dot-dot.result in
+    let res = known.mul-dw.result in
+    let zf = fin false 0 (pos 0) in
+    let (dot_is, pre, post) = known.loop-j-2.invariant hyp in
+    let dotV = dotv tok y w d head dh t in
+    -- the three steps are the IEEE operations on the folds
+    let wj = known.element-wrow.value in
+    let (_, wj_is) = entry_of w J wj known.element-wrow.is in
+    let (wjF, wjB) = bw J wj known.element-wrow.is in
+    let (P1, S2, dsF, dsB) = dS_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let m11 = known.mul-11.result in
+    let m11_is : m11 ≡ F.mul binary32 s (entry w J) =
+      result_of_number _ _
+        (known.mul-11.ensures.value ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges.scale.0 sF) (operand_of _ known.ranges-wrow.value.0 wjF)
+          ∙ ap (λ u. F.mul binary32 s u) wj_is)
+        (mul_no_nan _ _ sF (subst IsFinite wj_is wjF)) in
+    let dwJ = known.element-dw.value in
+    let (_, dwJ_is) = entry_of dw J dwJ known.element-dw.is in
+    let dwJ_sP : dwJ ≡ sP tok y d head dh J = dwJ_is ∙ post J omega Jt in
+    let (pF, pB) = sP_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let (dF, dB) = dot_ok tok w y t d head dh s hin ltok lw ly hd in
+    let dwJF : IsFinite dwJ = subst IsFinite (sym dwJ_sP) pF in
+    let dotF : IsFinite dot = subst IsFinite (sym dot_is) dF in
+    let sub_is : known.sub.result ≡ F.sub binary32 (sP tok y d head dh J) dotV =
+      result_of_number _ _
+        (known.sub.ensures.value ∙ ap₂ (F.sub binary32) (operand_of _ known.ranges-dw.value.0 dwJF ∙ dwJ_sP) (operand_of _ known.row_dot-dot.range.0 dotF ∙ dot_is))
+        (sub_no_nan _ _ (finite_no_nan _ pF) dF) in
+    let m11F : IsFinite m11 = subst IsFinite (sym m11_is) P1.0 in
+    let subF : IsFinite known.sub.result = subst IsFinite (sym sub_is) S2.0 in
+    let res_is : res ≡ dSv tok y w d head dh t s J =
+      result_of_number _ _
+        (known.mul-dw.ensures.value ∙ ap₂ (F.mul binary32) (operand_of _ known.mul-11.range.0 m11F ∙ m11_is) (operand_of _ known.sub.range.0 subF ∙ sub_is))
+        (mul_no_nan _ _ P1.0 S2.0) in
+    -- the dw entries
+    let JL : J < length dw = known.check_bound-4.ensures.value in
+    (dot_is,
+      λ j jl.
+        let jl' : j < J + 1 = subst (λ m. j < m) (mod-eq_of_lt small) jl in
+        elim (dec_lt j J) [
+        | yes earlier ↦ get_or-set-ne dw J j res zf (λ e. omega only (e, earlier)) ∙ pre j earlier
+        | no last ↦
+            let at_J : j ≡ J = omega only (jl', last) in
+            subst (λ m. entry (set dw J res) m ≡ dSv tok y w d head dh t s m) (sym at_J) (get_or-set_same dw J res zf JL ∙ res_is)
+        ],
+      λ j jge jt.
+        let jge' : J + 1 ≤ j = subst (λ m. m ≤ j) (mod-eq_of_lt small) jge in
+        get_or-set-ne dw J j res zf (λ e. omega only (e, jge')) ∙ post j (omega only (jge')) jt)
+
+-- ---- 3. the third loop: row i's query window folds d scores[i, j] k_j, skipping the zero scores
+
+pub cpu-attention_row_bwd-loop-j-3-init {𝓁} : cpu-attention_row_bwd-loop-j-3-init-goal {𝓁}
+unfolding fsum
+cpu-attention_row_bwd-loop-j-3-init known hyp =
+    let tok = known.args.tokens.now in
+    let D0 = known.args.dtokens.old in
+    let i = known.args.i in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let Lold = known.loop-j.dtokens in
+    let lenOld : length Lold ≡ t * (3 * d) = known.loop-j.dtokens-keeps_length ∙ ldt in
+    let (dwpre, st) = known.loop-j.invariant hyp in
+    let (lenSt, dvSt, dkSt, dqSt, unSt) = st in
+    let nvt : known.loop-j.j ≡ t = omega only (known.loop-j-test.is, known.loop-j.is-between) in
+    let S1 = i * W in
+    let E1 = (i + 1) * W in
+    let s1 : S1 ≡ i * (3 * d) = ap (λ m. i * m) w3 in
+    let e1 : E1 ≡ i * (3 * d) + 3 * d = ap (λ m. (i + 1) * m) w3 ∙ add-mul i 1 (3 * d) ∙ ap (λ m. i * (3 * d) + m) (one-mul (3 * d)) in
+    let dti = known.checked_subslice-dtoken_i.result in
+    let dqi = known.checked_subslice-dq_i.result in
+    let (dti_old, _) = known.checked_subslice-dtoken_i.ensures.picks in
+    let (s1e1, e1L) = known.checked_subslice-dtoken_i.ensures.fits in
+    let (dqi_old, _) = known.checked_subslice-dq_i.ensures.picks in
+    let (s2e2, e2B) = known.checked_subslice-dq_i.ensures.fits in
+    λ c r cl r_is.
+      -- the element is an original gradient of row i's query window: finite, with the value 0
+      let (cL, r_entry) = entry_of dqi.old c r r_is in
+      let p = i * (3 * d) + head + c in
+      let pL : p < length D0 = omega only (qv_index t d head dh i c ilt cl hd, ldt) in
+      let pos_is : S1 + (head + c) ≡ p = omega only (s1) in
+      let pos_is' : i * (3 * d) + (head + c) ≡ p = omega in
+      let in_old : get_elem? dqi.old c ≡ get_elem? Lold p =
+        ap (λ l. get_elem? l c) dqi_old ∙ at_between dti.old head he c (omega only (cl)) e2B
+        ∙ ap (λ l. get_elem? l (head + c)) dti_old ∙ at_between Lold S1 E1 (head + c) (omega only (cl, s1, e1, hd)) e1L
+        ∙ ap (λ m. get_elem? Lold m) pos_is in
+      let unt : Untouched d head dh i known.loop-j.j 0 false i (head + c) =
+        (λ _ _ _. refl, λ a _. absurd (omega only (a, cl, hd)), λ a _. absurd (omega only (a, cl, hd))) in
+      let same : entry Lold p ≡ entry D0 p =
+        unSt i (head + c) (entry D0 p) (entry Lold p) ilt (omega only (cl, hd)) unt
+          (ap (λ m. get_elem? D0 m) pos_is' ∙ at_entry D0 p pL)
+          (ap (λ m. get_elem? Lold m) pos_is' ∙ at_entry Lold p (omega only (pL, lenOld, ldt))) in
+      let r_is0 : r ≡ entry D0 p = some_same _ _ (sym r_is ∙ in_old ∙ at_entry Lold p (omega only (pL, lenOld, ldt)) ∙ ap Some same) in
+      let (rF, rz) = qwin c (entry D0 p) cl (at_entry D0 p pL) in
+      (subst IsFinite (sym r_is0) rF, ap val r_is0 ∙ rz ∙ sym (val-zero false (pos 0)))
+
+-- the d score the third and fourth loops read is the fold's, and the kernel's test reads its value
+mod _ where
+  ds_read : (tok w y : List Float) (t d head dh : ℕ) (s : Float) (dw : List Float) (J : ℕ) (dwJ : Float)
+      → J < t → length dw ≡ t → ((j : ℕ) → j < t → entry dw j ≡ dSv tok y w d head dh t s j)
+      → get_elem? dw J ≡ Some dwJ → dwJ ≡ dSv tok y w d head dh t s J
+  ds_read tok w y t d head dh s dw J dwJ Jt ldw pre is = (entry_of dw J dwJ is).1 ∙ pre J Jt
+
+pub cpu-attention_row_bwd-loop-j-3-preserved {𝓁} : cpu-attention_row_bwd-loop-j-3-preserved-goal {𝓁}
+cpu-attention_row_bwd-loop-j-3-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let J = known.loop-j-3.j in
+    let Jt : J < t = known.loop-j-3-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let (_, pre, _) = known.loop-j-2.invariant hyp in
+    let j2t : known.loop-j-2.j ≡ t = omega only (known.loop-j-2-test.is, known.loop-j-2.is-between) in
+    let pre' : (j : ℕ) → j < t → entry known.loop-j-2.dw j ≡ dSv tok y w d head dh t s j = λ j l. pre j (omega only (l, j2t)) in
+    let ldw2 : length known.loop-j-2.dw ≡ t = known.loop-j-2.dw-keeps_length ∙ known.loop-j.dw-keeps_length ∙ ldw in
+    let dwJ_is : known.element-dw.value ≡ dSv tok y w d head dh t s J =
+      ds_read tok w y t d head dh s known.loop-j-2.dw J known.element-dw.value Jt ldw2 pre' known.element-dw.is in
+    let (_, _, dsF, dsB) = dS_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let dwJF : IsFinite known.element-dw.value = subst IsFinite (sym dwJ_is) dsF in
+    let z : val (dSv tok y w d head dh t s J) ≡ Q.𝟘 = sym (ap val dwJ_is) ∙ zero_of_eq _ dwJF known.if-ds-eq0.is in
+    let inv = known.loop-j-3.invariant hyp in
+    λ c r cl r_is.
+      let (rF, rv) = inv c r cl r_is in
+      let x = λ (j : ℕ). F.mul binary32 (dSv tok y w d head dh t s j) (kv tok d head j c) in
+      let (SJ, bJ) = dQ_prefix tok w y t d head dh s hin ltok lw ly hd c J cl (omega only (Jt)) in
+      let (kF, kB) = bounded_at _ tok hin.4 _ (omega only (kv_index t d head dh J c Jt cl hd, ltok)) in
+      let xJ : HasVal (x J) (fl binary32 (Q.◌*◌ (val (dSv tok y w d head dh t s J)) (val (kv tok d head J c)))) =
+        prod_val _ _ dsF kF (SR.lin (mul_le (val (dSv tok y w d head dh t s J)) (val (kv tok d head J c)) _ _ dsB kB) (reify SR.atom) unfold SR.follows in tt) in
+      let xz : val (x J) ≡ Q.𝟘 = xJ.1 ∙ ap (λ q. fl binary32 (Q.◌*◌ q (val (kv tok d head J c)))) z ∙ ap (fl binary32) (SR.ring (reify SR.atom) unfold SR.alike in tt) ∙ fl_zero in
+      let step = fsum_skip x J SJ (SR.lin bJ (reify SR.atom) unfold SR.follows in tt) xJ.0 xz in
+      let sJ : suc J ≡ J + 1 = omega in
+      subst (λ n. HasVal r (val (fsum x n))) (sym (mod-eq_of_lt small))
+        (rF, rv ∙ sym step.1 ∙ ap (λ n. val (fsum x n)) sJ)
+
+pub cpu-attention_row_bwd-loop-j-3-preserved-2 {𝓁} : cpu-attention_row_bwd-loop-j-3-preserved-2-goal {𝓁}
+cpu-attention_row_bwd-loop-j-3-preserved-2 known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let J = known.loop-j-3.j in
+    let Jt : J < t = known.loop-j-3-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let (_, pre, _) = known.loop-j-2.invariant hyp in
+    let j2t : known.loop-j-2.j ≡ t = omega only (known.loop-j-2-test.is, known.loop-j-2.is-between) in
+    let pre' : (j : ℕ) → j < t → entry known.loop-j-2.dw j ≡ dSv tok y w d head dh t s j = λ j l. pre j (omega only (l, j2t)) in
+    let ldw2 : length known.loop-j-2.dw ≡ t = known.loop-j-2.dw-keeps_length ∙ known.loop-j.dw-keeps_length ∙ ldw in
+    let dwJ = known.element-dw.value in
+    let dwJ_is : dwJ ≡ dSv tok y w d head dh t s J =
+      ds_read tok w y t d head dh s known.loop-j-2.dw J dwJ Jt ldw2 pre' known.element-dw.is in
+    let (_, _, dsF, dsB) = dS_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let dwJF : IsFinite dwJ = subst IsFinite (sym dwJ_is) dsF in
+    let dwJB : Q.◌≤◌ (Q.abs (val dwJ)) (Q.nat (2 ^ 86)) = subst (λ u. Q.◌≤◌ (Q.abs (val u)) (Q.nat (2 ^ 86))) (sym dwJ_is) dsB in
+    -- the key window of token J
+    let S1 = J * W in
+    let E1 = (J + 1) * W in
+    let s1 : S1 ≡ J * (3 * d) = ap (λ m. J * m) w3 in
+    let e1 : E1 ≡ J * (3 * d) + 3 * d = ap (λ m. (J + 1) * m) w3 ∙ add-mul J 1 (3 * d) ∙ ap (λ m. J * (3 * d) + m) (one-mul (3 * d)) in
+    let S2 = d + head in
+    let E2 = d + he in
+    let tj = known.checked_subslice-token_j-2.result.now in
+    let kj = known.checked_subslice-k_j.result.now in
+    let tj_is : tj ≡ drop S1 (take E1 tok) = known.checked_subslice-token_j-2.ensures.picks in
+    let kj_is : kj ≡ drop S2 (take E2 tj) = known.checked_subslice-k_j.ensures.picks in
+    let (_, e1tok) = known.checked_subslice-token_j-2.ensures.fits in
+    let (_, e2tj) = known.checked_subslice-k_j.ensures.fits in
+    let kv_is : (e : ℕ) → e < dh → entry kj e ≡ kv tok d head J e =
+      λ e el.
+        ap (λ l. entry l e) kj_is ∙ entry_between tj S2 E2 e (omega only (el))
+        ∙ ap (λ l. entry l (S2 + e)) tj_is ∙ entry_between tok S1 E1 (S2 + e) (omega only (el, e1, s1, hd))
+        ∙ ap (λ m. entry tok m) (omega only (s1)) in
+    let tjB : Bounded (Q.nat (2 ^ 15)) tj = subst (Bounded (Q.nat (2 ^ 15))) (sym tj_is) (bounded_between _ tok S1 E1 e1tok hin.4) in
+    let kjB : Bounded (Q.nat (2 ^ 15)) kj = subst (Bounded (Q.nat (2 ^ 15))) (sym kj_is) (bounded_between _ tj S2 E2 e2tj tjB) in
+    let lkj : length kj ≡ dh = ap length kj_is ∙ length_between tj S2 E2 (omega only (hle)) e2tj ∙ omega in
+    -- the accumulator holds the fold so far
+    let inv = known.loop-j-3.invariant hyp in
+    let dq = known.loop-j-3.dq_i in
+    let ldq : length dq ≡ dh = known.loop-j-3.dq_i-keeps_length ∙ ap length (known.checked_subslice-dq_i.ensures.picks).0
+        ∙ length_between known.checked_subslice-dtoken_i.result.old head he (omega only (hle)) (known.checked_subslice-dq_i.ensures.fits).1 in
+    let dqB : Bounded (Q.nat (2 ^ 123)) dq =
+      λ k v is.
+        let kl : k < dh = omega only ((entry_of dq k v is).0, ldq) in
+        let (vF, vv') = inv k v kl is in
+        let (SJ, bJ) = dQ_prefix tok w y t d head dh s hin ltok lw ly hd k J kl (omega only (Jt)) in
+        (vF, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 123))) (sym vv') bJ) in
+    let ahyp : AxpyHyp (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) (Q.nat (2 ^ 123)) dwJ kj dq =
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+        SR.lin tt (reify SR.atom) unfold SR.follows in tt, dwJF, dwJB, kjB, dqB, SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let (_, ael) = known.axpy_into-2.ensures.value (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) (Q.nat (2 ^ 123)) ahyp in
+    λ c r cl r_is.
+      let x = λ (j : ℕ). F.mul binary32 (dSv tok y w d head dh t s j) (kv tok d head j c) in
+      let o = entry dq c in
+      let (oF, ov) = inv c o cl (at_entry dq c (omega only (cl, ldq))) in
+      let el : AxpyElement dwJ o (entry kj c) r = ael c o (entry kj c) r (at_entry dq c (omega only (cl, ldq))) (at_entry kj c (omega only (cl, lkj))) r_is in
+      let el' : HasVal r (fl binary32 (Q.◌+◌ (val o) (fl binary32 (Q.◌*◌ (val (dSv tok y w d head dh t s J)) (val (kv tok d head J c)))))) =
+        subst (λ u. HasVal r (fl binary32 (Q.◌+◌ (val o) (fl binary32 (Q.◌*◌ (val u) (val (kv tok d head J c))))))) dwJ_is
+          (subst (λ u. HasVal r (fl binary32 (Q.◌+◌ (val o) (fl binary32 (Q.◌*◌ (val dwJ) (val u)))))) (kv_is c cl) el) in
+      let (SJ, bJ) = dQ_prefix tok w y t d head dh s hin ltok lw ly hd c J cl (omega only (Jt)) in
+      let (kF, kB) = bounded_at _ tok hin.4 _ (omega only (kv_index t d head dh J c Jt cl hd, ltok)) in
+      let step = axpy_fold x J (dSv tok y w d head dh t s J) (kv tok d head J c) o r refl dsF kF
+          (SR.lin (mul_le (val (dSv tok y w d head dh t s J)) (val (kv tok d head J c)) _ _ dsB kB) (reify SR.atom) unfold SR.follows in tt)
+          SJ (SR.lin bJ (reify SR.atom) unfold SR.follows in tt) ov el' in
+      let sJ : suc J ≡ J + 1 = omega in
+      subst (λ n. HasVal r (val (fsum x n))) (sym (mod-eq_of_lt small))
+        (step.0, step.1 ∙ ap (λ n. val (fsum x n)) sJ)
+
+-- ---- 4. the fourth loop: the key windows gain d scores[i, j] q_i, skipping the zero scores
+
+pub cpu-attention_row_bwd-loop-j-4-init {𝓁} : cpu-attention_row_bwd-loop-j-4-init-goal {𝓁}
+cpu-attention_row_bwd-loop-j-4-init known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let D0 = known.args.dtokens.old in
+    let i = known.args.i in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let Lold = known.loop-j.dtokens in
+    let L3 = known.borrow-checked_subslice-3.new in
+    let lenOld : length Lold ≡ t * (3 * d) = known.loop-j.dtokens-keeps_length ∙ ldt in
+    let (dwpre, st) = known.loop-j.invariant hyp in
+    let (lenSt, dvSt, dkSt, dqSt, unSt) = st in
+    let nvt : known.loop-j.j ≡ t = omega only (known.loop-j-test.is, known.loop-j.is-between) in
+    -- the lending of row i's block and its query window, now returned
+    let S1 = i * W in
+    let E1 = (i + 1) * W in
+    let s1 : S1 ≡ i * (3 * d) = ap (λ m. i * m) w3 in
+    let e1 : E1 ≡ i * (3 * d) + 3 * d = ap (λ m. (i + 1) * m) w3 ∙ add-mul i 1 (3 * d) ∙ ap (λ m. i * (3 * d) + m) (one-mul (3 * d)) in
+    let S2 = head in
+    let E2 = he in
+    let dti = known.checked_subslice-dtoken_i.result in
+    let dqi = known.checked_subslice-dq_i.result in
+    let (dti_old, L3_is) = known.checked_subslice-dtoken_i.ensures.picks in
+    let (s1e1, e1L) = known.checked_subslice-dtoken_i.ensures.fits in
+    let (dqi_old, b4_is) = known.checked_subslice-dq_i.ensures.picks in
+    let (s2e2, e2B) = known.checked_subslice-dq_i.ensures.fits in
+    let dti_new : dti.new ≡ (take S2 (take E2 dti.old) ++ dqi.new) ++ drop E2 dti.old = known.end-dtoken_i ∙ b4_is in
+    let dqi_new : dqi.new ≡ known.loop-j-3.dq_i = known.end-dq_i in
+    let lpn : length dqi.new ≡ length dqi.old = ap length dqi_new ∙ known.loop-j-3.dq_i-keeps_length in
+    let lbn : length dti.new ≡ length dti.old = ap length known.end-dtoken_i ∙ known.borrow-checked_subslice-4.length in
+    let lend_same = λ (p : ℕ) (outside : S1 ≤ p → p < E1 → S1 + S2 ≤ p → p < S1 + E2 → ⊥).
+      lend2_same Lold L3 dti.old dti.new dqi.old dqi.new S1 E1 S2 E2 p s1e1 e1L dti_old L3_is s2e2 e2B dqi_old dti_new lpn lbn outside in
+    let lend_in = λ (c : ℕ) (cl : c < dh).
+      lend2_in Lold L3 dti.old dti.new dqi.old dqi.new S1 E1 S2 E2 c s1e1 e1L dti_old L3_is s2e2 e2B dqi_old dti_new lpn lbn (omega only (cl)) in
+    let inv3 = known.loop-j-3.invariant hyp in
+    let j3t : known.loop-j-3.j ≡ t = omega only (known.loop-j-3-test.is, known.loop-j-3.is-between) in
+    let len3 : length L3 ≡ length D0 = known.borrow-checked_subslice-3.length ∙ lenSt in
+    -- positions outside row i's query window are untouched by the third loop
+    let same_outside = λ (j' col : ℕ) (jl : j' < t) (cl : col < 3 * d) (off : head ≤ col → col < head + dh → j' ≡ i → ⊥).
+      let p = j' * (3 * d) + col in
+      let outside : S1 ≤ p → p < E1 → S1 + S2 ≤ p → p < S1 + E2 → ⊥ =
+        λ lo hi lo2 hi2.
+          let at_i : j' ≡ i = block_which j' i (3 * d) col cl (omega only (lo, s1)) (omega only (hi, e1)) in
+          let pj : j' * (3 * d) ≡ i * (3 * d) = ap (λ m. m * (3 * d)) at_i in
+          off (omega only (lo2, s1, pj)) (omega only (hi2, s1, pj)) at_i in
+      lend_same p outside in
+    let dv_part = λ (j' c : ℕ) (o r : Float) (jl : j' < t) (cl : c < dh)
+        (o_is : get_elem? D0 (j' * (3 * d) + 2 * d + head + c) ≡ Some o) (r_is : get_elem? L3 (j' * (3 * d) + 2 * d + head + c) ≡ Some r).
+      let same = same_outside j' (2 * d + head + c) jl (omega only (cl, hd)) (λ _ b _. absurd (omega only (b, cl, hd))) in
+      let fix : j' * (3 * d) + 2 * d + head + c ≡ j' * (3 * d) + (2 * d + head + c) = omega in
+      dvSt j' c o r (omega only (jl, nvt)) cl o_is (sym (ap (λ m. get_elem? L3 m) fix ∙ same ∙ ap (λ m. get_elem? Lold m) (sym fix)) ∙ r_is) in
+    let dk_part = λ (j' c : ℕ) (o r : Float) (jl : j' < 0). absurd (omega only (jl)) in
+    let dq_part = λ (_ : true ≡ true) (c : ℕ) (r : Float) (cl : c < dh) (r_is : get_elem? L3 (i * (3 * d) + head + c) ≡ Some r).
+      let (newc, _) = lend_in c cl in
+      let pos_is : S1 + S2 + c ≡ i * (3 * d) + head + c = omega only (s1) in
+      let r_in : get_elem? known.loop-j-3.dq_i c ≡ Some r =
+        ap (λ l. get_elem? l c) (sym dqi_new) ∙ sym newc ∙ ap (λ m. get_elem? L3 m) pos_is ∙ r_is in
+      let h = inv3 c r cl r_in in
+      subst (λ n. HasVal r (val (fsum (λ j. F.mul binary32 (dSv tok y w d head dh t s j) (kv tok d head j c)) n))) j3t h in
+    let un_part = λ (j' col : ℕ) (o r : Float) (jl : j' < t) (cl : col < 3 * d) (unt : Untouched d head dh i t 0 true j' col)
+        (o_is : get_elem? D0 (j' * (3 * d) + col) ≡ Some o) (r_is : get_elem? L3 (j' * (3 * d) + col) ≡ Some r).
+      let (uq, uk, uv) = unt in
+      let same = same_outside j' col jl cl (λ a b e. grind_qf only (uq a b e)) in
+      let unt' : Untouched d head dh i known.loop-j.j 0 false j' col = (λ _ _ _. refl, uk, λ a b. omega only (uv a b, nvt)) in
+      unSt j' col o r jl cl unt' o_is (sym same ∙ r_is) in
+    (len3, dv_part, dk_part, dq_part, un_part)
+
+pub cpu-attention_row_bwd-loop-j-4-preserved {𝓁} : cpu-attention_row_bwd-loop-j-4-preserved-goal {𝓁}
+cpu-attention_row_bwd-loop-j-4-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let D0 = known.args.dtokens.old in
+    let i = known.args.i in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let J = known.loop-j-4.j in
+    let Jt : J < t = known.loop-j-4-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let L4 = known.loop-j-4.dtokens in
+    let (len4, dvSt, dkSt, dqSt, unSt) = known.loop-j-4.invariant hyp in
+    -- the score is zero
+    let (_, pre, _) = known.loop-j-2.invariant hyp in
+    let j2t : known.loop-j-2.j ≡ t = omega only (known.loop-j-2-test.is, known.loop-j-2.is-between) in
+    let pre' : (j : ℕ) → j < t → entry known.loop-j-2.dw j ≡ dSv tok y w d head dh t s j = λ j l. pre j (omega only (l, j2t)) in
+    let ldw2 : length known.loop-j-2.dw ≡ t = known.loop-j-2.dw-keeps_length ∙ known.loop-j.dw-keeps_length ∙ ldw in
+    let dwJ_is : known.element-dw.value ≡ dSv tok y w d head dh t s J =
+      ds_read tok w y t d head dh s known.loop-j-2.dw J known.element-dw.value Jt ldw2 pre' known.element-dw.is in
+    let (_, _, dsF, _) = dS_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let z : val (dSv tok y w d head dh t s J) ≡ Q.𝟘 =
+      sym (ap val dwJ_is) ∙ zero_of_eq _ (subst IsFinite (sym dwJ_is) dsF) known.if-ds-eq0-2.is in
+    let dk_part : (j' c : ℕ) (o r : Float) → j' < (J + 1) % A → c < dh
+        → get_elem? D0 (j' * (3 * d) + d + head + c) ≡ Some o → get_elem? L4 (j' * (3 * d) + d + head + c) ≡ Some r
+        → (¬ (val (dSv tok y w d head dh t s j') ≡ Q.𝟘) → AxpyElement (dSv tok y w d head dh t s j') o (qv tok d head i c) r)
+          × (val (dSv tok y w d head dh t s j') ≡ Q.𝟘 → r ≡ o) =
+      λ j' c o r jl cl o_is r_is.
+      let jl' : j' < J + 1 = subst (λ m. j' < m) (mod-eq_of_lt small) jl in
+      elim (dec_lt j' J) [
+      | yes earlier ↦ dkSt j' c o r earlier cl o_is r_is
+      | no last ↦
+          let at_J : j' ≡ J = omega only (jl', last) in
+          let unt : Untouched d head dh i t J true j' (d + head + c) =
+            (λ a b _. absurd (omega only (a, b, cl, hd)), λ _ _. omega only (at_J), λ a _. absurd (omega only (a, cl, hd))) in
+          let fix : j' * (3 * d) + (d + head + c) ≡ j' * (3 * d) + d + head + c = omega in
+          let same : r ≡ o = unSt j' (d + head + c) o r (omega only (jl', Jt)) (omega only (cl, hd)) unt
+              (ap (λ m. get_elem? D0 m) fix ∙ o_is) (ap (λ m. get_elem? L4 m) fix ∙ r_is) in
+          subst (λ m. (¬ (val (dSv tok y w d head dh t s m) ≡ Q.𝟘) → AxpyElement (dSv tok y w d head dh t s m) o (qv tok d head i c) r)
+                      × (val (dSv tok y w d head dh t s m) ≡ Q.𝟘 → r ≡ o)) (sym at_J)
+            (λ nz. absurd (nz z), λ _. same)
+      ] in
+    let un_part = λ (j' col : ℕ) (o r : Float) (jl : j' < t) (cl : col < 3 * d) (unt : Untouched d head dh i t ((J + 1) % A) true j' col)
+        (o_is : get_elem? D0 (j' * (3 * d) + col) ≡ Some o) (r_is : get_elem? L4 (j' * (3 * d) + col) ≡ Some r).
+      let (uq, uk, uv) = unt in
+      let unt' : Untouched d head dh i t J true j' col = (uq, λ a b. omega only (subst (λ m. m ≤ j') (mod-eq_of_lt small) (uk a b)), uv) in
+      unSt j' col o r jl cl unt' o_is r_is in
+    (len4, dvSt, dk_part, dqSt, un_part)
+
+pub cpu-attention_row_bwd-loop-j-4-preserved-2 {𝓁} : cpu-attention_row_bwd-loop-j-4-preserved-2-goal {𝓁}
+cpu-attention_row_bwd-loop-j-4-preserved-2 known hyp =
+    let tok = known.args.tokens.now in
+    let w = known.args.wrow.now in
+    let y = known.args.y.now in
+    let s = known.args.scale in
+    let D0 = known.args.dtokens.old in
+    let i = known.args.i in
+    let t = known.args.t in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, ldt, lw, ldw, ly, ilt, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (hin, win) = hyp in
+    let (vwin, kwin, qwin) = win in
+    let J = known.loop-j-4.j in
+    let Jt : J < t = known.loop-j-4-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let Lold = known.loop-j-4.dtokens in
+    let Lnew = known.borrow-checked_subslice-5.new in
+    let (lenSt, dvSt, dkSt, dqSt, unSt) = known.loop-j-4.invariant hyp in
+    let lenOld : length Lold ≡ t * (3 * d) = known.loop-j-4.dtokens-keeps_length ∙ known.borrow-checked_subslice-3.length ∙ known.loop-j.dtokens-keeps_length ∙ ldt in
+    -- the score is not zero, and is the fold
+    let (_, pre, _) = known.loop-j-2.invariant hyp in
+    let j2t : known.loop-j-2.j ≡ t = omega only (known.loop-j-2-test.is, known.loop-j-2.is-between) in
+    let pre' : (j : ℕ) → j < t → entry known.loop-j-2.dw j ≡ dSv tok y w d head dh t s j = λ j l. pre j (omega only (l, j2t)) in
+    let ldw2 : length known.loop-j-2.dw ≡ t = known.loop-j-2.dw-keeps_length ∙ known.loop-j.dw-keeps_length ∙ ldw in
+    let dwJ = known.element-dw.value in
+    let dwJ_is : dwJ ≡ dSv tok y w d head dh t s J = ds_read tok w y t d head dh s known.loop-j-2.dw J dwJ Jt ldw2 pre' known.element-dw.is in
+    let (_, _, dsF, dsB) = dS_ok tok w y t d head dh s hin ltok lw ly hd J Jt in
+    let dwJF : IsFinite dwJ = subst IsFinite (sym dwJ_is) dsF in
+    let dwJB : Q.◌≤◌ (Q.abs (val dwJ)) (Q.nat (2 ^ 86)) = subst (λ u. Q.◌≤◌ (Q.abs (val u)) (Q.nat (2 ^ 86))) (sym dwJ_is) dsB in
+    let nz : ¬ (val (dSv tok y w d head dh t s J) ≡ Q.𝟘) = λ e. nonzero_of_ne dwJ dwJF known.if-ds-eq0-2.is (ap val dwJ_is ∙ e) in
+    -- row i's query, as the helper reads it
+    let ti = known.checked_subslice-token_i.result.now in
+    let qi = known.checked_subslice-q_i.result.now in
+    let ti_is : ti ≡ drop (i * W) (take ((i + 1) * W) tok) = known.checked_subslice-token_i.ensures.picks in
+    let qi_is : qi ≡ drop head (take he ti) = known.checked_subslice-q_i.ensures.picks in
+    let (_, e1ti) = known.checked_subslice-token_i.ensures.fits in
+    let (_, e2ti) = known.checked_subslice-q_i.ensures.fits in
+    let si : i * W ≡ i * (3 * d) = ap (λ m. i * m) w3 in
+    let ei : (i + 1) * W ≡ i * (3 * d) + 3 * d = ap (λ m. (i + 1) * m) w3 ∙ add-mul i 1 (3 * d) ∙ ap (λ m. i * (3 * d) + m) (one-mul (3 * d)) in
+    let qv_is : (e : ℕ) → e < dh → entry qi e ≡ qv tok d head i e =
+      λ e el.
+        ap (λ l. entry l e) qi_is ∙ entry_between ti head he e (omega only (el))
+        ∙ ap (λ l. entry l (head + e)) ti_is ∙ entry_between tok (i * W) ((i + 1) * W) (head + e) (omega only (el, ei, si, hd))
+        ∙ ap (λ m. entry tok m) (omega only (si)) in
+    let tiB : Bounded (Q.nat (2 ^ 15)) ti = subst (Bounded (Q.nat (2 ^ 15))) (sym ti_is) (bounded_between _ tok (i * W) ((i + 1) * W) e1ti hin.4) in
+    let qiB : Bounded (Q.nat (2 ^ 15)) qi = subst (Bounded (Q.nat (2 ^ 15))) (sym qi_is) (bounded_between _ ti head he e2ti tiB) in
+    let lqi : length qi ≡ dh = ap length qi_is ∙ length_between ti head he hle e2ti in
+    -- the two levels of lending of token J's key window
+    let S1 = J * W in
+    let E1 = (J + 1) * W in
+    let s1 : S1 ≡ J * (3 * d) = ap (λ m. J * m) w3 in
+    let e1 : E1 ≡ J * (3 * d) + 3 * d = ap (λ m. (J + 1) * m) w3 ∙ add-mul J 1 (3 * d) ∙ ap (λ m. J * (3 * d) + m) (one-mul (3 * d)) in
+    let S2 = d + head in
+    let E2 = d + he in
+    let dtj = known.checked_subslice-dtoken_j-2.result in
+    let dkj = known.checked_subslice-dk_j.result in
+    let (dtj_old, Lnew_is) = known.checked_subslice-dtoken_j-2.ensures.picks in
+    let (s1e1, e1L) = known.checked_subslice-dtoken_j-2.ensures.fits in
+    let (dkj_old, b6_is) = known.checked_subslice-dk_j.ensures.picks in
+    let (s2e2, e2B) = known.checked_subslice-dk_j.ensures.fits in
+    let dtj_new : dtj.new ≡ (take S2 (take E2 dtj.old) ++ dkj.new) ++ drop E2 dtj.old = known.end-dtoken_j ∙ b6_is in
+    let dkj_new : dkj.new ≡ known.borrow-axpy_into-3.new = known.end-dk_j in
+    let lpn : length dkj.new ≡ length dkj.old = ap length dkj_new ∙ known.borrow-axpy_into-3.length in
+    let lbn : length dtj.new ≡ length dtj.old = ap length known.end-dtoken_j ∙ known.borrow-checked_subslice-6.length in
+    let lend_same = λ (p : ℕ) (outside : S1 ≤ p → p < E1 → S1 + S2 ≤ p → p < S1 + E2 → ⊥).
+      lend2_same Lold Lnew dtj.old dtj.new dkj.old dkj.new S1 E1 S2 E2 p s1e1 e1L dtj_old Lnew_is s2e2 e2B dkj_old dtj_new lpn lbn outside in
+    let lend_in = λ (c : ℕ) (cl : c < dh).
+      lend2_in Lold Lnew dtj.old dtj.new dkj.old dkj.new S1 E1 S2 E2 c s1e1 e1L dtj_old Lnew_is s2e2 e2B dkj_old dtj_new lpn lbn (omega only (cl)) in
+    -- the key window's old elements are the original gradients
+    let old_here : (c : ℕ) → c < dh → get_elem? Lold (S1 + S2 + c) ≡ get_elem? D0 (J * (3 * d) + d + head + c) =
+      λ c cl.
+        let col = d + head + c in
+        let p = J * (3 * d) + col in
+        let pL : p < length D0 = omega only (kv_index t d head dh J c Jt cl hd, ldt) in
+        let unt : Untouched d head dh i t J true J col =
+          (λ a b _. absurd (omega only (a, b, cl, hd)), λ _ _. omega, λ a _. absurd (omega only (a, cl, hd))) in
+        let same : entry Lold p ≡ entry D0 p =
+          unSt J col (entry D0 p) (entry Lold p) Jt (omega only (cl, hd)) unt (at_entry D0 p pL) (at_entry Lold p (omega only (pL, lenOld, ldt))) in
+        let pos_is : S1 + S2 + c ≡ p = omega only (s1) in
+        let pos_is' : p ≡ J * (3 * d) + d + head + c = omega in
+        ap (λ m. get_elem? Lold m) pos_is ∙ at_entry Lold p (omega only (pL, lenOld, ldt)) ∙ ap Some same
+        ∙ sym (at_entry D0 p pL) ∙ ap (λ m. get_elem? D0 m) pos_is' in
+    let ldkj : length dkj.old ≡ dh = ap length dkj_old ∙ length_between dtj.old S2 E2 s2e2 e2B ∙ omega in
+    let dkjB : Bounded (Q.nat (2 ^ 124)) dkj.old =
+      λ k v is.
+        let kl : k < dh = omega only ((entry_of dkj.old k v is).0, ldkj) in
+        let (_, oldc) = lend_in k kl in
+        let p = J * (3 * d) + d + head + k in
+        let pL : p < length D0 = omega only (kv_index t d head dh J k Jt kl hd, ldt) in
+        let v_is : v ≡ entry D0 p = some_same _ _ (sym is ∙ sym oldc ∙ old_here k kl ∙ at_entry D0 p pL) in
+        subst (λ u. IsFinite u × Q.◌≤◌ (Q.abs (val u)) (Q.nat (2 ^ 124))) (sym v_is) (kwin J k (entry D0 p) Jt kl (at_entry D0 p pL)) in
+    let ahyp : AxpyHyp (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) (Q.nat (2 ^ 124)) dwJ qi dkj.old =
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+        SR.lin tt (reify SR.atom) unfold SR.follows in tt, dwJF, dwJB, qiB, dkjB, SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let (_, ael) = known.axpy_into-3.ensures.value (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) (Q.nat (2 ^ 124)) ahyp in
+    -- the new state
+    let len_new : length Lnew ≡ length D0 = known.borrow-checked_subslice-5.length ∙ lenSt in
+    let outside_of = λ (j' col : ℕ) (cl : col < 3 * d) (off : j' ≡ J → d + head ≤ col → col < d + head + dh → ⊥).
+      λ (lo : S1 ≤ j' * (3 * d) + col) (hi : j' * (3 * d) + col < E1) (lo2 : S1 + S2 ≤ j' * (3 * d) + col) (hi2 : j' * (3 * d) + col < S1 + E2).
+        let at_J : j' ≡ J = block_which j' J (3 * d) col cl (omega only (lo, s1)) (omega only (hi, e1)) in
+        let pj : j' * (3 * d) ≡ J * (3 * d) = ap (λ m. m * (3 * d)) at_J in
+        off at_J (omega only (lo2, s1, pj)) (omega only (hi2, s1, pj)) in
+    let dv_part = λ (j' c : ℕ) (o r : Float) (jl : j' < t) (cl : c < dh)
+        (o_is : get_elem? D0 (j' * (3 * d) + 2 * d + head + c) ≡ Some o) (r_is : get_elem? Lnew (j' * (3 * d) + 2 * d + head + c) ≡ Some r).
+      let p = j' * (3 * d) + (2 * d + head + c) in
+      let same : get_elem? Lnew p ≡ get_elem? Lold p = lend_same p (outside_of j' (2 * d + head + c) (omega only (cl, hd)) (λ _ _ b. omega only (b, cl, hd))) in
+      let fix : j' * (3 * d) + 2 * d + head + c ≡ p = omega in
+      dvSt j' c o r jl cl o_is (sym (ap (λ m. get_elem? Lnew m) fix ∙ same ∙ ap (λ m. get_elem? Lold m) (sym fix)) ∙ r_is) in
+    let dk_part : (j' c : ℕ) (o r : Float) → j' < (J + 1) % A → c < dh
+        → get_elem? D0 (j' * (3 * d) + d + head + c) ≡ Some o → get_elem? Lnew (j' * (3 * d) + d + head + c) ≡ Some r
+        → (¬ (val (dSv tok y w d head dh t s j') ≡ Q.𝟘) → AxpyElement (dSv tok y w d head dh t s j') o (qv tok d head i c) r)
+          × (val (dSv tok y w d head dh t s j') ≡ Q.𝟘 → r ≡ o) =
+      λ j' c o r jl cl o_is r_is.
+      let jl' : j' < J + 1 = subst (λ m. j' < m) (mod-eq_of_lt small) jl in
+      let p = j' * (3 * d) + (d + head + c) in
+      let fix : j' * (3 * d) + d + head + c ≡ p = omega in
+      elim (dec_lt j' J) [
+      | yes earlier ↦
+          let below : p < S1 = omega only (block_below j' J (3 * d) (d + head + c) earlier (omega only (cl, hd)), s1) in
+          let same : get_elem? Lnew p ≡ get_elem? Lold p = lend_same p (λ a _ _ _. omega only (a, below)) in
+          dkSt j' c o r earlier cl o_is (sym (ap (λ m. get_elem? Lnew m) fix ∙ same ∙ ap (λ m. get_elem? Lold m) (sym fix)) ∙ r_is)
+      | no last ↦
+          let at_J : j' ≡ J = omega only (jl', last) in
+          let pj : j' * (3 * d) ≡ J * (3 * d) = ap (λ m. m * (3 * d)) at_J in
+          let (newc, oldc) = lend_in c cl in
+          let pos_is : j' * (3 * d) + d + head + c ≡ S1 + S2 + c = omega only (s1, pj) in
+          let r_ax : get_elem? known.borrow-axpy_into-3.new c ≡ Some r =
+            ap (λ l. get_elem? l c) (sym dkj_new) ∙ sym newc ∙ ap (λ m. get_elem? Lnew m) (sym pos_is) ∙ r_is in
+          let pJ : J * (3 * d) + d + head + c ≡ j' * (3 * d) + d + head + c = omega only (pj) in
+          let o_in : get_elem? dkj.old c ≡ Some o = sym oldc ∙ old_here c cl ∙ ap (λ m. get_elem? D0 m) pJ ∙ o_is in
+          let el : AxpyElement dwJ o (entry qi c) r = ael c o (entry qi c) r o_in (at_entry qi c (omega only (cl, lqi))) r_ax in
+          let el' : AxpyElement (dSv tok y w d head dh t s J) o (qv tok d head i c) r =
+            subst (λ u. AxpyElement u o (qv tok d head i c) r) dwJ_is (subst (λ u. AxpyElement dwJ o u r) (qv_is c cl) el) in
+          subst (λ m. (¬ (val (dSv tok y w d head dh t s m) ≡ Q.𝟘) → AxpyElement (dSv tok y w d head dh t s m) o (qv tok d head i c) r)
+                      × (val (dSv tok y w d head dh t s m) ≡ Q.𝟘 → r ≡ o)) (sym at_J)
+            (λ _. el', λ z. absurd (nz z))
+      ] in
+    let dq_part = λ (qd : true ≡ true) (c : ℕ) (r : Float) (cl : c < dh) (r_is : get_elem? Lnew (i * (3 * d) + head + c) ≡ Some r).
+      let p = i * (3 * d) + (head + c) in
+      let same : get_elem? Lnew p ≡ get_elem? Lold p = lend_same p (outside_of i (head + c) (omega only (cl, hd)) (λ _ a _. absurd (omega only (a, cl, hd)))) in
+      let fix : i * (3 * d) + head + c ≡ p = omega in
+      dqSt qd c r cl (sym (ap (λ m. get_elem? Lnew m) fix ∙ same ∙ ap (λ m. get_elem? Lold m) (sym fix)) ∙ r_is) in
+    let un_part = λ (j' col : ℕ) (o r : Float) (jl : j' < t) (cl : col < 3 * d) (unt : Untouched d head dh i t ((J + 1) % A) true j' col)
+        (o_is : get_elem? D0 (j' * (3 * d) + col) ≡ Some o) (r_is : get_elem? Lnew (j' * (3 * d) + col) ≡ Some r).
+      let (uq, uk, uv) = unt in
+      let p = j' * (3 * d) + col in
+      let same : get_elem? Lnew p ≡ get_elem? Lold p =
+        lend_same p (outside_of j' col cl (λ at_J a b. omega only (subst (λ m. m ≤ j') (mod-eq_of_lt small) (uk a b), at_J))) in
+      let unt' : Untouched d head dh i t J true j' col = (uq, λ a b. omega only (subst (λ m. m ≤ j') (mod-eq_of_lt small) (uk a b)), uv) in
+      unSt j' col o r jl cl unt' o_is (sym same ∙ r_is) in
+    (len_new, dv_part, dk_part, dq_part, un_part)

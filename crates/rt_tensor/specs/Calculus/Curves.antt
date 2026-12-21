@@ -459,7 +459,8 @@ layernorm_curve c eps x g v n t0 pos dx =
 -- one-variable: each op's lemma takes curves of all its inputs at once, so no joint notion is needed.
 --
 -- The proof follows the arena invariant `ordered` (every node's inputs lie below it; parameters first):
---   (a) forward, by induction on the node index (`Velocity.antt`): every coordinate is differentiable
+--   (a) forward (`Velocity.antt`: `velF` by recursion on a fuel above the node index, proved by induction
+--       on that fuel): every coordinate is differentiable
 --       at t0, with the velocity the op's lemma gives at a one-hot upstream gradient from the velocities
 --       of its inputs; parameters have the velocity w, inputs 0.
 --   (b) every op's lemma has the shape  u_out · dout = sum over its inputs of u_in · local_in: the

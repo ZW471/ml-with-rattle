@@ -1,0 +1,237 @@
+-- The whole kernel, on ℚ: under the kernel's hypotheses every fold of (batch item bi, head hi) is finite
+-- and bounded, on the kernel's own lists (an entry past a list's end is +0, so no index condition is
+-- needed); the positions of a head's windows lie within the batch item; the windows of two heads, and of
+-- two rows, are apart, so the row helper leaves the others alone.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Proofs.FloatOps use sub_val, val-zero
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, length
+from native.Rat use nat_mono, <_irrefl
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use
+    AttnHyp, Bounded, Gv, Kv, Qv, Untouched, Vv, Wv, dKacc, dQfold, dSg, dVacc, dotg, posK, posQ, posV, sPg
+from Rattle.rt_tensor.crate.proofs.AttentionSums use dot_gen, prod_val
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use abs_zero, in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use nonzero_of_pos
+
+-- ---- entries of bounded lists, at any index
+
+pub entry_bd : (B : Q.ℚ) (xs : List Float) → Bounded B xs → Q.◌≤◌ Q.𝟘 B → (k : ℕ)
+    → IsFinite (entry xs k) × Q.◌≤◌ (Q.abs (val (entry xs k))) B
+entry_bd B xs bd B0 k =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ bd k (entry xs k) (get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside)
+    | no outside ↦
+        let z : entry xs k ≡ fin false 0 (pos 0) = get_or-eq_default xs (fin false 0 (pos 0)) {n = k} (omega only (outside)) in
+        subst (λ u. IsFinite u × Q.◌≤◌ (Q.abs (val u)) B) (sym z)
+          (tt, subst (λ q. Q.◌≤◌ (Q.abs q) B) (sym (val-zero false (pos 0))) (SR.lin (B0 & abs_zero) (reify SR.atom) unfold SR.follows in tt))
+    ]
+
+-- ---- a zero value or not
+
+pub zero_or_not : (q : Q.ℚ) → (q ≡ Q.𝟘) ⊎ (¬ (q ≡ Q.𝟘))
+zero_or_not q =
+    elim (QL.≤_dec Q.𝟘 q) [
+    | inl nonneg ↦ elim (QL.≤_dec q Q.𝟘) [
+        | inl nonpos ↦ inl (QL.≤_antisymm _ _ nonpos nonneg)
+        | inr positive ↦ inr (nonzero_of_pos q positive)
+        ]
+    | inr negative ↦ inr (λ e. <_irrefl Q.𝟘 (subst (λ a. Q.◌<◌ a Q.𝟘) e negative))
+    ]
+
+-- ---- positions
+
+-- a head's column lies within the d columns of a block
+pub head_col : (d dh h hi c : ℕ) → hi < h → c < dh → h * dh ≡ d → hi * dh + c < d
+head_col d dh h hi c lt cl hdh = omega only (mul-suc-le hi h dh lt, cl, hdh)
+
+pub posQ_lt : (d t dh h hi j c : ℕ) → j < t → hi < h → c < dh → h * dh ≡ d → posQ 0 d dh hi j c < t * (3 * d)
+posQ_lt d t dh h hi j c jt lt cl hdh = omega only (mul-suc-le j t (3 * d) jt, head_col d dh h hi c lt cl hdh)
+
+pub posK_lt : (d t dh h hi j c : ℕ) → j < t → hi < h → c < dh → h * dh ≡ d → posK 0 d dh hi j c < t * (3 * d)
+posK_lt d t dh h hi j c jt lt cl hdh = omega only (mul-suc-le j t (3 * d) jt, head_col d dh h hi c lt cl hdh)
+
+pub posV_lt : (d t dh h hi j c : ℕ) → j < t → hi < h → c < dh → h * dh ≡ d → posV 0 d dh hi j c < t * (3 * d)
+posV_lt d t dh h hi j c jt lt cl hdh = omega only (mul-suc-le j t (3 * d) jt, head_col d dh h hi c lt cl hdh)
+
+-- the windows of two heads are apart
+pub heads_apart : (dh h hi hi' c : ℕ) → hi' ≢ hi → hi < h → hi' < h → c < dh
+    → (hi' * dh + c < hi * dh) ⊎ (hi * dh + dh ≤ hi' * dh + c)
+heads_apart dh h hi hi' c ne lt lt' cl =
+    elim (dec_lt hi' hi) [
+    | yes below ↦ inl (omega only (mul-suc-le hi' hi dh below, cl))
+    | no nbelow ↦ elim (dec_lt hi hi') [
+        | yes above ↦ inr (omega only (mul-suc-le hi hi' dh above))
+        | no nabove ↦ absurd (ne (omega only (nbelow, nabove)))
+        ]
+    ]
+
+-- row i's backward of head hi does not touch head hi''s windows of any token
+mod _ (d dh h hi hi' i j c t : ℕ) (ne : hi' ≢ hi) (lt : hi < h) (lt' : hi' < h) (cl : c < dh) (hdh : h * dh ≡ d) where
+  apart : (hi' * dh + c < hi * dh) ⊎ (hi * dh + dh ≤ hi' * dh + c)
+  apart = heads_apart dh h hi hi' c ne lt lt' cl
+
+  within : hi * dh + dh ≤ d
+  within = omega only (mul-suc-le hi h dh lt, hdh)
+
+  within' : hi' * dh + c < d
+  within' = head_col d dh h hi' c lt' cl hdh
+
+  pub untouched_otherQ : Untouched d (hi * dh) dh i t t true j (hi' * dh + c)
+  untouched_otherQ =
+      (λ a b _. elim apart [ | inl x ↦ absurd (omega only (a, x)) | inr x ↦ absurd (omega only (b, x)) ],
+        λ a _. absurd (omega only (a, within')),
+        λ a _. absurd (omega only (a, within')))
+
+  pub untouched_otherK : Untouched d (hi * dh) dh i t t true j (d + hi' * dh + c)
+  untouched_otherK =
+      (λ _ b _. absurd (omega only (b, within)),
+        λ a b. elim apart [ | inl x ↦ absurd (omega only (a, x)) | inr x ↦ absurd (omega only (b, x)) ],
+        λ a _. absurd (omega only (a, within')))
+
+  pub untouched_otherV : Untouched d (hi * dh) dh i t t true j (2 * d + hi' * dh + c)
+  untouched_otherV =
+      (λ _ b _. absurd (omega only (b, within)),
+        λ _ b. absurd (omega only (b, within)),
+        λ a b. elim apart [ | inl x ↦ absurd (omega only (a, x)) | inr x ↦ absurd (omega only (b, x)) ])
+
+-- nor the query windows of the other rows of its own head
+pub untouched_rowQ : (d dh h hi i j c t : ℕ) → j ≢ i → hi < h → c < dh → h * dh ≡ d → Untouched d (hi * dh) dh i t t true j (hi * dh + c)
+untouched_rowQ d dh h hi i j c t ne lt cl hdh =
+    let within : hi * dh + dh ≤ d = omega only (mul-suc-le hi h dh lt, hdh) in
+    (λ _ _ e. absurd (ne e), λ a _. absurd (omega only (a, cl, within)), λ a _. absurd (omega only (a, cl, within)))
+
+-- ---- the folds of (batch item bi, head hi), under the kernel's hypotheses
+
+mod _ (qkv w g : List Float) (d t h dh : ℕ) (scale : Float) (hyp : AttnHyp t d qkv w g scale) (hdh : h * dh ≡ d)
+    (hpos : 0 < h) (bi hi : ℕ) where
+
+  b15 : Q.◌≤◌ Q.𝟘 (Q.nat (2 ^ 15))
+  b15 = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+
+  pub gv_bd : (i c : ℕ) → IsFinite (Gv g d t bi i c) × Q.◌≤◌ (Q.abs (val (Gv g d t bi i c))) (Q.nat (2 ^ 15))
+  gv_bd i c = entry_bd _ g hyp.4 b15 _
+
+  pub qv_bd : (i c : ℕ) → IsFinite (Qv qkv d t bi i c) × Q.◌≤◌ (Q.abs (val (Qv qkv d t bi i c))) (Q.nat (2 ^ 15))
+  qv_bd i c = entry_bd _ qkv hyp.2 b15 _
+
+  pub kv_bd : (j c : ℕ) → IsFinite (Kv qkv d t bi j c) × Q.◌≤◌ (Q.abs (val (Kv qkv d t bi j c))) (Q.nat (2 ^ 15))
+  kv_bd j c = entry_bd _ qkv hyp.2 b15 _
+
+  pub vv_bd : (j c : ℕ) → IsFinite (Vv qkv d t bi j c) × Q.◌≤◌ (Q.abs (val (Vv qkv d t bi j c))) (Q.nat (2 ^ 15))
+  vv_bd j c = entry_bd _ qkv hyp.2 b15 _
+
+  pub wv_bd : (i j : ℕ) → IsFinite (Wv w h t bi hi i j) × Q.◌≤◌ (Q.abs (val (Wv w h t bi hi i j))) Q.𝟙
+  wv_bd i j = entry_bd _ w hyp.3 (SR.lin tt (reify SR.atom) unfold SR.follows in tt) _
+
+  dh20 : dh ≤ 2 ^ 20
+  dh20 = omega only (mul-suc-le 0 h dh hpos, hdh, hyp.1)
+
+  t20 : t ≤ 2 ^ 20
+  t20 = hyp.0
+
+  -- d weights[i, j]: finite and at most 2 ^ 51
+  pub sPg_bd : (i j : ℕ) → IsFinite (sPg qkv g d t dh bi hi i j) × Q.◌≤◌ (Q.abs (val (sPg qkv g d t dh bi hi i j))) (Q.nat (2 ^ 51))
+  sPg_bd i j =
+      let M : Q.◌≤◌ (Q.nat dh) (Q.nat (2 ^ 20)) = nat_mono dh (2 ^ 20) dh20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat dh) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (λ e. Gv g d t bi i (hi * dh + e)) (λ e. Vv qkv d t bi j (hi * dh + e)) dh (Q.nat (2 ^ 15)) (Q.nat (2 ^ 15))
+          dh20 b15 b15 cap (λ e _. gv_bd i (hi * dh + e)) (λ e _. vv_bd j (hi * dh + e)) in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- the dot of row i: at most 2 ^ 72
+  pub dotg_bd : (i : ℕ) → IsFinite (dotg qkv w g d t h dh bi hi i) × Q.◌≤◌ (Q.abs (val (dotg qkv w g d t h dh bi hi i))) (Q.nat (2 ^ 72))
+  dotg_bd i =
+      let M : Q.◌≤◌ (Q.nat t) (Q.nat (2 ^ 20)) = nat_mono t (2 ^ 20) t20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat t) (Q.nat (2 ^ 51))) Q.𝟙) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (sPg qkv g d t dh bi hi i) (Wv w h t bi hi i) t (Q.nat (2 ^ 51)) Q.𝟙 t20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cap
+          (λ j _. sPg_bd i j) (λ j _. wv_bd i j) in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- d scores[i, j]: its two factors and itself with the values of the rounded operations, finite, and at
+  -- most 2 ^ 86
+  pub dSg_bd : (i j : ℕ)
+      → HasVal (F.mul binary32 scale (Wv w h t bi hi i j)) (fl binary32 (Q.◌*◌ (val scale) (val (Wv w h t bi hi i j))))
+        × HasVal (F.sub binary32 (sPg qkv g d t dh bi hi i j) (dotg qkv w g d t h dh bi hi i))
+            (fl binary32 (Q.◌-◌ (val (sPg qkv g d t dh bi hi i j)) (val (dotg qkv w g d t h dh bi hi i))))
+        × HasVal (dSg qkv w g d t h dh scale bi hi i j)
+            (fl binary32 (Q.◌*◌ (val (F.mul binary32 scale (Wv w h t bi hi i j))) (val (F.sub binary32 (sPg qkv g d t dh bi hi i j) (dotg qkv w g d t h dh bi hi i)))))
+        × Q.◌≤◌ (Q.abs (val (dSg qkv w g d t h dh scale bi hi i j))) (Q.nat (2 ^ 86))
+  dSg_bd i j =
+      let (wF, wB) = wv_bd i j in
+      let (pF, pB) = sPg_bd i j in
+      let (dF, dB) = dotg_bd i in
+      let P = sPg qkv g d t dh bi hi i j in
+      let D = dotg qkv w g d t h dh bi hi i in
+      let sw : Q.◌≤◌ (Q.abs (Q.◌*◌ (val scale) (val (Wv w h t bi hi i j)))) (Q.nat (2 ^ 10)) =
+        SR.lin (mul_le (val scale) (val (Wv w h t bi hi i j)) _ _ hyp.6 wB) (reify SR.atom) unfold SR.follows in tt in
+      let P1 = prod_val scale (Wv w h t bi hi i j) hyp.5 wF (SR.lin sw (reify SR.atom) unfold SR.follows in tt) in
+      let p1b : Q.◌≤◌ (Q.abs (val (F.mul binary32 scale (Wv w h t bi hi i j)))) (Q.nat (2 ^ 11)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 11))) (sym P1.1) (SR.lin (fl_le _ _ sw) (reify SR.atom) unfold SR.follows in tt) in
+      let diff = Q.◌-◌ (val P) (val D) in
+      let turn : diff ≡ Q.◌+◌ (val P) (Q.neg (val D)) = SR.ring (reify SR.atom) unfold SR.alike in tt in
+      let db : Q.◌≤◌ (Q.abs diff) (Q.nat (2 ^ 73)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 73))) (sym turn)
+          (SR.lin (Ord.abs-add ℚ_algebra (val P) (Q.neg (val D)) & Ord.abs-neg ℚ_algebra (val D) & pB & dB) (reify SR.atom) unfold SR.follows in tt) in
+      let S2 = sub_val binary32 P D pF dF (in_range _ (SR.lin db (reify SR.atom) unfold SR.follows in tt)) in
+      let s2b : Q.◌≤◌ (Q.abs (val (F.sub binary32 P D))) (Q.nat (2 ^ 74)) =
+        subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 74))) (sym S2.1) (SR.lin (fl_le _ _ db) (reify SR.atom) unfold SR.follows in tt) in
+      let pr : Q.◌≤◌ (Q.abs (Q.◌*◌ (val (F.mul binary32 scale (Wv w h t bi hi i j))) (val (F.sub binary32 P D)))) (Q.nat (2 ^ 85)) =
+        SR.lin (mul_le _ _ _ _ p1b s2b) (reify SR.atom) unfold SR.follows in tt in
+      let P3 = prod_val _ _ P1.0 S2.0 (SR.lin pr (reify SR.atom) unfold SR.follows in tt) in
+      (P1, S2, P3, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 86))) (sym P3.1) (SR.lin (fl_le _ _ pr) (reify SR.atom) unfold SR.follows in tt))
+
+  -- the key gradient's fold over the first k rows: at most 2 ^ 123
+  pub dKacc_bd : (j c k : ℕ) → k ≤ t
+      → IsFinite (dKacc qkv w g d t h dh scale bi hi j c k) × Q.◌≤◌ (Q.abs (val (dKacc qkv w g d t h dh scale bi hi j c k))) (Q.nat (2 ^ 123))
+  dKacc_bd j c k kt =
+      let k20 : k ≤ 2 ^ 20 = omega only (kt, t20) in
+      let M : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) k20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) (Q.nat (2 ^ 86))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (λ i. dSg qkv w g d t h dh scale bi hi i j) (λ i. Qv qkv d t bi i (hi * dh + c)) k (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) k20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) b15 cap (λ i _. let (_, _, P3, b3) = dSg_bd i j in (P3.0, b3)) (λ i _. qv_bd i (hi * dh + c)) in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- the value gradient's fold over the first k rows: at most 2 ^ 37
+  pub dVacc_bd : (j c k : ℕ) → k ≤ t
+      → IsFinite (dVacc w g d t h dh bi hi j c k) × Q.◌≤◌ (Q.abs (val (dVacc w g d t h dh bi hi j c k))) (Q.nat (2 ^ 37))
+  dVacc_bd j c k kt =
+      let k20 : k ≤ 2 ^ 20 = omega only (kt, t20) in
+      let M : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) k20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) Q.𝟙) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (λ i. Wv w h t bi hi i j) (λ i. Gv g d t bi i (hi * dh + c)) k Q.𝟙 (Q.nat (2 ^ 15)) k20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) b15 cap (λ i _. wv_bd i j) (λ i _. gv_bd i (hi * dh + c)) in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)
+
+  -- the query gradient of row i: at most 2 ^ 123
+  pub dQfold_bd : (i c : ℕ)
+      → IsFinite (dQfold qkv w g d t h dh scale bi hi i c) × Q.◌≤◌ (Q.abs (val (dQfold qkv w g d t h dh scale bi hi i c))) (Q.nat (2 ^ 123))
+  dQfold_bd i c =
+      let M : Q.◌≤◌ (Q.nat t) (Q.nat (2 ^ 20)) = nat_mono t (2 ^ 20) t20 in
+      let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat t) (Q.nat (2 ^ 86))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+        SR.lin M (reify SR.atom) unfold SR.follows in tt in
+      let (S, _, _, size) = dot_gen (dSg qkv w g d t h dh scale bi hi i) (λ j. Kv qkv d t bi j (hi * dh + c)) t (Q.nat (2 ^ 86)) (Q.nat (2 ^ 15)) t20
+          (SR.lin tt (reify SR.atom) unfold SR.follows in tt) b15 cap (λ j _. let (_, _, P3, b3) = dSg_bd i j in (P3.0, b3)) (λ j _. kv_bd j (hi * dh + c)) in
+      (S, SR.lin (size & M) (reify SR.atom) unfold SR.follows in tt)

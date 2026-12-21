@@ -5,8 +5,10 @@
 //!
 //! The contracts say what each kernel needs of its slices; with them, the kernels marked
 //! `#[never_panics]` are proved never to index out of bounds or overflow (in this dialect every such
-//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims, except
-//! the two numeric clauses of `adam_step` and `row_loss`, which `docs/PROVING.md` describes.
+//! fault would panic, so the proof is that no check can ever fire). Float values carry no claims beyond
+//! the two numeric clauses of `adam_step` and `row_loss` and the clauses of the unary and backward kernels
+//! (`un_scalar`, `un_deriv`, `unary_bwd`, `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`,
+//! `layernorm_rows_bwd`, `attention_bwd` and their helpers), which `docs/PROVING.md` describes.
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;
@@ -20,8 +22,12 @@ ghost { from Rattle.rt_tensor.specs use Moderate, FromZeroTo, IsEpsilon, NonNega
 ghost { from Rattle.rt_tensor.specs.Calculus use DerivModel, ForwardModel, BackwardElement, SigmoidModel, GluElement, CrossEntropyElement };
 ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement };
 ghost { from Rattle.core.specs.Sequences.Slice use between };
-ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
+ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
+ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
 ghost { from RattleIeee.Float use Float };
+ghost { from RattleFloats.Ieee use rounded, binary32 };
+ghost { from reals.Rational.Rat use ℚ };
 
 const LANES: usize = 8;
 type F8 = f32x8;
@@ -39,11 +45,14 @@ pub fn threads() -> usize {
     if count > 32 { 32 } else if count == 0 { 1 } else { count }
 }
 
+/// Every element becomes `value`.
 #[never_panics]
 pub fn fill(x: &mut [f32], value: f32)
-    ensures { length x.new ≡ length x.old }
+    ensures { (length x.new ≡ length x.old) × ((i : ℕ) (v : Float) → item_at x.new i ≡ Some v → v ≡ value) }
 {
-    x.fill(value);
+    for i in 0..x.len() {
+        x[i] = value;
+    }
 }
 
 // ---------------------------------------------------------------- elementwise
@@ -1234,7 +1243,13 @@ fn attention_row(o: &mut [f32], wrow: &mut [f32], tokens: &[f32], i: usize, limi
     }
 }
 
-/// The gradient of `attention_fwd` with respect to qkv, given the gradient of its output.
+/// The gradient of `attention_fwd` with respect to qkv, given the gradient of its output. The clause
+/// (`AttnGradFull` in `specs/Calculus/AttentionBwd.antt`): with at most 2^20 tokens and channels, every token
+/// and output gradient finite and at most 2^15 in magnitude, every weight at most 1 and the scale at most
+/// 2^10, every gradient written for a query, key or value coordinate of a head has the value of the fold of
+/// rounded terms the kernel computes, and that value is within the stated error of the exact formula: for a
+/// query or key gradient (6 t + 3 dh + 15) 2^-24 of the size of its terms plus an underflow part, for a value
+/// gradient (2 t + 2) 2^-24 of the size of its terms plus 3 t 2^-150 (`WithinQ`, `WithinK`, `WithinV`).
 #[never_panics]
 pub fn attention_bwd(dqkv: &mut [f32], dout: &[f32], weights: &[f32], qkv: &[f32], b: usize, t: usize, d: usize, h: usize, scale: f32)
     requires {
@@ -1242,6 +1257,7 @@ pub fn attention_bwd(dqkv: &mut [f32], dout: &[f32], weights: &[f32], qkv: &[f32
         × (length qkv.now ≡ b * (t * (3 * d))) × (length dqkv.old ≡ b * (t * (3 * d)))
         × (length dout.now ≡ b * (t * d)) × (length weights.now ≡ b * h * (t * t))
     }
+    ensures { AttnHyp t d qkv.now weights.now dout.now scale → AttnGradFull b t d h (d / h) qkv.now weights.now dout.now scale dqkv.new }
 {
     fill(dqkv, 0.0);
     if b == 0 || t == 0 {
@@ -1271,51 +1287,93 @@ pub fn attention_bwd(dqkv: &mut [f32], dout: &[f32], weights: &[f32], qkv: &[f32
     }
 }
 
+/// The dot product of two rows of equal length, summed from 0.0 in order. The clause: for finite rows bounded
+/// as `DotHyp` says, the result is the fold `fsum` of the rounded products (`Folds.fsum`, `Folds.prods`), exactly
+/// when the rows have a term and up to the sign of zero when they are empty.
+#[never_panics]
+fn row_dot(a: &[f32], b: &[f32]) -> f32
+    requires { length a.now ≡ length b.now }
+    ensures {
+        (A B : ℚ) → DotHyp A B a.now b.now
+        → (0 < length a.now → result ≡ fsum (prods (entry a.now) (entry b.now)) (length a.now))
+          × (rounded binary32 result ≡ fsum (prods (entry a.now) (entry b.now)) (length a.now))
+    }
+{
+    let mut s = 0.0f32;
+    for e in 0..a.len() {
+        s += a[e] * b[e];
+    }
+    s
+}
+
+/// dst[e] += c * x[e] for every e: one rounded product and one rounded sum per element.
+#[never_panics]
+fn axpy_into(dst: &mut [f32], c: f32, x: &[f32])
+    requires { length dst.old ≡ length x.now }
+    ensures {
+        (C X O : ℚ) → AxpyHyp C X O c x.now dst.old
+        → (length dst.new ≡ length dst.old)
+          × ((e : ℕ) (o v r : Float) → item_at dst.old e ≡ Some o → item_at x.now e ≡ Some v → item_at dst.new e ≡ Some r → AxpyElement c o v r)
+    }
+{
+    for e in 0..x.len() {
+        dst[e] += c * x[e];
+    }
+}
+
 /// The backward pass of one query row of one head, given the row's softmax weights `wrow` and the
 /// gradient `y` of its output: adds to the gradients of the values, the query and the keys in `dtokens`.
-/// `dw` is scratch space of t values.
+/// `dw` is scratch space of t values. The operations are those of the fused loops they replace, in the
+/// same order per value: d weights[i, j] = y . v_j (`row_dot`), v_j collects weights[i, j] * y (`axpy_into`),
+/// dot = sum_j d weights[i, j] * weights[i, j], d scores[i, j] = scale * weights[i, j] * (d weights[i, j] - dot),
+/// q_i collects d scores[i, j] * k_j and every k_j receives d scores[i, j] * q_i. The clause (`RowHyp`, `RowOut`
+/// in `specs/Calculus/AttentionBwd.antt`): with the inputs bounded as the kernel's clause asks, a head of at least
+/// one column, the head's key and value windows of `dtokens` finite and at most 2^124 and row i's query window
+/// still 0, every value window gains the rounded product `wrow[j] * y[c]` by one rounded addition, every key window
+/// gains the rounded product `d scores[i, j] * q_i[c]` the same way (and keeps its float where `d scores[i, j]` is
+/// 0, the terms the kernel skips), row i's query window ends at the fold of `d scores[i, j] * k_j[c]` over j, and
+/// no other position of `dtokens` changes.
 #[never_panics]
 fn attention_row_bwd(dtokens: &mut [f32], dw: &mut [f32], tokens: &[f32], wrow: &[f32], y: &[f32], i: usize, t: usize, d: usize, head: usize, head_end: usize, scale: f32)
     requires {
         (length tokens.now ≡ t * (3 * d)) × (length dtokens.old ≡ t * (3 * d)) × (length wrow.now ≡ t) × (length dw.old ≡ t)
         × (length y.now ≡ head_end - head) × (i < t) × (head ≤ head_end) × (head_end ≤ d)
     }
+    ensures {
+        RowHyp t d head (head_end - head) i tokens.now wrow.now y.now scale dtokens.old
+        → RowOut t d head (head_end - head) tokens.now wrow.now y.now scale i dtokens.old dtokens.new
+    }
 {
     let width = 3 * d;
     let token_i = &tokens[i * width..(i + 1) * width];
     let q_i = &token_i[head..head_end];
-    // d weights[i, j] = y . v_j, and v_j collects weights[i, j] * y.
-    let mut dot = 0.0f32;
+    // d weights[i, j] = y . v_j, kept in dw, and v_j collects weights[i, j] * y.
     for j in 0..t {
-        let wij = wrow[j];
         let token_j = &tokens[j * width..(j + 1) * width];
         let v_j = &token_j[2 * d + head..2 * d + head_end];
+        dw[j] = row_dot(y, v_j);
         let dtoken_j = &mut dtokens[j * width..(j + 1) * width];
         let dv_j = &mut dtoken_j[2 * d + head..2 * d + head_end];
-        let mut s = 0.0f32;
-        for e in 0..y.len() {
-            s += y[e] * v_j[e];
-            dv_j[e] += wij * y[e];
-        }
-        dw[j] = s;
-        dot += s * wij;
+        axpy_into(dv_j, wrow[j], y);
     }
-    // d scores[i, j] = scale * weights[i, j] * (d weights[i, j] - dot), kept in dw; then dq_i collects
-    // d scores[i, j] * k_j, and every dk_j receives d scores[i, j] * q_i.
+    let dot = row_dot(dw, wrow);
+    // d scores[i, j] = scale * weights[i, j] * (d weights[i, j] - dot), in place of d weights.
+    for j in 0..t {
+        dw[j] = scale * wrow[j] * (dw[j] - dot);
+    }
+    // dq_i collects d scores[i, j] * k_j.
     let dtoken_i = &mut dtokens[i * width..(i + 1) * width];
     let dq_i = &mut dtoken_i[head..head_end];
     for j in 0..t {
-        let ds = scale * wrow[j] * (dw[j] - dot);
-        dw[j] = ds;
+        let ds = dw[j];
         if ds == 0.0 {
             continue;
         }
         let token_j = &tokens[j * width..(j + 1) * width];
         let k_j = &token_j[d + head..d + head_end];
-        for e in 0..dq_i.len() {
-            dq_i[e] += ds * k_j[e];
-        }
+        axpy_into(dq_i, ds, k_j);
     }
+    // Every dk_j receives d scores[i, j] * q_i.
     for j in 0..t {
         let ds = dw[j];
         if ds == 0.0 {
@@ -1323,9 +1381,7 @@ fn attention_row_bwd(dtokens: &mut [f32], dw: &mut [f32], tokens: &[f32], wrow: 
         }
         let dtoken_j = &mut dtokens[j * width..(j + 1) * width];
         let dk_j = &mut dtoken_j[d + head..d + head_end];
-        for e in 0..dk_j.len() {
-            dk_j[e] += ds * q_i[e];
-        }
+        axpy_into(dk_j, ds, q_i);
     }
 }
 

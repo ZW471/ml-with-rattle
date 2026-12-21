@@ -260,10 +260,56 @@ What we learned stating and proving that the backward kernels are derivatives (`
   `lin` reads `largest binary32` as a number, so an `in_range` with a `2^127` cap closes the range
   goals. The default tactic proved the second loop's init and the kernel's `loop-r-init` and `returns`
   on its own.
+- **Attention, December 2026.** `attention_bwd` got its clause the same way, in three layers: the row
+  body moved into `attention_row_bwd` (one query row of one head), its dot products into `row_dot` and
+  its accumulations into `axpy_into`, each with a clause of its own (`DotHyp`, `AxpyHyp`, `AxpyElement`
+  in `specs/Calculus/AttentionBwd.antt`); the row helper's clause (`RowHyp → RowOut`) says what every
+  position of the batch item's gradients holds afterwards; the kernel's three loops lift it
+  (`proofs/AttentionKernel.antt`). What differed from the row kernels: the key and value gradients
+  accumulate across the query rows, so the loop over the rows carries the state of every window of the
+  head (`HeadPart`: the rows done hold their query folds, the key and value windows the folds over the
+  rows so far) and the loops over heads and batch items carry which are done (`HeadDone`) and which
+  still hold the zeros (`HeadZero`), so `fill` needed a clause too. The row helper writes through a
+  subslice of a subslice (`dv_j` inside `dtoken_j` inside `dtokens`), so a position's fate comes from
+  two `picks` splices at once (`proofs/Splices.antt`: `lend2_same`, `lend2_in`); the facts are the two
+  `checked_subslice-*.ensures.picks`, `known.end-dtoken_j`, `known.end-dv_j` and the callee's
+  `known.borrow-axpy_into.new`. The hypotheses had to be what the kernel can prove: a bound on every
+  position of the gradients could not be lifted (the kernel's proof has no division arithmetic for the
+  positions of the other heads), so `RowHyp` bounds only the head's own windows (`WindowsIn`) and asks
+  that row `i`'s query window still be 0, which makes the query invariant unconditional; `(2 n + 2) u ≤
+  1/8` is false at `n = 2^20` (it is just above `1/8`, so the proofs bound it by `1/4`, and the clause's
+  constants grew from 14 to 15); and
+  `row_dot` of no terms returns the literal `0.0f32`, not the rounded `+0` of the fold, so the row
+  helper asks for `0 < dh` and the kernel's loop case-splits on `dec_lt 0 dh` (with `dh = 0` the head
+  has no columns and the clause holds vacuously). The skipped terms (`if ds == 0.0 { continue; }`) give
+  `known.if-ds-eq0.is : float_eq x (float_of_bits binary32 0) ≡ true` (or `≡ false`), which `eq_iff`
+  of `RattleFloats.Proofs.FloatOps` turns into `val x ≡ 0`; a term of value 0 keeps the fold's value
+  (`fsum_skip`, from `fl-val` with `add-fits binary32`), and `RowState` states the key window both
+  ways (`AxpyElement` where `dS` is not zero, the old float where it is).
+- **Small pitfalls of the attention proofs, December 2026.** There is no type ascription `(e : T)`:
+  write a typed `let x : T = e in`, and type a `let` whose body is a `λ` ending in `elim`. `omega only ()`
+  with no facts is a parse error (`omega`). `rw` with an `eqb i a` equation also rewrites inside the
+  abbrevs that mention it (`upd2`), so a term proved against the old statement no longer fits; transport
+  with `subst` and an explicit motive. `get_elem?-eq-get_or _ v p` with the list left `_` leaves omega's
+  goal undetermined (write the list), and `get_elem?-eq-none l {n = k} p` needs its implicit index. The
+  ℚ solver's atoms are syntactic: `abs (val r - q)` and `abs (val fold - q)` are two atoms until a `subst`
+  along `val r ≡ val fold`, `|s W| E` is not `S W E` until the product's `abs` is split (`Ord.abs-mul`
+  with explicit arguments, or `mul_le`), and a constant times a size (`epsQ t dh * QaG`) enters a `lin`
+  as `multiple (QaG ...) epsQ_is`. `val (float_of_bits binary32 0) ≡ 0` is not `refl`, since ℚ is a
+  quotient: `SR.ring (reify SR.atom) unfold SR.alike in tt` under `unfolding val`, and the zero's bound
+  needs `subst ... (sym (val-zero false (pos 0)))`. An element the goal states with `get_elem?` and the
+  spec with `get_or` goes through `get_or-eq_default`. `nat_mono (e + 1) n` wants `e + 1 ≤ n`, not
+  `e < n`. A module-level definition that is not an `abbrev` neither unfolds nor may appear in a `pub`
+  signature (write the literal, or make it an `abbrev`), and a lemma of a parametrized module takes the
+  module's parameters first. `refl` is `from std.Path use refl`, `List` comes from
+  `RattleGenerated.Prelude`, `%` is `◌%◌`. While a kernel's goal is open the proved build fails, so the
+  test harness cannot run: test a restructuring in a copy of the tree with the open clause stripped.
 - **The standalone checker.** The host's `rattle/build/cargo/release/antt` checks a scratch project
   that mounts `std`, `native`, `reals` (and `RattleFloats`, `RattleIeee`, `RattleIntegers`, `RattleSep`
   for float lemmas) in about two seconds a round, against a minute and more for the Bazel dev loop:
-  prove the mathematics there, then move the file under `specs/` or `proofs/` and fix its imports.
+  prove the mathematics there, then move the file under `specs/` or `proofs/` and fix its imports. A crate file that imports
+  `RattleGenerated.Prelude` needs those imports rewritten to `std.List` and `std.Option` there, and one
+  that imports `Rattle.core.specs` (`Steps`, `Reals`, `Loss`) cannot be mounted at all.
 - **The chain rule through the graph, December 2026.** What proving `graph_chain_rule` taught. A loop
   invariant may live in any universe: the `-given` record's `loop-x : ... → Type κ` takes κ from the
   invariant, but all loops of one function share it, and the function must then be declared at that

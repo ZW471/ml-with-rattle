@@ -1,0 +1,342 @@
+-- What `attention_bwd` computes, on the values of its floats. One batch item's tokens are a list of
+-- t * 3d values (query, key and value of each token side by side), one head covers the columns
+-- head .. head + dh of each third, the saved weights of one (batch item, head) are t * t values and the
+-- gradient of the output t * d. The kernel sums rounded terms as the row kernels do: every sum here is
+-- the fold `fsum` of `Folds` (+0, then one rounded addition per term). The exact formulas these folds
+-- approximate, and the proof that they are the derivatives of attention, are in `Attention`.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use get_elem?, length
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+pub from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use underflow_error, unit_error
+
+-- ---- 1. hypotheses on lists of floats
+
+-- every element finite and at most B in magnitude
+abbrev pub Bounded : ℚ → List Float → Type 0
+Bounded B xs = (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) B
+
+-- the hypotheses of `row_dot`: at most 2 ^ 20 terms, bounded by A and B, with n A B at most 2 ^ 123
+abbrev pub DotHyp : ℚ → ℚ → List Float → List Float → Type 0
+DotHyp A B a b =
+    N.◌≤◌ (length a) (2 ^ 20) × Q.◌≤◌ Q.𝟘 A × Q.◌≤◌ Q.𝟘 B
+    × Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length a)) A) B) (Q.nat (2 ^ 123))
+    × Bounded A a × Bounded B b
+
+-- the hypotheses of `axpy_into`: c bounded by C, the row by X, the accumulator by O, with C X + O at most 2 ^ 125
+abbrev pub AxpyHyp : ℚ → ℚ → ℚ → Float → List Float → List Float → Type 0
+AxpyHyp C X O c x old =
+    Q.◌≤◌ Q.𝟘 C × Q.◌≤◌ Q.𝟘 X × Q.◌≤◌ Q.𝟘 O × IsFinite c × Q.◌≤◌ (Q.abs (val c)) C
+    × Bounded X x × Bounded O old × Q.◌≤◌ (Q.◌+◌ (Q.◌*◌ C X) O) (Q.nat (2 ^ 125))
+
+-- the element e of the accumulator after `axpy_into`: fl (old + fl (c x_e))
+abbrev pub AxpyElement : Float → Float → Float → Float → Type 0
+AxpyElement c o v r = HasVal r (fl binary32 (Q.◌+◌ (val o) (fl binary32 (Q.◌*◌ (val c) (val v)))))
+
+-- ---- 2. one query row of one head, on the row helper's own lists
+
+-- the query, key and value coordinates of a token, within the head's columns
+abbrev pub qv : List Float → ℕ → ℕ → ℕ → ℕ → Float
+qv tok d head i e = entry tok (N.◌+◌ (N.◌+◌ (N.◌*◌ i (N.◌*◌ 3 d)) head) e)
+
+abbrev pub kv : List Float → ℕ → ℕ → ℕ → ℕ → Float
+kv tok d head j e = entry tok (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) d) head) e)
+
+abbrev pub vv : List Float → ℕ → ℕ → ℕ → ℕ → Float
+vv tok d head j e = entry tok (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) (N.◌*◌ 2 d)) head) e)
+
+-- d weights[i, j] = y . v_j over the head's dh columns
+abbrev pub sP : List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+sP tok y d head dh j = fsum (prods (entry y) (vv tok d head j)) dh
+
+-- dot = Σ_j d weights[i, j] weights[i, j]
+abbrev pub dotv : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+dotv tok y w d head dh t = fsum (prods (sP tok y d head dh) (entry w)) t
+
+-- d scores[i, j] = (scale weights[i, j]) (d weights[i, j] - dot)
+abbrev pub dSv : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → Float
+dSv tok y w d head dh t scale j =
+    F.mul binary32 (F.mul binary32 scale (entry w j)) (F.sub binary32 (sP tok y d head dh j) (dotv tok y w d head dh t))
+
+-- dq_i[c] = Σ_j d scores[i, j] k_j[c]
+abbrev pub dQv : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → Float
+dQv tok y w d head dh t scale c = fsum (λ j. F.mul binary32 (dSv tok y w d head dh t scale j) (kv tok d head j c)) t
+
+-- The row helper's hypotheses on its inputs: sizes (a head of at least one column), and every input finite
+-- and bounded (tokens and the output gradient by 2 ^ 15, the weights by 1, the scale by 2 ^ 10).
+abbrev pub RowHypIn : ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → Type 0
+RowHypIn t d dh tok w y scale =
+    N.◌≤◌ t (2 ^ 20) × N.◌≤◌ d (2 ^ 20) × N.◌<◌ 0 dh × N.◌≤◌ dh d
+    × Bounded (Q.nat (2 ^ 15)) tok × Bounded Q.𝟙 w × Bounded (Q.nat (2 ^ 15)) y
+    × IsFinite scale × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+-- and on the gradients accumulated so far, in the head's own windows: the value and key windows finite and
+-- at most 2 ^ 124 in magnitude, row i's query window still 0
+abbrev pub WindowsIn : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+WindowsIn t d head dh i old =
+    ((j c : ℕ) (o : Float) → N.◌<◌ j t → N.◌<◌ c dh
+        → get_elem? old (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) (N.◌*◌ 2 d)) head) c) ≡ Some o
+        → IsFinite o × Q.◌≤◌ (Q.abs (val o)) (Q.nat (2 ^ 124)))
+    × ((j c : ℕ) (o : Float) → N.◌<◌ j t → N.◌<◌ c dh
+        → get_elem? old (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) d) head) c) ≡ Some o
+        → IsFinite o × Q.◌≤◌ (Q.abs (val o)) (Q.nat (2 ^ 124)))
+    × ((c : ℕ) (o : Float) → N.◌<◌ c dh → get_elem? old (N.◌+◌ (N.◌+◌ (N.◌*◌ i (N.◌*◌ 3 d)) head) c) ≡ Some o → HasVal o Q.𝟘)
+
+abbrev pub RowHyp : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → List Float → Type 0
+RowHyp t d head dh i tok w y scale old = RowHypIn t d dh tok w y scale × WindowsIn t d head dh i old
+
+-- A column of token j that the row's backward has not touched when the value windows of the tokens
+-- before nv, the key windows of the tokens before nk and (if qd) the query window of row i are done:
+-- outside the head's three windows, or in a window of a token not yet reached.
+abbrev pub Untouched : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+Untouched d head dh i nv nk qd j col =
+    (N.◌≤◌ head col → N.◌<◌ col (N.◌+◌ head dh) → j ≡ i → qd ≡ false)
+    × (N.◌≤◌ (N.◌+◌ d head) col → N.◌<◌ col (N.◌+◌ (N.◌+◌ d head) dh) → N.◌≤◌ nk j)
+    × (N.◌≤◌ (N.◌+◌ (N.◌*◌ 2 d) head) col → N.◌<◌ col (N.◌+◌ (N.◌+◌ (N.◌*◌ 2 d) head) dh) → N.◌≤◌ nv j)
+
+-- The batch item's gradients part way through the row's backward: the value columns of the head of the
+-- tokens before nv have gained weights[i, j] y_c; the key columns of the tokens before nk have gained
+-- d scores[i, j] q_i[c] where d scores[i, j] is not zero and kept their float where it is; if qd, row i's
+-- query columns hold the fold dQv (they held 0); every other position keeps its float.
+abbrev pub RowState : ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → ℕ → ℕ → ℕ → Bool → List Float → List Float → Type 0
+RowState t d head dh tok w y scale i nv nk qd old new =
+    (length new ≡ length old)
+    × ((j c : ℕ) (o r : Float) → N.◌<◌ j nv → N.◌<◌ c dh
+        → get_elem? old (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) (N.◌*◌ 2 d)) head) c) ≡ Some o
+        → get_elem? new (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) (N.◌*◌ 2 d)) head) c) ≡ Some r
+        → AxpyElement (entry w j) o (entry y c) r)
+    × ((j c : ℕ) (o r : Float) → N.◌<◌ j nk → N.◌<◌ c dh
+        → get_elem? old (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) d) head) c) ≡ Some o
+        → get_elem? new (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) d) head) c) ≡ Some r
+        → (¬ (val (dSv tok y w d head dh t scale j) ≡ Q.𝟘) → AxpyElement (dSv tok y w d head dh t scale j) o (qv tok d head i c) r)
+          × (val (dSv tok y w d head dh t scale j) ≡ Q.𝟘 → r ≡ o))
+    × (qd ≡ true → (c : ℕ) (r : Float) → N.◌<◌ c dh
+        → get_elem? new (N.◌+◌ (N.◌+◌ (N.◌*◌ i (N.◌*◌ 3 d)) head) c) ≡ Some r
+        → HasVal r (val (dQv tok y w d head dh t scale c)))
+    × ((j col : ℕ) (o r : Float) → N.◌<◌ j t → N.◌<◌ col (N.◌*◌ 3 d) → Untouched d head dh i nv nk qd j col
+        → get_elem? old (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) col) ≡ Some o
+        → get_elem? new (N.◌+◌ (N.◌*◌ j (N.◌*◌ 3 d)) col) ≡ Some r → r ≡ o)
+
+-- What one call of the row helper does to the batch item's gradients: every token's value and key
+-- windows of the head and row i's query window are done.
+abbrev pub RowOut : ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → ℕ → List Float → List Float → Type 0
+RowOut t d head dh tok w y scale i old new = RowState t d head dh tok w y scale i t t true old new
+
+-- ---- 3. the whole kernel: b batch items, h heads of width dh = d / h, on the kernel's own lists
+
+-- the entries of the weights [b h, t, t], the output gradient [b, t, d] and the fused projection [b, t, 3 d]
+abbrev pub Wv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+Wv w h t bi hi i j = entry w (N.◌+◌ (N.◌+◌ (N.◌*◌ (N.◌+◌ (N.◌*◌ bi h) hi) (N.◌*◌ t t)) (N.◌*◌ i t)) j)
+
+abbrev pub Gv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+Gv g d t bi i c = entry g (N.◌+◌ (N.◌+◌ (N.◌*◌ bi (N.◌*◌ t d)) (N.◌*◌ i d)) c)
+
+abbrev pub Qv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+Qv qkv d t bi i c = entry qkv (N.◌+◌ (N.◌+◌ (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) (N.◌*◌ i (N.◌*◌ 3 d))) c)
+
+abbrev pub Kv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+Kv qkv d t bi j c = entry qkv (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) (N.◌*◌ j (N.◌*◌ 3 d))) d) c)
+
+abbrev pub Vv : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+Vv qkv d t bi j c = entry qkv (N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) (N.◌*◌ j (N.◌*◌ 3 d))) (N.◌*◌ 2 d)) c)
+
+-- the folds of (batch item bi, head hi): d weights, the dot of row i, d scores, and the three gradients
+abbrev pub sPg : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+sPg qkv g d t dh bi hi i j =
+    fsum (λ e. F.mul binary32 (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) e)) (Vv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) e))) dh
+
+abbrev pub dotg : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+dotg qkv w g d t h dh bi hi i = fsum (λ j. F.mul binary32 (sPg qkv g d t dh bi hi i j) (Wv w h t bi hi i j)) t
+
+abbrev pub dSg : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → Float
+dSg qkv w g d t h dh scale bi hi i j =
+    F.mul binary32 (F.mul binary32 scale (Wv w h t bi hi i j))
+      (F.sub binary32 (sPg qkv g d t dh bi hi i j) (dotg qkv w g d t h dh bi hi i))
+
+-- the three gradients of (batch item bi, head hi): folds over the first k rows for the keys and values
+abbrev pub dVacc : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+dVacc w g d t h dh bi hi j c k = fsum (λ i. F.mul binary32 (Wv w h t bi hi i j) (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))) k
+
+abbrev pub dVfold : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+dVfold w g d t h dh bi hi j c = dVacc w g d t h dh bi hi j c t
+
+abbrev pub dQfold : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → Float
+dQfold qkv w g d t h dh scale bi hi i c =
+    fsum (λ j. F.mul binary32 (dSg qkv w g d t h dh scale bi hi i j) (Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c))) t
+
+abbrev pub dKacc : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+dKacc qkv w g d t h dh scale bi hi j c k =
+    fsum (λ i. F.mul binary32 (dSg qkv w g d t h dh scale bi hi i j) (Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))) k
+
+abbrev pub dKfold : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → Float
+dKfold qkv w g d t h dh scale bi hi j c = dKacc qkv w g d t h dh scale bi hi j c t
+
+-- the positions of head hi's query, key and value coordinate c of token j, o places into a list
+abbrev pub posQ : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+posQ o d dh hi j c = N.◌+◌ (N.◌+◌ (N.◌+◌ o (N.◌*◌ j (N.◌*◌ 3 d))) (N.◌*◌ hi dh)) c
+
+abbrev pub posK : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+posK o d dh hi j c = N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌+◌ o (N.◌*◌ j (N.◌*◌ 3 d))) d) (N.◌*◌ hi dh)) c
+
+abbrev pub posV : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+posV o d dh hi j c = N.◌+◌ (N.◌+◌ (N.◌+◌ (N.◌+◌ o (N.◌*◌ j (N.◌*◌ 3 d))) (N.◌*◌ 2 d)) (N.◌*◌ hi dh)) c
+
+-- head hi of batch item bi, o places into L: its three windows hold the final folds
+abbrev pub HeadDone : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → List Float → Type 0
+HeadDone qkv w g d t h dh scale bi hi o L =
+    ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posQ o d dh hi j c) ≡ Some r → HasVal r (val (dQfold qkv w g d t h dh scale bi hi j c)))
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posK o d dh hi j c) ≡ Some r → HasVal r (val (dKfold qkv w g d t h dh scale bi hi j c)))
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posV o d dh hi j c) ≡ Some r → HasVal r (val (dVfold w g d t h dh bi hi j c)))
+
+-- its three windows hold 0
+abbrev pub HeadZero : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+HeadZero d t dh hi o L =
+    ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posQ o d dh hi j c) ≡ Some r → HasVal r Q.𝟘)
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posK o d dh hi j c) ≡ Some r → HasVal r Q.𝟘)
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posV o d dh hi j c) ≡ Some r → HasVal r Q.𝟘)
+
+-- part way through its rows: the query windows of the rows before i are done and the rest still 0; the
+-- key and value windows hold the folds over the rows before i
+abbrev pub HeadPart : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+HeadPart qkv w g d t h dh scale bi hi i o L =
+    ((j c : ℕ) (r : Float) → N.◌<◌ j i → N.◌<◌ c dh → get_elem? L (posQ o d dh hi j c) ≡ Some r → HasVal r (val (dQfold qkv w g d t h dh scale bi hi j c)))
+    × ((j c : ℕ) (r : Float) → N.◌≤◌ i j → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posQ o d dh hi j c) ≡ Some r → HasVal r Q.𝟘)
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posK o d dh hi j c) ≡ Some r → HasVal r (val (dKacc qkv w g d t h dh scale bi hi j c i)))
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posV o d dh hi j c) ≡ Some r → HasVal r (val (dVacc w g d t h dh bi hi j c i)))
+
+-- batch item bi, o places into L: every head done, or every head 0
+abbrev pub BatchDone : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → List Float → Type 0
+BatchDone qkv w g d t h dh scale bi o L = (hi : ℕ) → N.◌<◌ hi h → HeadDone qkv w g d t h dh scale bi hi o L
+
+abbrev pub BatchZero : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+BatchZero d t h dh o L = (hi : ℕ) → N.◌<◌ hi h → HeadZero d t dh hi o L
+
+-- The kernel's hypotheses: at most 2 ^ 20 tokens and channels, every token and output gradient finite and
+-- at most 2 ^ 15 in magnitude, every weight at most 1, the scale at most 2 ^ 10.
+abbrev pub AttnHyp : ℕ → ℕ → List Float → List Float → List Float → Float → Type 0
+AttnHyp t d qkv w g scale =
+    N.◌≤◌ t (2 ^ 20) × N.◌≤◌ d (2 ^ 20)
+    × Bounded (Q.nat (2 ^ 15)) qkv × Bounded Q.𝟙 w × Bounded (Q.nat (2 ^ 15)) g
+    × IsFinite scale × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+-- The kernel's clause: for every batch item, head, token and head column, the gradient written for the
+-- query, the key and the value of the token has the value of the fold that the exact formula rounds to.
+abbrev pub AttnGrad : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → List Float → Type 0
+AttnGrad b t d h dh qkv w g scale out =
+    (bi : ℕ) → N.◌<◌ bi b → BatchDone qkv w g d t h dh scale bi (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) out
+
+-- ---- 4. the exact formulas the folds round to, the sizes of their terms, and the stated errors
+
+-- dP_ij = G_i · V_j over the head's columns, and the size of its terms
+abbrev pub PqG : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+PqG qkv g d t dh bi hi i j = qs (λ e. Q.◌*◌ (val (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) e))) (val (Vv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) e)))) dh
+
+abbrev pub PaG : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+PaG qkv g d t dh bi hi i j = qs (λ e. Q.abs (Q.◌*◌ (val (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) e))) (val (Vv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) e))))) dh
+
+-- Σ_j dP_ij W_ij, and the size of its terms
+abbrev pub DqG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+DqG qkv w g d t h dh bi hi i = qs (λ j. Q.◌*◌ (PqG qkv g d t dh bi hi i j) (val (Wv w h t bi hi i j))) t
+
+abbrev pub PAG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+PAG qkv w g d t h dh bi hi i = qs (λ j. Q.◌*◌ (PaG qkv g d t dh bi hi i j) (Q.abs (val (Wv w h t bi hi i j)))) t
+
+-- dS_ij = s W_ij (dP_ij - Σ_k dP_ik W_ik), and the size of its terms before the cancellation
+abbrev pub SqG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+SqG qkv w g d t h dh scale bi hi i j =
+    Q.◌*◌ (Q.◌*◌ (val scale) (val (Wv w h t bi hi i j))) (Q.◌-◌ (PqG qkv g d t dh bi hi i j) (DqG qkv w g d t h dh bi hi i))
+
+abbrev pub SaG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+SaG qkv w g d t h dh scale bi hi i j =
+    Q.◌*◌ (Q.◌*◌ (Q.abs (val scale)) (Q.abs (val (Wv w h t bi hi i j)))) (Q.◌+◌ (PaG qkv g d t dh bi hi i j) (PAG qkv w g d t h dh bi hi i))
+
+-- dQ_ic = Σ_j dS_ij K_jc: the exact value, the size of its terms, and the two sizes its underflow part is
+-- measured against
+abbrev pub QqG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+QqG qkv w g d t h dh scale bi hi i c = qs (λ j. Q.◌*◌ (SqG qkv w g d t h dh scale bi hi i j) (val (Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c)))) t
+
+abbrev pub QaG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+QaG qkv w g d t h dh scale bi hi i c = qs (λ j. Q.◌*◌ (SaG qkv w g d t h dh scale bi hi i j) (Q.abs (val (Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c))))) t
+
+abbrev pub QtG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+QtG qkv w g d t h dh bi hi i c =
+    qs (λ j. Q.◌*◌ (Q.◌+◌ Q.𝟙 (Q.◌+◌ (PaG qkv g d t dh bi hi i j) (PAG qkv w g d t h dh bi hi i))) (Q.abs (val (Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c))))) t
+
+abbrev pub QbG : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+QbG qkv d t dh bi hi c = qs (λ j. Q.abs (val (Kv qkv d t bi j (N.◌+◌ (N.◌*◌ hi dh) c)))) t
+
+-- dK_jc = Σ_i dS_ij Q_ic, likewise
+abbrev pub KqG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+KqG qkv w g d t h dh scale bi hi j c = qs (λ i. Q.◌*◌ (SqG qkv w g d t h dh scale bi hi i j) (val (Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c)))) t
+
+abbrev pub KaG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → ℚ
+KaG qkv w g d t h dh scale bi hi j c = qs (λ i. Q.◌*◌ (SaG qkv w g d t h dh scale bi hi i j) (Q.abs (val (Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))))) t
+
+abbrev pub KtG : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+KtG qkv w g d t h dh bi hi j c =
+    qs (λ i. Q.◌*◌ (Q.◌+◌ Q.𝟙 (Q.◌+◌ (PaG qkv g d t dh bi hi i j) (PAG qkv w g d t h dh bi hi i))) (Q.abs (val (Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))))) t
+
+abbrev pub KbG : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+KbG qkv d t dh bi hi c = qs (λ i. Q.abs (val (Qv qkv d t bi i (N.◌+◌ (N.◌*◌ hi dh) c)))) t
+
+-- dV_jc = Σ_i W_ij G_ic, and the size of its terms
+abbrev pub VqG : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+VqG w g d t h dh bi hi j c = qs (λ i. Q.◌*◌ (val (Wv w h t bi hi i j)) (val (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) c)))) t
+
+abbrev pub VaG : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℚ
+VaG w g d t h dh bi hi j c = qs (λ i. Q.abs (Q.◌*◌ (val (Wv w h t bi hi i j)) (val (Gv g d t bi i (N.◌+◌ (N.◌*◌ hi dh) c))))) t
+
+-- the relative parts: (6 t + 3 dh + 15) u for the query and key gradients, (2 t + 2) u for the values
+abbrev pub epsQ : ℕ → ℕ → ℚ
+epsQ t dh = Q.◌*◌ (Q.nat (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 t) (N.◌*◌ 3 dh)) 15)) (unit_error binary32)
+
+abbrev pub epsV : ℕ → ℚ
+epsV t = Q.◌*◌ (Q.nat (N.◌+◌ (N.◌*◌ 2 t) 2)) (unit_error binary32)
+
+-- the underflow parts: 2 ^ -147 against the terms' sizes, 2 ^ -105 against |s| times the row's magnitudes,
+-- and 2 ^ -128; for the values 3 t 2 ^ -150
+abbrev pub tauQ : Float → ℚ → ℚ → ℚ
+tauQ scale qt qb = Q.◌+◌ (Q.◌+◌ (Q.◌*◌ (bit 147) qt) (Q.◌*◌ (Q.◌*◌ (bit 105) (Q.abs (val scale))) qb)) (bit 128)
+
+abbrev pub tauV : ℕ → ℚ
+tauV t = Q.◌*◌ (Q.◌*◌ (Q.nat 3) (Q.nat t)) (underflow_error binary32)
+
+-- r is within the stated error of the exact formula: a query, key or value gradient
+abbrev pub WithinQ : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
+WithinQ qkv w g d t h dh scale bi hi i c r =
+    Q.◌≤◌ (Q.abs (Q.◌-◌ (val r) (QqG qkv w g d t h dh scale bi hi i c)))
+      (Q.◌+◌ (Q.◌*◌ (epsQ t dh) (QaG qkv w g d t h dh scale bi hi i c)) (tauQ scale (QtG qkv w g d t h dh bi hi i c) (QbG qkv d t dh bi hi c)))
+
+abbrev pub WithinK : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → ℕ → Float → Type 0
+WithinK qkv w g d t h dh scale bi hi j c r =
+    Q.◌≤◌ (Q.abs (Q.◌-◌ (val r) (KqG qkv w g d t h dh scale bi hi j c)))
+      (Q.◌+◌ (Q.◌*◌ (epsQ t dh) (KaG qkv w g d t h dh scale bi hi j c)) (tauQ scale (KtG qkv w g d t h dh bi hi j c) (KbG qkv d t dh bi hi c)))
+
+abbrev pub WithinV : List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float → Type 0
+WithinV w g d t h dh bi hi j c r =
+    Q.◌≤◌ (Q.abs (Q.◌-◌ (val r) (VqG w g d t h dh bi hi j c))) (Q.◌+◌ (Q.◌*◌ (epsV t) (VaG w g d t h dh bi hi j c)) (tauV t))
+
+-- The kernel's clause, in full: every gradient written for a head's query, key or value coordinate has the
+-- value of the fold the exact formula rounds to, and is within the stated error of that formula.
+abbrev pub HeadGrad : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float → ℕ → ℕ → ℕ → List Float → Type 0
+HeadGrad qkv w g d t h dh scale bi hi o L =
+    ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posQ o d dh hi j c) ≡ Some r
+        → HasVal r (val (dQfold qkv w g d t h dh scale bi hi j c)) × WithinQ qkv w g d t h dh scale bi hi j c r)
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posK o d dh hi j c) ≡ Some r
+        → HasVal r (val (dKfold qkv w g d t h dh scale bi hi j c)) × WithinK qkv w g d t h dh scale bi hi j c r)
+    × ((j c : ℕ) (r : Float) → N.◌<◌ j t → N.◌<◌ c dh → get_elem? L (posV o d dh hi j c) ≡ Some r
+        → HasVal r (val (dVfold w g d t h dh bi hi j c)) × WithinV w g d t h dh bi hi j c r)
+
+abbrev pub AttnGradFull : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → Float → List Float → Type 0
+AttnGradFull b t d h dh qkv w g scale out =
+    (bi hi : ℕ) → N.◌<◌ bi b → N.◌<◌ hi h → HeadGrad qkv w g d t h dh scale bi hi (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) out

@@ -1,0 +1,152 @@
+-- Lists lent in parts: what a mutable subslice's splice `(take S (take E L) ++ P) ++ drop E L` holds at
+-- every position, the elements of a range `drop S (take E L)`, and the same through two levels of lending
+-- (a token's block of a batch item, and a head's window inside the block).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from RattleFloats.Ieee use Float, fin
+from RattleIntegers.Integer use pos
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-take, length, length-append, length-drop, length-take_of_le, take
+from native.Nat use mul-le-mul_right
+from std.Bool use false
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+zf : Float
+zf = fin false 0 (pos 0)
+
+-- ---- one level
+
+-- before the part: the old element
+pub splice_left : (L P : List Float) (S E k : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → k < S
+    → get_elem? ((take S (take E L) ++ P) ++ drop E L) k ≡ get_elem? L k
+splice_left L P S E k se el lp ks =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
+    let M = take S (take E L) in
+    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
+    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
+    let lD : length (drop E L) ≡ length L - E = length-drop E L in
+    let kW : k < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, ks, se, el) in
+    get_elem?-eq-get_or _ zf kW
+    ∙ ap some (get_or-append (M ++ P) (drop E L) zf k (omega only (lMP, lM, ks))
+        ∙ get_or-append M P zf k (omega only (lM, ks))
+        ∙ get_or-take S (take E L) k zf ks
+        ∙ get_or-take E L k zf (omega only (ks, se)))
+    ∙ sym (get_elem?-eq-get_or L zf (omega only (ks, se, el)))
+
+-- inside the part: the part's element
+pub splice_mid : (L P : List Float) (S E k : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → S ≤ k → k < E
+    → get_elem? ((take S (take E L) ++ P) ++ drop E L) k ≡ get_elem? P (k - S)
+splice_mid L P S E k se el lp sk ke =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
+    let M = take S (take E L) in
+    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
+    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
+    let lD : length (drop E L) ≡ length L - E = length-drop E L in
+    let kW : k < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, ke, se, el) in
+    get_elem?-eq-get_or _ zf kW
+    ∙ ap some (get_or-append (M ++ P) (drop E L) zf k (omega only (lMP, lM, lp, ke, se))
+        ∙ get_or-append_right M P zf k (omega only (lM, sk))
+        ∙ ap (λ m. get_or P m zf) (omega only (lM)))
+    ∙ sym (get_elem?-eq-get_or P zf (omega only (lp, sk, ke)))
+
+-- after the part: the old element (or none, past the end)
+pub splice_right : (L P : List Float) (S E k : ℕ) → S ≤ E → E ≤ length L → length P ≡ E - S → E ≤ k
+    → get_elem? ((take S (take E L) ++ P) ++ drop E L) k ≡ get_elem? L k
+splice_right L P S E k se el lp ek =
+    let lE : length (take E L) ≡ E = length-take_of_le E L el in
+    let lM : length (take S (take E L)) ≡ S = length-take_of_le S (take E L) (omega only (se, lE)) in
+    let M = take S (take E L) in
+    let lMP : length (M ++ P) ≡ length M + length P = length-append M P in
+    let lW : length ((M ++ P) ++ drop E L) ≡ length (M ++ P) + length (drop E L) = length-append (M ++ P) (drop E L) in
+    let lD : length (drop E L) ≡ length L - E = length-drop E L in
+    elim (dec_lt k (length L)) [
+    | yes kL ↦
+        let kW : k < length ((M ++ P) ++ drop E L) = omega only (lW, lMP, lM, lp, lD, kL, se, el) in
+        get_elem?-eq-get_or _ zf kW
+        ∙ ap some (get_or-append_right (M ++ P) (drop E L) zf k (omega only (lMP, lM, lp, ek, se))
+            ∙ get_or-drop E L (k - length (M ++ P)) zf
+            ∙ ap (λ m. get_or L m zf) (omega only (lMP, lM, lp, ek, se)))
+        ∙ sym (get_elem?-eq-get_or L zf kL)
+    | no kout ↦
+        get_elem?-eq-none ((M ++ P) ++ drop E L) {n = k} (omega only (lW, lMP, lM, lp, lD, kout, se, el))
+        ∙ sym (get_elem?-eq-none L {n = k} (omega only (kout)))
+    ]
+
+-- an element of a range is the list's element at the offset
+pub at_between : (L : List Float) (S E k : ℕ) → S + k < E → E ≤ length L
+    → get_elem? (drop S (take E L)) k ≡ get_elem? L (S + k)
+at_between L S E k lt le =
+    let lE : length (take E L) ≡ E = length-take_of_le E L le in
+    let kD : k < length (drop S (take E L)) = omega only (length-drop S (take E L), lE, lt) in
+    get_elem?-eq-get_or _ zf kD
+    ∙ ap some (get_or-drop S (take E L) k zf ∙ get_or-take E L (S + k) zf lt)
+    ∙ sym (get_elem?-eq-get_or L zf (omega only (lt, le)))
+
+-- the length of a range
+pub length_between : (L : List Float) (S E : ℕ) → S ≤ E → E ≤ length L → length (drop S (take E L)) ≡ E - S
+length_between L S E se el = length-drop S (take E L) ∙ ap (λ m. m - S) (length-take_of_le E L el)
+
+-- ---- two levels: a block [S1, E1) of L is lent as B, and inside it the window [S2, E2) as P
+
+-- the positions the lending leaves alone: outside the block, or inside it but outside the window
+pub lend2_same : (L Lnew Bo Bn Po Pn : List Float) (S1 E1 S2 E2 p : ℕ)
+    → S1 ≤ E1 → E1 ≤ length L → Bo ≡ drop S1 (take E1 L) → Lnew ≡ (take S1 (take E1 L) ++ Bn) ++ drop E1 L
+    → S2 ≤ E2 → E2 ≤ length Bo → Po ≡ drop S2 (take E2 Bo) → Bn ≡ (take S2 (take E2 Bo) ++ Pn) ++ drop E2 Bo
+    → length Pn ≡ length Po → length Bn ≡ length Bo
+    → ((S1 ≤ p) → (p < E1) → (S1 + S2 ≤ p) → (p < S1 + E2) → ⊥)
+    → get_elem? Lnew p ≡ get_elem? L p
+lend2_same L Lnew Bo Bn Po Pn S1 E1 S2 E2 p s1e1 e1l bo lnew s2e2 e2b po bn lpn lbn outside =
+    let lBo : length Bo ≡ E1 - S1 = ap length bo ∙ length_between L S1 E1 s1e1 e1l in
+    let lBn : length Bn ≡ E1 - S1 = lbn ∙ lBo in
+    let lPo : length Po ≡ E2 - S2 = ap length po ∙ length_between Bo S2 E2 s2e2 e2b in
+    let lPn : length Pn ≡ E2 - S2 = lpn ∙ lPo in
+    elim (dec_lt p S1) [
+    | yes before ↦ ap (λ l. get_elem? l p) lnew ∙ splice_left L Bn S1 E1 p s1e1 e1l lBn before
+    | no notbefore ↦ elim (dec_lt p E1) [
+        | yes inside ↦
+            let inB : get_elem? Lnew p ≡ get_elem? Bn (p - S1) =
+              ap (λ l. get_elem? l p) lnew ∙ splice_mid L Bn S1 E1 p s1e1 e1l lBn (omega only (notbefore)) inside in
+            let oldB : get_elem? L p ≡ get_elem? Bo (p - S1) =
+              sym (ap (λ l. get_elem? l (p - S1)) bo ∙ at_between L S1 E1 (p - S1) (omega only (notbefore, inside)) e1l
+                   ∙ ap (λ m. get_elem? L m) (omega only (notbefore))) in
+            elim (dec_lt (p - S1) S2) [
+            | yes low ↦ inB ∙ ap (λ l. get_elem? l (p - S1)) bn ∙ splice_left Bo Pn S2 E2 (p - S1) s2e2 e2b lPn low ∙ sym oldB
+            | no nlow ↦ elim (dec_lt (p - S1) E2) [
+                | yes win ↦ absurd (outside (omega only (notbefore)) inside (omega only (nlow, notbefore)) (omega only (win, notbefore)))
+                | no high ↦ inB ∙ ap (λ l. get_elem? l (p - S1)) bn ∙ splice_right Bo Pn S2 E2 (p - S1) s2e2 e2b lPn (omega only (high)) ∙ sym oldB
+                ]
+            ]
+        | no after ↦ ap (λ l. get_elem? l p) lnew ∙ splice_right L Bn S1 E1 p s1e1 e1l lBn (omega only (after))
+        ]
+    ]
+
+-- the positions in the window: the new part's element, and the old list's element is the old part's
+pub lend2_in : (L Lnew Bo Bn Po Pn : List Float) (S1 E1 S2 E2 c : ℕ)
+    → S1 ≤ E1 → E1 ≤ length L → Bo ≡ drop S1 (take E1 L) → Lnew ≡ (take S1 (take E1 L) ++ Bn) ++ drop E1 L
+    → S2 ≤ E2 → E2 ≤ length Bo → Po ≡ drop S2 (take E2 Bo) → Bn ≡ (take S2 (take E2 Bo) ++ Pn) ++ drop E2 Bo
+    → length Pn ≡ length Po → length Bn ≡ length Bo
+    → c < E2 - S2
+    → (get_elem? Lnew (S1 + S2 + c) ≡ get_elem? Pn c) × (get_elem? L (S1 + S2 + c) ≡ get_elem? Po c)
+lend2_in L Lnew Bo Bn Po Pn S1 E1 S2 E2 c s1e1 e1l bo lnew s2e2 e2b po bn lpn lbn cw =
+    let lBo : length Bo ≡ E1 - S1 = ap length bo ∙ length_between L S1 E1 s1e1 e1l in
+    let lBn : length Bn ≡ E1 - S1 = lbn ∙ lBo in
+    let lPo : length Po ≡ E2 - S2 = ap length po ∙ length_between Bo S2 E2 s2e2 e2b in
+    let lPn : length Pn ≡ E2 - S2 = lpn ∙ lPo in
+    let p = S1 + S2 + c in
+    let pE : p < E1 = omega only (cw, e2b, lBo, s2e2) in
+    let sp : S1 ≤ p = omega in
+    let off1 : p - S1 ≡ S2 + c = omega in
+    let off2 : S2 + c - S2 ≡ c = omega in
+    let assoc : S1 + (S2 + c) ≡ p = omega in
+    (ap (λ l. get_elem? l p) lnew ∙ splice_mid L Bn S1 E1 p s1e1 e1l lBn sp pE
+      ∙ ap (λ m. get_elem? Bn m) off1
+      ∙ ap (λ l. get_elem? l (S2 + c)) bn ∙ splice_mid Bo Pn S2 E2 (S2 + c) s2e2 e2b lPn (omega only (s2e2)) (omega only (cw))
+      ∙ ap (λ m. get_elem? Pn m) off2,
+      sym (ap (λ l. get_elem? l c) po ∙ at_between Bo S2 E2 c (omega only (cw)) e2b
+           ∙ ap (λ l. get_elem? l (S2 + c)) bo ∙ at_between L S1 E1 (S2 + c) (omega only (cw, e2b, lBo)) e1l
+           ∙ ap (λ m. get_elem? L m) assoc))

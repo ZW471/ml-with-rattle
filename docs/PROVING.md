@@ -47,10 +47,10 @@ to return valid values of its types, and not to exit.
 | The CPU reference kernels never index out of bounds or overflow | **Proved**, one exception | `#[never_panics]` on every kernel of `cpu.rt`, the GEMM family with its fork-join splits and the attention kernels included. `permute4` keeps its lengths as a contract but its index bound as a run-time check (see below) |
 | The autograd arena keeps its discipline | **Proved** | `Graph` carries an invariant: the parameters are the first `persistent` nodes, every node's inputs are earlier nodes, no parameter is ever freed, every parameter needs a gradient, and every operation's `needs_grad` flag is the or of its inputs'. `push` requires that an operation's inputs exist and that its flag is what they give, `reset` is proved to truncate to the parameters, and `backward`'s loops carry the invariant |
 | No NaN out of finite inputs for cross-entropy and Adam | **Proved** for one element of Adam and one row of the loss, under stated ranges for Adam | `cpu::adam_step`, one element of Adam: with the inputs in stated ranges (magnitudes up to 2^30, rates in [0, 1], a second moment in [0, 2^60], eps in [2^-30, 2^30]) every intermediate value is finite, so the three results are finite, hence not NaN, and the second moment stays non-negative. `cpu::row_loss`, one row of the cross-entropy: with finite logits and a non-empty row, `ln s + m - picked` is not NaN. Both are hand-written proofs in `crates/rt_tensor/proofs/` from Rattle's IEEE library; nothing else is claimed about floats (see below for what is not) |
-| The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row and a LayerNorm row, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; the build checks these theorems |
-| `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
+| The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row, a LayerNorm row and one head of attention, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; `Attention.antt` does the same for attention's dQ, dK and dV; the build checks these theorems |
+| `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants, whose parameters are leaves and whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
-| The GLU, cross-entropy, softmax and LayerNorm backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd` and `layernorm_rows_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; proved through loop invariants over the rows and columns and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`) |
+| The GLU, cross-entropy, softmax, LayerNorm and attention backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd` and `attention_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`, `AttnGradFull`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; for attention with `t` tokens and heads of `dh` columns, every query and key gradient within `(6 t + 3 dh + 15) 2^-24` of the size of its terms and every value gradient within `(2 t + 2) 2^-24` of the size of its terms, each plus an underflow part, of the bilinear maps `dS K`, `dS^T Q` and `P^T G` with `dS` the softmax backward of the saved weights; proved through loop invariants over the rows and columns (and, for attention, over the batch items, heads and query rows) and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`; for attention its general form `dot_gen`, `proofs/AttentionSums.antt`) |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -59,12 +59,12 @@ which define what the GPU must compute, are proved never to index out of bounds 
 rule is a compile-time obligation on every call the compiler sees, the autograd arena's discipline is a
 proved invariant, two numeric facts hold of the reference kernels (an Adam step on inputs in stated
 ranges gives finite results, and a row's cross-entropy loss of finite logits is not NaN), the backward
-formulas of the unary ops, GLU, softmax, cross-entropy and LayerNorm are proved to be the derivatives of
-their forward formulas over the reals, the unary, GLU, cross-entropy, softmax and LayerNorm backward
-kernels are proved to compute those formulas to within a stated rounding error, element by element, and
-over the reals `backward` is proved to leave on the parameters the gradient of the loss along any
-differentiable curve of the parameters, for every operation but a causal softmax row and a general
-`permute4`.*
+formulas of the unary ops, GLU, softmax, cross-entropy, LayerNorm and attention are proved to be the
+derivatives of their forward formulas over the reals, the unary, GLU, cross-entropy, softmax, LayerNorm
+and attention backward kernels are proved to compute those formulas to within a stated rounding error,
+element by element, and over the reals `backward` is proved to leave on the parameters the gradient of
+the loss along any differentiable curve of the parameters, for every operation but a causal softmax row
+and a general `permute4`.*
 
 ## What is proved, in detail
 
@@ -110,8 +110,8 @@ differentiable curve of the parameters, for every operation but a causal softmax
   of `0..4`, which `ops::permute4` checks at run time; proving it needs the mixed-radix argument for the
   24 permutations, which the tactic does not do. Its lengths are a contract; the index stays a checked
   index, so a bad call aborts and never touches memory.
-- Floats carry no claims beyond the two clauses under "Numerics" below: the kernels' arithmetic is otherwise
-  checked for memory safety only.
+- Floats carry no claims beyond the two clauses under "Numerics" below and the clauses of the unary and
+  backward kernels under "Derivatives": the kernels' arithmetic is otherwise checked for memory safety only.
 
 ### The autograd arena
 
@@ -174,9 +174,9 @@ the invariant of the maximum loop of `row_loss` on its own.
   (it would need the hypotheses for every element and a loop invariant over the arrays), and
   `cross_entropy` has none: a row's loss may be `±inf` in principle (an `exp` can overflow, `ln` of a sum
   that overflowed is `+inf`), and a sum of row losses of unlike infinite signs would be a NaN, so the
-  mean over rows is not covered. No magnitude bounds are proved for the loss, no bound on the error of
-  any kernel, nothing about the GPU kernels (C), and nothing about the other kernels' floats. The
-  README's row says exactly this.
+  mean over rows is not covered. No magnitude bounds are proved for the loss, nothing about the GPU
+  kernels (C), and nothing about the floats of the other kernels beyond the clauses under "Derivatives"
+  below, which bound the unary and backward kernels' errors. The README's row says exactly this.
 - **Run time.** Nothing changed at run time: the helpers are the loop bodies, extracted, with the same
   operations in the same order, and the optimized build inlines them; the CUDA kernels, launches and
   allocations are untouched, so the measured GPU numbers stand. The parity test and the gradient checks
@@ -189,7 +189,7 @@ proves them separately: the mathematics, over AnTT's real numbers, and the float
 relation between each kernel's f32 result and its real formula. Both are checked by `bazel build`.
 
 - **The mathematics** is in `crates/rt_tensor/specs/Calculus/` (`Basic`, `Sigmoid`, `Softmax`,
-  `Piecewise`, `Unary`, `Rows`, `LayerNorm`), proved from AnTT's `reals` library, which is axiom-free
+  `Piecewise`, `Unary`, `Rows`, `LayerNorm`, `Attention`), proved from AnTT's `reals` library, which is axiom-free
   and part of every crate's logic: `reals.Analysis.Partial` has the derivative at a point of a
   function on a domain, `DerivAt f x h d`, with the sum, product and chain rules and the derivatives of
   `exp`, `log`, `sqrt`, `pow`, `sin`, `cos` and `1 / x`. For each unary op, the forward formula read
@@ -292,6 +292,51 @@ relation between each kernel's f32 result and its real formula. Both are checked
   domain need the curve to stay in it, and the kinks are excluded as before. Since the output is again a
   curve with a known velocity, the next op applies to it: `unary_softmax_curve` composes a unary op on
   every coordinate with a softmax row. This is the form the chain rule through the whole graph uses.
+- **Attention, over the reals.** `specs/Calculus/Attention.antt` models one head of one batch item: `n`
+  tokens of width `m`, the scores `Q_i · K_j`, the weights `P` as the softmax of the scaled scores
+  (`Rows.softmax`), the output `P V`, and the weighted output `Σ_i Σ_e G_ie O_ie` for an upstream gradient
+  `G`. The backward the kernel computes is written as the softmax backward composed with the two bilinear
+  maps: `dP = G V^T`, `dS_ij = s P_ij (dP_ij - Σ_k dP_ik P_ik)` (the vector-Jacobian product of
+  `Rows.softmax_vjp`, row by row), `dQ = dS K`, `dK = dS^T Q`, `dV = P^T G`. `attention_dV`, `attention_dQ`
+  and `attention_dK` prove that each is the derivative of the weighted output when one entry of `V`, `Q`
+  or `K` varies and the others stay fixed (`DerivAt` in one variable, through `softmax_curve` for a row
+  whose scores all move affinely, `softmax_vjp` for a column of scores, and the sums' algebra), and
+  `attention_curve` restates the whole thing along a curve of `Q`, `K` and `V` at once: the derivative is
+  `Σ dQ · vQ + Σ dK · vK + Σ dV · vV`, the form that composes through a graph. The finite sums needed Fubini
+  (`sum-swap`) and the one-hot sum, proved there from `reals.Field.Sum`.
+- **Attention, the kernel.** `attention_bwd` sums rounded terms over the head's columns (`dP`), over the
+  tokens (`dot`, `dQ`) and across the query rows (`dK`, `dV`, which accumulate while the kernel walks the
+  rows), so its clause is built in three layers. The row helper `attention_row_bwd` (one query row of one
+  head, the same operations in the same order, with `row_dot` for the dot products and `axpy_into` for
+  the accumulations, each with its own clause) is proved to turn the batch item's gradients into exactly
+  what `RowOut` in `specs/Calculus/AttentionBwd.antt` says: every token's value window of the head gains
+  the rounded product `W_ij y_c` by a rounded addition, its key window gains the rounded product
+  `dS_ij q_ic` the same way (or keeps its float where `dS_ij` is zero, which the kernel skips), row `i`'s
+  query window ends at the fold `Σ_j dS_ij k_jc`, and every other position keeps its float; `dS_ij` is the
+  float that the three rounded operations of `(scale W_ij) (dP_ij - dot_i)` give, with `dP_ij` and `dot_i`
+  the folds `fsum`. The kernel's three loops (batch items, heads, query rows) carry
+  the state of every head's three windows (`HeadDone`, `HeadZero`, `HeadPart`): the windows of the heads
+  done hold the final folds, those not yet reached hold the zeros `fill` wrote, and the current head's
+  key and value windows hold the folds over the rows done so far. The kernel's clause (`AttnGradFull`)
+  says that under `AttnHyp` (at most `2^20` tokens and channels, every token and output gradient finite
+  and at most `2^15` in magnitude, every weight at most 1, the scale at most `2^10`) every gradient
+  written has the value of its fold, and that value is within the stated error of the exact formula
+  (`WithinQ`, `WithinK`, `WithinV`): for a query or key gradient `(6 t + 3 dh + 15) 2^-24` of the size of
+  its terms (`Σ_j |s W_ij| (Σ_e |G V| + Σ_k Σ_e |G V| |W|) |K_jc|`, the terms before the cancellation in
+  `dP_ij - dot_i`) plus the underflow parts `2^-147 Σ_j (1 + Σ_e |G V| + Σ_k Σ_e |G V| |W|) |K_jc|`,
+  `2^-105 |s| Σ_j |K_jc|` and `2^-128`, and for a key gradient the same with the sums over the query rows
+  `i` and `|Q_ic|` in place of `|K_jc|`; for a value gradient `(2 t + 2) 2^-24 Σ_i |W_ij G_ic| + 3 t 2^-150`. The error
+  chain (`proofs/AttentionErr.antt`) is the dot-product bound `dot_gen` of `proofs/AttentionSums.antt`
+  (a general form of `Sums.dot_close`: `n ≤ 2^20` terms bounded by `A` and `B` with `n A B ≤ 2^123`) at
+  each of the five sums (`dP`, `dot` and `dV` directly, `dQ` and `dK` through `acc_err`), with the softmax
+  backward step `dS_err` in between, over ℚ. The lifting is in
+  `proofs/AttentionRow.antt` (the goals of `fill`, `row_dot` and `axpy_into`), `proofs/AttentionLoops.antt`
+  (the row helper's four loops, two levels of lending for the windows), `proofs/AttentionKernel.antt` (the
+  three loops of the kernel) and the pure lemmas `Splices.antt`,
+  `AttentionRowMath.antt`, `AttentionGlobal.antt` (the row's folds on its slices are the kernel's folds on
+  its lists) and `AttentionKernelMath.antt`. What the clause does not say: nothing when `d < h` (then
+  `d = 0` by the kernel's divisibility contract, every slice is empty and the clause holds vacuously), and
+  nothing outside the stated ranges, which every model here meets by a wide margin.
 - **The whole graph.** `crates/rt_tensor/specs/Calculus/Arena.antt` proves the chain rule through an
   arena of nodes for any set of operations given in dot-product form: a node's semantics (`NodeSem`)
   names its inputs by position, its coordinate counts, its real forward and backward formulas, and the
@@ -344,15 +389,13 @@ relation between each kernel's f32 result and its real formula. Both are checked
 
 ## What is not proved yet, and how it is covered instead
 
-- **Attention.** `attention_bwd` is the one backward kernel without a clause on its values. Over the
-  reals its backward is the softmax theorem composed with two bilinear maps over the heads, and that
-  composition is not written out; in floats it sums rounded terms as the row kernels do, so a clause
-  would follow the same plan (a per-row helper, the fold `fsum`, the bound of `proofs/Sums.antt`). The
-  finite-difference tests (`crates/rt_nn/src/tests.rs`) and the CUDA-versus-CPU parity test cover it.
-  `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's rounded exponent, not
-  the proof, is what limits it. The row kernels' clauses hold under stated ranges (at most `2^20`
-  columns, inputs below `2^50` for softmax and `2^20` for LayerNorm), which every model here meets by a
-  wide margin; outside them nothing is claimed.
+- **The ranges.** `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's
+  rounded exponent, not the proof, is what limits it. The row kernels' and attention's clauses hold
+  under stated ranges (at most `2^20` columns and tokens, inputs below `2^50` for softmax, `2^20` for
+  LayerNorm, `2^15` for attention's tokens and output gradients with weights at most 1 and a scale at most
+  `2^10`), which every model here meets by a wide margin; outside them nothing is claimed. The attention
+  clause is on the kernel's own folds and says nothing about the saved weights being a softmax: that is the
+  forward's business, and the forward kernels carry no float clause.
 - **The whole graph, in floats.** The chain rule through the graph is proved over the reals
   (`graph_chain_rule`); that the f32 gradients `backward` leaves are close to those real gradients is
   not, since the kernels' clauses bound one kernel at a time and the row and attention kernels have no
@@ -402,7 +445,8 @@ relation between each kernel's f32 result and its real formula. Both are checked
   arms that need one. A row kernel's clause goes on a per-row helper with the same operations in the
   same order, proved through invariants on the row's loops (the fold so far, the elements so far), and
   the kernel's own clause lifts it through the mutable subslice's facts (`proofs/SoftmaxGrad.antt`,
-  `LayerNormRows.antt`). `docs/rattle_notes/11_contracts_and_proofs.md` ("Derivatives and the reals")
+  `LayerNormRows.antt`); a kernel whose accumulations cross the rows (attention) carries the state of
+  every window through its outer loops (`proofs/AttentionKernel.antt`). `docs/rattle_notes/11_contracts_and_proofs.md` ("Derivatives and the reals")
   has the details and the pitfalls.
 - Never pass a build by weakening a contract, strengthening a `requires` or adding `proved = False`.
   If a goal cannot be closed, the status table above says so.
