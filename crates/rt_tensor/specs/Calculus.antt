@@ -57,6 +57,7 @@ pub mod PerturbUnaryReal
 pub mod PerturbUnary
 pub mod PerturbBinaryLemmas
 pub mod PerturbBinary
+pub mod PerturbMatMul
 
 -- -1.0
 abbrev pub minus_one : Float
