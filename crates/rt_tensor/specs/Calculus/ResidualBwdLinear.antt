@@ -1,0 +1,558 @@
+-- The backward residuals of the linear family .
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from std.List use List
+from std.Option use some
+from native.List use get_elem?, length
+from RattleFloats.Ieee use Float, binary32
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use real
+from RattleFloats.Value use HasVal, IsFinite, underflow_error, unit_error, val
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use linear_sems, reshape_sem, sum_all_sem, sum_cols_sem, sum_mid_sem, sum_rows_sem
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use add_curve, add_sem, bcast_col_sem, bcast_mid_sem, bcast_row_sem, binary_open, col_lt, mid_lt, mul_curve, mul_sem, row_lt, sub_curve, sub_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use AllFit, Capped, Finite, at2-same, len-lt, mul-one, mul1_real, near-of-elems, near-zero, some-entry
+from Rattle.rt_tensor.specs.Calculus.Gemm use GemmClose, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_sem, matmul_sem-nin, matmul_sem-vjp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use kappa_mm, mm_a_near, mm_b_near
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearBatch use BatchA, BatchB, kappa_mmb, mmb_a_near, mmb_b_near, mmb_b_shared
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, matmul_batched_sem, matmul_batched_sem-nin, matmul_batched_sem-vjp
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, MidSum, TermsHyp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearSum use RowsSum, kappa_all, kappa_fold, mid_ix_lt, near-ext, neg_near, red_col, red_mid, red_row, sum-mul-one, sum-neg, sum_moved
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use prod_terms
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearDiv use DivbHyp, bdivb_core, divb_capped, flat_divb, prod4, divb_term, flat_div_res, kappa_div, kappa_divb, kappa_mean, mean_el, neg_close
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded-lt
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use mean_all_sem
+from RattleFloats.Value use fl
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use bcast_col_div_sem, bcast_mid_div_sem, bcast_row_div_sem, div_sem
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use DivEl
+from reals.Field.CompleteField use inv, ◌#◌
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_bi_ix, mid_bi_ix, rect_lt, row_bi_ix
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use abs-le-near
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from std.Path use ap
+from reals.Field.CompleteField use whole
+from std.Bool use Bool, cond, false, not, true
+from Prim.Native.Nat use ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from reals.Field.CompleteField use abs, ◌≤◌
+from Rattle.rt_tensor.specs.Calculus.Residual use ins_of
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use kappa_mul, AddEl, BinClause, ColClause, MidClause, MulEl, NegEl, RowClause, UnClause, bin_flat, col_flat, flat_add0_res, flat_mul_res, mid_flat, neg_res, row_flat
+
+-- every operation's lemma and constant, in one place: the index maps, Modulate and the constants live in the helpers
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearMove use gather_bwd, index_bwd, kappa_gather, patchify_bwd, permute4_bwd, scatter_add_bwd, transpose_bwd, unpatchify_bwd
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearFlow use CondClause, ModClauseX, kappa_modc, kappa_modx, modulate_bwd_cond, modulate_bwd_x
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use kappa_gemm, kappa_mm
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearBatch use BatchA, BatchB, kappa_mmb
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearSum use RowsSum, kappa_all, kappa_fold
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearDiv use DivbHyp, kappa_div, kappa_divb, kappa_mean
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use AddEl, BinClause, ColClause, DivEl, MidClause, MulEl, NegEl, RowClause, UnClause, kappa_mul
+pub from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use AllFit, Capped, Finite
+
+-- ---- Reshape and the additions: the gradient is dout itself
+
+pub reshape_bwd : (x n : ℕ) (ls : ℕ → List Float) (dout : List Float) → BwdRes (reshape_sem x n) ls dout 0 dout 𝟘
+unfolding linear_sems
+reshape_bwd x n ls dout d s c cn = near-zero (vals dout c) (vals dout c) refl
+
+pub add_bwd : (a b n : ℕ) (ls : ℕ → List Float) (dout : List Float) (p : ℕ) → BwdRes (add_sem a b n) ls dout p dout 𝟘
+unfolding binary_open
+add_bwd a b n ls dout p d s c cn = near-zero (vals dout c) _ (sym (at2-same _ p ∙ mul-one _))
+
+pub sub_bwd_a : (a b n : ℕ) (ls : ℕ → List Float) (dout : List Float) → BwdRes (sub_sem a b n) ls dout 0 dout 𝟘
+unfolding binary_open
+sub_bwd_a a b n ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+-- Sub's b: -dout, through `unary(Neg)`, exactly
+pub sub_bwd_b : (a b n : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → length dout ≡ n → length gs ≡ n → Finite dout → UnClause NegEl dout gs
+    → BwdRes (sub_sem a b n) ls dout 1 gs 𝟘
+unfolding binary_open
+sub_bwd_b a b n ls dout gs ld lg fd cl d s = neg_res n dout gs cl (len-lt dout n ld) (len-lt gs n lg) fd
+
+-- ---- Mul: dout times the other operand, one rounding
+
+pub mul_bwd_a : (a b n : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length dout ≡ n → length (ls 1) ≡ n → length gs ≡ n → Capped dout 60 → Capped (ls 1) 60
+    → Within (vals dout) n G → Within (vals (ls 1)) n B → BinClause MulEl dout (ls 1) gs
+    → BwdRes (mul_sem a b n) ls dout 0 gs (kappa_mul G B)
+unfolding binary_open
+mul_bwd_a a b n ls dout gs B G ld lb lg cd cb hG hB cl d s =
+    flat_mul_res n (λ k. k) dout (ls 1) gs G B (bin_flat MulEl n dout (ls 1) gs cl)
+      (len-lt dout n ld) (len-lt (ls 1) n lb) (len-lt gs n lg) cd cb hG hB
+
+pub mul_bwd_b : (a b n : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length dout ≡ n → length (ls 0) ≡ n → length gs ≡ n → Capped dout 60 → Capped (ls 0) 60
+    → Within (vals dout) n G → Within (vals (ls 0)) n B → BinClause MulEl dout (ls 0) gs
+    → BwdRes (mul_sem a b n) ls dout 1 gs (kappa_mul G B)
+unfolding binary_open
+mul_bwd_b a b n ls dout gs B G ld la lg cd ca hG hA cl d s =
+    flat_mul_res n (λ k. k) dout (ls 0) gs G B (bin_flat MulEl n dout (ls 0) gs cl)
+      (len-lt dout n ld) (len-lt (ls 0) n la) (len-lt gs n lg) cd ca hG hA
+
+-- ---- the broadcasts' big operand a: dout itself (add, sub), or dout times b read at the broadcast index (mul)
+
+pub bcast_row_add_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_row_add_bwd_a a b rows cols ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_row_sub_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_row_sub_bwd_a a b rows cols ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_col_add_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_col_add_bwd_a a b rows cols ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_col_sub_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_col_sub_bwd_a a b rows cols ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_mid_add_bwd_a : (a b O M I : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_mid_add_bwd_a a b O M I ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_mid_sub_bwd_a : (a b O M I : ℕ) (ls : ℕ → List Float) (dout : List Float)
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 0 dout 𝟘
+unfolding binary_open
+bcast_mid_sub_bwd_a a b O M I ls dout d s c cn = near-zero (vals dout c) _ (sym (mul-one _))
+
+pub bcast_row_mul_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length dout ≡ rows *ℕ cols → length (ls 1) ≡ cols → length gs ≡ rows *ℕ cols → Capped dout 60 → Capped (ls 1) 60
+    → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 1)) cols B → RowClause MulEl rows cols dout (ls 1) gs
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 0 gs (kappa_mul G B)
+unfolding binary_open
+bcast_row_mul_bwd_a a b rows cols ls dout gs B G ld lb lg cd cb hG hB cl d s =
+    flat_mul_res (rows *ℕ cols) (λ k. k %ℕ cols) dout (ls 1) gs G B (row_flat MulEl rows cols dout (ls 1) gs cl)
+      (len-lt dout _ ld) (λ k kn. len-lt (ls 1) cols lb (k %ℕ cols) (row_lt rows cols k kn)) (len-lt gs _ lg) cd cb hG
+      (λ k kn. hB (k %ℕ cols) (row_lt rows cols k kn))
+
+pub bcast_col_mul_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length dout ≡ rows *ℕ cols → length (ls 1) ≡ rows → length gs ≡ rows *ℕ cols → Capped dout 60 → Capped (ls 1) 60
+    → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 1)) rows B → ColClause MulEl rows cols dout (ls 1) gs
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 0 gs (kappa_mul G B)
+unfolding binary_open
+bcast_col_mul_bwd_a a b rows cols ls dout gs B G ld lb lg cd cb hG hB cl d s =
+    flat_mul_res (rows *ℕ cols) (λ k. k /ℕ cols) dout (ls 1) gs G B (col_flat MulEl rows cols dout (ls 1) gs cl)
+      (len-lt dout _ ld) (λ k kn. len-lt (ls 1) rows lb (k /ℕ cols) (col_lt rows cols k kn)) (len-lt gs _ lg) cd cb hG
+      (λ k kn. hB (k /ℕ cols) (col_lt rows cols k kn))
+
+pub bcast_mid_mul_bwd_a : (a b O M I : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (B G : ℝ)
+    → length dout ≡ O *ℕ (M *ℕ I) → length (ls 1) ≡ O *ℕ I → length gs ≡ O *ℕ (M *ℕ I) → Capped dout 60 → Capped (ls 1) 60
+    → Within (vals dout) (O *ℕ (M *ℕ I)) G → Within (vals (ls 1)) (O *ℕ I) B → MidClause MulEl O M I dout (ls 1) gs
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 0 gs (kappa_mul G B)
+unfolding binary_open
+bcast_mid_mul_bwd_a a b O M I ls dout gs B G ld lb lg cd cb hG hB cl d s =
+    flat_mul_res (O *ℕ (M *ℕ I)) (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) dout (ls 1) gs G B (mid_flat MulEl O M I dout (ls 1) gs cl)
+      (len-lt dout _ ld) (λ k kn. len-lt (ls 1) (O *ℕ I) lb _ (mid_lt O M I k kn)) (len-lt gs _ lg) cd cb hG
+      (λ k kn. hB _ (mid_lt O M I k kn))
+
+-- ---- the reductions' gradients: dout broadcast back, through 0 + dout (exact) or s 1.0 (exact)
+
+pub sum_rows_bwd : (x rows cols : ℕ) (ls : ℕ → List Float) (zs dout gs : List Float)
+    → length zs ≡ rows *ℕ cols → length dout ≡ rows → length gs ≡ rows *ℕ cols
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ some v → HasVal v Q.𝟘) → Capped dout 127 → AllFit dout
+    → ColClause AddEl rows cols zs dout gs
+    → BwdRes (sum_rows_sem x rows cols) ls dout 0 gs 𝟘
+unfolding linear_sems
+sum_rows_bwd x rows cols ls zs dout gs lz ld lg hz cd fd cl d s =
+    flat_add0_res (rows *ℕ cols) (λ k. k /ℕ cols) zs dout gs (col_flat AddEl rows cols zs dout gs cl)
+      (len-lt zs _ lz) (λ k kn. len-lt dout rows ld (k /ℕ cols) (col_lt rows cols k kn)) (len-lt gs _ lg) hz cd fd
+
+pub sum_cols_bwd : (x rows cols : ℕ) (ls : ℕ → List Float) (zs dout gs : List Float)
+    → length zs ≡ rows *ℕ cols → length dout ≡ cols → length gs ≡ rows *ℕ cols
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ some v → HasVal v Q.𝟘) → Capped dout 127 → AllFit dout
+    → RowClause AddEl rows cols zs dout gs
+    → BwdRes (sum_cols_sem x rows cols) ls dout 0 gs 𝟘
+unfolding linear_sems
+sum_cols_bwd x rows cols ls zs dout gs lz ld lg hz cd fd cl d s =
+    flat_add0_res (rows *ℕ cols) (λ k. k %ℕ cols) zs dout gs (row_flat AddEl rows cols zs dout gs cl)
+      (len-lt zs _ lz) (λ k kn. len-lt dout cols ld (k %ℕ cols) (row_lt rows cols k kn)) (len-lt gs _ lg) hz cd fd
+
+pub sum_mid_bwd : (x O M I : ℕ) (ls : ℕ → List Float) (zs dout gs : List Float)
+    → length zs ≡ O *ℕ (M *ℕ I) → length dout ≡ O *ℕ I → length gs ≡ O *ℕ (M *ℕ I)
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ some v → HasVal v Q.𝟘) → Capped dout 127 → AllFit dout
+    → MidClause AddEl O M I zs dout gs
+    → BwdRes (sum_mid_sem x O M I) ls dout 0 gs 𝟘
+unfolding linear_sems
+sum_mid_bwd x O M I ls zs dout gs lz ld lg hz cd fd cl d s =
+    flat_add0_res (O *ℕ (M *ℕ I)) (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) zs dout gs (mid_flat AddEl O M I zs dout gs cl)
+      (len-lt zs _ lz) (λ k kn. len-lt dout (O *ℕ I) ld _ (mid_lt O M I k kn)) (len-lt gs _ lg) hz cd fd
+
+-- SumAll: every element is dout[0] * 1.0 (`fill_from_scalar`), exactly dout[0]
+pub sum_all_bwd : (x n : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → length dout ≡ 1 → length gs ≡ n → Capped dout 127 → AllFit dout
+    → ((i : ℕ) (v : Float) → get_elem? gs i ≡ some v → MulEl (entry dout 0) one32 v)
+    → BwdRes (sum_all_sem x n) ls dout 0 gs 𝟘
+unfolding linear_sems
+sum_all_bwd x n ls dout gs ld lg cd fd cl d s =
+    near-of-elems gs (λ k. vals dout 0) n 𝟘 (len-lt gs n lg) (λ k r kn hr.
+      let s0 = entry dout 0 in
+      let l01 : 0 <ℕ 1 = omega in
+      let h0 : get_elem? dout 0 ≡ some s0 = some-entry dout 0 (len-lt dout 1 ld 0 l01) in
+      let c0 = cd 0 s0 h0 in
+      near-zero (real r) (real s0) (mul1_real s0 r c0.0 (fd 0 s0 h0) c0.1 (cl k r hr c0.0 tt)))
+
+-- ---- MatMul: the GEMM the arm runs, with alpha 1.0 and beta 0.0
+
+-- input a: `matmul(dout, b, false, !tb)` when not ta, `matmul(b, dout, tb, true)` when ta
+pub matmul_bwd_a : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ls : ℕ → List Float) (dout c0 gs : List Float) (B G : ℝ)
+    → cond ta (GemmClose tb true one32 zero32 (ls 1) dout c0 gs K M N) (GemmClose false (not tb) one32 zero32 dout (ls 1) c0 gs M K N)
+    → N ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length (ls 1) ≡ K *ℕ N → length gs ≡ M *ℕ K → Capped dout 40 → Capped (ls 1) 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals (ls 1)) (K *ℕ N) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → BwdRes (matmul_sem a b ta tb M K N) ls dout 0 gs (kappa_mm N B G)
+matmul_bwd_a a b ta tb M K N ls dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 d s c cn =
+    subst (λ w. abs (vals gs c - w) ≤ kappa_mm N B G) (sym (matmul_sem-vjp a b ta tb M K N (ins_of ls) d s (vals dout) 0 c))
+      (mm_a_near ta tb M K N (ls 1) dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 c
+        (subst (λ w. c <ℕ w) (matmul_sem-nin a b ta tb M K N 0) cn))
+
+-- input b: `matmul(a, dout, !ta, false)` when not tb, `matmul(dout, a, true, ta)` when tb
+pub matmul_bwd_b : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (ls : ℕ → List Float) (dout c0 gs : List Float) (B G : ℝ)
+    → cond tb (GemmClose true ta one32 zero32 dout (ls 0) c0 gs N K M) (GemmClose (not ta) false one32 zero32 (ls 0) dout c0 gs K N M)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length (ls 0) ≡ M *ℕ K → length gs ≡ K *ℕ N → Capped dout 40 → Capped (ls 0) 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals (ls 0)) (M *ℕ K) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → BwdRes (matmul_sem a b ta tb M K N) ls dout 1 gs (kappa_mm M B G)
+matmul_bwd_b a b ta tb M K N ls dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 d s c cn =
+    subst (λ w. abs (vals gs c - w) ≤ kappa_mm M B G) (sym (matmul_sem-vjp a b ta tb M K N (ins_of ls) d s (vals dout) 1 c))
+      (mm_b_near ta tb M K N (ls 0) dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 c
+        (subst (λ w. c <ℕ w) (matmul_sem-nin a b ta tb M K N 1) cn))
+
+-- ---- MatMulBatched: the batched GEMM the arm runs, with a shared b's gradient summed over the items
+
+-- input a: `matmul_batched(dout, b, false, !tb)` when not ta; when ta, `matmul_batched(b, dout, tb, true)` for b per
+-- item, and `matmul_batched(dout, b, false, !tb)` then `transpose` for a shared b
+pub matmul_batched_bwd_a : (a b : ℕ) (ta tb sh : Bool) (nb M K N : ℕ) (ls : ℕ → List Float) (dout c0 gs : List Float) (B G : ℝ)
+    → BatchA ta tb sh nb M K N (ls 1) dout c0 gs
+    → N ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length (ls 1) ≡ bcount sh nb (K *ℕ N) → length gs ≡ nb *ℕ (M *ℕ K)
+    → Capped dout 40 → Capped (ls 1) 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals (ls 1)) (bcount sh nb (K *ℕ N)) B
+    → 𝟘 ≤ B → 𝟘 ≤ G
+    → BwdRes (matmul_batched_sem a b ta tb nb M K N sh) ls dout 0 gs (kappa_mm N B G)
+matmul_batched_bwd_a a b ta tb sh nb M K N ls dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 d s c cn =
+    subst (λ w. abs (vals gs c - w) ≤ kappa_mm N B G)
+      (sym (matmul_batched_sem-vjp a b ta tb nb M K N sh (ins_of ls) d s (vals dout) 0 c))
+      (mmb_a_near ta tb sh nb M K N (ls 1) dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 c
+        (subst (λ w. c <ℕ w) (matmul_batched_sem-nin a b ta tb nb M K N sh 0) cn))
+
+-- input b per item: `matmul_batched(a, dout, !ta, false)` when not tb, `matmul_batched(dout, a, true, ta)` when tb
+pub matmul_batched_bwd_b : (a b : ℕ) (ta tb : Bool) (nb M K N : ℕ) (ls : ℕ → List Float) (dout c0 gs : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N (ls 0) dout c0 gs
+    → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length (ls 0) ≡ nb *ℕ (M *ℕ K) → length gs ≡ nb *ℕ (K *ℕ N)
+    → Capped dout 40 → Capped (ls 0) 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals (ls 0)) (nb *ℕ (M *ℕ K)) B
+    → 𝟘 ≤ B → 𝟘 ≤ G
+    → BwdRes (matmul_batched_sem a b ta tb nb M K N false) ls dout 1 gs (kappa_mm M B G)
+matmul_batched_bwd_b a b ta tb nb M K N ls dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 d s c cn =
+    subst (λ w. abs (vals gs c - w) ≤ kappa_mm M B G)
+      (sym (matmul_batched_sem-vjp a b ta tb nb M K N false (ins_of ls) d s (vals dout) 1 c))
+      (mmb_b_near ta tb nb M K N (ls 0) dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 c
+        (subst (λ w. c <ℕ w) (matmul_batched_sem-nin a b ta tb nb M K N false 1) cn))
+
+-- input b shared: the same products per item (`pb`, [nb, K N]), then `sum_cols` over the items
+pub matmul_batched_bwd_b_shared : (a b : ℕ) (ta tb : Bool) (nb M K N : ℕ) (ls : ℕ → List Float) (dout c0 pb gs : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N (ls 0) dout c0 pb → length pb ≡ nb *ℕ (K *ℕ N) → (TermsHyp nb pb → ColsSum nb (K *ℕ N) pb gs)
+    → nb ≤ℕ 2 ^ 20 → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length (ls 0) ≡ nb *ℕ (M *ℕ K) → length gs ≡ K *ℕ N
+    → Capped dout 40 → Capped (ls 0) 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals (ls 0)) (nb *ℕ (M *ℕ K)) B
+    → 𝟘 ≤ B → 𝟘 ≤ G → whole M * (B * G) + kappa_mm M B G ≤ rat (Q.nat (2 ^ 50))
+    → BwdRes (matmul_batched_sem a b ta tb nb M K N true) ls dout 1 gs (kappa_mmb nb M B G)
+matmul_batched_bwd_b_shared a b ta tb nb M K N ls dout c0 pb gs B G cl lpb cs hnb hM ld la lg cd ca hG hA b0 g0 h50 d s c cn =
+    subst (λ w. abs (vals gs c - w) ≤ kappa_mmb nb M B G)
+      (sym (matmul_batched_sem-vjp a b ta tb nb M K N true (ins_of ls) d s (vals dout) 1 c))
+      (mmb_b_shared ta tb nb M K N (ls 0) dout c0 pb gs B G cl lpb cs hnb hM ld la lg cd ca hG hA b0 g0 h50 c
+        (subst (λ w. c <ℕ w) (matmul_batched_sem-nin a b ta tb nb M K N true 1) cn))
+
+-- ---- the broadcasts' small operand b: dout reduced over the broadcast axis (add), then negated (sub), or the
+-- rounded products dout a reduced (mul); `sum_cols` for a row broadcast, `sum_rows` for a column one, `sum_mid` for
+-- a middle one
+
+pub bcast_row_add_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → rows ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length gs ≡ cols → Capped dout 50 → Within (vals dout) (rows *ℕ cols) G
+    → (TermsHyp rows dout → ColsSum rows cols dout gs)
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 1 gs (kappa_fold rows G)
+unfolding binary_open
+bcast_row_add_bwd_b a b rows cols ls dout gs G hr ld lg cd hG cs d s =
+    near-ext _ _ _ cols _ (red_row rows cols dout gs G cs hr cd lg (λ r j lr lj. hG _ (rect_lt r j rows cols lr lj)))
+      (λ j lj. sum-mul-one _ rows)
+
+pub bcast_row_sub_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (G : ℝ)
+    → rows ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length t ≡ cols → length gs ≡ cols → Capped dout 50
+    → Within (vals dout) (rows *ℕ cols) G → (TermsHyp rows dout → ColsSum rows cols dout t) → UnClause NegEl t gs
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 1 gs (kappa_fold rows G)
+unfolding binary_open
+bcast_row_sub_bwd_b a b rows cols ls dout t gs G hr ld lt lg cd hG cs cl d s =
+    near-ext _ _ _ cols _
+      (neg_near cols t gs _ _ (red_row rows cols dout t G cs hr cd lt (λ r j lr lj. hG _ (rect_lt r j rows cols lr lj))) cl
+        (len-lt t _ lt) (len-lt gs _ lg) (λ j lj. (cs (hr, cd) j (entry t j) lj (some-entry t j (len-lt t _ lt j lj))).0))
+      (λ j lj. sum-neg _ rows)
+
+pub bcast_row_mul_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (B G : ℝ)
+    → rows ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length (ls 0) ≡ rows *ℕ cols → length t ≡ rows *ℕ cols → length gs ≡ cols
+    → Capped dout 60 → Capped (ls 0) 60 → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 0)) (rows *ℕ cols) B
+    → G * B + kappa_mul G B ≤ rat (Q.nat (2 ^ 50)) → BinClause MulEl dout (ls 0) t → (TermsHyp rows t → ColsSum rows cols t gs)
+    → BwdRes (bcast_row_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 1 gs
+        (kappa_fold rows (G * B + kappa_mul G B) + whole rows * kappa_mul G B)
+unfolding binary_open
+bcast_row_mul_bwd_b a b rows cols ls dout t gs B G hr ld la lt lg cd ca hG hA h50 cl cs d s =
+    let pt = prod_terms (rows *ℕ cols) dout (ls 0) t G B cl ld la lt cd ca hG hA h50 in
+    sum_moved cols rows gs _ _ _ (kappa_mul G B)
+      (red_row rows cols t gs _ cs hr pt.0 lg (λ r j lr lj. pt.2 _ (rect_lt r j rows cols lr lj)))
+      (λ j r lj lr. pt.1 _ (rect_lt r j rows cols lr lj))
+
+pub bcast_col_add_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → cols ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length gs ≡ rows → Capped dout 50 → Within (vals dout) (rows *ℕ cols) G
+    → RowsSum rows cols dout gs
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 1 gs (kappa_all cols G)
+unfolding binary_open
+bcast_col_add_bwd_b a b rows cols ls dout gs G hc ld lg cd hG rs d s =
+    near-ext _ _ _ rows _ (red_col rows cols dout gs G rs hc cd ld lg (λ r c lr lc. hG _ (rect_lt r c rows cols lr lc)))
+      (λ r lr. sum-mul-one _ cols)
+
+pub bcast_col_sub_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (G : ℝ)
+    → cols ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length t ≡ rows → length gs ≡ rows → Capped dout 50
+    → Within (vals dout) (rows *ℕ cols) G → RowsSum rows cols dout t → Finite t → UnClause NegEl t gs
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 1 gs (kappa_all cols G)
+unfolding binary_open
+bcast_col_sub_bwd_b a b rows cols ls dout t gs G hc ld lt lg cd hG rs ft cl d s =
+    near-ext _ _ _ rows _
+      (neg_near rows t gs _ _ (red_col rows cols dout t G rs hc cd ld lt (λ r c lr lc. hG _ (rect_lt r c rows cols lr lc))) cl
+        (len-lt t _ lt) (len-lt gs _ lg) (λ r lr. ft r (entry t r) (some-entry t r (len-lt t _ lt r lr))))
+      (λ r lr. sum-neg _ cols)
+
+pub bcast_col_mul_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (B G : ℝ)
+    → cols ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length (ls 0) ≡ rows *ℕ cols → length t ≡ rows *ℕ cols → length gs ≡ rows
+    → Capped dout 60 → Capped (ls 0) 60 → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 0)) (rows *ℕ cols) B
+    → G * B + kappa_mul G B ≤ rat (Q.nat (2 ^ 50)) → BinClause MulEl dout (ls 0) t → RowsSum rows cols t gs
+    → BwdRes (bcast_col_sem a b rows cols (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 1 gs
+        (kappa_all cols (G * B + kappa_mul G B) + whole cols * kappa_mul G B)
+unfolding binary_open
+bcast_col_mul_bwd_b a b rows cols ls dout t gs B G hc ld la lt lg cd ca hG hA h50 cl rs d s =
+    let pt = prod_terms (rows *ℕ cols) dout (ls 0) t G B cl ld la lt cd ca hG hA h50 in
+    sum_moved rows cols gs _ _ _ (kappa_mul G B)
+      (red_col rows cols t gs _ rs hc pt.0 lt lg (λ r c lr lc. pt.2 _ (rect_lt r c rows cols lr lc)))
+      (λ r c lr lc. pt.1 _ (rect_lt r c rows cols lr lc))
+
+pub bcast_mid_add_bwd_b : (a b O M I : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ O *ℕ (M *ℕ I) → length gs ≡ O *ℕ I → Capped dout 50 → Within (vals dout) (O *ℕ (M *ℕ I)) G
+    → (TermsHyp M dout → MidSum O M I dout gs)
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u + v) (λ u v. 𝟙) (λ u v. 𝟙) add_curve) ls dout 1 gs (kappa_fold M G)
+unfolding binary_open
+bcast_mid_add_bwd_b a b O M I ls dout gs G hm ld lg cd hG ms d s =
+    near-ext _ _ _ (O *ℕ I) _ (red_mid O M I dout gs G ms hm cd lg (λ q m lq lm. hG _ (mid_ix_lt O M I q m lq lm)))
+      (λ q lq. sum-mul-one _ M)
+
+pub bcast_mid_sub_bwd_b : (a b O M I : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (G : ℝ)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ O *ℕ (M *ℕ I) → length t ≡ O *ℕ I → length gs ≡ O *ℕ I → Capped dout 50
+    → Within (vals dout) (O *ℕ (M *ℕ I)) G → (TermsHyp M dout → MidSum O M I dout t) → Finite t → UnClause NegEl t gs
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u - v) (λ u v. 𝟙) (λ u v. neg 𝟙) sub_curve) ls dout 1 gs (kappa_fold M G)
+unfolding binary_open
+bcast_mid_sub_bwd_b a b O M I ls dout t gs G hm ld lt lg cd hG ms ft cl d s =
+    near-ext _ _ _ (O *ℕ I) _
+      (neg_near (O *ℕ I) t gs _ _ (red_mid O M I dout t G ms hm cd lt (λ q m lq lm. hG _ (mid_ix_lt O M I q m lq lm))) cl
+        (len-lt t _ lt) (len-lt gs _ lg) (λ q lq. ft q (entry t q) (some-entry t q (len-lt t _ lt q lq))))
+      (λ q lq. sum-neg _ M)
+
+pub bcast_mid_mul_bwd_b : (a b O M I : ℕ) (ls : ℕ → List Float) (dout t gs : List Float) (B G : ℝ)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ O *ℕ (M *ℕ I) → length (ls 0) ≡ O *ℕ (M *ℕ I) → length t ≡ O *ℕ (M *ℕ I) → length gs ≡ O *ℕ I
+    → Capped dout 60 → Capped (ls 0) 60 → Within (vals dout) (O *ℕ (M *ℕ I)) G → Within (vals (ls 0)) (O *ℕ (M *ℕ I)) B
+    → G * B + kappa_mul G B ≤ rat (Q.nat (2 ^ 50)) → BinClause MulEl dout (ls 0) t → (TermsHyp M t → MidSum O M I t gs)
+    → BwdRes (bcast_mid_sem a b O M I (λ u v. u * v) (λ u v. v) (λ u v. u) mul_curve) ls dout 1 gs
+        (kappa_fold M (G * B + kappa_mul G B) + whole M * kappa_mul G B)
+unfolding binary_open
+bcast_mid_mul_bwd_b a b O M I ls dout t gs B G hm ld la lt lg cd ca hG hA h50 cl ms d s =
+    let pt = prod_terms (O *ℕ (M *ℕ I)) dout (ls 0) t G B cl ld la lt cd ca hG hA h50 in
+    sum_moved (O *ℕ I) M gs _ _ _ (kappa_mul G B)
+      (red_mid O M I t gs _ ms hm pt.0 lg (λ q m lq lm. pt.2 _ (mid_ix_lt O M I q m lq lm)))
+      (λ q m lq lm. pt.1 _ (mid_ix_lt O M I q m lq lm))
+
+-- ---- Div's dividend a: dout divided by the divisor (read at the broadcast index), one rounding, with every
+-- reciprocal of the divisor at most I in size
+
+pub div_bwd_a : (a b n : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G I : ℝ)
+    → length dout ≡ n → length (ls 1) ≡ n → length gs ≡ n → Capped dout 60 → Finite (ls 1) → Within (vals dout) n G
+    → ((j : ℕ) → j <ℕ n → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → I ≤ rat (Q.nat (2 ^ 60))
+    → BinClause DivEl dout (ls 1) gs
+    → BwdRes (div_sem a b n) ls dout 0 gs (kappa_div G I)
+unfolding binary_open
+div_bwd_a a b n ls dout gs G I ld lb lg cd fb hG hI i60 cl d s =
+    flat_div_res n n (λ k. k) (λ k l. l) dout (ls 1) gs G I d (bin_flat DivEl n dout (ls 1) gs cl)
+      (len-lt dout n ld) (len-lt (ls 1) n lb) (len-lt gs n lg) cd fb hG hI i60
+
+pub bcast_row_div_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G I : ℝ)
+    → length dout ≡ rows *ℕ cols → length (ls 1) ≡ cols → length gs ≡ rows *ℕ cols → Capped dout 60 → Finite (ls 1)
+    → Within (vals dout) (rows *ℕ cols) G
+    → ((j : ℕ) → j <ℕ cols → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → I ≤ rat (Q.nat (2 ^ 60))
+    → RowClause DivEl rows cols dout (ls 1) gs
+    → BwdRes (bcast_row_div_sem a b rows cols) ls dout 0 gs (kappa_div G I)
+unfolding binary_open
+bcast_row_div_bwd_a a b rows cols ls dout gs G I ld lb lg cd fb hG hI i60 cl d s =
+    flat_div_res (rows *ℕ cols) cols (λ k. k %ℕ cols) (row_lt rows cols) dout (ls 1) gs G I d (row_flat DivEl rows cols dout (ls 1) gs cl)
+      (len-lt dout _ ld) (len-lt (ls 1) cols lb) (len-lt gs _ lg) cd fb hG hI i60
+
+pub bcast_col_div_bwd_a : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G I : ℝ)
+    → length dout ≡ rows *ℕ cols → length (ls 1) ≡ rows → length gs ≡ rows *ℕ cols → Capped dout 60 → Finite (ls 1)
+    → Within (vals dout) (rows *ℕ cols) G
+    → ((j : ℕ) → j <ℕ rows → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → I ≤ rat (Q.nat (2 ^ 60))
+    → ColClause DivEl rows cols dout (ls 1) gs
+    → BwdRes (bcast_col_div_sem a b rows cols) ls dout 0 gs (kappa_div G I)
+unfolding binary_open
+bcast_col_div_bwd_a a b rows cols ls dout gs G I ld lb lg cd fb hG hI i60 cl d s =
+    flat_div_res (rows *ℕ cols) rows (λ k. k /ℕ cols) (col_lt rows cols) dout (ls 1) gs G I d (col_flat DivEl rows cols dout (ls 1) gs cl)
+      (len-lt dout _ ld) (len-lt (ls 1) rows lb) (len-lt gs _ lg) cd fb hG hI i60
+
+pub bcast_mid_div_bwd_a : (a b O M I : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G Iv : ℝ)
+    → length dout ≡ O *ℕ (M *ℕ I) → length (ls 1) ≡ O *ℕ I → length gs ≡ O *ℕ (M *ℕ I) → Capped dout 60 → Finite (ls 1)
+    → Within (vals dout) (O *ℕ (M *ℕ I)) G
+    → ((j : ℕ) → j <ℕ O *ℕ I → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ Iv) → Iv ≤ rat (Q.nat (2 ^ 60))
+    → MidClause DivEl O M I dout (ls 1) gs
+    → BwdRes (bcast_mid_div_sem a b O M I) ls dout 0 gs (kappa_div G Iv)
+unfolding binary_open
+bcast_mid_div_bwd_a a b O M I ls dout gs G Iv ld lb lg cd fb hG hI i60 cl d s =
+    flat_div_res (O *ℕ (M *ℕ I)) (O *ℕ I) (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) (mid_lt O M I) dout (ls 1) gs G Iv d
+      (mid_flat DivEl O M I dout (ls 1) gs cl) (len-lt dout _ ld) (len-lt (ls 1) _ lb) (len-lt gs _ lg) cd fb hG hI i60
+
+-- ---- MeanAll: every element is dout[0] times the factor 1.0 / n as f32 (`fill_from_scalar`), whose value is the
+-- rounding of 1 / n: two roundings
+
+pub mean_all_bwd : (x n : ℕ) (ls : ℕ → List Float) (dout gs : List Float) (f : Float) (G : ℝ)
+    → length dout ≡ 1 → length gs ≡ n → Capped dout 60 → Within (vals dout) 1 G
+    → HasVal f (fl binary32 (Q.inv (Q.nat n)))
+    → ((i : ℕ) (v : Float) → get_elem? gs i ≡ some v → MulEl (entry dout 0) f v)
+    → BwdRes (mean_all_sem x n) ls dout 0 gs (kappa_mean n G)
+unfolding linear_sems
+mean_all_bwd x n ls dout gs f G ld lg cd hG hf cl d s =
+    near-of-elems gs _ n _ (len-lt gs n lg) (λ k r kn hr.
+      let s0 = entry dout 0 in
+      let l01 : 0 <ℕ 1 = omega in
+      let h0 : get_elem? dout 0 ≡ some s0 = some-entry dout 0 (len-lt dout 1 ld 0 l01) in
+      let c0 = cd 0 s0 h0 in
+      mean_el n s0 f r G d.down c0.0 c0.1 (hG 0 l01) hf (cl k r hr) _)
+
+-- ---- Div's divisor b: -(dout a / b / b), three roundings then a negation
+
+pub div_bwd_b : (a b n : ℕ) (ls : ℕ → List Float) (dout t1 t2 t3 gs : List Float) (G A I : ℝ)
+    → length dout ≡ n → length (ls 0) ≡ n → length (ls 1) ≡ n → length t1 ≡ n → length t2 ≡ n → length t3 ≡ n → length gs ≡ n
+    → Capped dout 60 → Capped (ls 0) 60 → Finite (ls 1) → Within (vals dout) n G → Within (vals (ls 0)) n A
+    → ((j : ℕ) → j <ℕ n → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → DivbHyp G A I
+    → BinClause MulEl dout (ls 0) t1 → BinClause DivEl t1 (ls 1) t2 → BinClause DivEl t2 (ls 1) t3 → UnClause NegEl t3 gs
+    → BwdRes (div_sem a b n) ls dout 1 gs (kappa_divb G A I)
+unfolding binary_open
+div_bwd_b a b n ls dout t1 t2 t3 gs G A I ld la lb l1 l2 l3 lg cd ca fb hG hA hI hy m1 d2 d3 ng d s =
+    near-of-elems gs _ n _ (len-lt gs n lg) (λ c r lc hr.
+      let L = λ (xs : List Float) (h : length xs ≡ n). len-lt xs n h c lc in
+      let hdc = (d c lc).nz in
+      let tm = divb_term dout (ls 0) (ls 1) t1 t2 t3 c c G A I hdc (L dout ld) (L (ls 0) la) (L (ls 1) lb) (L t1 l1) (L t2 l2) (L t3 l3)
+        cd ca fb (hG c lc) (hA c lc) (hI c lc hdc) hy
+        (m1 c _ _ _ (some-entry dout c (L dout ld)) (some-entry (ls 0) c (L (ls 0) la)) (some-entry t1 c (L t1 l1)))
+        (d2 c _ _ _ (some-entry t1 c (L t1 l1)) (some-entry (ls 1) c (L (ls 1) lb)) (some-entry t2 c (L t2 l2)))
+        (d3 c _ _ _ (some-entry t2 c (L t2 l2)) (some-entry (ls 1) c (L (ls 1) lb)) (some-entry t3 c (L t3 l3))) in
+      subst (λ w. abs (real r - w) ≤ kappa_divb G A I)
+        (sym (guarded-lt n (λ c l. neg (vals dout c * vals (ls 0) c * inv (vals (ls 1) c) (d c l).nz * inv (vals (ls 1) c) (d c l).nz)) c lc))
+        (neg_close (entry t3 c) r _ _ tm.0 (ng c (entry t3 c) r (some-entry t3 c (L t3 l3)) hr) tm.1))
+
+-- ---- the broadcasts' divisor b: -(the reduction of dout a / b / b), three roundings per term
+
+pub bcast_row_div_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t1 t2 t3 t4 gs : List Float) (G A I : ℝ)
+    → rows ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length (ls 0) ≡ rows *ℕ cols → length (ls 1) ≡ cols
+    → length t1 ≡ rows *ℕ cols → length t2 ≡ rows *ℕ cols → length t3 ≡ rows *ℕ cols → length t4 ≡ cols → length gs ≡ cols
+    → Capped dout 60 → Capped (ls 0) 60 → Finite (ls 1) → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 0)) (rows *ℕ cols) A
+    → ((j : ℕ) → j <ℕ cols → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → DivbHyp G A I
+    → G * A * I * I + kappa_divb G A I ≤ rat (Q.nat (2 ^ 50))
+    → BinClause MulEl dout (ls 0) t1 → RowClause DivEl rows cols t1 (ls 1) t2 → RowClause DivEl rows cols t2 (ls 1) t3
+    → (TermsHyp rows t3 → ColsSum rows cols t3 t4) → UnClause NegEl t4 gs
+    → BwdRes (bcast_row_div_sem a b rows cols) ls dout 1 gs
+        (kappa_fold rows (G * A * I * I + kappa_divb G A I) + whole rows * kappa_divb G A I)
+unfolding binary_open
+bcast_row_div_bwd_b a b rows cols ls dout t1 t2 t3 t4 gs G A I hr ld la lb l1 l2 l3 l4 lg cd ca fb hG hA hI hy h50 m1 d2 d3 cs ng d s =
+    let fl = flat_divb (rows *ℕ cols) cols (λ k. k %ℕ cols) (row_lt rows cols) dout (ls 0) (ls 1) t1 t2 t3 G A I m1
+      (row_flat DivEl rows cols t1 (ls 1) t2 d2) (row_flat DivEl rows cols t2 (ls 1) t3 d3) ld la lb l1 l2 l3 cd ca fb hG hA hI hy in
+    let T = G * A * I * I + kappa_divb G A I in
+    let tb : (k : ℕ) → k <ℕ rows *ℕ cols → (h : vals (ls 1) (k %ℕ cols) # 𝟘) → IsFinite (entry t3 k) × (abs (vals t3 k) ≤ T) = λ k lk h.
+      let f = fl k lk h in
+      (f.0, lin (abs-le-near (vals t3 k) _ _ f.1 & prod4 _ _ _ G A I (hG k lk) (hA k lk) (hI _ (row_lt rows cols k lk) h)) (reify atom) unfold follows in tt) in
+    let c50 = divb_capped (rows *ℕ cols) cols (λ k. k %ℕ cols) (row_lt rows cols) t3 (ls 1) d G A I (kappa_divb G A I) T l3 tb h50 in
+    let cs' = cs (hr, c50) in
+    let red = red_row rows cols t3 t4 T cs hr c50 l4 (λ r j lr lj.
+      let k = r *ℕ cols +ℕ j in
+      let lk : k <ℕ rows *ℕ cols = rect_lt r j rows cols lr lj in
+      (tb k lk (d (k %ℕ cols) (row_lt rows cols k lk)).nz).1) in
+    bdivb_core cols rows (λ j r. r *ℕ cols +ℕ j) dout (ls 0) (ls 1) t3 t4 gs d (kappa_fold rows T) (kappa_divb G A I) red
+      (λ j r lj lr.
+        let k = r *ℕ cols +ℕ j in
+        let lk : k <ℕ rows *ℕ cols = rect_lt r j rows cols lr lj in
+        subst (λ w. (h : vals (ls 1) w # 𝟘)
+            → abs (vals t3 k - vals dout k * vals (ls 0) k * inv (vals (ls 1) w) h * inv (vals (ls 1) w) h) ≤ kappa_divb G A I)
+          (row_bi_ix cols j r lj) (λ h. (fl k lk h).1) (d j lj).nz)
+      ng (len-lt t4 cols l4) (len-lt gs cols lg) (λ j lj. (cs' j (entry t4 j) lj (some-entry t4 j (len-lt t4 cols l4 j lj))).0)
+
+pub bcast_col_div_bwd_b : (a b rows cols : ℕ) (ls : ℕ → List Float) (dout t1 t2 t3 t4 gs : List Float) (G A I : ℝ)
+    → cols ≤ℕ 2 ^ 20 → length dout ≡ rows *ℕ cols → length (ls 0) ≡ rows *ℕ cols → length (ls 1) ≡ rows
+    → length t1 ≡ rows *ℕ cols → length t2 ≡ rows *ℕ cols → length t3 ≡ rows *ℕ cols → length t4 ≡ rows → length gs ≡ rows
+    → Capped dout 60 → Capped (ls 0) 60 → Finite (ls 1) → Within (vals dout) (rows *ℕ cols) G → Within (vals (ls 0)) (rows *ℕ cols) A
+    → ((j : ℕ) → j <ℕ rows → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ I) → DivbHyp G A I
+    → G * A * I * I + kappa_divb G A I ≤ rat (Q.nat (2 ^ 50))
+    → BinClause MulEl dout (ls 0) t1 → ColClause DivEl rows cols t1 (ls 1) t2 → ColClause DivEl rows cols t2 (ls 1) t3
+    → RowsSum rows cols t3 t4 → Finite t4 → UnClause NegEl t4 gs
+    → BwdRes (bcast_col_div_sem a b rows cols) ls dout 1 gs
+        (kappa_all cols (G * A * I * I + kappa_divb G A I) + whole cols * kappa_divb G A I)
+unfolding binary_open
+bcast_col_div_bwd_b a b rows cols ls dout t1 t2 t3 t4 gs G A I hc ld la lb l1 l2 l3 l4 lg cd ca fb hG hA hI hy h50 m1 d2 d3 rs f4 ng d s =
+    let fl = flat_divb (rows *ℕ cols) rows (λ k. k /ℕ cols) (col_lt rows cols) dout (ls 0) (ls 1) t1 t2 t3 G A I m1
+      (col_flat DivEl rows cols t1 (ls 1) t2 d2) (col_flat DivEl rows cols t2 (ls 1) t3 d3) ld la lb l1 l2 l3 cd ca fb hG hA hI hy in
+    let T = G * A * I * I + kappa_divb G A I in
+    let tb : (k : ℕ) → k <ℕ rows *ℕ cols → (h : vals (ls 1) (k /ℕ cols) # 𝟘) → IsFinite (entry t3 k) × (abs (vals t3 k) ≤ T) = λ k lk h.
+      let f = fl k lk h in
+      (f.0, lin (abs-le-near (vals t3 k) _ _ f.1 & prod4 _ _ _ G A I (hG k lk) (hA k lk) (hI _ (col_lt rows cols k lk) h)) (reify atom) unfold follows in tt) in
+    let c50 = divb_capped (rows *ℕ cols) rows (λ k. k /ℕ cols) (col_lt rows cols) t3 (ls 1) d G A I (kappa_divb G A I) T l3 tb h50 in
+    let red = red_col rows cols t3 t4 T rs hc c50 l3 l4 (λ r c lr lc.
+      let k = r *ℕ cols +ℕ c in
+      let lk : k <ℕ rows *ℕ cols = rect_lt r c rows cols lr lc in
+      (tb k lk (d (k /ℕ cols) (col_lt rows cols k lk)).nz).1) in
+    bdivb_core rows cols (λ r c. r *ℕ cols +ℕ c) dout (ls 0) (ls 1) t3 t4 gs d (kappa_all cols T) (kappa_divb G A I) red
+      (λ r c lr lc.
+        let k = r *ℕ cols +ℕ c in
+        let lk : k <ℕ rows *ℕ cols = rect_lt r c rows cols lr lc in
+        subst (λ w. (h : vals (ls 1) w # 𝟘)
+            → abs (vals t3 k - vals dout k * vals (ls 0) k * inv (vals (ls 1) w) h * inv (vals (ls 1) w) h) ≤ kappa_divb G A I)
+          (col_bi_ix cols r c lc) (λ h. (fl k lk h).1) (d r lr).nz)
+      ng (len-lt t4 rows l4) (len-lt gs rows lg) (λ r lr. f4 r (entry t4 r) (some-entry t4 r (len-lt t4 rows l4 r lr)))
+
+pub bcast_mid_div_bwd_b : (a b O M I : ℕ) (ls : ℕ → List Float) (dout t1 t2 t3 t4 gs : List Float) (G A Iv : ℝ)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ O *ℕ (M *ℕ I) → length (ls 0) ≡ O *ℕ (M *ℕ I) → length (ls 1) ≡ O *ℕ I
+    → length t1 ≡ O *ℕ (M *ℕ I) → length t2 ≡ O *ℕ (M *ℕ I) → length t3 ≡ O *ℕ (M *ℕ I) → length t4 ≡ O *ℕ I → length gs ≡ O *ℕ I
+    → Capped dout 60 → Capped (ls 0) 60 → Finite (ls 1) → Within (vals dout) (O *ℕ (M *ℕ I)) G → Within (vals (ls 0)) (O *ℕ (M *ℕ I)) A
+    → ((j : ℕ) → j <ℕ O *ℕ I → (h : vals (ls 1) j # 𝟘) → abs (inv (vals (ls 1) j) h) ≤ Iv) → DivbHyp G A Iv
+    → G * A * Iv * Iv + kappa_divb G A Iv ≤ rat (Q.nat (2 ^ 50))
+    → BinClause MulEl dout (ls 0) t1 → MidClause DivEl O M I t1 (ls 1) t2 → MidClause DivEl O M I t2 (ls 1) t3
+    → (TermsHyp M t3 → MidSum O M I t3 t4) → Finite t4 → UnClause NegEl t4 gs
+    → BwdRes (bcast_mid_div_sem a b O M I) ls dout 1 gs
+        (kappa_fold M (G * A * Iv * Iv + kappa_divb G A Iv) + whole M * kappa_divb G A Iv)
+unfolding binary_open
+bcast_mid_div_bwd_b a b O M I ls dout t1 t2 t3 t4 gs G A Iv hm ld la lb l1 l2 l3 l4 lg cd ca fb hG hA hI hy h50 m1 d2 d3 ms f4 ng d s =
+    let bi = λ (k : ℕ). (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I in
+    let fl = flat_divb (O *ℕ (M *ℕ I)) (O *ℕ I) bi (mid_lt O M I) dout (ls 0) (ls 1) t1 t2 t3 G A Iv m1
+      (mid_flat DivEl O M I t1 (ls 1) t2 d2) (mid_flat DivEl O M I t2 (ls 1) t3 d3) ld la lb l1 l2 l3 cd ca fb hG hA hI hy in
+    let T = G * A * Iv * Iv + kappa_divb G A Iv in
+    let tb : (k : ℕ) → k <ℕ O *ℕ (M *ℕ I) → (h : vals (ls 1) (bi k) # 𝟘) → IsFinite (entry t3 k) × (abs (vals t3 k) ≤ T) = λ k lk h.
+      let f = fl k lk h in
+      (f.0, lin (abs-le-near (vals t3 k) _ _ f.1 & prod4 _ _ _ G A Iv (hG k lk) (hA k lk) (hI _ (mid_lt O M I k lk) h)) (reify atom) unfold follows in tt) in
+    let c50 = divb_capped (O *ℕ (M *ℕ I)) (O *ℕ I) bi (mid_lt O M I) t3 (ls 1) d G A Iv (kappa_divb G A Iv) T l3 tb h50 in
+    let red = red_mid O M I t3 t4 T ms hm c50 l4 (λ q m lq lm.
+      let k = ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I in
+      let lk : k <ℕ O *ℕ (M *ℕ I) = mid_ix_lt O M I q m lq lm in
+      (tb k lk (d (bi k) (mid_lt O M I k lk)).nz).1) in
+    bdivb_core (O *ℕ I) M (λ q m. ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I) dout (ls 0) (ls 1) t3 t4 gs d (kappa_fold M T) (kappa_divb G A Iv) red
+      (λ q m lq lm.
+        let k = ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I in
+        let lk : k <ℕ O *ℕ (M *ℕ I) = mid_ix_lt O M I q m lq lm in
+        subst (λ w. (h : vals (ls 1) w # 𝟘)
+            → abs (vals t3 k - vals dout k * vals (ls 0) k * inv (vals (ls 1) w) h * inv (vals (ls 1) w) h) ≤ kappa_divb G A Iv)
+          (mid_bi_ix O M I q m lq lm) (λ h. (fl k lk h).1) (d q lq).nz)
+      ng (len-lt t4 _ l4) (len-lt gs _ lg) (λ q lq. f4 q (entry t4 q) (some-entry t4 q (len-lt t4 _ l4 q lq)))

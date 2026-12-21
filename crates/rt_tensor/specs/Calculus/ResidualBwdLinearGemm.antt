@@ -1,0 +1,240 @@
+-- The GEMM family's clause read for the backward residuals: an element of alpha op(A) op(B) + beta C with alpha
+-- 1.0 and beta 0.0 (what `ops::matmul` and `ops::matmul_batched` pass) is within (k + 1) 2 ^ -23 of the size of
+-- its terms, plus 2 ^ -149 (k + 1 + Σ |op(B)|), of the exact sum; with the factors at most A and B in size that
+-- is `kappa_gemm k A B`.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length
+from native.Rat use nat_mono
+from RattleFloats.Ieee use Float, binary32, fin
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleFloats.Proofs.Real use rat_nonneg, ℝ_algebra
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Sum use sum, sum-const, sum_mono
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay-lt, lay_at, mm_vjp_a, mm_vjp_b
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from native.Nat use div-add-mod', mul_comm
+from reals.Field.Size use whole_nonneg
+from std.Bool use not
+from Rattle.rt_tensor.specs.Calculus.Gemm use CellClose, CellHyp, GemmClose, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, len-lt, near-of-elems, near-weaken, one32_finite, one32_val, some-entry, zero32_finite, zero32_val
+
+-- the residual of a GEMM element of k terms whose factors are at most A and B in size
+abbrev pub kappa_gemm : ℕ → ℝ → ℝ → ℝ
+kappa_gemm k A B =
+    rat (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) * (whole k * (A * B)) + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + whole k * B)
+
+-- with alpha 1.0 and beta 0.0, an element's bound reads off the terms alone
+pub cell01 : (c : Float) (a b : ℕ → Float) (k : ℕ) (r : Float) → CellClose one32 zero32 c a b k r
+    → abs (real r - sum (λ p. real (a p) * real (b p)) k)
+      ≤ rat (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) * (𝟘 + 𝟙 * sum (λ p. abs (real (a p) * real (b p))) k)
+        + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + sum (λ p. abs (real (b p))) k)
+cell01 c a b k r h =
+    let S = sum (λ p. real (a p) * real (b p)) k in
+    let T = sum (λ p. abs (real (a p) * real (b p))) k in
+    let U = sum (λ p. abs (real (b p))) k in
+    let E = rat {R = ℝ} (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) in
+    let e0 : real zero32 ≡ rat Q.𝟘 = ap rat zero32_val in
+    let e1 : real one32 ≡ rat Q.𝟙 = ap rat one32_val in
+    let i1 : real zero32 * real c + real one32 * S ≡ S =
+      ap (λ w. w * real c + real one32 * S) e0 ∙ ap (λ w. rat Q.𝟘 * real c + w * S) e1 ∙ ring (reify atom) unfold alike in tt in
+    let z0 : rat Q.𝟘 * real c ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    let i2 : abs (real zero32 * real c) ≡ 𝟘 =
+      ap abs (ap (λ w. w * real c) e0 ∙ z0) ∙ Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘) in
+    let o1 : rat Q.𝟙 ≡ 𝟙 {R = ℝ} = ring (reify atom) unfold alike in tt in
+    let i3 : abs (real one32) ≡ 𝟙 =
+      ap abs (e1 ∙ o1) ∙ Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let h1 = subst (λ w. abs (real r - w) ≤ E * (abs (real zero32 * real c) + abs (real one32) * T) + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + U)) i1 h.1 in
+    let h2 = subst (λ w. abs (real r - S) ≤ E * (w + abs (real one32) * T) + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + U)) i2 h1 in
+    subst (λ w. abs (real r - S) ≤ E * (𝟘 + w * T) + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + U)) i3 h2
+
+-- 1.0 times a factor at most c in size is at most c in size
+pub one_mul_cap : (x c : ℚ) → Q.◌≤◌ (Q.abs x) c → Q.◌≤◌ (Q.abs (Q.◌*◌ (val one32) x)) c
+one_mul_cap x c h =
+    subst (λ w. Q.◌≤◌ (Q.abs (Q.◌*◌ w x)) c) (sym one32_val)
+      (subst (λ w. Q.◌≤◌ (Q.abs w) c) (SR.ring (reify SR.atom) unfold SR.alike in tt) h)
+
+-- a sum of k terms at most B each is at most k B
+pub sum-le-const : (f : ℕ → ℝ) (k : ℕ) (B : ℝ) → ((p : ℕ) → p <ℕ k → f p ≤ B) → sum f k ≤ whole k * B
+sum-le-const f k B h = ≤_trans _ _ _ (sum_mono f (λ p. B) k h) (subst (λ w. sum (λ p. B) k ≤ w) (sum-const B k) (≤_refl _))
+
+-- the bound of one element: the GEMM's clause at alpha 1.0, beta 0.0, with every factor at most 2 ^ 40 and at
+-- most 2 ^ 20 terms, and the factors at most A and B in size
+pub gemm_cell : (ta tb : Bool) (m n k : ℕ) (a b c0 c : List Float) (A B : ℝ)
+    → GemmClose ta tb one32 zero32 a b c0 c m n k
+    → k ≤ℕ 2 ^ 20 → length a ≡ m *ℕ k → length b ≡ k *ℕ n → Capped a 40 → Capped b 40
+    → ((i p : ℕ) → i <ℕ m → p <ℕ k → abs (vals a (lay_at ta m k i p)) ≤ A)
+    → ((p j : ℕ) → p <ℕ k → j <ℕ n → abs (vals b (lay_at tb k n p j)) ≤ B)
+    → (i j : ℕ) (r : Float) → i <ℕ m → j <ℕ n → get_elem? c (i *ℕ n +ℕ j) ≡ some r
+    → abs (real r - sum (λ p. vals a (lay_at ta m k i p) * vals b (lay_at tb k n p j)) k) ≤ kappa_gemm k A B
+gemm_cell ta tb m n k a b c0 c A B cl hk la lb ca cb hA hB i j r li lj hr =
+    let af = λ (p : ℕ) (lp : p <ℕ k).
+      ca (lay_at ta m k i p) (entry a (lay_at ta m k i p))
+        (some-entry a (lay_at ta m k i p) (len-lt a (m *ℕ k) la (lay_at ta m k i p) (lay-lt ta m k i p li lp))) in
+    let bf = λ (p : ℕ) (lp : p <ℕ k).
+      cb (lay_at tb k n p j) (entry b (lay_at tb k n p j))
+        (some-entry b (lay_at tb k n p j) (len-lt b (k *ℕ n) lb (lay_at tb k n p j) (lay-lt tb k n p j lp lj))) in
+    let nk : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) hk in
+    let hyp : CellHyp (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘 one32 zero32 (entry c0 (i *ℕ n +ℕ j))
+        (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k =
+      (hk, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin nk (reify SR.atom) unfold SR.follows in tt, one32_finite, zero32_finite, (λ nz. absurd (nz zero32_val)),
+       (λ p lp. ((af p lp).0, one_mul_cap (val (entry a (lay_at ta m k i p))) (Q.nat (2 ^ 40)) (af p lp).1)), bf) in
+    let h = cell01 (entry c0 (i *ℕ n +ℕ j)) (λ p. entry a (lay_at ta m k i p)) (λ p. entry b (lay_at tb k n p j)) k r
+      (cl i j r li lj hr (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘 hyp) in
+    let T = sum (λ p. abs (vals a (lay_at ta m k i p) * vals b (lay_at tb k n p j))) k in
+    let U = sum (λ p. abs (vals b (lay_at tb k n p j))) k in
+    let hT : T ≤ whole k * (A * B) = sum-le-const _ k (A * B) (λ p lp.
+      let x = vals a (lay_at ta m k i p) in
+      let y = vals b (lay_at tb k n p j) in
+      let hx = hA i p li lp in
+      let hy = hB p j lp lj in
+      let a0 : 𝟘 ≤ A = lin (hx & Ord.abs_nonneg ℝ_algebra x) (reify atom) unfold follows in tt in
+      lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hx ✕ Ord.abs_nonneg ℝ_algebra y & hy ✕ a0) (reify atom) unfold follows in tt) in
+    let hU : U ≤ whole k * B = sum-le-const _ k B (λ p lp. hB p j lp lj) in
+    let z1 : 0 ≤ℕ k +ℕ 1 = omega in
+    let e0 : 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) =
+      rat_nonneg _ (SR.lin (nat_mono 0 (k +ℕ 1) z1) (reify SR.atom) unfold SR.follows in tt) in
+    lin (h & hT ✕ e0 & hU) (reify atom) unfold follows in tt
+
+-- ---- the matrix product's two gradients
+
+-- reading a transposed layout back: entry (r, c) of [R, C] stored with not t is entry (c, r) of [C, R] stored with t
+pub lay-not : (t : Bool) (R C r c : ℕ) → lay_at (not t) R C r c ≡ lay_at t C R c r
+lay-not true R C r c = refl
+lay-not false R C r c = refl
+
+pub mul-comm : (x y : ℝ) → x * y ≡ y * x
+mul-comm x y = ring (reify atom) unfold alike in tt
+
+-- the residual of a product's gradient over k terms, with inputs at most B and the upstream gradient at most G in
+-- size, whichever of them the GEMM reads as its first factor
+abbrev pub kappa_mm : ℕ → ℝ → ℝ → ℝ
+kappa_mm k B G =
+    rat (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) * (whole k * (B * G)) + rat (bit 149) * (rat (Q.nat (k +ℕ 1)) + whole k * (B + G))
+
+pub kappa_gemm-le : (k : ℕ) (B G : ℝ) → 𝟘 ≤ B → 𝟘 ≤ G → (kappa_gemm k G B ≤ kappa_mm k B G) × (kappa_gemm k B G ≤ kappa_mm k B G)
+kappa_gemm-le k B G b0 g0 =
+    let w0 = whole_nonneg ℝ k in
+    (lin (w0 ✕ g0) (reify atom) unfold follows in tt, lin (w0 ✕ b0) (reify atom) unfold follows in tt)
+
+-- da with ta false: `matmul(dout, b, false, !tb)`, the GEMM (M, K, N) of dout [M, N] and b read as [N, K]
+pub mm_a_nt : (tb : Bool) (M K N : ℕ) (b dout c0 gs : List Float) (B G : ℝ)
+    → GemmClose false (not tb) one32 zero32 dout b c0 gs M K N
+    → N ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length b ≡ K *ℕ N → length gs ≡ M *ℕ K → Capped dout 40 → Capped b 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals b) (K *ℕ N) B
+    → Near (vals gs) (mm_vjp_a false tb M K N (vals b) (vals dout)) (M *ℕ K) (kappa_gemm N G B)
+mm_a_nt tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB =
+    let lb' : length b ≡ N *ℕ K = lb ∙ mul_comm K N in
+    near-of-elems gs _ (M *ℕ K) _ (len-lt gs _ lg) (λ x r xn hr.
+      let i = x /ℕ K in
+      let j = x %ℕ K in
+      let e : i *ℕ K +ℕ j ≡ x = div-add-mod' x K in
+      let h = gemm_cell false (not tb) M K N dout b c0 gs G B cl hN ld lb' cd cb
+        (λ i p li lp. hG _ (lay-lt false M N i p li lp))
+        (λ p j lp lj. hB _ (subst (λ w. lay_at (not tb) N K p j <ℕ w) (mul_comm N K) (lay-lt (not tb) N K p j lp lj)))
+        i j r (col_lt M K x xn) (row_lt M K x xn) (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+      subst (λ w. abs (real r - w) ≤ kappa_gemm N G B)
+        (sum-ext-lt _ _ N (λ p lp. ap (λ w. vals dout (i *ℕ N +ℕ p) * vals b w) (lay-not tb N K p j))) h)
+
+-- da with ta true: `matmul(b, dout, tb, true)`, the GEMM (K, M, N) of b read as [K, N] and dout read as [N, M]
+pub mm_a_t : (tb : Bool) (M K N : ℕ) (b dout c0 gs : List Float) (B G : ℝ)
+    → GemmClose tb true one32 zero32 b dout c0 gs K M N
+    → N ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length b ≡ K *ℕ N → length gs ≡ M *ℕ K → Capped dout 40 → Capped b 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals b) (K *ℕ N) B
+    → Near (vals gs) (mm_vjp_a true tb M K N (vals b) (vals dout)) (M *ℕ K) (kappa_gemm N B G)
+mm_a_t tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB =
+    let ld' : length dout ≡ N *ℕ M = ld ∙ mul_comm M N in
+    near-of-elems gs _ (M *ℕ K) _ (len-lt gs _ lg) (λ x r xn hr.
+      let xn' : x <ℕ K *ℕ M = subst (λ w. x <ℕ w) (mul_comm M K) xn in
+      let i = x /ℕ M in
+      let j = x %ℕ M in
+      let e : i *ℕ M +ℕ j ≡ x = div-add-mod' x M in
+      let h = gemm_cell tb true K M N b dout c0 gs B G cl hN lb ld' cb cd
+        (λ i p li lp. hB _ (lay-lt tb K N i p li lp))
+        (λ p j lp lj. hG _ (subst (λ w. lay_at true N M p j <ℕ w) (mul_comm N M) (lay-lt true N M p j lp lj)))
+        i j r (col_lt K M x xn') (row_lt K M x xn') (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+      subst (λ w. abs (real r - w) ≤ kappa_gemm N B G)
+        (sum-ext-lt _ _ N (λ p lp. mul-comm (vals b (lay_at tb K N i p)) (vals dout (j *ℕ N +ℕ p)))) h)
+
+-- db with tb false: `matmul(a, dout, !ta, false)`, the GEMM (K, N, M) of a read as [K, M] and dout [M, N]
+pub mm_b_nt : (ta : Bool) (M K N : ℕ) (a dout c0 gs : List Float) (B G : ℝ)
+    → GemmClose (not ta) false one32 zero32 a dout c0 gs K N M
+    → M ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length a ≡ M *ℕ K → length gs ≡ K *ℕ N → Capped dout 40 → Capped a 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals a) (M *ℕ K) B
+    → Near (vals gs) (mm_vjp_b ta false M K N (vals a) (vals dout)) (K *ℕ N) (kappa_gemm M B G)
+mm_b_nt ta M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA =
+    let la' : length a ≡ K *ℕ M = la ∙ mul_comm M K in
+    near-of-elems gs _ (K *ℕ N) _ (len-lt gs _ lg) (λ x r xn hr.
+      let i = x /ℕ N in
+      let j = x %ℕ N in
+      let e : i *ℕ N +ℕ j ≡ x = div-add-mod' x N in
+      let h = gemm_cell (not ta) false K N M a dout c0 gs B G cl hM la' ld ca cd
+        (λ i p li lp. hA _ (subst (λ w. lay_at (not ta) K M i p <ℕ w) (mul_comm K M) (lay-lt (not ta) K M i p li lp)))
+        (λ p j lp lj. hG _ (lay-lt false M N p j lp lj))
+        i j r (col_lt K N x xn) (row_lt K N x xn) (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+      subst (λ w. abs (real r - w) ≤ kappa_gemm M B G)
+        (sum-ext-lt _ _ M (λ p lp. ap (λ w. vals a w * vals dout (p *ℕ N +ℕ j)) (lay-not ta K M i p))) h)
+
+-- db with tb true: `matmul(dout, a, true, ta)`, the GEMM (N, K, M) of dout read as [N, M] and a read as [M, K]
+pub mm_b_t : (ta : Bool) (M K N : ℕ) (a dout c0 gs : List Float) (B G : ℝ)
+    → GemmClose true ta one32 zero32 dout a c0 gs N K M
+    → M ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length a ≡ M *ℕ K → length gs ≡ K *ℕ N → Capped dout 40 → Capped a 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals a) (M *ℕ K) B
+    → Near (vals gs) (mm_vjp_b ta true M K N (vals a) (vals dout)) (K *ℕ N) (kappa_gemm M G B)
+mm_b_t ta M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA =
+    let ld' : length dout ≡ N *ℕ M = ld ∙ mul_comm M N in
+    near-of-elems gs _ (K *ℕ N) _ (len-lt gs _ lg) (λ x r xn hr.
+      let xn' : x <ℕ N *ℕ K = subst (λ w. x <ℕ w) (mul_comm K N) xn in
+      let i = x /ℕ K in
+      let j = x %ℕ K in
+      let e : i *ℕ K +ℕ j ≡ x = div-add-mod' x K in
+      let h = gemm_cell true ta N K M dout a c0 gs G B cl hM ld' la cd ca
+        (λ i p li lp. hG _ (subst (λ w. lay_at true N M i p <ℕ w) (mul_comm N M) (lay-lt true N M i p li lp)))
+        (λ p j lp lj. hA _ (lay-lt ta M K p j lp lj))
+        i j r (col_lt N K x xn') (row_lt N K x xn') (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+      subst (λ w. abs (real r - w) ≤ kappa_gemm M G B)
+        (sum-ext-lt _ _ M (λ p lp. mul-comm (vals dout (p *ℕ N +ℕ i)) (vals a (lay_at ta M K p j)))) h)
+
+-- the arm's GEMM for da, by ta, and its bound at kappa_mm
+pub mm_a_near : (ta tb : Bool) (M K N : ℕ) (b dout c0 gs : List Float) (B G : ℝ)
+    → cond ta (GemmClose tb true one32 zero32 b dout c0 gs K M N) (GemmClose false (not tb) one32 zero32 dout b c0 gs M K N)
+    → N ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length b ≡ K *ℕ N → length gs ≡ M *ℕ K → Capped dout 40 → Capped b 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals b) (K *ℕ N) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → Near (vals gs) (mm_vjp_a ta tb M K N (vals b) (vals dout)) (M *ℕ K) (kappa_mm N B G)
+mm_a_near true tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 =
+    near-weaken _ _ _ _ _ (mm_a_t tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB) (kappa_gemm-le N B G b0 g0).1
+mm_a_near false tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 =
+    near-weaken _ _ _ _ _ (mm_a_nt tb M K N b dout c0 gs B G cl hN ld lb lg cd cb hG hB) (kappa_gemm-le N B G b0 g0).0
+
+-- the arm's GEMM for db, by tb, and its bound at kappa_mm
+pub mm_b_near : (ta tb : Bool) (M K N : ℕ) (a dout c0 gs : List Float) (B G : ℝ)
+    → cond tb (GemmClose true ta one32 zero32 dout a c0 gs N K M) (GemmClose (not ta) false one32 zero32 a dout c0 gs K N M)
+    → M ≤ℕ 2 ^ 20 → length dout ≡ M *ℕ N → length a ≡ M *ℕ K → length gs ≡ K *ℕ N → Capped dout 40 → Capped a 40
+    → Within (vals dout) (M *ℕ N) G → Within (vals a) (M *ℕ K) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → Near (vals gs) (mm_vjp_b ta tb M K N (vals a) (vals dout)) (K *ℕ N) (kappa_mm M B G)
+mm_b_near ta true M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 =
+    near-weaken _ _ _ _ _ (mm_b_t ta M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA) (kappa_gemm-le M B G b0 g0).0
+mm_b_near ta false M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 =
+    near-weaken _ _ _ _ _ (mm_b_nt ta M K N a dout c0 gs B G cl hM ld la lg cd ca hG hA) (kappa_gemm-le M B G b0 g0).1

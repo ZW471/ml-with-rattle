@@ -1,0 +1,310 @@
+-- The divisions' backward residuals: the gradient to the dividend is dout divided by the divisor, one rounding,
+-- with the divisor's reciprocal at most I in size.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length
+from RattleFloats.Ieee use Float, binary32, fin
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+from RattleFloats.Proofs.Real use rat-mul, rat_mono, rat_nonneg, rat_reflects, ℝ_algebra
+from native.Rat use inv-pos, nat_mono, <_of_<_of_≤, <_irrefl as <q_irrefl
+from reals.Rational.RatFacts use zero-lt-one
+from reals.Field.CompleteField use whole
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use sum-lip
+from reals.Field.Sum use sum
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.FloatOps use InRange, div_val
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, rat, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_irrefl, ≤_refl, ≤_trans
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use Apart0
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, Finite, abs-le-near, cap-of-real, entry-of, lt-of-some, mul_fin, mul_res, hasval_close, inrange-mul, len-lt, near-of-elems, some-entry
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use DivEl, FlatClause, MulEl, NegEl, UnClause, BinClause, RowClause, ColClause, MidClause
+from reals.Solver.Ring use rat-neg
+from reals.Field.CompleteField use neg
+
+-- ---- 1. the reciprocal of a float's value
+
+-- a float whose real value is apart from 0 has a value that is not 0
+pub nz-of-apart : (y : Float) → real y # 𝟘 → ¬ (val y ≡ Q.𝟘)
+nz-of-apart y h z =
+    let e : real y ≡ 𝟘 = ap rat z ∙ ring (reify atom) unfold alike in tt in
+    elim (subst (λ w. w # 𝟘) e h) [ | inl l ↦ <_irrefl 𝟘 l | inr l ↦ <_irrefl 𝟘 l ]
+
+-- the real reciprocal of a value that is not 0 is the value of the rational reciprocal
+pub rat-qinv : (q : ℚ) → ¬ (q ≡ Q.𝟘) → (h : rat {R = ℝ} q # 𝟘) → inv (rat q) h ≡ rat (Q.inv q)
+rat-qinv q nz h =
+    inv_unique (rat q) (rat (Q.inv q)) h (sym (rat-mul q (Q.inv q)) ∙ ap rat (QL.mul-inv q nz) ∙ ring (reify atom) unfold alike in tt)
+
+-- ---- 2. one rounded quotient
+
+abbrev pub kappa_div : ℝ → ℝ → ℝ
+kappa_div G I = rat (unit_error binary32) * (G * I) + rat (underflow_error binary32)
+
+pub div_res : (x y r : Float) (G I : ℝ) (h : real y # 𝟘) → IsFinite x → IsFinite y → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 60))
+    → abs (real x) ≤ G → abs (inv (real y) h) ≤ I → I ≤ rat (Q.nat (2 ^ 60)) → r ≡ F.div binary32 x y
+    → abs (real r - real x * inv (real y) h) ≤ kappa_div G I
+div_res x y r G I h fx fy cx hx hi i60 e =
+    let nz = nz-of-apart y h in
+    let qi : inv (real y) h ≡ rat (Q.inv (val y)) = rat-qinv (val y) nz h in
+    let ci : Q.◌≤◌ (Q.abs (Q.inv (val y))) (Q.nat (2 ^ 60)) =
+      rat_reflects _ _ (subst (λ w. w ≤ rat (Q.nat (2 ^ 60))) (sym (rat-abs ℝ_algebra (Q.inv (val y))))
+        (≤_trans _ _ _ (subst (λ w. abs w ≤ I) qi hi) i60)) in
+    let range : InRange binary32 (Q.◌*◌ (val x) (Q.inv (val y))) = inrange-mul (val x) (Q.inv (val y)) cx ci in
+    let hv : HasVal (F.div binary32 x y) (fl binary32 (Q.◌/◌ (val x) (val y))) = div_val binary32 x y fx fy nz range in
+    let close = hasval_close r (Q.◌/◌ (val x) (val y)) (subst (λ w. HasVal w (fl binary32 (Q.◌/◌ (val x) (val y)))) (sym e) hv) in
+    let eq : rat {R = ℝ} (Q.◌/◌ (val x) (val y)) ≡ real x * inv (real y) h = rat-mul (val x) (Q.inv (val y)) ∙ ap (λ w. real x * w) (sym qi) in
+    let c2 = subst (λ w. abs (real r - w) ≤ rat (unit_error binary32) * abs w + rat (underflow_error binary32)) eq close in
+    let g0 : 𝟘 ≤ G = lin (hx & Ord.abs_nonneg ℝ_algebra (real x)) (reify atom) unfold follows in tt in
+    lin (c2 & of_≡ (Ord.abs-mul ℝ_algebra (real x) (inv (real y) h)) & hx ✕ Ord.abs_nonneg ℝ_algebra (inv (real y) h) & hi ✕ g0)
+      (reify atom) unfold follows in tt
+
+-- every element k < n of out is xs[k] / ys[bi k], the gradient to the dividend of a division by b read at bi
+pub flat_div_res : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (xs ys out : List Float) (G I : ℝ)
+    (D : (j : ℕ) → j <ℕ nb → Apart0 (vals ys j))
+    → FlatClause DivEl n bi xs ys out
+    → ((k : ℕ) → k <ℕ n → k <ℕ length xs) → ((j : ℕ) → j <ℕ nb → j <ℕ length ys) → ((k : ℕ) → k <ℕ n → k <ℕ length out)
+    → Capped xs 60 → Finite ys → Within (vals xs) n G
+    → ((j : ℕ) → j <ℕ nb → (h : vals ys j # 𝟘) → abs (inv (vals ys j) h) ≤ I) → I ≤ rat (Q.nat (2 ^ 60))
+    → Near (vals out) (guarded n (λ k l. vals xs k * inv (vals ys (bi k)) (D (bi k) (bi_lt k l)).nz)) n (kappa_div G I)
+flat_div_res n nb bi bi_lt xs ys out G I D cl lx ly lo cx fy hG hI i60 =
+    near-of-elems out _ n _ lo (λ k r lk hr.
+      let x = entry xs k in
+      let y = entry ys (bi k) in
+      let hxk : get_elem? xs k ≡ some x = some-entry xs k (lx k lk) in
+      let hyk : get_elem? ys (bi k) ≡ some y = some-entry ys (bi k) (ly (bi k) (bi_lt k lk)) in
+      let xc = cx k x hxk in
+      let yf = fy (bi k) y hyk in
+      let h = (D (bi k) (bi_lt k lk)).nz in
+      subst (λ w. abs (real r - w) ≤ kappa_div G I)
+        (sym (guarded-lt n (λ k l. vals xs k * inv (vals ys (bi k)) (D (bi k) (bi_lt k l)).nz) k lk))
+        (div_res x y r G I h xc.0 yf xc.1 (hG k lk) (hI (bi k) (bi_lt k lk) h) i60
+          (cl k x y r lk hxk hyk hr xc.0 yf (nz-of-apart y h))))
+
+-- ---- 3. MeanAll: every element is dout[0] times the rounded factor 1.0 / n, one more rounding
+
+-- 1 / n for n ≥ 1, over ℚ: positive and at most 1
+pub inv-n : (n : ℕ) → 1 ≤ℕ n → ¬ (Q.nat n ≡ Q.𝟘) × Q.◌≤◌ Q.𝟘 (Q.inv (Q.nat n)) × Q.◌≤◌ (Q.inv (Q.nat n)) Q.𝟙
+inv-n n h =
+    let one_le : Q.◌≤◌ Q.𝟙 (Q.nat n) = SR.lin (nat_mono 1 n h) (reify SR.atom) unfold SR.follows in tt in
+    let positive : Q.◌<◌ Q.𝟘 (Q.nat n) = <_of_<_of_≤ Q.𝟘 Q.𝟙 (Q.nat n) zero-lt-one one_le in
+    let nz : ¬ (Q.nat n ≡ Q.𝟘) = λ v. <q_irrefl Q.𝟘 (subst (λ a. Q.◌<◌ Q.𝟘 a) v positive) in
+    let I : Q.◌≤◌ Q.𝟘 (Q.inv (Q.nat n)) = QL.total _ _ (inv-pos (Q.nat n) positive) in
+    (nz, I, SR.lin (QL.mul-inv (Q.nat n) nz & one_le ✕ I) (reify SR.atom) unfold SR.follows in tt)
+
+-- the bound on the rounded factor: 1 / n to within its unit error and the underflow error
+abbrev pub fac_mean : ℕ → ℝ
+fac_mean n = rat (Q.inv (Q.nat n)) + rat (unit_error binary32) * rat (Q.inv (Q.nat n)) + rat (underflow_error binary32)
+
+abbrev pub kappa_mean : ℕ → ℝ → ℝ
+kappa_mean n G =
+    rat (unit_error binary32) * (G * fac_mean n) + rat (underflow_error binary32)
+      + G * (rat (unit_error binary32) * rat (Q.inv (Q.nat n)) + rat (underflow_error binary32))
+
+pub mean_el : (n : ℕ) (s0 f v : Float) (G : ℝ) → 1 ≤ℕ n → IsFinite s0 → Q.◌≤◌ (Q.abs (val s0)) (Q.nat (2 ^ 60)) → abs (real s0) ≤ G
+    → HasVal f (fl binary32 (Q.inv (Q.nat n))) → MulEl s0 f v → (h : whole n # 𝟘)
+    → abs (real v - real s0 * inv (whole n) h) ≤ kappa_mean n G
+mean_el n s0 f v G hn fs cs hs hf el h =
+    let iv = inv-n n hn in
+    let r1 = rat {R = ℝ} (Q.inv (Q.nat n)) in
+    let i0 : 𝟘 ≤ r1 = rat_nonneg _ iv.1 in
+    let i1 : r1 ≤ rat Q.𝟙 = rat_mono _ _ iv.2 in
+    let fc = hasval_close f (Q.inv (Q.nat n)) hf in
+    let a1 : abs r1 ≡ r1 = Ord.abs_of_nonneg ℝ_algebra r1 i0 in
+    let fb : abs (real f) ≤ fac_mean n = lin (abs-le-near (real f) r1 _ fc & of_≡ a1) (reify atom) unfold follows in tt in
+    let f60 : Q.◌≤◌ (Q.abs (val f)) (Q.nat (2 ^ 60)) =
+      cap-of-real f 60 (lin (fb & i1) (reify atom) unfold follows in tt) in
+    let m = mul_res s0 f v G (fac_mean n) fs hf.0 cs f60 hs fb (el fs hf.0) in
+    let fd : abs (real f - r1) ≤ rat (unit_error binary32) * r1 + rat (underflow_error binary32) =
+      lin (fc & of_≡ a1) (reify atom) unfold follows in tt in
+    let g0 : 𝟘 ≤ G = lin (hs & Ord.abs_nonneg ℝ_algebra (real s0)) (reify atom) unfold follows in tt in
+    let e2 : real s0 * real f - real s0 * r1 ≡ real s0 * (real f - r1) = ring (reify atom) unfold alike in tt in
+    let p2 : abs (real s0 * real f - real s0 * r1) ≤ G * (rat (unit_error binary32) * r1 + rat (underflow_error binary32)) =
+      subst (λ w. abs w ≤ G * (rat (unit_error binary32) * r1 + rat (underflow_error binary32))) (sym e2)
+        (lin (of_≡ (Ord.abs-mul ℝ_algebra (real s0) (real f - r1)) & hs ✕ Ord.abs_nonneg ℝ_algebra (real f - r1) & fd ✕ g0)
+          (reify atom) unfold follows in tt) in
+    let qi : inv (whole n) h ≡ r1 = rat-qinv (Q.nat n) iv.0 h in
+    let tri = Ord.abs-add ℝ_algebra (real v - real s0 * real f) (real s0 * real f - real s0 * r1) in
+    let e3 : real v - real s0 * inv (whole n) h ≡ (real v - real s0 * real f) + (real s0 * real f - real s0 * r1) =
+      ap (λ w. real v - real s0 * w) qi ∙ ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ kappa_mean n G) (sym e3) (lin (tri & m & p2) (reify atom) unfold follows in tt)
+
+-- ---- 4. the divisor's gradient: dout a / b / b, three roundings (then negated)
+
+-- a rounded quotient of a finite dividend in range by a divisor apart from 0 with its reciprocal in range is finite
+pub div_fin : (x y r : Float) (h : real y # 𝟘) → IsFinite x → IsFinite y → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 60))
+    → abs (inv (real y) h) ≤ rat (Q.nat (2 ^ 60)) → r ≡ F.div binary32 x y → IsFinite r
+div_fin x y r h fx fy cx hi e =
+    let nz = nz-of-apart y h in
+    let qi : inv (real y) h ≡ rat (Q.inv (val y)) = rat-qinv (val y) nz h in
+    let ci : Q.◌≤◌ (Q.abs (Q.inv (val y))) (Q.nat (2 ^ 60)) =
+      rat_reflects _ _ (subst (λ w. w ≤ rat (Q.nat (2 ^ 60))) (sym (rat-abs ℝ_algebra (Q.inv (val y)))) (subst (λ w. abs w ≤ rat (Q.nat (2 ^ 60))) qi hi)) in
+    subst IsFinite (sym e) (div_val binary32 x y fx fy nz (inrange-mul (val x) (Q.inv (val y)) cx ci)).0
+
+-- the chain's bounds: after the product, after the first quotient, after the second
+abbrev pub kd1 : ℝ → ℝ → ℝ
+kd1 G A = rat (unit_error binary32) * (G * A) + rat (underflow_error binary32)
+
+abbrev pub kd2 : ℝ → ℝ → ℝ → ℝ
+kd2 G A I = kappa_div (G * A + kd1 G A) I + kd1 G A * I
+
+abbrev pub kappa_divb : ℝ → ℝ → ℝ → ℝ
+kappa_divb G A I = kappa_div (G * A * I + kd2 G A I) I + kd2 G A I * I
+
+-- a product moved by e times a factor at most I in size moves by at most e I
+pub move-mul : (x y z : ℝ) (e I : ℝ) → abs (x - y) ≤ e → abs z ≤ I → 𝟘 ≤ e → abs (x * z - y * z) ≤ e * I
+move-mul x y z e I h hz e0 =
+    let eq : x * z - y * z ≡ (x - y) * z = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ e * I) (sym eq)
+      (lin (of_≡ (Ord.abs-mul ℝ_algebra (x - y) z) & h ✕ Ord.abs_nonneg ℝ_algebra z & hz ✕ e0) (reify atom) unfold follows in tt)
+
+-- one step of the chain: a rounded quotient of t (within e of y0, |y0| ≤ S) by b: within kappa_div (S + e) I + e I of y0 / b
+pub div_step : (t y r : Float) (y0 S e I : ℝ) (h : real y # 𝟘) → IsFinite t → IsFinite y
+    → abs (real t - y0) ≤ e → abs y0 ≤ S → 𝟘 ≤ e → S + e ≤ rat (Q.nat (2 ^ 60))
+    → abs (inv (real y) h) ≤ I → I ≤ rat (Q.nat (2 ^ 60)) → r ≡ F.div binary32 t y
+    → IsFinite r × (abs (real r - y0 * inv (real y) h) ≤ kappa_div (S + e) I + e * I)
+div_step t y r y0 S e I h ft fy ht hS e0 c60 hi i60 er =
+    let tb : abs (real t) ≤ S + e = lin (abs-le-near (real t) y0 e ht & hS) (reify atom) unfold follows in tt in
+    let ct : Q.◌≤◌ (Q.abs (val t)) (Q.nat (2 ^ 60)) = cap-of-real t 60 (≤_trans _ _ _ tb c60) in
+    let d1 = div_res t y r (S + e) I h ft fy ct tb hi i60 er in
+    let d2 = move-mul (real t) y0 (inv (real y) h) e I ht hi e0 in
+    let tri = Ord.abs-add ℝ_algebra (real r - real t * inv (real y) h) (real t * inv (real y) h - y0 * inv (real y) h) in
+    let eq : real r - y0 * inv (real y) h ≡ (real r - real t * inv (real y) h) + (real t * inv (real y) h - y0 * inv (real y) h) =
+      ring (reify atom) unfold alike in tt in
+    (div_fin t y r h ft fy ct (≤_trans _ _ _ hi i60) er,
+     subst (λ w. abs w ≤ kappa_div (S + e) I + e * I) (sym eq) (lin (tri & d1 & d2) (reify atom) unfold follows in tt))
+
+-- the whole chain for one term: fl (fl (fl (g a) / b) / b) is within kappa_divb of g a / b / b
+pub divb_el : (g a y t1 t2 t3 : Float) (G A I : ℝ) (h : real y # 𝟘)
+    → IsFinite g → IsFinite a → IsFinite y → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 60)) → Q.◌≤◌ (Q.abs (val a)) (Q.nat (2 ^ 60))
+    → abs (real g) ≤ G → abs (real a) ≤ A → abs (inv (real y) h) ≤ I → I ≤ rat (Q.nat (2 ^ 60))
+    → G * A + kd1 G A ≤ rat (Q.nat (2 ^ 60)) → G * A * I + kd2 G A I ≤ rat (Q.nat (2 ^ 60))
+    → MulEl g a t1 → DivEl t1 y t2 → DivEl t2 y t3
+    → IsFinite t3 × (abs (real t3 - real g * real a * inv (real y) h * inv (real y) h) ≤ kappa_divb G A I)
+divb_el g a y t1 t2 t3 G A I h fg fa fy cg ca hg ha hi i60 c1 c2 m1 d2 d3 =
+    let nz = nz-of-apart y h in
+    let e1 = mul_res g a t1 G A fg fa cg ca hg ha (m1 fg fa) in
+    let f1 = mul_fin g a t1 fg fa cg ca (m1 fg fa) in
+    let g0 : 𝟘 ≤ G = lin (hg & Ord.abs_nonneg ℝ_algebra (real g)) (reify atom) unfold follows in tt in
+    let a0 : 𝟘 ≤ A = lin (ha & Ord.abs_nonneg ℝ_algebra (real a)) (reify atom) unfold follows in tt in
+    let i0 : 𝟘 ≤ I = lin (hi & Ord.abs_nonneg ℝ_algebra (inv (real y) h)) (reify atom) unfold follows in tt in
+    let k10 : 𝟘 ≤ kd1 G A = lin (g0 ✕ a0) (reify atom) unfold follows in tt in
+    let ga : abs (real g * real a) ≤ G * A =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (real g) (real a)) & hg ✕ Ord.abs_nonneg ℝ_algebra (real a) & ha ✕ g0) (reify atom) unfold follows in tt in
+    let s2 = div_step t1 y t2 (real g * real a) (G * A) (kd1 G A) I h f1 fy e1 ga k10 c1 hi i60 (d2 f1 fy nz) in
+    let ga0 : 𝟘 ≤ G * A = lin (g0 ✕ a0) (reify atom) unfold follows in tt in
+    let k20 : 𝟘 ≤ kd2 G A I = lin (ga0 ✕ i0 & k10 ✕ i0) (reify atom) unfold follows in tt in
+    let gai : abs (real g * real a * inv (real y) h) ≤ G * A * I =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (real g * real a) (inv (real y) h)) & ga ✕ Ord.abs_nonneg ℝ_algebra (inv (real y) h) & hi ✕ ga0)
+        (reify atom) unfold follows in tt in
+    div_step t2 y t3 (real g * real a * inv (real y) h) (G * A * I) (kd2 G A I) I h s2.0 fy s2.1 gai k20 c2 hi i60 (d3 s2.0 fy nz)
+
+-- the negation of a float within k of y is within k of -y
+pub neg_close : (t r : Float) (y k : ℝ) → IsFinite t → NegEl t r → abs (real t - y) ≤ k → abs (real r - neg y) ≤ k
+neg_close t r y k ft el h =
+    let er : real r ≡ neg (real t) = ap rat (el ft).1 ∙ rat-neg ℝ_algebra (val t) in
+    let e2 : real r - neg y ≡ neg (real t - y) = ap (λ w. w - neg y) er ∙ ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ k) (sym e2) (subst (λ w. w ≤ k) (sym (Ord.abs-neg ℝ_algebra (real t - y))) h)
+
+-- the chain's hypotheses for a term: every operand and intermediate in range
+abbrev pub DivbHyp : ℝ → ℝ → ℝ → Type 0
+DivbHyp G A I = (I ≤ rat (Q.nat (2 ^ 60))) × (G * A + kd1 G A ≤ rat (Q.nat (2 ^ 60))) × (G * A * I + kd2 G A I ≤ rat (Q.nat (2 ^ 60)))
+
+-- one term of the divisor's gradient from the three clauses' elements, with the lists read by index
+pub divb_term : (dout al bl t1 t2 t3 : List Float) (k j : ℕ) (G A I : ℝ) (h : vals bl j # 𝟘)
+    → k <ℕ length dout → k <ℕ length al → j <ℕ length bl → k <ℕ length t1 → k <ℕ length t2 → k <ℕ length t3
+    → Capped dout 60 → Capped al 60 → Finite bl → abs (vals dout k) ≤ G → abs (vals al k) ≤ A → abs (inv (vals bl j) h) ≤ I
+    → DivbHyp G A I
+    → MulEl (entry dout k) (entry al k) (entry t1 k) → DivEl (entry t1 k) (entry bl j) (entry t2 k) → DivEl (entry t2 k) (entry bl j) (entry t3 k)
+    → IsFinite (entry t3 k) × (abs (vals t3 k - vals dout k * vals al k * inv (vals bl j) h * inv (vals bl j) h) ≤ kappa_divb G A I)
+divb_term dout al bl t1 t2 t3 k j G A I h ld la lb l1 l2 l3 cd ca fb hg ha hi hy m1 d2 d3 =
+    let cg = cd k (entry dout k) (some-entry dout k ld) in
+    let cA = ca k (entry al k) (some-entry al k la) in
+    divb_el (entry dout k) (entry al k) (entry bl j) (entry t1 k) (entry t2 k) (entry t3 k) G A I h cg.0 cA.0
+      (fb j (entry bl j) (some-entry bl j lb)) cg.1 cA.1 hg ha hi hy.0 hy.1 hy.2 m1 d2 d3
+
+-- ---- 5. the broadcasts' divisor gradient: the chain per term, then the reduction, then the negation
+
+-- |g a i i| ≤ G A I I
+pub prod4 : (g a i G A I : ℝ) → abs g ≤ G → abs a ≤ A → abs i ≤ I → abs (g * a * i * i) ≤ G * A * I * I
+prod4 g a i G A I hg ha hi =
+    let g0 : 𝟘 ≤ G = lin (hg & Ord.abs_nonneg ℝ_algebra g) (reify atom) unfold follows in tt in
+    let a0 : 𝟘 ≤ A = lin (ha & Ord.abs_nonneg ℝ_algebra a) (reify atom) unfold follows in tt in
+    let i0 : 𝟘 ≤ I = lin (hi & Ord.abs_nonneg ℝ_algebra i) (reify atom) unfold follows in tt in
+    let p1 : abs (g * a) ≤ G * A =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra g a) & hg ✕ Ord.abs_nonneg ℝ_algebra a & ha ✕ g0) (reify atom) unfold follows in tt in
+    let ga0 : 𝟘 ≤ G * A = lin (g0 ✕ a0) (reify atom) unfold follows in tt in
+    let p2 : abs (g * a * i) ≤ G * A * I =
+      lin (of_≡ (Ord.abs-mul ℝ_algebra (g * a) i) & p1 ✕ Ord.abs_nonneg ℝ_algebra i & hi ✕ ga0) (reify atom) unfold follows in tt in
+    let gai0 : 𝟘 ≤ G * A * I = lin (ga0 ✕ i0) (reify atom) unfold follows in tt in
+    lin (of_≡ (Ord.abs-mul ℝ_algebra (g * a * i) i) & p2 ✕ Ord.abs_nonneg ℝ_algebra i & hi ✕ gai0) (reify atom) unfold follows in tt
+
+-- the chain at every flat index, through the broadcasts' clauses flattened to bi
+pub flat_divb : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (dout al bl t1 t2 t3 : List Float) (G A I : ℝ)
+    → BinClause MulEl dout al t1 → FlatClause DivEl n bi t1 bl t2 → FlatClause DivEl n bi t2 bl t3
+    → length dout ≡ n → length al ≡ n → length bl ≡ nb → length t1 ≡ n → length t2 ≡ n → length t3 ≡ n
+    → Capped dout 60 → Capped al 60 → Finite bl → Within (vals dout) n G → Within (vals al) n A
+    → ((j : ℕ) → j <ℕ nb → (h : vals bl j # 𝟘) → abs (inv (vals bl j) h) ≤ I) → DivbHyp G A I
+    → (k : ℕ) → k <ℕ n → (h : vals bl (bi k) # 𝟘)
+    → IsFinite (entry t3 k) × (abs (vals t3 k - vals dout k * vals al k * inv (vals bl (bi k)) h * inv (vals bl (bi k)) h) ≤ kappa_divb G A I)
+flat_divb n nb bi bi_lt dout al bl t1 t2 t3 G A I m1 d2 d3 ld la lb l1 l2 l3 cd ca fb hG hA hI hy k lk h =
+    let L = λ (xs : List Float) (e : length xs ≡ n). len-lt xs n e k lk in
+    let lbj : bi k <ℕ length bl = len-lt bl nb lb (bi k) (bi_lt k lk) in
+    divb_term dout al bl t1 t2 t3 k (bi k) G A I h (L dout ld) (L al la) lbj (L t1 l1) (L t2 l2) (L t3 l3)
+      cd ca fb (hG k lk) (hA k lk) (hI (bi k) (bi_lt k lk) h) hy
+      (m1 k _ _ _ (some-entry dout k (L dout ld)) (some-entry al k (L al la)) (some-entry t1 k (L t1 l1)))
+      (d2 k _ _ _ lk (some-entry t1 k (L t1 l1)) (some-entry bl (bi k) lbj) (some-entry t2 k (L t2 l2)))
+      (d3 k _ _ _ lk (some-entry t2 k (L t2 l2)) (some-entry bl (bi k) lbj) (some-entry t3 k (L t3 l3)))
+
+-- the terms are finite and at most 2 ^ 50 when G A I I + κ is
+pub divb_capped : (n nb : ℕ) (bi : ℕ → ℕ) (bi_lt : (k : ℕ) → k <ℕ n → bi k <ℕ nb) (t3 bl0 : List Float) (D : (j : ℕ) → j <ℕ nb → Apart0 (vals bl0 j)) (G A I κ T : ℝ)
+    → length t3 ≡ n
+    → ((k : ℕ) → k <ℕ n → (h : vals bl0 (bi k) # 𝟘) → IsFinite (entry t3 k) × (abs (vals t3 k) ≤ T))
+    → T ≤ rat (Q.nat (2 ^ 50))
+    → Capped t3 50
+divb_capped n nb bi bi_lt t3 bl0 D G A I κ T l3 h t50 k v hv =
+    let lk : k <ℕ n = subst (λ w. k <ℕ w) l3 (lt-of-some t3 k v hv) in
+    let ev : entry t3 k ≡ v = entry-of t3 k v (lt-of-some t3 k v hv) hv in
+    let hk = h k lk (D (bi k) (bi_lt k lk)).nz in
+    subst (λ w. IsFinite w × Q.◌≤◌ (Q.abs (val w)) (Q.nat (2 ^ 50))) ev
+      (hk.0, cap-of-real (entry t3 k) 50 (≤_trans _ _ _ hk.1 t50))
+
+-- the reduction of the terms, moved to the exact terms, then negated: the divisor's gradient
+pub bdivb_core : (nb rn : ℕ) (ix : ℕ → ℕ → ℕ) (dout al bl t3 t4 gs : List Float) (D : (j : ℕ) → j <ℕ nb → Apart0 (vals bl j)) (K κ : ℝ)
+    → Near (vals t4) (λ j. sum (λ r. vals t3 (ix j r)) rn) nb K
+    → ((j r : ℕ) (lj : j <ℕ nb) → r <ℕ rn
+        → abs (vals t3 (ix j r) - vals dout (ix j r) * vals al (ix j r) * inv (vals bl j) (D j lj).nz * inv (vals bl j) (D j lj).nz) ≤ κ)
+    → UnClause NegEl t4 gs → ((j : ℕ) → j <ℕ nb → j <ℕ length t4) → ((j : ℕ) → j <ℕ nb → j <ℕ length gs)
+    → ((j : ℕ) → j <ℕ nb → IsFinite (entry t4 j))
+    → Near (vals gs) (guarded nb (λ j l. neg (sum (λ r. vals dout (ix j r) * vals al (ix j r) * inv (vals bl j) (D j l).nz * inv (vals bl j) (D j l).nz) rn)))
+        nb (K + whole rn * κ)
+bdivb_core nb rn ix dout al bl t3 t4 gs D K κ h4 hk ng l4 lg f4 j lj =
+    let F = λ (r : ℕ). vals dout (ix j r) * vals al (ix j r) * inv (vals bl j) (D j lj).nz * inv (vals bl j) (D j lj).nz in
+    let lip : abs (sum (λ r. vals t3 (ix j r)) rn - sum F rn) ≤ whole rn * κ = sum-lip _ F rn κ (λ r lr. hk j r lj lr) in
+    let tri = Ord.abs-add ℝ_algebra (vals t4 j - sum (λ r. vals t3 (ix j r)) rn) (sum (λ r. vals t3 (ix j r)) rn - sum F rn) in
+    let eq : vals t4 j - sum F rn ≡ (vals t4 j - sum (λ r. vals t3 (ix j r)) rn) + (sum (λ r. vals t3 (ix j r)) rn - sum F rn) =
+      ring (reify atom) unfold alike in tt in
+    let b1 : abs (vals t4 j - sum F rn) ≤ K + whole rn * κ =
+      subst (λ w. abs w ≤ K + whole rn * κ) (sym eq) (lin (tri & h4 j lj & lip) (reify atom) unfold follows in tt) in
+    let r = entry gs j in
+    subst (λ w. abs (vals gs j - w) ≤ K + whole rn * κ)
+      (sym (guarded-lt nb (λ j l. neg (sum (λ r. vals dout (ix j r) * vals al (ix j r) * inv (vals bl j) (D j l).nz * inv (vals bl j) (D j l).nz) rn)) j lj))
+      (neg_close (entry t4 j) r (sum F rn) _ (f4 j lj) (ng j (entry t4 j) r (some-entry t4 j (l4 j lj)) (some-entry gs j (lg j lj))) b1)

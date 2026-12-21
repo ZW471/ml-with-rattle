@@ -86,6 +86,15 @@ pub mod ResidualBwdRows
 pub mod ResidualBwdRowsLn
 pub mod ResidualBwdRowsUnary
 pub mod ResidualBwdRowsAttn
+pub mod ResidualBwdLinearGlue
+pub mod ResidualBwdLinearElem
+pub mod ResidualBwdLinearGemm
+pub mod ResidualBwdLinearBatch
+pub mod ResidualBwdLinearMove
+pub mod ResidualBwdLinearSum
+pub mod ResidualBwdLinearDiv
+pub mod ResidualBwdLinearFlow
+pub mod ResidualBwdLinear
 
 -- -1.0
 abbrev pub minus_one : Float

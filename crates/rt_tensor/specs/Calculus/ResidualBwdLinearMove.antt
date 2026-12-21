@@ -1,0 +1,255 @@
+-- The data-movement kernels' clauses read for the backward residuals: a transpose and a row gather copy floats
+-- (exact), and the row scatter adds each source row with one rounding per addition (`Movement.ScatterAdded`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length
+from native.Nat use add-mul, div-add-mod', mul_assoc, mul_comm
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use patch-πσ, patch-σ-lt, patch-π-lt, patch_π, patch_σ, swp, swp-enc
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesPermute use PermOk, pdims, pσ, pσ-lt, vol
+from Rattle.rt_tensor.specs.Calculus.Residual use ins_of
+from native.Bool use eqb
+from native.Rat use nat_mono
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, underflow_error, unit_error, val
+from RattleFloats.Proofs.Real use rat_nonneg, ℝ_algebra
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from RattleIntegers.Integer use pos, positive_part, ℤ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use div-rect, mod-rect
+from Rattle.rt_tensor.specs.Calculus.NodesLinear use gather_sem, linear_sems, scatter_add_sem, transpose_sem
+from Rattle.rt_tensor.specs.Calculus.Movement use Patchified, Unpatchified, patch_at, pixel_at, Gathered, ScatterAdded, ScatterElement, ScatterHyp, TransposedBatched, hits, irow
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, cond-abs-le, get_or-of-some, len-lt, lt-of-some, near-of-elems, near-zero, some-entry, vals-same
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use sum-le-const
+
+-- ---- Transpose: `transpose(dout)` swaps the last two dimensions back, exactly
+
+pub transpose_bwd : (x B R C : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → length dout ≡ B *ℕ (C *ℕ R) → length gs ≡ B *ℕ (R *ℕ C) → TransposedBatched B C R dout gs
+    → BwdRes (transpose_sem x B R C) ls dout 0 gs 𝟘
+unfolding linear_sems
+transpose_bwd x B R C ls dout gs ld lg tr d s k lk =
+    let bb = k /ℕ (R *ℕ C) in
+    let rm = k %ℕ (R *ℕ C) in
+    let lb : bb <ℕ B = col_lt B (R *ℕ C) k lk in
+    let lr : rm <ℕ R *ℕ C = row_lt B (R *ℕ C) k lk in
+    let rr = rm /ℕ C in
+    let cc = rm %ℕ C in
+    let lrr : rr <ℕ R = col_lt R C rm lr in
+    let lcc : cc <ℕ C = row_lt R C rm lr in
+    let e1 : bb *ℕ (C *ℕ R) +ℕ (rr *ℕ C +ℕ cc) ≡ k =
+      ap (λ w. bb *ℕ w +ℕ (rr *ℕ C +ℕ cc)) (mul_comm C R) ∙ ap (λ w. bb *ℕ (R *ℕ C) +ℕ w) (div-add-mod' rm C) ∙ div-add-mod' k (R *ℕ C) in
+    let e2 : bb *ℕ (C *ℕ R) +ℕ (cc *ℕ R +ℕ rr) ≡ (bb *ℕ C +ℕ cc) *ℕ R +ℕ rr = idx3 bb C R cc rr in
+    let li : bb *ℕ (C *ℕ R) +ℕ (cc *ℕ R +ℕ rr) <ℕ B *ℕ (C *ℕ R) = rect_lt bb _ B (C *ℕ R) lb (rect_lt cc rr C R lcc lrr) in
+    let same : get_elem? gs k ≡ get_elem? dout ((bb *ℕ C +ℕ cc) *ℕ R +ℕ rr) =
+      subst (λ w. get_elem? gs w ≡ get_elem? dout ((bb *ℕ C +ℕ cc) *ℕ R +ℕ rr)) e1
+        (tr bb cc rr lb lcc lrr ∙ ap (get_elem? dout) e2) in
+    near-zero _ _ (vals-same gs dout k _ (len-lt gs _ lg k lk) (subst (λ w. w <ℕ length dout) e2 (len-lt dout _ ld _ li)) same)
+
+-- ---- ScatterAdd: `gather_rows(dout, idx)` reads back the row each source row was added to, exactly
+
+pub scatter_add_bwd : (src count D rows : ℕ) (idx : ℕ → ℕ) (il : List ℤ) (ls : ℕ → List Float) (dout gs : List Float)
+    → ((i : ℕ) → i <ℕ count → get_elem? il i ≡ some (pos (idx i)))
+    → length dout ≡ rows *ℕ D → length gs ≡ count *ℕ D → Gathered D il dout gs
+    → BwdRes (scatter_add_sem src count D rows idx) ls dout 0 gs 𝟘
+unfolding linear_sems
+scatter_add_bwd src count D rows idx il ls dout gs hi ld lg ga d s k lk =
+    let i = k /ℕ D in
+    let c = k %ℕ D in
+    let li : i <ℕ count = col_lt count D k lk in
+    let lc : c <ℕ D = row_lt count D k lk in
+    let e : i *ℕ D +ℕ c ≡ k = div-add-mod' k D in
+    let lt : idx i *ℕ D +ℕ c <ℕ length dout = len-lt dout _ ld _ (rect_lt (idx i) c rows D (d.down i li) lc) in
+    near-zero _ _ (vals-same gs dout k _ (len-lt gs _ lg k lk) lt
+      (subst (λ w. get_elem? gs w ≡ get_elem? dout (idx i *ℕ D +ℕ c)) e (ga i c (idx i) (hi i li) lc)))
+
+-- ---- Gather: `scatter_add_rows_(zeros, dout, idx)` adds every row of dout into the table row it read, one rounding
+-- per addition: within 2 n 2 ^ -24 of the size of the n terms, plus 2 n 2 ^ -150
+
+-- 2 n 2 ^ -24 is not negative
+pub two-n-u : (n : ℕ) → 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (unit_error binary32))
+two-n-u n = let z1 : 0 ≤ℕ n = omega in rat_nonneg _ (SR.lin (nat_mono 0 n z1) (reify SR.atom) unfold SR.follows in tt)
+
+-- the scatter's bound at a zero start, with the size of the terms at most W
+pub scatter_ineq : (x S Sa E H W : ℝ) → abs (x - (𝟘 + S)) ≤ E * (abs 𝟘 + Sa) + H → Sa ≤ W → 𝟘 ≤ E → abs (x - S) ≤ E * W + H
+scatter_ineq x S Sa E H W h hW e0 =
+    let a0 : abs 𝟘 ≡ 𝟘 {R = ℝ} = Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘) in
+    let z : x - (𝟘 + S) ≡ x - S = ring (reify atom) unfold alike in tt in
+    let h1 = subst (λ w. abs w ≤ E * (abs 𝟘 + Sa) + H) z h in
+    let h2 = subst (λ w. abs (x - S) ≤ E * (w + Sa) + H) a0 h1 in
+    lin (h2 & hW ✕ e0) (reify atom) unfold follows in tt
+
+abbrev pub kappa_gather : ℕ → ℝ → ℝ
+kappa_gather n G =
+    rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (unit_error binary32)) * (whole n * G)
+      + rat (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (underflow_error binary32))
+
+pub gather_bwd : (table V D count : ℕ) (idx : ℕ → ℕ) (il : List ℤ) (ls : ℕ → List Float) (zs dout gs : List Float) (G : ℝ)
+    → length il ≡ count → ((i : ℕ) → i <ℕ count → get_elem? il i ≡ some (pos (idx i)))
+    → count ≤ℕ 2 ^ 20 → length zs ≡ V *ℕ D → length gs ≡ V *ℕ D
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ some v → HasVal v Q.𝟘) → Capped dout 64
+    → Within (vals dout) (count *ℕ D) G → 𝟘 ≤ G
+    → ScatterAdded V D il dout zs gs
+    → BwdRes (gather_sem table V D count idx) ls dout 0 gs (kappa_gather count G)
+unfolding linear_sems
+gather_bwd table V D count idx il ls zs dout gs G hl hi hc lz lg hz cd hG g0 sa d s k lk =
+    let r = k /ℕ D in
+    let c = k %ℕ D in
+    let lr : r <ℕ V = col_lt V D k lk in
+    let lc : c <ℕ D = row_lt V D k lk in
+    let e : r *ℕ D +ℕ c ≡ k = div-add-mod' k D in
+    let v = entry gs k in
+    let hv : get_elem? gs (r *ℕ D +ℕ c) ≡ some v = subst (λ w. get_elem? gs w ≡ some v) (sym e) (some-entry gs k (len-lt gs _ lg k lk)) in
+    let hyp : ScatterHyp il dout zs =
+      (subst (λ w. w ≤ℕ 2 ^ 20) (sym hl) hc, cd,
+       λ k v h. let z = hz k v h in
+         (z.0, subst (λ w. Q.◌≤◌ (Q.abs w) (Q.nat (2 ^ 64))) (sym z.1) (SR.lin (Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (SR.lin tt (reify SR.atom) unfold SR.follows in tt)) (reify SR.atom) unfold SR.follows in tt))) in
+    let el = sa hyp r c v lr lc hv in
+    let z0 = hz (r *ℕ D +ℕ c) (entry zs (r *ℕ D +ℕ c)) (some-entry zs _ (len-lt zs _ lz _ (rect_lt r c V D lr lc))) in
+    let ez : real (entry zs (r *ℕ D +ℕ c)) ≡ 𝟘 = ap rat z0.1 ∙ ring (reify atom) unfold alike in tt in
+    let n = length il in
+    let E = rat {R = ℝ} (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (unit_error binary32)) in
+    let H = rat {R = ℝ} (Q.◌*◌ (Q.◌*◌ (Q.nat 2) (Q.nat n)) (underflow_error binary32)) in
+    let Sh = sum (λ i. cond (hits il r i) (real (entry dout (i *ℕ D +ℕ c))) 𝟘) n in
+    let Sa = sum (λ i. cond (hits il r i) (abs (real (entry dout (i *ℕ D +ℕ c)))) 𝟘) n in
+    let b1 = subst (λ w. abs (real v - (w + Sh)) ≤ E * (abs w + Sa) + H) ez el.1 in
+    let hit : (i : ℕ) → i <ℕ count → hits il r i ≡ eqb (idx i) r =
+      λ i li. ap (λ z. eqb (positive_part z) r) (get_or-of-some il i (pos 0) (pos (idx i)) (hi i li)) in
+    let sh : Sh ≡ sum (λ i. cond (eqb (idx i) r) (vals dout (i *ℕ D +ℕ c)) 𝟘) count =
+      subst (λ m. sum (λ i. cond (hits il r i) (real (entry dout (i *ℕ D +ℕ c))) 𝟘) m ≡ sum (λ i. cond (eqb (idx i) r) (vals dout (i *ℕ D +ℕ c)) 𝟘) count)
+        (sym hl) (sum-ext-lt _ _ count (λ i li. ap (λ b. cond b (real (entry dout (i *ℕ D +ℕ c))) 𝟘) (hit i li))) in
+    let sa' : Sa ≤ whole n * G =
+      subst (λ m. sum (λ i. cond (hits il r i) (abs (real (entry dout (i *ℕ D +ℕ c)))) 𝟘) m ≤ whole m * G) (sym hl)
+        (sum-le-const _ count G (λ i li. cond-abs-le (hits il r i) _ G (hG _ (rect_lt i c count D li lc)) g0)) in
+    let b2 = subst (λ w. abs (real v - (𝟘 + w)) ≤ E * (abs 𝟘 + Sa) + H) sh b1 in
+    let bound : abs (real v - sum (λ i. cond (eqb (idx i) r) (vals dout (i *ℕ D +ℕ c)) 𝟘) count) ≤ E * (whole n * G) + H =
+      scatter_ineq _ _ _ E H _ b2 sa' (two-n-u n) in
+    subst (λ m. abs (real v - sum (λ i. cond (eqb (idx i) r) (vals dout (i *ℕ D +ℕ c)) 𝟘) count) ≤ kappa_gather m G) hl bound
+
+-- ---- index maps for any semantics: the gradient at c is dout at σ c, copied by the kernel
+
+pub index_bwd : (S : NodeSem) (n m : ℕ) (σ : ℕ → ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → S.nin 0 ≡ n
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (g : RT) (c : ℕ) → S.vjp ins d s g 0 c ≡ g (σ c))
+    → length gs ≡ n → length dout ≡ m → ((c : ℕ) → c <ℕ n → σ c <ℕ m)
+    → ((c : ℕ) → c <ℕ n → get_elem? gs c ≡ get_elem? dout (σ c))
+    → BwdRes S ls dout 0 gs 𝟘
+index_bwd S n m σ ls dout gs hn hv lg ld hσ cp d s c lc =
+    let lc' : c <ℕ n = subst (λ w. c <ℕ w) hn lc in
+    subst (λ w. abs (vals gs c - w) ≤ 𝟘) (sym (hv (ins_of ls) d s (vals dout) c))
+      (near-zero _ _ (vals-same gs dout c (σ c) (len-lt gs n lg c lc') (len-lt dout m ld (σ c) (hσ c lc')) (cp c lc')))
+
+-- ---- patches: a patch index as its digits, and the image index the patch maps read
+
+-- k below B (hp (wp (C (p p)))) is the patch index of its digits
+pub patch-digits : (B C hp wp p k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → (b py px c oy ox : ℕ) × (b <ℕ B) × (py <ℕ hp) × (px <ℕ wp) × (c <ℕ C) × (oy <ℕ p) × (ox <ℕ p)
+      × (patch_at C hp wp p b py px c oy ox ≡ k)
+patch-digits B C hp wp p k lk =
+    let Q2 = C *ℕ (p *ℕ p) in
+    let Q1 = wp *ℕ Q2 in
+    let r1 = k %ℕ (hp *ℕ Q1) in
+    let l1 : r1 <ℕ hp *ℕ Q1 = row_lt B (hp *ℕ Q1) k lk in
+    let r2 = r1 %ℕ Q1 in
+    let l2 : r2 <ℕ Q1 = row_lt hp Q1 r1 l1 in
+    let r3 = r2 %ℕ Q2 in
+    let l3 : r3 <ℕ Q2 = row_lt wp Q2 r2 l2 in
+    let r4 = r3 %ℕ (p *ℕ p) in
+    let l4 : r4 <ℕ p *ℕ p = row_lt C (p *ℕ p) r3 l3 in
+    (k /ℕ (hp *ℕ Q1), r1 /ℕ Q1, r2 /ℕ Q2, r3 /ℕ (p *ℕ p), r4 /ℕ p, r4 %ℕ p,
+     col_lt B (hp *ℕ Q1) k lk, col_lt hp Q1 r1 l1, col_lt wp Q2 r2 l2, col_lt C (p *ℕ p) r3 l3, col_lt p p r4 l4, row_lt p p r4 l4,
+     ap (λ w. k /ℕ (hp *ℕ Q1) *ℕ (hp *ℕ Q1) +ℕ (r1 /ℕ Q1 *ℕ Q1 +ℕ (r2 /ℕ Q2 *ℕ Q2 +ℕ (r3 /ℕ (p *ℕ p) *ℕ (p *ℕ p) +ℕ w)))) (div-add-mod' r4 p)
+       ∙ ap (λ w. k /ℕ (hp *ℕ Q1) *ℕ (hp *ℕ Q1) +ℕ (r1 /ℕ Q1 *ℕ Q1 +ℕ (r2 /ℕ Q2 *ℕ Q2 +ℕ w))) (div-add-mod' r3 (p *ℕ p))
+       ∙ ap (λ w. k /ℕ (hp *ℕ Q1) *ℕ (hp *ℕ Q1) +ℕ (r1 /ℕ Q1 *ℕ Q1 +ℕ w)) (div-add-mod' r2 Q2)
+       ∙ ap (λ w. k /ℕ (hp *ℕ Q1) *ℕ (hp *ℕ Q1) +ℕ w) (div-add-mod' r1 Q1)
+       ∙ div-add-mod' k (hp *ℕ Q1))
+
+-- (u C + c) p + oy is u (C p) + (c p + oy)
+pub regroup-cp : (u C c p oy : ℕ) → (u *ℕ C +ℕ c) *ℕ p +ℕ oy ≡ u *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)
+regroup-cp u C c p oy = let e1 = add-mul (u *ℕ C) c p in let e2 = mul_assoc u C p in omega
+
+-- the image index the patch maps read for a patch index: patch_π of the patch's digits is the pixel's index
+pub patch_π-at : (C hp wp p b py px c oy ox : ℕ) → py <ℕ hp → px <ℕ wp → c <ℕ C → oy <ℕ p → ox <ℕ p
+    → patch_π C hp wp p (patch_at C hp wp p b py px c oy ox) ≡ pixel_at C hp wp p b c py oy px ox
+patch_π-at C hp wp p b py px c oy ox lpy lpx lc loy lox =
+    let u = b *ℕ hp +ℕ py in
+    let V = u *ℕ wp +ℕ px in
+    let W = wp *ℕ p in
+    let Z = p *ℕ W in
+    let z = oy *ℕ W +ℕ (px *ℕ p +ℕ ox) in
+    let lz : z <ℕ Z = rect_lt oy (px *ℕ p +ℕ ox) p W loy (rect_lt px ox wp p lpx lox) in
+    let lcp : c *ℕ p +ℕ oy <ℕ C *ℕ p = rect_lt c oy C p lc loy in
+    let E3 : patch_at C hp wp p b py px c oy ox ≡ ((u *ℕ wp +ℕ px) *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ p +ℕ ox =
+      idx3 b hp (wp *ℕ (C *ℕ (p *ℕ p))) py _ ∙ idx3 u wp (C *ℕ (p *ℕ p)) px _ ∙ idx3 V C (p *ℕ p) c _
+        ∙ idx3 (V *ℕ C +ℕ c) p p oy ox ∙ ap (λ w. w *ℕ p +ℕ ox) (regroup-cp V C c p oy) in
+    let s1 : swp (C *ℕ p) wp p (((u *ℕ wp +ℕ px) *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ p +ℕ ox)
+        ≡ ((u *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ wp +ℕ px) *ℕ p +ℕ ox = swp-enc (C *ℕ p) wp p u (c *ℕ p +ℕ oy) px ox lcp lpx lox in
+    let E2 : ((u *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ wp +ℕ px) *ℕ p +ℕ ox ≡ ((b *ℕ hp +ℕ py) *ℕ C +ℕ c) *ℕ Z +ℕ z =
+      sym (idx3 ((u *ℕ C +ℕ c) *ℕ p +ℕ oy) wp p px ox ∙ ap (λ w. (w *ℕ wp +ℕ px) *ℕ p +ℕ ox) (regroup-cp u C c p oy))
+        ∙ sym (idx3 (u *ℕ C +ℕ c) p W oy (px *ℕ p +ℕ ox)) in
+    let s2 : swp C hp Z (((b *ℕ hp +ℕ py) *ℕ C +ℕ c) *ℕ Z +ℕ z) ≡ ((b *ℕ C +ℕ c) *ℕ hp +ℕ py) *ℕ Z +ℕ z =
+      swp-enc C hp Z b c py z lc lpy lz in
+    let E1 : ((b *ℕ C +ℕ c) *ℕ hp +ℕ py) *ℕ Z +ℕ z ≡ pixel_at C hp wp p b c py oy px ox =
+      sym (idx3 b C (hp *ℕ Z) c (py *ℕ Z +ℕ z) ∙ idx3 (b *ℕ C +ℕ c) hp Z py z) in
+    ap (λ w. swp C hp Z (swp (C *ℕ p) wp p w)) E3 ∙ ap (swp C hp Z) (s1 ∙ E2) ∙ s2 ∙ E1
+
+-- ---- Patchify: `unpatchify(dout, ...)` puts every patch's pixel back, exactly (the node's gradient reads dout at patch_σ)
+pub patchify_bwd : (S : NodeSem) (B C hp wp p : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → S.nin 0 ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (g : RT) (c : ℕ) → S.vjp ins d s g 0 c ≡ g (patch_σ C hp wp p c))
+    → length gs ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → length dout ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → Unpatchified B C hp wp p dout gs
+    → BwdRes S ls dout 0 gs 𝟘
+patchify_bwd S B C hp wp p ls dout gs hn hv lg ld up =
+    index_bwd S _ _ (patch_σ C hp wp p) ls dout gs hn hv lg ld (patch-σ-lt B C hp wp p) (λ c lc.
+      let k = patch_σ C hp wp p c in
+      let dg = patch-digits B C hp wp p k (patch-σ-lt B C hp wp p c lc) in
+      let ec : pixel_at C hp wp p dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 ≡ c =
+        sym (patch_π-at C hp wp p dg.0 dg.1 dg.2 dg.3 dg.4 dg.5 dg.7 dg.8 dg.9 dg.10 dg.11)
+          ∙ ap (patch_π C hp wp p) dg.12 ∙ patch-πσ B C hp wp p c lc in
+      subst (λ w. get_elem? gs w ≡ get_elem? dout k) ec
+        (up dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 dg.6 dg.9 dg.7 dg.10 dg.8 dg.11 ∙ ap (get_elem? dout) dg.12))
+
+-- ---- Unpatchify: `patchify(dout, p)` reads every pixel into its patch, exactly (the gradient reads dout at patch_π)
+pub unpatchify_bwd : (S : NodeSem) (B C hp wp p : ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → S.nin 0 ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (g : RT) (c : ℕ) → S.vjp ins d s g 0 c ≡ g (patch_π C hp wp p c))
+    → length gs ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) → length dout ≡ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → Patchified B C hp wp p dout gs
+    → BwdRes S ls dout 0 gs 𝟘
+unpatchify_bwd S B C hp wp p ls dout gs hn hv lg ld pa =
+    index_bwd S _ _ (patch_π C hp wp p) ls dout gs hn hv lg ld (patch-π-lt B C hp wp p) (λ k lk.
+      let dg = patch-digits B C hp wp p k lk in
+      let ep : pixel_at C hp wp p dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 ≡ patch_π C hp wp p k =
+        sym (patch_π-at C hp wp p dg.0 dg.1 dg.2 dg.3 dg.4 dg.5 dg.7 dg.8 dg.9 dg.10 dg.11) ∙ ap (patch_π C hp wp p) dg.12 in
+      subst (λ w. get_elem? gs w ≡ get_elem? dout (patch_π C hp wp p k)) dg.12
+        (pa dg.0 dg.3 dg.1 dg.4 dg.2 dg.5 dg.6 dg.9 dg.7 dg.10 dg.8 dg.11 ∙ ap (get_elem? dout) ep))
+
+-- ---- Permute4: the gradient reads dout at pσ d p (`NodesPermute.permute4_sem`, which unfolds only in its module);
+-- a kernel result that holds dout's float at pσ d p c at every c is the gradient exactly
+pub permute4_bwd : (S : NodeSem) (d p : ℕ → ℕ) (ls : ℕ → List Float) (dout gs : List Float)
+    → S.nin 0 ≡ vol d
+    → ((ins : ℕ → RT) (dm : S.Dom ins) (sm : S.Sm ins) (g : RT) (c : ℕ) → S.vjp ins dm sm g 0 c ≡ g (pσ d p c))
+    → PermOk p → length gs ≡ vol d → length dout ≡ vol (pdims d p)
+    → ((c : ℕ) → c <ℕ vol d → get_elem? gs c ≡ get_elem? dout (pσ d p c))
+    → BwdRes S ls dout 0 gs 𝟘
+permute4_bwd S d p ls dout gs hn hv pk lg ld cp =
+    index_bwd S (vol d) (vol (pdims d p)) (pσ d p) ls dout gs hn hv lg ld (pσ-lt d p pk) cp

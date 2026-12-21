@@ -860,6 +860,31 @@ relation between each kernel's f32 result and its real formula. Both are checked
   1 / sqrt x; (L² + E, ee 23 L²) for 1 / x with L |x| ≥ 1; (1 + E, 2^-20 + 2^-149) for the sigmoid; (1 + B + E,
   2^-20 (1 + B) + 2^-148) for SiLU; (1 + E, 2^-21) for tanh. `powf` is not covered: its clause asks that the
   derivative value itself be finite.
+- **Backward residuals, the linear family.** `crates/rt_tensor/specs/Calculus/ResidualBwdLinear.antt` (with its
+  helpers `ResidualBwdLinearGlue`, `-Elem`, `-Gemm`, `-Batch`, `-Move`, `-Sum`, `-Div` and `-Flow`) proves `BwdRes S ls
+  dout p gs κ'` (`Residual.antt`) for every input position of the operations whose gradients `local_gradients` builds
+  from copies, products, reductions and index maps, from the clauses of the kernels its arm calls, with the inputs at
+  most B and dout at most G in size and the floats finite and within the caps the clauses ask (2^20 to 2^127). Reshape,
+  Add's two inputs, Sub's a and a broadcast's a under add and sub receive dout itself, and Sub's b its negation, so
+  κ' = 0. Mul's two inputs and a broadcast's a under mul take one rounded product, κ' = 2^-24 G B + 2^-150
+  (`kappa_mul`), and Div's a one rounded quotient, κ' = 2^-24 G I + 2^-150 with I a bound on the divisor's
+  reciprocals (`kappa_div`). Div's b takes three roundings and a negation, κ' = `kappa_divb G A I` (κ1 = 2^-24 G A +
+  2^-150, κ2 = `kappa_div` (G A + κ1) I + κ1 I, κ' = `kappa_div` (G A I + κ2) I + κ2 I). A broadcast's b sums n terms:
+  under add and sub κ' = n 2^-24 n G + n 2^-149 for `sum_cols` and `sum_mid` (`kappa_fold`) and (n + 136) 2^-27 n G +
+  (n + 10) 2^-149 for `sum_rows` (`kappa_all`), under mul and div the same fold on the rounded terms plus n times their
+  κ'. MatMul's input with K' terms (N for a, M for b, whatever ta and tb) is within (K' + 1) 2^-23 K' B G + 2^-149 (K' +
+  1 + K' (B + G)) (`kappa_mm`, from `GemmClose` at alpha 1.0 and beta 0.0); MatMulBatched the same per item, through a
+  transpose for ta with a shared b, and a shared b's gradient adds the column sum over the nb items, κ' = nb 2^-24 nb
+  (M B G + κ) + nb 2^-149 + nb κ (`kappa_mmb`). SumAll, SumRows, SumCols and SumMid broadcast dout exactly (dout[0]
+  times 1.0, 0 + dout), κ' = 0, and MeanAll's two roundings give 2^-24 G φ + 2^-150 + G (2^-24 / n + 2^-150) with φ =
+  (1 + 2^-24) / n + 2^-150 (`kappa_mean`). Transpose, ScatterAdd (`gather_rows`), Patchify (`unpatchify`), Unpatchify
+  (`patchify`) and Permute4 copy, κ' = 0; Gather (`scatter_add_rows` into zeros) adds n rows, κ' = 2 n 2^-24 n G + 2 n
+  2^-150 (`kappa_gather`). Modulate's x is within 2^-22 G (|base| + B) + 2^-148 (1 + G) (`kappa_modx`), its cond, for
+  disjoint windows, within (T + 1) 2^-23 T G B + T 2^-148 + T 2^-23 T G + T 2^-149 (`kappa_modc`). The constructors of
+  `NodesFlow` and `NodesPermute` do not unfold outside their modules, so the lemmas of Modulate, Patchify, Unpatchify
+  and Permute4 are stated for any semantics with those local gradients (the `vjp` and `nin` equations, `refl` where the
+  constructor unfolds), and Permute4's takes the copy in its index map's form (`pσ`): the kernel's `Permuted4` through
+  `inverse_perm`'s list is not reindexed to it yet.
 
 ## What is not proved yet, and how it is covered instead
 

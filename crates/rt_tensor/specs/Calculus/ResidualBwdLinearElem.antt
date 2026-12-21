@@ -1,0 +1,201 @@
+-- The elementwise kernels' clauses for the backward residuals: the four shapes `binary` and the three
+-- broadcasts state (one element op P of a [n] and b read at bi k), flattened to one index map, and the
+-- residuals of a copy through `0 + g` and of one rounded product.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌
+from native.Nat use div-add-mod', div-lt_iff_lt-mul, dvd-mul_left, mod-lt, mod-mod_of_dvd
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length
+from RattleFloats.Ieee use Float, binary32, fin
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use real
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.FloatOps use InRange, add_val, mul_val
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use false
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, mid_lt, pos_right, row_lt
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use AllFit, Capped, Finite, abs-le-near, add0_real, cap-of-real, entry-of, len-lt, lt-of-some, mul_fin, mul_res, near-of-elems, near-zero, some-entry
+from reals.Field.FieldLaws use ≤_trans
+from reals.Solver.Ring use rat-neg
+
+-- ---- 1. the element ops (the arms of `Elementwise.BinElement`)
+
+abbrev pub AddEl : Float → Float → Float → Type 0
+AddEl x y r = IsFinite x → IsFinite y → r ≡ F.add binary32 x y
+
+abbrev pub MulEl : Float → Float → Float → Type 0
+MulEl x y r = IsFinite x → IsFinite y → r ≡ F.mul binary32 x y
+
+abbrev pub DivEl : Float → Float → Float → Type 0
+DivEl x y r = IsFinite x → IsFinite y → ¬ (val y ≡ Q.𝟘) → r ≡ F.div binary32 x y
+
+-- ---- 2. the clauses' shapes
+
+-- `binary`: out[i] = a[i] op b[i]
+abbrev pub BinClause : (Float → Float → Float → Type 0) → List Float → List Float → List Float → Type 0
+BinClause P a b out = (i : ℕ) (x y r : Float) → get_elem? a i ≡ some x → get_elem? b i ≡ some y → get_elem? out i ≡ some r → P x y r
+
+-- `binary_bcast_row`: a [rows, cols], b [cols]
+abbrev pub RowClause : (Float → Float → Float → Type 0) → ℕ → ℕ → List Float → List Float → List Float → Type 0
+RowClause P rows cols a b out =
+    (r c : ℕ) (x y z : Float) → r <ℕ rows → c <ℕ cols → get_elem? a (r *ℕ cols +ℕ c) ≡ some x → get_elem? b c ≡ some y
+    → get_elem? out (r *ℕ cols +ℕ c) ≡ some z → P x y z
+
+-- `binary_bcast_col`: a [rows, cols], b [rows]
+abbrev pub ColClause : (Float → Float → Float → Type 0) → ℕ → ℕ → List Float → List Float → List Float → Type 0
+ColClause P rows cols a b out =
+    (r c : ℕ) (x y z : Float) → r <ℕ rows → c <ℕ cols → get_elem? a (r *ℕ cols +ℕ c) ≡ some x → get_elem? b r ≡ some y
+    → get_elem? out (r *ℕ cols +ℕ c) ≡ some z → P x y z
+
+-- `binary_bcast_mid`: a [outer, mid, inner], b [outer, inner]
+abbrev pub MidClause : (Float → Float → Float → Type 0) → ℕ → ℕ → ℕ → List Float → List Float → List Float → Type 0
+MidClause P outer mid inner a b out =
+    (o m i : ℕ) (x y z : Float) → o <ℕ outer → m <ℕ mid → i <ℕ inner → get_elem? a ((o *ℕ mid +ℕ m) *ℕ inner +ℕ i) ≡ some x
+    → get_elem? b (o *ℕ inner +ℕ i) ≡ some y → get_elem? out ((o *ℕ mid +ℕ m) *ℕ inner +ℕ i) ≡ some z → P x y z
+
+-- every element k < n of out is P of a[k] and b[bi k]
+abbrev pub FlatClause : (Float → Float → Float → Type 0) → ℕ → (ℕ → ℕ) → List Float → List Float → List Float → Type 0
+FlatClause P n bi a b out =
+    (k : ℕ) (x y z : Float) → k <ℕ n → get_elem? a k ≡ some x → get_elem? b (bi k) ≡ some y → get_elem? out k ≡ some z → P x y z
+
+-- ---- 3. flattening
+
+pub bin_flat : (P : Float → Float → Float → Type 0) (n : ℕ) (a b out : List Float) → BinClause P a b out → FlatClause P n (λ k. k) a b out
+bin_flat P n a b out h k x y z kn = h k x y z
+
+pub row_flat : (P : Float → Float → Float → Type 0) (rows cols : ℕ) (a b out : List Float) → RowClause P rows cols a b out
+    → FlatClause P (rows *ℕ cols) (λ k. k %ℕ cols) a b out
+row_flat P rows cols a b out h k x y z kn ha hb ho =
+    let e : k /ℕ cols *ℕ cols +ℕ k %ℕ cols ≡ k = div-add-mod' k cols in
+    h (k /ℕ cols) (k %ℕ cols) x y z (col_lt rows cols k kn) (row_lt rows cols k kn)
+      (subst (λ w. get_elem? a w ≡ some x) (sym e) ha) hb (subst (λ w. get_elem? out w ≡ some z) (sym e) ho)
+
+pub col_flat : (P : Float → Float → Float → Type 0) (rows cols : ℕ) (a b out : List Float) → ColClause P rows cols a b out
+    → FlatClause P (rows *ℕ cols) (λ k. k /ℕ cols) a b out
+col_flat P rows cols a b out h k x y z kn ha hb ho =
+    let e : k /ℕ cols *ℕ cols +ℕ k %ℕ cols ≡ k = div-add-mod' k cols in
+    h (k /ℕ cols) (k %ℕ cols) x y z (col_lt rows cols k kn) (row_lt rows cols k kn)
+      (subst (λ w. get_elem? a w ≡ some x) (sym e) ha) hb (subst (λ w. get_elem? out w ≡ some z) (sym e) ho)
+
+pub mid_flat : (P : Float → Float → Float → Type 0) (O M I : ℕ) (a b out : List Float) → MidClause P O M I a b out
+    → FlatClause P (O *ℕ (M *ℕ I)) (λ k. (k /ℕ (M *ℕ I)) *ℕ I +ℕ k %ℕ I) a b out
+mid_flat P O M I a b out h k x y z kn ha hb ho =
+    let o = k /ℕ (M *ℕ I) in
+    let rm = k %ℕ (M *ℕ I) in
+    let pMI : 0 <ℕ M *ℕ I = pos_right O (M *ℕ I) kn in
+    let lo : o <ℕ O = col_lt O (M *ℕ I) k kn in
+    let lr : rm <ℕ M *ℕ I = mod-lt k pMI in
+    let lm : rm /ℕ I <ℕ M = col_lt M I rm lr in
+    let li : rm %ℕ I <ℕ I = row_lt M I rm lr in
+    let e1 : o *ℕ (M *ℕ I) +ℕ rm ≡ k = div-add-mod' k (M *ℕ I) in
+    let e2 : rm /ℕ I *ℕ I +ℕ rm %ℕ I ≡ rm = div-add-mod' rm I in
+    let e3 : (o *ℕ M +ℕ rm /ℕ I) *ℕ I +ℕ rm %ℕ I ≡ k = sym (idx3 o M I (rm /ℕ I) (rm %ℕ I)) ∙ ap (λ w. o *ℕ (M *ℕ I) +ℕ w) e2 ∙ e1 in
+    let e4 : rm %ℕ I ≡ k %ℕ I = mod-mod_of_dvd I k (dvd-mul_left I M) in
+    h o (rm /ℕ I) (rm %ℕ I) x y z lo lm li
+      (subst (λ w. get_elem? a w ≡ some x) (sym e3) ha)
+      (subst (λ w. get_elem? b (o *ℕ I +ℕ w) ≡ some y) (sym e4) hb)
+      (subst (λ w. get_elem? out w ≡ some z) (sym e3) ho)
+
+-- ---- 4. the residuals of the element ops
+
+-- a copy through 0 + g: every element k < n of out is 0 + ds[bi k], exactly g's value
+pub flat_add0_res : (n : ℕ) (bi : ℕ → ℕ) (zs ds out : List Float)
+    → FlatClause AddEl n bi zs ds out
+    → ((k : ℕ) → k <ℕ n → k <ℕ length zs) → ((k : ℕ) → k <ℕ n → bi k <ℕ length ds) → ((k : ℕ) → k <ℕ n → k <ℕ length out)
+    → ((k : ℕ) (v : Float) → get_elem? zs k ≡ some v → HasVal v Q.𝟘)
+    → Capped ds 127 → AllFit ds
+    → Near (vals out) (λ k. vals ds (bi k)) n 𝟘
+flat_add0_res n bi zs ds out cl lz ld lo hz cd fd =
+    near-of-elems out (λ k. vals ds (bi k)) n 𝟘 lo (λ k r kn hr.
+      let z = entry zs k in
+      let g = entry ds (bi k) in
+      let hzk : get_elem? zs k ≡ some z = some-entry zs k (lz k kn) in
+      let hgk : get_elem? ds (bi k) ≡ some g = some-entry ds (bi k) (ld k kn) in
+      let zv = hz k z hzk in
+      let gc = cd (bi k) g hgk in
+      near-zero (real r) (real g) (add0_real z g r zv gc.0 (fd (bi k) g hgk) gc.1 (cl k z g r kn hzk hgk hr zv.0 gc.0)))
+
+-- one rounded product: every element k < n of out is xs[k] ys[bi k] rounded once
+pub flat_mul_res : (n : ℕ) (bi : ℕ → ℕ) (xs ys out : List Float) (G B : ℝ)
+    → FlatClause MulEl n bi xs ys out
+    → ((k : ℕ) → k <ℕ n → k <ℕ length xs) → ((k : ℕ) → k <ℕ n → bi k <ℕ length ys) → ((k : ℕ) → k <ℕ n → k <ℕ length out)
+    → Capped xs 60 → Capped ys 60
+    → ((k : ℕ) → k <ℕ n → abs (vals xs k) ≤ G) → ((k : ℕ) → k <ℕ n → abs (vals ys (bi k)) ≤ B)
+    → Near (vals out) (λ k. vals xs k * vals ys (bi k)) n (rat (unit_error binary32) * (G * B) + rat (underflow_error binary32))
+flat_mul_res n bi xs ys out G B cl lx ly lo cx cy hG hB =
+    near-of-elems out (λ k. vals xs k * vals ys (bi k)) n _ lo (λ k r kn hr.
+      let x = entry xs k in
+      let y = entry ys (bi k) in
+      let hxk : get_elem? xs k ≡ some x = some-entry xs k (lx k kn) in
+      let hyk : get_elem? ys (bi k) ≡ some y = some-entry ys (bi k) (ly k kn) in
+      let xc = cx k x hxk in
+      let yc = cy (bi k) y hyk in
+      mul_res x y r G B xc.0 yc.0 xc.1 yc.1 (hG k kn) (hB k kn) (cl k x y r kn hxk hyk hr xc.0 yc.0))
+
+-- one negation: every element of out is -ds[k], exactly
+abbrev pub NegEl : Float → Float → Type 0
+NegEl x r = IsFinite x → IsFinite r × (val r ≡ Q.neg (val x))
+
+-- `unary`: out[i] = f(x[i])
+abbrev pub UnClause : (Float → Float → Type 0) → List Float → List Float → Type 0
+UnClause P x out = (i : ℕ) (v r : Float) → get_elem? x i ≡ some v → get_elem? out i ≡ some r → P v r
+
+pub neg_res : (n : ℕ) (ds out : List Float) → UnClause NegEl ds out
+    → ((k : ℕ) → k <ℕ n → k <ℕ length ds) → ((k : ℕ) → k <ℕ n → k <ℕ length out) → Finite ds
+    → Near (vals out) (λ k. vals ds k * neg 𝟙) n 𝟘
+neg_res n ds out cl ld lo fd =
+    near-of-elems out (λ k. vals ds k * neg 𝟙) n 𝟘 lo (λ k r kn hr.
+      let x = entry ds k in
+      let hxk : get_elem? ds k ≡ some x = some-entry ds k (ld k kn) in
+      let el = cl k x r hxk hr (fd k x hxk) in
+      near-zero (real r) (real x * neg 𝟙)
+        (ap rat el.1 ∙ rat-neg ℝ_algebra (val x) ∙ ring (reify atom) unfold alike in tt))
+
+-- one rounded product's residual: 2 ^ -24 G B + 2 ^ -150
+abbrev pub kappa_mul : ℝ → ℝ → ℝ
+kappa_mul G B = rat (unit_error binary32) * (G * B) + rat (underflow_error binary32)
+
+-- the rounded products of two lists, elementwise: finite, at most 2 ^ 50 when G B + κ is, within κ of the products
+pub prod_terms : (n : ℕ) (xs ys t : List Float) (G B : ℝ)
+    → BinClause MulEl xs ys t → length xs ≡ n → length ys ≡ n → length t ≡ n → Capped xs 60 → Capped ys 60
+    → Within (vals xs) n G → Within (vals ys) n B → G * B + kappa_mul G B ≤ rat (Q.nat (2 ^ 50))
+    → Capped t 50 × ((k : ℕ) → k <ℕ n → abs (vals t k - vals xs k * vals ys k) ≤ kappa_mul G B)
+        × ((k : ℕ) → k <ℕ n → abs (vals t k) ≤ G * B + kappa_mul G B)
+prod_terms n xs ys t G B cl lx ly lt cx cy hG hB h50 =
+    let near = flat_mul_res n (λ k. k) xs ys t G B (bin_flat MulEl n xs ys t cl) (len-lt xs n lx) (len-lt ys n ly) (len-lt t n lt) cx cy hG hB in
+    let size = λ (k : ℕ) (lk : k <ℕ n).
+      let x = vals xs k in
+      let y = vals ys k in
+      let g0 : 𝟘 ≤ G = lin (hG k lk & Ord.abs_nonneg ℝ_algebra x) (reify atom) unfold follows in tt in
+      let p : abs (x * y) ≤ G * B =
+        lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hG k lk ✕ Ord.abs_nonneg ℝ_algebra y & hB k lk ✕ g0) (reify atom) unfold follows in tt in
+      lin (abs-le-near (vals t k) (x * y) _ (near k lk) & p) (reify atom) unfold follows in tt in
+    let capped : Capped t 50 = λ k v hv.
+      let lk : k <ℕ n = subst (λ w. k <ℕ w) lt (lt-of-some t k v hv) in
+      let ev : entry t k ≡ v = entry-of t k v (lt-of-some t k v hv) hv in
+      let x = entry xs k in
+      let y = entry ys k in
+      let hx : get_elem? xs k ≡ some x = some-entry xs k (len-lt xs n lx k lk) in
+      let hy : get_elem? ys k ≡ some y = some-entry ys k (len-lt ys n ly k lk) in
+      let xc = cx k x hx in
+      let yc = cy k y hy in
+      (mul_fin x y v xc.0 yc.0 xc.1 yc.1 (cl k x y v hx hy hv xc.0 yc.0),
+       cap-of-real v 50 (subst (λ w. abs (real w) ≤ rat (Q.nat (2 ^ 50))) ev (≤_trans _ _ _ (size k lk) h50))) in
+    (capped, near, size)
