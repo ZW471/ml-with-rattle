@@ -1,0 +1,113 @@
+-- The exponent of Pow's derivative. The kernel computes `p0 * x.powf(p0 - 1.0)`, so `powf` sees p0 - 1 rounded
+-- to binary32, `pow_exponent p0`. That rounding is exact whenever p0 - 1 is itself a value of the format
+-- (`pow_exponent_of`), in particular for every whole p0 of size at most 2 ^ 23 (`pow_exponent_whole`) and every
+-- p0 from 1 / 2 to 2 ^ 23 (`pow_exponent_half`), and then the third part of `DerivModel UnOp.Pow` gives the
+-- sharp bound against the derivative p0 x ^ (p0 - 1).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, fits
+from RattleFloats.Support.Numbers use T
+from native.Decide use dec_le
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-neg, Multiple_finer, Short, fl_of_Multiple, val_steps
+from RattleFloats.Proofs.FloatOps use InRange, sub_val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use ◌&◌
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use nat-add, nat_mono, ℚ_algebra, //_nonneg
+use reals.Solver.Order as Ord
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- p0 - 1.0 in binary32: the exponent that Pow's derivative hands to `powf`
+abbrev pub pow_exponent : Float → Float
+pow_exponent p0 = F.sub binary32 p0 (fin false 1 (pos 0))
+
+one_val : val (fin false 1 (pos 0)) ≡ Q.𝟙
+unfolding val
+one_val = refl
+
+-- when p0 - 1 rounds to itself (and lies in the format's range), the subtraction is exact
+pub pow_exponent_of : (p0 : Float) → IsFinite p0
+    → InRange binary32 (Q.◌-◌ (val p0) Q.𝟙)
+    → fl binary32 (Q.◌-◌ (val p0) Q.𝟙) ≡ Q.◌-◌ (val p0) Q.𝟙
+    → val (pow_exponent p0) ≡ Q.◌-◌ (val p0) Q.𝟙
+pow_exponent_of p0 P range exact =
+    let range' : InRange binary32 (Q.◌-◌ (val p0) (val (fin false 1 (pos 0)))) =
+      subst (λ a. InRange binary32 (Q.◌-◌ (val p0) a)) (sym one_val) range in
+    (sub_val binary32 p0 (fin false 1 (pos 0)) P tt range').1 ∙ ap (λ a. fl binary32 (Q.◌-◌ (val p0) a)) one_val
+      ∙ exact
+
+-- a whole number below 2 ^ 24 in size is a value of binary32: a whole number of steps of 2 ^ 149 units
+pub whole_exact : (x : ℚ) (a b : ℕ) → x ≡ Q.◌-◌ (Q.nat a) (Q.nat b) → Q.◌<◌ (Q.abs x) (Q.nat (2 ^ 24))
+    → fl binary32 x ≡ x
+whole_exact x a b is small =
+    let whole : Multiple binary32 149 x = (a, b, SR.lin is (reify SR.atom) unfold SR.follows in tt) in
+    let short : Short binary32 149 x = SR.lin small (reify SR.atom) unfold SR.follows in tt in
+    fl_of_Multiple binary32 149 x whole short
+
+-- a whole p0 with |p0| ≤ 2 ^ 23: p0 - 1 is a whole number below 2 ^ 24 in size, so p0 - 1.0 is exact
+pub pow_exponent_whole : (p0 : Float) (n : ℕ) → IsFinite p0 → N.◌≤◌ n (2 ^ 23)
+    → (val p0 ≡ Q.nat n) ⊎ (val p0 ≡ Q.neg (Q.nat n))
+    → val (pow_exponent p0) ≡ Q.◌-◌ (val p0) Q.𝟙
+pow_exponent_whole p0 n P small whole =
+    let N0 : Q.◌≤◌ Q.𝟘 (Q.nat n) = //_nonneg _ _ in
+    let NB : Q.◌≤◌ (Q.nat n) (Q.nat (2 ^ 23)) = nat_mono _ _ small in
+    let x = Q.◌-◌ (val p0) Q.𝟙 in
+    let size : Q.◌≤◌ (Q.abs x) (Q.◌+◌ (Q.nat (2 ^ 23)) Q.𝟙) = elim whole [
+      | inl up ↦
+          Ord.abs-≤ ℚ_algebra _ _ (SR.lin (up & N0 & NB) (reify SR.atom) unfold SR.follows in tt)
+            (SR.lin (up & N0 & NB) (reify SR.atom) unfold SR.follows in tt)
+      | inr down ↦
+          Ord.abs-≤ ℚ_algebra _ _ (SR.lin (down & N0 & NB) (reify SR.atom) unfold SR.follows in tt)
+            (SR.lin (down & N0 & NB) (reify SR.atom) unfold SR.follows in tt)
+    ] in
+    let below : Q.◌<◌ (Q.abs x) (Q.nat (2 ^ 24)) = SR.lin size (reify SR.atom) unfold SR.follows in tt in
+    let exact : fl binary32 x ≡ x = elim whole [
+      | inl up ↦ whole_exact x n 1 (SR.lin up (reify SR.atom) unfold SR.follows in tt) below
+      | inr down ↦
+          whole_exact x 0 (N.◌+◌ n 1) (SR.lin (down & nat-add n 1) (reify SR.atom) unfold SR.follows in tt) below
+    ] in
+    let range : InRange binary32 x =
+      (SR.lin (size & Ord.neg-≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt,
+        SR.lin (size & Ord.≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt) in
+    pow_exponent_of p0 P range exact
+
+-- p0 between 1 / 2 and 2 ^ 23 (Sterbenz): p0 - 1 is at most p0 in size, and a whole number of the steps of p0
+-- or of 1, whichever are finer, so p0 - 1.0 is exact
+pub pow_exponent_half : (p0 : Float) → T (fits binary32 p0) → IsFinite p0
+    → Q.◌≤◌ (1 Q.// 2) (val p0) → Q.◌≤◌ (val p0) (Q.nat (2 ^ 23))
+    → val (pow_exponent p0) ≡ Q.◌-◌ (val p0) Q.𝟙
+pow_exponent_half p0 fit P half small =
+    let (j, M, S) = val_steps binary32 p0 fit P in
+    let x = Q.◌-◌ (val p0) Q.𝟙 in
+    let turn : Q.◌+◌ (val p0) (Q.neg Q.𝟙) ≡ x = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let one149 : Multiple binary32 149 Q.𝟙 = (1, 0, SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let size : Q.◌≤◌ (Q.abs x) (val p0) =
+      Ord.abs-≤ ℚ_algebra _ _ (SR.lin half (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin half (reify SR.atom) unfold SR.follows in tt) in
+    let exact : fl binary32 x ≡ x = elim (dec_le j 149) [
+      | yes finer ↦
+          let Mx : Multiple binary32 j x =
+            subst (Multiple binary32 j) turn
+              (Multiple-add binary32 j (val p0) (Q.neg Q.𝟙) M
+                (Multiple-neg binary32 j Q.𝟙 (Multiple_finer binary32 j 149 Q.𝟙 finer one149))) in
+          let Sx : Short binary32 j x =
+            SR.lin (size & Ord.≤-abs ℚ_algebra (val p0) & S) (reify SR.atom) unfold SR.follows in tt in
+          fl_of_Multiple binary32 j x Mx Sx
+      | no coarser ↦
+          let Mp : Multiple binary32 149 (val p0) = Multiple_finer binary32 149 j (val p0) (omega only (coarser)) M in
+          let Mx : Multiple binary32 149 x =
+            subst (Multiple binary32 149) turn
+              (Multiple-add binary32 149 (val p0) (Q.neg Q.𝟙) Mp (Multiple-neg binary32 149 Q.𝟙 one149)) in
+          let Sx : Short binary32 149 x = SR.lin (size & small) (reify SR.atom) unfold SR.follows in tt in
+          fl_of_Multiple binary32 149 x Mx Sx
+    ] in
+    let range : InRange binary32 x =
+      (SR.lin (size & small & Ord.neg-≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt,
+        SR.lin (size & small & Ord.≤-abs ℚ_algebra x) (reify SR.atom) unfold SR.follows in tt) in
+    pow_exponent_of p0 P range exact
