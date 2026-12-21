@@ -475,6 +475,13 @@ Everything here was checked against Rattle's compiler and AnTT in December 2026.
   (`OpRel-cpu`, `cpu_of_leaves`). The theorem also needs a frame property of `backward`'s loop: values
   change only by freeing processed nodes, which `Accumulated` and `local_gradients`' unchanged node list
   give.
+- **What the constants cost.** The residuals are a priori worst-case bounds (`mm_kappa`, about
+  `2^-23 K² B²`; LayerNorm's `K³` terms), every node has one `JB` and one `LJ` for all its inputs, and
+  every margin must be at least twice the forward error below it. So the walk's bound `Gat` takes every
+  broadcast's row count and every matmul's `(M + N) (B + m)` as a factor, and the forward errors grow by
+  every `LF`: only small, shallow, unbatched graphs meet the final theorem's hypotheses, the shipped
+  models' graphs do not, and even where they hold `gamma_c` is far above the gradients (`docs/PROVING.md`,
+  "What the composed bound says, and what it does not").
 - **Definitions by cases.** Every clause of a definition by cases must have the same number of patterns: a
   case that binds `FwdOp`'s or `BwdOp`'s arguments uses `= λ ls ts nf r. ...`. `bwd_weaken _` cannot infer
   the `NodeSem`: pass it.

@@ -99,9 +99,14 @@ for a 1000-line CUDA/cuBLAS shim in C.
   the parameters, for every operation of the graph (the chain rule through the whole arena, carried by
   `backward`'s loop invariant). Every CPU kernel of the forward and the backward pass is proved to compute
   its real formula to within a stated rounding error, element by element, and on the CPU the f32
-  gradients `backward` leaves are proved to be within an explicit bound of that gradient, under the
-  hypotheses that [`docs/PROVING.md`](docs/PROVING.md#the-hypotheses-of-the-final-theorem) lists. It says
-  exactly what is and is not proved.
+  gradients `backward` leaves are proved to be within an explicit, composable worst-case bound of that
+  gradient, under the hypotheses that
+  [`docs/PROVING.md`](docs/PROVING.md#the-hypotheses-of-the-final-theorem) lists. That bound is
+  logically non-vacuous, but only small, shallow, unbatched graphs can meet its hypotheses, it is far
+  from tight, and it says nothing about the shipped examples, whose hypotheses fail by orders of
+  magnitude, nor about CUDA, where it holds vacuously. For the real models what is proved is the
+  per-kernel clauses and the chain rule over the reals. PROVING.md says exactly what is and is not
+  proved.
 
 ## Proved, not only tested
 
@@ -122,9 +127,9 @@ discipline are proved as contracts and type invariants.
 | An out-of-bounds index | In a C++ kernel: undefined behaviour, so silent corruption, wrong numbers or a crash, found only if a test or a sanitizer hits it | Proved impossible at compile time in every CPU reference kernel but one (`permute4`, whose bound rests on the permutation and stays a run-time check); everywhere else in the Rattle code a bad index aborts at that line with a message and never touches memory |
 | Integer overflow in index arithmetic | Wraps silently | Proved impossible at compile time in every CPU reference kernel but `permute4`; aborts with a message elsewhere |
 | Use after free, double free, data race | Possible in C++; prevented by review and sanitizers | Proved impossible in the Rattle code; the arena's discipline (parameters first, inputs before their users, parameters never freed, every node's `needs_grad` flag the or of its inputs') is a proved type invariant |
-| Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rs`'s checks are proved to establish them |
-| A wrong gradient | Tests (gradcheck) | Proved, in three layers: every backward formula is the derivative of its forward over AnTT's reals, coordinate by coordinate and along any curve of the inputs; `backward` is proved, over the reals, to compose them right: along any differentiable curve of the parameters it leaves on them the derivative of the loss, for every operation of the graph, with the induction carried by its own loop invariant; and every CPU kernel of the two passes is proved to compute its formula to within a stated rounding error, element by element, so that on the CPU the f32 gradients `backward` leaves are within an explicit bound of the true gradient, under the hypotheses [`docs/PROVING.md`](docs/PROVING.md#the-hypotheses-of-the-final-theorem) lists ("The hypotheses of the final theorem"). Finite differences and CUDA against CPU still test the floats in practice and the CUDA path, which the proofs do not cover |
-| A NaN from finite inputs | Tests | Tests, plus two proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, and one row of the cross-entropy loss is not NaN for finite logits; the other numerics are tested only |
+| Mismatched shapes | A run-time error from the kernel | A compile-time obligation on every call the compiler can see: each CPU kernel states the lengths it needs, and `ops.rt`'s checks are proved to establish them |
+| A wrong gradient | Tests (gradcheck) | Proved, in three layers: every backward formula is the derivative of its forward over AnTT's reals, coordinate by coordinate and along any curve of the inputs; `backward` is proved, over the reals, to compose them right: along any differentiable curve of the parameters it leaves on them the derivative of the loss, for every operation of the graph, with the induction carried by its own loop invariant; and every CPU kernel of the two passes is proved to compute its formula to within a stated rounding error, element by element. Composed along `backward`, these give, on the CPU, an explicit worst-case bound on the f32 gradients under the hypotheses [`docs/PROVING.md`](docs/PROVING.md#the-hypotheses-of-the-final-theorem) lists. It is non-vacuous only for small, shallow, unbatched graphs and far from tight even there. It says nothing about the shipped examples, whose hypotheses fail by orders of magnitude, nor about CUDA, where it holds vacuously. For the real models what is proved is the per-kernel clauses and the chain rule over the reals. Finite differences and CUDA against CPU test the floats in practice and the CUDA path, which the proofs do not cover |
+| A NaN from finite inputs | Tests | Tests, plus proved clauses on the reference kernels: one element of Adam gives finite results (so no NaN) and a non-negative second moment whenever its inputs are in stated ranges, one row of the cross-entropy loss is not NaN for finite logits, and under the ranges of their value clauses a row's loss and the mean over the rows are finite |
 | What you must trust | The whole C++/CUDA code base and its tests | The shim's 51 entry points, printed with each verdict, and Rattle's trusted base |
 
 [`docs/PROVING.md`](docs/PROVING.md) has the exact claims, how they are checked, the one exception

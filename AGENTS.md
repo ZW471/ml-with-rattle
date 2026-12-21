@@ -23,8 +23,8 @@ read a crate in one sitting, then change it.
 | `crates/rt_tensor/src/cuda.rt` | The `extern "C"` declarations of the shim and thin checked wrappers; `DevBuf` (owned or alias) | the `unsafe extern "C"` block |
 | `crates/rt_tensor/src/io.rs` | `Tensor::save`/`load` and `to_rtd`/`from_rtd`: one tensor to and from an RTD file | |
 | `cuda/rtcuda.cu`, `cuda/rtcuda.h` | The shim: one stream, a size-class pool, cuBLAS GEMMs, fused kernels, attention, an optional profiler | `rtc_attention_fwd`, `k_softmax_rows` |
-| `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed, the `needs_grad` flags as the inputs give them, every node's sizes as its operation gives them) is proved, `backward`'s loop carries the chain rule's invariant, and `backward` ensures the float bound on its gradients | `enum Op`, `backward`, `local_gradients` |
-| `crates/rt_nn/specs/`, `proofs/` | The proofs about a `Graph`: `Chain.antt` (each `Op`'s semantics `sem_of`, `ChainAt`, the chain rule `graph_chain_rule`), `Values.antt` (the graph's float clauses `OpRel`, `GradRel`, `values_ok`), `Walk.antt` (`backward` as a relation, `BackwardRan`), `Float.antt` and `FloatBound.antt` (the composed bound along `backward`'s loop), `FloatIface.antt` and the families `FloatFwd*.antt`, `FloatBwd*.antt` (every operation's residuals, conditions and constants), `FloatFinal.antt` (the final theorem `graph_float_bound_concrete` and its hypotheses `ConcreteHyps`); `proofs/` the answers to `graph.rt`'s goals | `graph_float_bound_concrete`, `graph_chain_rule` |
+| `crates/rt_nn/src/graph.rt` | Autograd: an arena `Graph` of nodes, `Var` handles, every forward op, `backward`, `reset`; its invariant (parameters first, inputs before their users, parameters never freed, the `needs_grad` flags as the inputs give them, every node's sizes as its operation gives them) is proved, `backward`'s loop carries the chain rule's invariant, and `backward` ensures the float bound on its gradients (on the CPU, under `ConcreteHyps`: a worst-case bound that the shipped models' graphs cannot meet; `docs/PROVING.md` says what it does not cover) | `enum Op`, `backward`, `local_gradients` |
+| `crates/rt_nn/specs/`, `proofs/` | The proofs about a `Graph`: `Chain.antt` (each `Op`'s semantics `sem_of`, `ChainAt`, the chain rule `graph_chain_rule`), `Values.antt` (the graph's float clauses `OpRel`, `GradRel`, `values_ok`), `Walk.antt` (`backward` as a relation, `BackwardRan`), `Float.antt` and `FloatBound.antt` (the composed bound along `backward`'s loop), `FloatIface.antt` and the families `FloatFwd*.antt`, `FloatBwd*.antt` (every operation's residuals, conditions and constants), `FloatLengths.antt` (every node's list of its shape's size, from the leaves'), `FloatFinal.antt` (the final theorem `graph_float_bound_concrete` and its hypotheses `ConcreteHyps`); `proofs/` the answers to `graph.rt`'s goals | `graph_float_bound_concrete`, `graph_chain_rule` |
 | `crates/rt_nn/src/layers.rs` | `Linear`, `LayerNorm`, `Embedding`, `Attention`, `GluMlp`, `Mlp`, `argmax_rows` | `Attention::forward` |
 | `crates/rt_nn/src/optim.rs`, `checkpoint.rs` | AdamW with cosine schedule; parameters to and from an RTD bundle (one named record per parameter, with its shape; the older flat file still loads) | |
 | `crates/rt_plot/src/` | `Canvas` (pixels, lines, text, `blit`), `LinePlot`, `ImageGrid`, the 5x8 font, the PNG encoder | `figure.rs` |
@@ -90,16 +90,18 @@ differences. Run them before and after any change to an op.
   clause, `#[never_panics]` and a clause on the floats it writes), and the shape-checked entry point in
   `ops.rt` (with its `ensures`: shape, device, the kernel's clause on the CPU values). If it is
   differentiable it also needs an `Op` variant with a forward method, a `local_gradients` arm and a
-  `check_sizes` arm with its `size_rule` case; cases of `inputs_below` and `needs_from`
-  (`rt_nn/specs/Lib.antt`), of `Rel_<fn>`, `OpRel`, `GradRel` and `grad_plan` (`Values.antt`) and of
-  `plan_shape` (`FloatPlan.antt`); a `NodeSem` in a `Nodes*.antt` module of `rt_tensor/specs/Calculus/`
-  with its cases of `sem_of`, `inp_below`, `flags_of`, `leaf_of_ar0`, `size_rule-ext` and `sizes_of_rule`
-  (`rt_nn/specs/Chain.antt`); a `PerturbSem` and its `perturb_of` case (`FloatIface.antt`); residual
-  lemmas from its kernels' clauses (`specs/Calculus/Residual*.antt`); `FwdOp` and `BwdOp` lemmas with
-  their conditions and constants in a `FloatFwd*`/`FloatBwd*` module; and its cases in `FloatFinal.antt`
-  (`FwdCond_of`, `kappa_of`, `BwdCond_of`, `kappa'_of`, `fwd_of`, `bwd_of`). `docs/PROVING.md`
-  ("Working on the proofs") has the list. Then a line in `cuda_matches_cpu` and a gradient check in
-  `rt_nn/src/tests.rs`. The CPU version is the reference and may be a plain loop.
+  `check_sizes` arm with its `size_rule` case; cases of `inputs_below`, `needs_from` and
+  `needs_from-ext` (`rt_nn/specs/Lib.antt`), of `Rel_<fn>`, `OpRel`, `GradRel`, `grad_plan`, `in0`,
+  `in1`, `in_lt` and `OpRel-cpu` (`Values.antt`) and of `plan_shape` (`FloatPlan.antt`); a `NodeSem` in
+  a `Nodes*.antt` module of `rt_tensor/specs/Calculus/` with its cases of `sem_of`, `inp_below`,
+  `flags_of`, `leaf_of_ar0`, `size_rule-ext` and `sizes_of_rule` (`rt_nn/specs/Chain.antt`); a
+  `PerturbSem` and its `perturb_of` case (`FloatIface.antt`); residual lemmas from its kernels' clauses
+  (`specs/Calculus/Residual*.antt`); `FwdOp`, `FinOp` and `BwdOp` lemmas with their conditions and
+  constants in a `FloatFwd*`/`FloatBwd*` module; and its cases in `FloatFinal.antt` (`FwdCond_of`,
+  `kappa_of`, `BwdCond_of`, `kappa'_of`, `fwd_of`, `bwd_of`, `fin_of`) and of `len_of_op` in
+  `FloatLengths.antt`. `docs/PROVING.md` ("Working on the proofs") has the list. Then a line in
+  `cuda_matches_cpu` and a gradient check in `rt_nn/src/tests.rs`. The CPU version is the reference and
+  may be a plain loop.
 - **The graph is an arena.** Parameters first (`g.param`), inputs and ops append nodes, `g.backward`
   walks them in reverse and frees intermediate values as it goes (read what you need before calling
   it; the loss, inputs and parameters stay), `g.reset()` truncates to the parameters. `g.reshape` on

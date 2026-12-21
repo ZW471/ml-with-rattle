@@ -93,6 +93,6 @@ above are accuracies, measured on the CPU, not timings.
   three ops of message passing), `train` (the full-batch loop shared by both models) and `main`.
 - [`crates/rt_tensor/src/cpu.rt`](../../crates/rt_tensor/src/cpu.rt): `gather_rows` and
   `scatter_add_rows`, whose contracts require every index to be a row below the table's row count, and
-  [`ops.rs`](../../crates/rt_tensor/src/ops.rs), where `rows_in_range` checks the indices once on the
+  [`ops.rt`](../../crates/rt_tensor/src/ops.rt), where `rows_in_range` checks the indices once on the
   host. The [proofs page](https://zw471.github.io/ml-with-rattle/proofs.html#bugs) shows what the
   compiler says without either.

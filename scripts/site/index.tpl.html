@@ -95,7 +95,7 @@
       <figcaption>The crates and what depends on what. Every box but the C shim is Rattle, built with proofs on.</figcaption>
     </figure>
     <div class="callout">
-      <p><strong>Proved, not only tested.</strong> Every crate, tool and example builds with Rattle's proofs on: the compiler and the AnTT proof checker establish that the Rattle code has no undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's 51 C entry points as the only, printed, assumptions. On top of that, every shape rule is a compile-time obligation on every call, the CPU reference kernels are proved never to index out of bounds or overflow, and the autograd arena's discipline is a proved type invariant. <a href="proofs.html">What exactly is proved, and why it matters against PyTorch</a>.</p>
+      <p><strong>Proved, not only tested.</strong> Every crate, tool and example builds with Rattle's proofs on: the compiler and the AnTT proof checker establish that the Rattle code has no undefined behaviour for any input and any thread schedule, with the declared types of the CUDA shim's 51 C entry points as the only, printed, assumptions. On top of that, every shape rule is a compile-time obligation on every call, the CPU reference kernels, all but <code>permute4</code>, are proved never to index out of bounds or overflow, and the autograd arena's discipline is a proved type invariant. <a href="proofs.html">What exactly is proved, and why it matters against PyTorch</a>.</p>
     </div>
   </section>
 

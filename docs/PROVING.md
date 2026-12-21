@@ -51,7 +51,7 @@ to return valid values of its types, and not to exit.
 | `backward` computes the gradient of the loss (the chain rule) | **Proved** over the reals, for every operation of the graph | `graph_chain_rule` (`crates/rt_nn/specs/Chain.antt`): for a graph with `Graph`'s own invariant, along any differentiable curve of the parameters (the inputs fixed, every other node its operation's real formula on its inputs, in its domain, and off its kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself |
 | Every forward kernel computes its formula | **Proved**, element by element, each with a stated error under stated ranges | Every forward kernel of `cpu.rt` carries a clause on every element it writes: the IEEE operation itself (`binary`, `binary_scalar`, the three broadcasts, `add_in_place`, `axpy`), the same float (`transpose2d`, `transpose_batched`, `permute4`, `patchify`, `unpatchify`, `gather_rows`), the correctly rounded value or a value within a part in 2^e of the real formula (`unary`, op by op), a mixed absolute-and-relative bound (`glu`, `modulate`), or a fold of rounded operations within a stated bound of the exact sum (`sum_all`, `reduce_rows`, `reduce_cols_sum`, `reduce_mid_sum`, `scatter_add_rows`, `gemm`, `gemm_batched`, `softmax_rows`, `softmax_causal`, `cross_entropy` and the mean it returns, `layernorm_rows`, `attention_fwd`). "The kernel clauses" and "The kernels that sum" below give every bound with its hypotheses |
 | Every backward kernel computes its formula | **Proved**, element by element, each with a stated error under stated ranges | `un_deriv` and `unary_bwd` (all eighteen unary ops, `powf` included), `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd`, `modulate_bwd_cond` and `attention_bwd` carry clauses on every element they write, against the formulas proved to be derivatives; the other operations' gradients are products, sums and copies that the forward kernels' clauses cover |
-| The f32 gradients `backward` leaves are within an explicit bound of the derivative (the final theorem) | **Proved** for every operation of the graph, on the CPU, under the hypotheses listed in "The hypotheses of the final theorem" below | `graph_float_bound_concrete` (`crates/rt_nn/specs/FloatFinal.antt`), which `Graph::backward` ensures (`FloatBoundConcrete`): after `backward`, every node's f32 gradient, every parameter's among them, is within `gamma_c` of the gradient of the real model, an explicit recursion over the graph in the ranges of the nodes' exact inputs and the operations' constants. `graph_float_chain_concrete` adds that the real gradient is the derivative of the loss along any curve of the parameters, so the derivative the f32 gradients give along velocities `w` is within `Σ \|w\| gamma_c` of the true one |
+| The f32 gradients `backward` leaves are within an explicit worst-case bound of the derivative, under range hypotheses (the final theorem) | **Proved** for every operation of the graph, on the CPU, under the hypotheses listed in "The hypotheses of the final theorem" below. It is a worst-case bound: logically non-vacuous, but with the current a priori constants only small, shallow, unbatched graphs meet its hypotheses, it is far from tight, and it says nothing about the shipped examples or about CUDA | `graph_float_bound_concrete` (`crates/rt_nn/specs/FloatFinal.antt`), which `Graph::backward` ensures (`FloatBoundConcrete`): after `backward`, every node's f32 gradient, every parameter's among them, is within `gamma_c` of the gradient of the real model, an explicit recursion over the graph in the ranges of the nodes' exact inputs and the operations' constants. `graph_float_chain_concrete` adds that the real gradient is the derivative of the loss along any curve of the parameters, so the derivative the f32 gradients give along velocities `w` is within `Σ \|w\| gamma_c` of the true one. On CUDA the `ensures` holds vacuously (`dev ≡ Cpu` is a hypothesis). For mnist_mlp, mnist_flow and tiny_shakespeare the hypotheses fail by orders of magnitude for any realistic weights. Where they hold, `gamma_c` is far above the gradients (about 4.8 for batch-1 logistic regression, whose gradients are at most 1). See "What the composed bound says, and what it does not" |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -64,9 +64,13 @@ is not NaN; every CPU kernel of the forward and the backward pass is proved to c
 within a stated rounding error, element by element, under stated ranges; every backward formula is proved
 to be the derivative of its forward over the reals, and `backward` is proved to compose them into the
 gradient of the loss along any differentiable curve of the parameters, for every operation of the graph;
-and on the CPU the f32 gradients `backward` leaves are proved to be within an explicit bound of that
-gradient, under the hypotheses the theorem lists: ranges with margins for every node's exact inputs, caps
-on sizes, bounds and parameters, and a few run-time facts that no clause states.*
+and on the CPU the f32 gradients `backward` leaves are proved to be within an explicit, composable
+worst-case bound of that gradient, under the hypotheses the theorem lists: ranges with margins for every
+node's exact inputs, caps on sizes, bounds and parameters, and run-time facts about the leaves that no
+clause states. That bound is logically non-vacuous, but with its a priori constants only small, shallow,
+unbatched graphs can meet its hypotheses, it is far from tight even there, and it says nothing about the
+shipped examples, whose hypotheses fail by orders of magnitude, nor about CUDA, where it holds vacuously.
+For the real models what is proved is the per-kernel clauses and the chain rule over the reals.*
 
 ## What is proved, in detail
 
@@ -202,10 +206,11 @@ the invariant of the maximum loop of `row_loss` on its own.
 The claim "`backward` computes the gradient" has three layers, and the repository proves each of them:
 the mathematics, over AnTT's real numbers (every backward formula is the derivative of its forward, and
 the chain rule holds through the whole arena); the floating point, as a relation between each kernel's
-f32 result and its real formula; and the composition, a bound on how far the f32 gradients `backward`
-leaves can be from the real ones, built from the kernels' clauses and the operations' perturbation data.
-All three are checked by `bazel build`. The subsections below take them in that order and end with the
-final theorem's hypotheses and a worked example.
+f32 result and its real formula; and the composition, a worst-case bound on how far the f32 gradients
+`backward` leaves can be from the real ones, built from the kernels' clauses and the operations'
+perturbation data. All three are checked by `bazel build`, and the third is a bound whose hypotheses only
+small, shallow, unbatched graphs can meet. The subsections below take them in that order and end with the
+final theorem's hypotheses, a worked example, and what the composed bound says and what it does not.
 
 #### The mathematics
 
@@ -609,7 +614,9 @@ underflow error `2^-150`.
 
 The chain rule is about real formulas, and the kernels' clauses are about one kernel at a time. The final
 theorem joins them: it bounds how far the f32 gradients `backward` leaves can be from the real model's,
-through every node of the graph. It is built in the steps below.
+through every node of the graph. It is built in the steps below, and it is a worst-case bound whose
+hypotheses only small, shallow, unbatched graphs can meet: read "What the composed bound says, and what
+it does not" below before taking it as a statement about a trained model.
 
 - **The op layer.** `crates/rt_tensor/src/ops.rt` gives every operation the graph calls a clause in three
   parts: the result's shape; that the result is on its inputs' device (`on_cpu`, `specs/Lib.antt`); and,
@@ -756,7 +763,9 @@ through every node of the graph. It is built in the steps below.
   hands on, each under a condition on the node (`FwdCond_<op>`, `BwdCond_<op>`: caps on its sizes, on the
   range's `B` and margin, on the upstream bound `G` and on its parameters) with an explicit constant
   (`kappa_<op>`, `kappa'_<op>`); the backward lemmas also show every gradient a finite CPU list of its
-  input's size. With `u = 2^-24`, `η = 2^-150` and `rel e = 2^-e + u + 2^-e u`:
+  input's size, and beside every forward lemma `fwd_<op>` a lemma `fin_<op>` (`FinOp`) shows the output
+  finite when the inputs are finite and in range. With `u = 2^-24`, `η = 2^-150` and
+  `rel e = 2^-e + u + 2^-e u`:
   - *`FloatFwdUnary.antt`, `FloatBwdUnary.antt`, `FloatBwdBinary.antt`: the eighteen unary ops, the four
     binary ops elementwise and broadcast, GLU.* Forward: 0 for `-x`, ReLU, `abs` and clamp; `u Y + η` for
     `x * x`, `x * p0`, `x + p0` and `1 / x` with `Y = B²`, `B abs(p0)`, `B + abs(p0)`, `B`; `rel e Y + η`
@@ -865,9 +874,6 @@ through every node of the graph. It is built in the steps below.
 `graph_float_bound_concrete`; the curve `C` brings two more through its type (`Arena.antt`'s `Curve`), and
 `graph_float_chain_concrete` adds `graph_chain_rule`'s. Item by item:
 
-<!-- The hypothesis list of the final theorem. The items marked "(being removed by the polish stage)" are
-     the ones the polish stage derives or drops; adjust them here, and only here, when it lands. -->
-
 - **The arena as `Graph` keeps it** (`pl`, `ord`, `flags`, `sizes`, `values`):
   `persistent ≤ length nodes0`, `ordered`, `flags_ok` and `sizes_ok`, from `Graph`'s invariant, and the
   graph's clauses `values_ok`, which every method but `set_value` and `adam_update` keeps.
@@ -876,13 +882,13 @@ through every node of the graph. It is built in the steps below.
 - **Every leaf's value on the CPU** (`leaves_cpu`): `push` asserts that every value is on the graph's
   device, but no clause records it; the clauses carry it from the leaves to every other node
   (`cpu_of_leaves`).
-- **Every value finite** (`finite`): a run-time fact, since a kernel may overflow.
-  *(being removed by the polish stage: for the nodes with inputs it is derived from the leaves', and the
-  theorem asks it only of the leaves)*
-- **Every value's CPU list of its shape's element count** (`lengths`): `Tensor`'s ghost invariant `sized`
-  says so, but a spec cannot name a ghost field.
-  *(being removed by the polish stage: for the nodes with inputs it is derived from the lengths the
-  forward clauses state, and the theorem asks it only of the leaves)*
+- **The leaves' lists finite and of their shapes' sizes** (`finite_leaves`, `lengths_leaves`): for every
+  parameter and every node without inputs, the CPU list is finite and has its shape's element count.
+  Finiteness is a fact of the data. The count is `Tensor`'s ghost invariant `sized`, which a spec cannot
+  name. Neither is asked of any other node. `finite_c` derives finiteness by an induction that runs the
+  forward bounds alongside: a node's inputs are in range by `ComposeStep.antt`'s `run_range_to`, and its
+  kernel's clause (`fin_of`) makes its output finite. `lengths_c` (`FloatLengths.antt`) derives the
+  counts from the lengths the forward clauses state.
 - **The exact model at `C.t0`** (`consistent`, `leaves`): every node with inputs is its real formula on
   its exact inputs, and the leaves' stored values are `C.y` at `t0`. So `C.y` at `t0` is the real forward
   pass from the stored parameters and inputs.
@@ -890,7 +896,9 @@ through every node of the graph. It is built in the steps below.
   exact inputs in the range `(B m, M m)` of its perturbation data (`perturb_of`), with `0 < M m` and
   `Din m + Din m ≤ M m`, `Din` the composition's bound on the forward errors of `m`'s inputs: the computed
   inputs must lie within half the margin of the exact ones. For a LayerNorm whose `eps` is not positive
-  nothing is in range, so the theorem says nothing about a graph with one.
+  nothing is in range, so the theorem says nothing about a graph with one. For a cross-entropy the range
+  also holds `0 < rows`, `0 < cols` and every label below `cols` (`ce_range`), so the labels, which the
+  node's clause gives too (`ce_labels`), are still asked through `range`.
 - **The operations' conditions** (`covered`, `FloatCovered`): forward, `FwdCond_of` at every node with
   inputs, at the range `(B m + Din m, M m - Din m)` that the walk offers there; backward, `BwdCond_of` at
   every node from the parameters up to the loss that needs a gradient, at that range and at the walk's
@@ -898,13 +906,17 @@ through every node of the graph. It is built in the steps below.
   margins give, so the families' `0 < M` comes free. These are the families' caps on sizes, bounds and
   parameters, listed under "Every operation's residuals" above (for instance at most `2^20` terms in a sum
   or a row, inputs at most `2^15` for attention and `2^20` for the row operations, an `eps` between
-  `2^-126` and `2^20`, `abs(p0) ≤ 2^10` for `powf`), and two conditions that are not caps:
-  - the signs `0 ≤ B` and `0 ≤ G` of the two products and `0 ≤ G` of `gather`, which nothing proves of the
-    walk's bounds (a gradient with no coordinates does not give `0 ≤ G` either)
-    *(being removed by the polish stage)*;
-  - a cross-entropy's labels are natural numbers (part of `FwdCond_ce` and `BwdCond_ce`), which
-    `ops::cross_entropy` asserts in a loop but its clause does not state
-    *(being removed by the polish stage)*.
+  `2^-126` and `2^20`, `abs(p0) ≤ 2^10` for `powf`), and one condition that is not a cap: `0 ≤ G` (the
+  walk's bound `Gat`) at a `matmul_batched` node whose output has no coordinate. That node's operands'
+  gradients are sums of no terms but still carry the GEMM clause's underflow term, so its residual is
+  false for a negative `G`; removing the condition needs `Gat ≥ 0` over Compose's recursion. The
+  families' other conditions that are not caps come from the node's own clause: a cross-entropy's labels
+  (`ops::cross_entropy`'s `ensures`, `ce_labels`), and the signs `0 ≤ B` and `0 ≤ G` of the two products
+  and `0 ≤ G` of `gather` (`sign_of_within` where the node has an operand or output coordinate, the
+  residual at the bound 0 where it has none). The caps apply at the widened ranges and at `Gat`, which
+  every node passes on to its inputs multiplied by its `JB` (a broadcast's includes its row count, a
+  matmul's is `(M + N) (B + m)`), and that is where the shipped models' graphs fail them ("What the
+  composed bound says, and what it does not").
 - **Room for the accumulations** (`room`): every size an accumulation adds (`Sat`) is at most `2^125`.
 - **Through the curve's type**: every node's domain conditions at every `t` (`C.dom`: a divisor not 0, a
   logarithm's argument positive, a LayerNorm row's variance plus `eps` positive, labels and indices in
@@ -914,8 +926,6 @@ through every node of the graph. It is built in the steps below.
 - **For `graph_float_chain_concrete`**: `needs_below` and `leaves_below` (from `Graph`'s invariant), the
   parameters' curves differentiable at `t0` with velocities `w`, the inputs constant, and every node with
   inputs its formula at every `t`.
-
-<!-- End of the hypothesis list. -->
 
 No shape fact is a hypothesis: every one is read off the nodes' own clauses. No operation or case is left
 out: every `Op` variant has its semantics, its perturbation data and both residuals.
@@ -944,9 +954,34 @@ within about `22 B1 2^-24` of `2 w_i`: eleven units of `2^-24` of the largest co
 conditions the theorem asks here are `B1² ≤ 2^127` (node 1 forward), `n ≤ 2^20` and `B2 + Din 2 ≤ 2^50`
 with `B2 ≥ B1²` (node 2 forward), `B1 ≤ 2^100` and the gradient's room `(1 + eb1) (2 B1 + E) ≤ 2^120`
 (node 1 backward), the margin `M2 ≥ 2 (u B1² + η)` of node 2, and the room `2^125` for the accumulations:
-for up to `2^20` coordinates with `|w_i| ≤ 2^24` they all hold. The bound charges every clause its worst
-case; for this graph the kernels in fact return `2 w_i` exactly (doubling is exact, and both accumulations
-land in empty gradients), so it is an upper bound, not an estimate.
+for up to `2^20` coordinates with `|w_i| ≤ 2^24` they all hold. This graph is small and smooth, so it
+meets every hypothesis. The bound charges every clause its worst case; for this graph the kernels in fact
+return `2 w_i` exactly (doubling is exact, and both accumulations land in empty gradients), so it is an
+upper bound, not an estimate.
+
+#### What the composed bound says, and what it does not
+
+This is a proved, explicit, composable worst-case error bound under range hypotheses. It is logically
+non-vacuous: small smooth graphs meet every hypothesis (the example above; batch-1 logistic regression).
+But its residuals are a priori worst-case bounds (`mm_kappa = (K + 1) 2^-23 K B² + ...`, LayerNorm's `K³`
+terms). Every node has one `JB` and one `LJ` for all its inputs, so a broadcast's row count and a
+matmul's fan-in multiply the walk's gradient bound `Gat` at every layer. And every margin must be at
+least twice the forward error below it. With these constants only small, shallow, unbatched graphs can
+meet the hypotheses, and even there the bound is far from tight. Evaluated by hand as above, `gamma_c` is
+about 4.8 for batch-1 logistic regression, whose gradients are at most 1. For a 784-256-10 ReLU MLP at
+batch 1 it is about 10^7 (W2) and 2·10^10 (W1) with every bound at 8 (a point the margins in fact
+exclude), and about 4·10^4 and 10^7 at the tightest bounds the data allow, against gradients of about 1.
+
+It says nothing about the shipped examples: for mnist_mlp, mnist_flow and tiny_shakespeare the hypotheses
+fail by orders of magnitude for any realistic weights. In mnist_mlp the ReLU margins would exclude every
+first-layer pre-activation within about 0.3 of 0, and `Gat` exceeds the matmul cap `2^40`. In mnist_flow
+and tiny_shakespeare LayerNorm's forward residual puts GLU's input bound far above 64, and `Gat` exceeds
+LayerNorm's `2^20` and attention's `2^15` caps. Nor does it say anything about CUDA: `backward` ensures
+`FloatBoundConcrete` on every device, but `dev ≡ Cpu` is a hypothesis, so on CUDA, where every published
+run is made, the clause holds vacuously.
+
+What holds for the real models is the per-kernel clauses and the chain rule over the reals. The composed
+bound is not a proof that the shipped models' f32 gradients are accurate.
 
 #### Run time
 
@@ -966,15 +1001,18 @@ The gradient checks, the parity test and short runs of the examples pass.
 ## What is not proved yet, and how it is covered instead
 
 - **The CUDA kernels and cuBLAS.** They are C, outside Rattle's logic; their types are the verdict's
-  axioms and the parity test is their check. The final theorem is about the CPU path (`dev ≡ Cpu`); the
-  GPU computes the same operations, which the parity test compares with the CPU's.
+  axioms and the parity test is their check. The final theorem is about the CPU path. `backward` ensures
+  `FloatBoundConcrete` on every device, but `dev ≡ Cpu` is one of its hypotheses, so on CUDA, where every
+  published run is made (mnist_flow's GEMMs in TF32), it holds vacuously. The GPU computes the same
+  operations, which the parity test compares with the CPU's.
 - **What the final theorem assumes.** It holds under the hypotheses listed in "The hypotheses of the final
   theorem", and some of them are facts about a given model that nothing in the build establishes:
   - *the ranges with their margins*: whoever applies the theorem supplies `B m` and `M m` for every node,
     with `Din + Din ≤ M`; nothing computes them from a model's data, and nothing evaluates `gamma_c` for a
     given model (the worked example above is by hand);
-  - *the run-time facts that no clause states*: every leaf on the CPU, finite values and lists of their
-    shapes' sizes (the list says which of them the polish stage derives);
+  - *the run-time facts about the leaves that no clause states*: every leaf's value on the CPU, and the
+    leaves' lists (the parameters and the nodes without inputs) finite and of their shapes' sizes. The
+    clauses carry finiteness and the sizes to every other node;
   - *LayerNorm's `eps`*: the theorem covers a LayerNorm only for a normal `eps` between `2^-126` and
     `2^20` (`EpsHyp`); for `eps ≤ 0` nothing is in range, and a subnormal `eps` fails its forward
     condition;
@@ -983,7 +1021,16 @@ The gradient checks, the parity test and short runs of the examples pass.
     kernel's own error from rounding `p0 - 1.0`, not a gap in the proof; where the exponent is exact
     (every whole `p0`, every `p0` from 1/2 up) the clause gives a part in `2^22`, which the family's
     constant does not use;
-  - *the caps* on sizes, bounds and parameters, which every model here meets by a wide margin.
+  - *the caps* on sizes, bounds and parameters, at the widened ranges and the walk's bound `Gat`.
+- **The f32 gradients of the shipped models.** The composed bound is a proved worst-case bound and
+  logically non-vacuous, but with its a priori constants and one `JB` and one `LJ` per node only small,
+  shallow, unbatched graphs can meet its hypotheses, and even there it is far from tight (`gamma_c` about
+  4.8 for batch-1 logistic regression, whose gradients are at most 1). It says nothing about the shipped
+  examples: for mnist_mlp, mnist_flow and tiny_shakespeare its hypotheses fail by orders of magnitude for
+  any realistic weights. Nor does it say anything about CUDA, where every published run is made and the
+  clause holds vacuously. What holds for the real models is the per-kernel clauses and the chain rule
+  over the reals; the composed bound is not a proof that the shipped models' f32 gradients are accurate.
+  "What the composed bound says, and what it does not" gives the numbers and the reasons.
 - **`permute4`'s index bound.** It stays a run-time check (see "The CPU reference kernels"): a bad call
   aborts and never touches memory.
 - **Adam beyond one element.** `adam` has no slice-level clause, and the optimizer's step is outside the
@@ -1025,25 +1072,27 @@ The gradient checks, the parity test and short runs of the examples pass.
   registers every proofs module) and the answers to the kernels' and the op layer's goals with their error
   chains over ℚ and ℝ. In `crates/rt_nn/`: `specs/Lib.antt` (the arena's order and flags), `Chain.antt`,
   `Values.antt`, `FloatIface.antt`, `Walk.antt`, `FloatRun.antt`, `FloatPlan.antt`, `Float.antt`,
-  `FloatBound.antt`, the families `FloatFwd*.antt` and `FloatBwd*.antt`, and `FloatFinal.antt`, registered
-  in that order by `pub mod` lines in `specs/Lib.antt`; `proofs/` the answers to `graph.rt`'s goals
-  (`Chain`, `Values`, `Grads`, `Sizes`). A spec imports the crate's types from `Rattle.NAME.types` (a
-  submodule's as `graph-Op`, its variants as `Op.Binary`), and a clause imports a spec name with `ghost {
-  from Rattle.NAME.specs use ... };`.
+  `FloatBound.antt`, the families `FloatFwd*.antt` and `FloatBwd*.antt`, `FloatLengths.antt` and
+  `FloatFinal.antt`, registered in that order by `pub mod` lines in `specs/Lib.antt`; `proofs/` the
+  answers to `graph.rt`'s goals (`Chain`, `Values`, `Grads`, `Sizes`). A spec imports the crate's types
+  from `Rattle.NAME.types` (a submodule's as `graph-Op`, its variants as `Op.Binary`), and a clause
+  imports a spec name with `ghost { from Rattle.NAME.specs use ... };`.
 - A new operation needs, beyond its kernels (`cuda/rtcuda.cu`, `cuda.rt`, `cpu.rt` with its `requires`,
   `#[never_panics]` and a clause on the floats it writes, proved in `proofs/`): its entry point in
   `ops.rt` with the three-part `ensures` (shape, device, the kernel's clause on the CPU values); if it is
-  differentiable, an `Op` variant with a forward method, a `local_gradients` arm, a `check_sizes` arm with
-  its `size_rule` case, and cases of `inputs_below` and `needs_from` (`rt_nn/specs/Lib.antt`); its
-  `Rel_<fn>`, `OpRel`, `GradRel` and `grad_plan` cases (`Values.antt`) and its `plan_shape` case
-  (`FloatPlan.antt`); a `NodeSem` in a `Nodes*.antt` module (follow `unary_sem` in `NodesUnary.antt`: the
-  formulas, the chain rule in dot-product form, and the `-ar`, `-inp`, `-n` and `-nin` lemmas) with its
-  cases of `sem_of`, `inp_below`, `flags_of`, `leaf_of_ar0`, `size_rule-ext` and `sizes_of_rule` in
-  `Chain.antt`; its `PerturbSem` and a `perturb_of` case (`FloatIface.antt`); its residual lemmas
-  (`FwdRes`, `BwdRes`) from its kernels' clauses; its `FwdOp` and `BwdOp` lemmas with their conditions and
-  constants in a `FloatFwd*`/`FloatBwd*` module; and its cases of `FwdCond_of`, `kappa_of`, `BwdCond_of`,
-  `kappa'_of`, `fwd_of` and `bwd_of` in `FloatFinal.antt`. Then a line in `cuda_matches_cpu` and a
-  gradient check in `rt_nn/src/tests.rs`.
+  differentiable, an `Op` variant with a forward method, a `local_gradients` arm, a `check_sizes` arm
+  with its `size_rule` case, and cases of `inputs_below`, `needs_from` and `needs_from-ext`
+  (`rt_nn/specs/Lib.antt`); its `Rel_<fn>`, `OpRel`, `GradRel`, `grad_plan`, `in0`, `in1`, `in_lt` and
+  `OpRel-cpu` cases (`Values.antt`) and its `plan_shape` case (`FloatPlan.antt`); a `NodeSem` in a
+  `Nodes*.antt` module (follow `unary_sem` in `NodesUnary.antt`: the formulas, the chain rule in
+  dot-product form, and the `-ar`, `-inp`, `-n` and `-nin` lemmas) with its cases of `sem_of`,
+  `inp_below`, `flags_of`, `leaf_of_ar0`, `size_rule-ext` and `sizes_of_rule` in `Chain.antt`; its
+  `PerturbSem` and a `perturb_of` case (`FloatIface.antt`); its residual lemmas (`FwdRes`, `BwdRes`) from
+  its kernels' clauses; its `FwdOp`, `FinOp` and `BwdOp` lemmas (`fwd_<op>`, `fin_<op>`, `bwd_<op>`) with
+  their conditions and constants in a `FloatFwd*`/`FloatBwd*` module; and its cases of `FwdCond_of`,
+  `kappa_of`, `BwdCond_of`, `kappa'_of`, `fwd_of`, `bwd_of` and `fin_of` in `FloatFinal.antt` and of
+  `len_of_op` in `FloatLengths.antt`. Then a line in `cuda_matches_cpu` and a gradient check in
+  `rt_nn/src/tests.rs`.
 - What the default tactic does well: slices and indices of the form `k * S + c` below `K * S`, lengths of
   slices and vectors, equalities between products that need only reassociation, and the lemmas of the
   ruleset; the op layer's clauses, which copy the kernels' clauses onto the tensors' lists, it proves

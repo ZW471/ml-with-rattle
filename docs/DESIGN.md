@@ -205,5 +205,7 @@ numerics, two clauses are proved (one Adam element is finite on bounded inputs, 
 not NaN), and every CPU kernel of the forward and the backward pass is proved to compute its real formula
 to within a stated rounding error. Over the reals, every backward formula is proved to be a derivative, and
 `backward` is proved to compute the gradient of the loss, for every operation of the graph; on the CPU its
-f32 gradients are proved to be within an explicit bound of that gradient, under the hypotheses
-`PROVING.md` lists.
+f32 gradients are proved to be within an explicit worst-case bound of that gradient, under the hypotheses
+`PROVING.md` lists. Only small, shallow, unbatched graphs can meet those hypotheses, and the bound is far
+from tight even there: it says nothing about the examples here, whose hypotheses fail by orders of
+magnitude, nor about CUDA, where it holds vacuously.

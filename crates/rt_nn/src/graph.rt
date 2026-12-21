@@ -811,8 +811,9 @@ impl Graph {
     /// over the reals, the gradients this walk leaves on the parameters are the derivative of the loss
     /// along any differentiable curve of the parameters (`graph_chain_rule`). The level `l` is the
     /// universe of that invariant, which speaks of real numbers. The `ensures` also says what the walk did
-    /// (`BackwardRan`) and that, on the CPU, every f32 gradient it leaves is within an explicit bound of
-    /// the real one (`FloatBoundConcrete` in `specs/FloatFinal.antt`, under its hypotheses).
+    /// (`BackwardRan`) and that, on the CPU, every f32 gradient it leaves is within an explicit worst-case
+    /// bound of the real one (`FloatBoundConcrete` in `specs/FloatFinal.antt`, under its hypotheses, which
+    /// only small, shallow, unbatched graphs can meet; on CUDA it holds vacuously; see `docs/PROVING.md`).
     pub fn backward<level l>(&mut self, loss: Var)
     where
         l >= 2,
