@@ -1,0 +1,48 @@
+-- The reduction clauses from the values of the kernels' results.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌
+from RattleGenerated.Prelude use List
+from native.List use length
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.crate.proofs.Sums use abs_qs
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Reductions use MeanNear, SumAllNear, SumAllValue, SumHyp, SumNear, SumSqNear, eps_fold, qfold, tail, tau_fold
+from Rattle.rt_tensor.crate.proofs.ReductionSums use fold0_simple, mean_err, simd_simple, sq_simple
+from Rattle.rt_tensor.crate.proofs.ReductionReal use mean_of, near_of, sq_of
+
+-- sum_all: the value of the fold in its order is within its budget of the exact sum
+pub sum_all_near : (xs : List Float) (r : Float) → SumHyp xs → SumAllValue xs r → SumAllNear xs r
+sum_all_near xs r (small, _) (k, t, len, short, hv) =
+    let x = λ (i : ℕ). val (entry xs i) in
+    let E = simd_simple x k t (subst (λ m. m ≤ℕ 2 ^ℕ 20) len small) short in
+    let E' = subst (λ m. Q.◌≤◌ (Q.abs (Q.◌-◌ (tail xs k t) (qs x m))) (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (m +ℕ 120)) (bit 26)) (qs (λ i. Q.abs (x i)) m)) (Q.◌*◌ (Q.nat (m +ℕ 8)) (bit 149))))
+      (sym len) E in
+    near_of (entry xs) (length xs) _ _ (tail xs k t) r hv E'
+
+-- a fold from 0 of n ≤ 2 ^ 20 terms
+pub fold_near : (x : ℕ → Float) (n : ℕ) (r : Float) → n ≤ℕ 2 ^ℕ 20 → HasVal r (qfold Q.𝟘 (λ k. val (x k)) n)
+    → SumNear x n (eps_fold n) (tau_fold n) r
+fold_near x n r small hv = near_of x n _ _ _ r hv (fold0_simple (λ k. val (x k)) n small)
+
+-- the sum of squares
+pub sq_near : (xs : List Float) (r : Float) → SumHyp xs
+    → HasVal r (qfold Q.𝟘 (λ k. fl binary32 (Q.◌*◌ (val (entry xs k)) (val (entry xs k)))) (length xs))
+    → SumSqNear xs r
+sq_near xs r (small, _) hv = sq_of xs _ r hv (sq_simple (λ k. val (entry xs k)) (length xs) small)
+
+-- the mean: sum_all's result s, divided by n ≥ 1 with one rounding
+pub mean_near : (xs : List Float) (s r : Float) → SumHyp xs → 0 <ℕ length xs → SumAllValue xs s
+    → HasVal r (fl binary32 (Q.◌*◌ (val s) (Q.inv (Q.nat (length xs))))) → MeanNear xs r
+mean_near xs s r (small, _) pos (k, t, len, short, (sF, sv)) hr =
+    let x = λ (i : ℕ). val (entry xs i) in
+    let E = simd_simple x k t (subst (λ m. m ≤ℕ 2 ^ℕ 20) len small) short in
+    let E' = subst (λ m. Q.◌≤◌ (Q.abs (Q.◌-◌ (val s) (qs x m))) (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (m +ℕ 120)) (bit 26)) (qs (λ i. Q.abs (x i)) m)) (Q.◌*◌ (Q.nat (m +ℕ 8)) (bit 149))))
+      (sym len) (subst (λ q. Q.◌≤◌ (Q.abs (Q.◌-◌ q (qs x (8 *ℕ k +ℕ t)))) (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (8 *ℕ k +ℕ t +ℕ 120)) (bit 26)) (qs (λ i. Q.abs (x i)) (8 *ℕ k +ℕ t))) (Q.◌*◌ (Q.nat (8 *ℕ k +ℕ t +ℕ 8)) (bit 149)))) (sym sv) E) in
+    let M = mean_err (val s) (qs x (length xs)) (qs (λ i. Q.abs (x i)) (length xs)) (length xs) (omega only (pos)) small (abs_qs x (length xs)) E' in
+    mean_of xs _ r hr M

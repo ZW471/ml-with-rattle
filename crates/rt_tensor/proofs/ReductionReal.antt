@@ -1,0 +1,91 @@
+-- The reduction clauses over ℝ: a rational bound on the value of a result is the clause's real bound.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌+◌ as ◌+ℕ◌
+from RattleGenerated.Prelude use List
+from native.List use length
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.SoftmaxMath use qs_rat_dot
+from Rattle.rt_tensor.specs.Calculus.Reductions use MeanNear, SumNear, SumSqNear
+
+pub qs_rat : (f : ℕ → ℚ) (n : ℕ) → rat {R = ℝ} (qs f n) ≡ sum (λ k. rat (f k)) n
+unfolding qs sum
+qs_rat f zero = refl
+qs_rat f (suc k) = rat-add _ _ ∙ ap (λ z. z + rat (f k)) (qs_rat f k)
+
+pub qs_rat_abs : (f : ℕ → ℚ) (n : ℕ) → rat {R = ℝ} (qs (λ k. Q.abs (f k)) n) ≡ sum (λ k. abs (rat (f k))) n
+unfolding qs sum
+qs_rat_abs f zero = refl
+qs_rat_abs f (suc k) = rat-add _ _ ∙ ap₂ (λ a b. a + b) (qs_rat_abs f k) (rat-abs ℝ_algebra (f k))
+
+-- a result of value q, within ε Σ |x| + τ of Σ x over ℚ, is within the same over ℝ
+pub near_of : (x : ℕ → Float) (n : ℕ) (ε τ q : ℚ) (r : Float) → HasVal r q
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ q (qs (λ k. val (x k)) n))) (Q.◌+◌ (Q.◌*◌ ε (qs (λ k. Q.abs (val (x k))) n)) τ)
+    → SumNear x n ε τ r
+near_of x n ε τ q r (F, v) B =
+    let L : rat (Q.abs (Q.◌-◌ q (qs (λ k. val (x k)) n))) ≡ abs (real r - sum (λ k. real (x k)) n) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap₂ (λ a b. a - b) (ap rat (sym v)) (qs_rat (λ k. val (x k)) n)) in
+    let R : rat (Q.◌+◌ (Q.◌*◌ ε (qs (λ k. Q.abs (val (x k))) n)) τ) ≡ rat ε * sum (λ k. abs (real (x k))) n + rat τ =
+      rat-add _ _ ∙ ap (λ z. z + rat τ) (rat-mul _ _ ∙ ap (λ z. rat ε * z) (qs_rat_abs (λ k. val (x k)) n)) in
+    (F, subst₂ ◌≤◌ L R (rat_mono _ _ B))
+
+-- the same for the mean of a list's n elements, w = 1 / n
+pub mean_of : (xs : List Float) (q : ℚ) (r : Float) → HasVal r q
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ q (Q.◌*◌ (Q.inv (Q.nat (length xs))) (qs (λ k. val (entry xs k)) (length xs)))))
+        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 128)) (bit 26))
+            (Q.◌*◌ (Q.inv (Q.nat (length xs))) (qs (λ k. Q.abs (val (entry xs k))) (length xs)))) (bit 145))
+    → MeanNear xs r
+mean_of xs q r (F, v) B =
+    let n = length xs in
+    let w = Q.inv (Q.nat n) in
+    let L : rat (Q.abs (Q.◌-◌ q (Q.◌*◌ w (qs (λ k. val (entry xs k)) n))))
+        ≡ abs (real r - rat w * sum (λ k. real (entry xs k)) n) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap₂ (λ a b. a - b) (ap rat (sym v))
+        (rat-mul _ _ ∙ ap (λ z. rat w * z) (qs_rat (λ k. val (entry xs k)) n))) in
+    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) (Q.◌*◌ w (qs (λ k. Q.abs (val (entry xs k))) n))) (bit 145))
+        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) * (rat w * sum (λ k. abs (real (entry xs k))) n) + rat (bit 145) =
+      rat-add _ _ ∙ ap (λ z. z + rat (bit 145))
+        (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 128)) (bit 26)) * z)
+          (rat-mul _ _ ∙ ap (λ z. rat w * z) (qs_rat_abs (λ k. val (entry xs k)) n))) in
+    (F, subst₂ ◌≤◌ L R (rat_mono _ _ B))
+
+-- the same for the sum of squares, measured against itself
+pub sq_of : (xs : List Float) (q : ℚ) (r : Float) → HasVal r q
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ q (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) (length xs))))
+        (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length xs +ℕ 1)) (bit 23)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) (length xs)))
+          (Q.◌*◌ (Q.nat (length xs)) (bit 148)))
+    → SumSqNear xs r
+sq_of xs q r (F, v) B =
+    let n = length xs in
+    let S = qs_rat_dot (entry xs) (entry xs) n in
+    let L : rat (Q.abs (Q.◌-◌ q (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) n)))
+        ≡ abs (real r - sum (λ k. real (entry xs k) * real (entry xs k)) n) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap₂ (λ a b. a - b) (ap rat (sym v)) S) in
+    let R : rat (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) (qs (λ k. Q.◌*◌ (val (entry xs k)) (val (entry xs k))) n)) (Q.◌*◌ (Q.nat n) (bit 148)))
+        ≡ rat (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) * sum (λ k. real (entry xs k) * real (entry xs k)) n + rat (Q.◌*◌ (Q.nat n) (bit 148)) =
+      rat-add _ _ ∙ ap (λ z. z + rat (Q.◌*◌ (Q.nat n) (bit 148))) (rat-mul _ _ ∙ ap (λ z. rat (Q.◌*◌ (Q.nat (n +ℕ 1)) (bit 23)) * z) S) in
+    (F, subst₂ ◌≤◌ L R (rat_mono _ _ B))
+
+-- sums of functions that agree below n
+pub sum_agree : (f g : ℕ → ℝ) (n : ℕ) → ((k : ℕ) → k <ℕ n → f k ≡ g k) → sum f n ≡ sum g n
+unfolding sum
+sum_agree f g zero _ = refl
+sum_agree f g (suc k) h = ap₂ (λ a b. a + b) (sum_agree f g k λ j l. h j omega) (h k omega)
+
+pub near_agree : (x y : ℕ → Float) (n : ℕ) (ε τ : ℚ) (r : Float) → ((k : ℕ) → k <ℕ n → x k ≡ y k)
+    → SumNear x n ε τ r → SumNear y n ε τ r
+near_agree x y n ε τ r h (F, B) =
+    let a : sum (λ k. real (x k)) n ≡ sum (λ k. real (y k)) n = sum_agree _ _ n λ k l. ap real (h k l) in
+    let b : sum (λ k. abs (real (x k))) n ≡ sum (λ k. abs (real (y k))) n = sum_agree _ _ n λ k l. ap (λ z. abs (real z)) (h k l) in
+    (F, subst₂ (λ s t. abs (real r - s) ≤ rat ε * t + rat τ) a b B)
