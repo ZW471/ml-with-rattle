@@ -1,0 +1,67 @@
+-- A store of eight lanes: `copy_to_slice` on `&mut D[I..]` leaves `take I D ++ (R ++ drop 8 (drop I D))`,
+-- which holds D before I, the lanes R from I to I + 8, and D again after them.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-take, length, length-append, length-drop, length-take_of_le, take
+from RattleIeee.Float use Float, fin
+from RattleIntegers.Integer use pos
+from std.Bool use false
+from std.List use List, ◌++◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+zf : Float
+zf = fin false 0 (pos 0)
+
+-- the stored list has D's length
+pub store_length : (D R : List Float) (I : ℕ) → I + 8 ≤ length D → length R ≡ 8
+    → length (take I D ++ (R ++ drop 8 (drop I D))) ≡ length D
+store_length D R I fits lR =
+    let lT : length (take I D) ≡ I = length-take_of_le I D (omega only (fits)) in
+    let lD1 : length (drop I D) ≡ length D - I = length-drop I D in
+    let lD2 : length (drop 8 (drop I D)) ≡ length (drop I D) - 8 = length-drop 8 (drop I D) in
+    length-append (take I D) (R ++ drop 8 (drop I D)) ∙ ap (λ m. length (take I D) + m) (length-append R (drop 8 (drop I D)))
+      ∙ omega only (lT, lD1, lD2, lR, fits)
+
+pub store_before : (D R : List Float) (I k : ℕ) → I + 8 ≤ length D → length R ≡ 8 → k < I
+    → get_elem? (take I D ++ (R ++ drop 8 (drop I D))) k ≡ get_elem? D k
+store_before D R I k fits lR lt =
+    let lT : length (take I D) ≡ I = length-take_of_le I D (omega only (fits)) in
+    let lS = store_length D R I fits lR in
+    let W = take I D ++ (R ++ drop 8 (drop I D)) in
+    get_elem?-eq-get_or W zf (omega only (lS, lt, fits))
+      ∙ ap some (get_or-append (take I D) (R ++ drop 8 (drop I D)) zf k (omega only (lT, lt)) ∙ get_or-take I D k zf lt)
+      ∙ sym (get_elem?-eq-get_or D zf (omega only (lt, fits)))
+
+pub store_lane : (D R : List Float) (I j : ℕ) → I + 8 ≤ length D → length R ≡ 8 → j < 8
+    → get_elem? (take I D ++ (R ++ drop 8 (drop I D))) (I + j) ≡ get_elem? R j
+store_lane D R I j fits lR lt =
+    let lT : length (take I D) ≡ I = length-take_of_le I D (omega only (fits)) in
+    let lS = store_length D R I fits lR in
+    let W = take I D ++ (R ++ drop 8 (drop I D)) in
+    get_elem?-eq-get_or W zf (omega only (lS, lt, fits))
+      ∙ ap some (get_or-append_right (take I D) (R ++ drop 8 (drop I D)) zf (I + j) (omega only (lT))
+          ∙ ap (λ m. get_or (R ++ drop 8 (drop I D)) m zf) (omega only (lT))
+          ∙ get_or-append R (drop 8 (drop I D)) zf j (omega only (lR, lt)))
+      ∙ sym (get_elem?-eq-get_or R zf (omega only (lR, lt)))
+
+pub store_after : (D R : List Float) (I k : ℕ) → I + 8 ≤ length D → length R ≡ 8 → I + 8 ≤ k
+    → get_elem? (take I D ++ (R ++ drop 8 (drop I D))) k ≡ get_elem? D k
+store_after D R I k fits lR le =
+    let lT : length (take I D) ≡ I = length-take_of_le I D (omega only (fits)) in
+    let lS = store_length D R I fits lR in
+    let W = take I D ++ (R ++ drop 8 (drop I D)) in
+    elim (dec_lt k (length D)) [
+    | yes kD ↦
+        get_elem?-eq-get_or W zf (omega only (lS, kD))
+          ∙ ap some (get_or-append_right (take I D) (R ++ drop 8 (drop I D)) zf k (omega only (lT, le))
+              ∙ get_or-append_right R (drop 8 (drop I D)) zf (k - length (take I D)) (omega only (lT, lR, le))
+              ∙ get_or-drop 8 (drop I D) (k - length (take I D) - length R) zf
+              ∙ get_or-drop I D (8 + (k - length (take I D) - length R)) zf
+              ∙ ap (λ m. get_or D m zf) (omega only (lT, lR, le)))
+          ∙ sym (get_elem?-eq-get_or D zf kD)
+    | no out ↦
+        get_elem?-eq-none W {n = k} (omega only (lS, out)) ∙ sym (get_elem?-eq-none D {n = k} (omega only (out)))
+    ]

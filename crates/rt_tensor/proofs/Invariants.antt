@@ -5,6 +5,8 @@ from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntro
 from RattleIeee.Float use Float
 
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
+from Rattle.rt_tensor.crate.given use cpu-gather_rows-given, cpu-transpose_batched-given, cpu-patchify-given, cpu-patchify_image-given, cpu-patchify_plane-given, cpu-unpatchify-given, cpu-unpatchify_image-given, cpu-unpatchify_plane-given, cpu-permute4-given, cpu-scatter_add_row-given, cpu-scatter_add_rows-given
+from Rattle.rt_tensor.specs.Calculus.Movement use AddedTo, ScatterHyp, hits, sfold, sterm, odim, out4, Permuted4Below, Patchified, ImagePatched, PlanePatched, OthersKept, Unpatchified, ImageUnpatched, PlaneUnpatched
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
@@ -146,11 +148,15 @@ cpu-rows_in_range = record {
   loop-i = λ now. (j : ℕ) (v : ℤ) → j < now.i → get_elem? now.idx.now j ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos now.rows);
 }
 
--- transpose2d fills a vector of rows * cols values; its length never changes.
+-- transpose2d fills a vector of rows * cols values; its length never changes, the rows of x before r are
+-- in their columns of out, and within row r the elements before c.
 abbrev pub cpu-transpose2d {𝓁} : cpu-transpose2d-given {𝓁, _}
 cpu-transpose2d = record {
-  loop-r = λ now. length now.out ≡ now.rows * now.cols;
-  loop-c = λ now. length now.out ≡ now.rows * now.cols;
+  loop-r = λ now. (length now.out ≡ now.rows * now.cols)
+      × ((r c : ℕ) → r < now.r → c < now.cols → get_elem? now.out (c * now.rows + r) ≡ get_elem? now.x.now (r * now.cols + c));
+  loop-c = λ now. (length now.out ≡ now.rows * now.cols)
+      × ((r c : ℕ) → r < now.r → c < now.cols → get_elem? now.out (c * now.rows + r) ≡ get_elem? now.x.now (r * now.cols + c))
+      × ((c : ℕ) → c < now.c → get_elem? now.out (c * now.rows + now.r) ≡ get_elem? now.x.now (now.r * now.cols + c));
 }
 
 -- The serial GEMM scales a row of C eight lanes at a time, then one at a time: j never passes n.
@@ -250,4 +256,119 @@ abbrev pub cpu-softmax_rows_bwd {𝓁} : cpu-softmax_rows_bwd-given {𝓁, _}
 cpu-softmax_rows_bwd = record {
   loop-r = λ now. SoftmaxRowsHyp now.rows now.cols now.dout.now now.y.now now.scale
       → SoftmaxRowsGrad now.r now.cols now.dout.now now.y.now now.scale now.dx.old;
+}
+
+-- gather_rows copies table row idx[i] into out row i: the rows before i are in place.
+abbrev pub cpu-gather_rows {𝓁} : cpu-gather_rows-given {𝓁, _}
+cpu-gather_rows = record {
+  loop-i = λ now. (i c k : ℕ) → i < now.i → get_elem? now.idx.now i ≡ Some (pos k) → c < now.cols
+      → get_elem? now.out.old (i * now.cols + c) ≡ get_elem? now.table.now (k * now.cols + c);
+}
+
+-- transpose_batched: the batch items before b are transposed; within item b, lent as ob, the rows of xb
+-- before i are in their columns of ob, and within row i the elements before j.
+abbrev pub cpu-transpose_batched {𝓁} : cpu-transpose_batched-given {𝓁, _}
+cpu-transpose_batched = record {
+  loop-b = λ now. (b i j : ℕ) → b < now.b → i < now.r → j < now.c
+      → get_elem? now.out.old (b * (now.r * now.c) + (j * now.r + i)) ≡ get_elem? now.x.now (b * (now.r * now.c) + (i * now.c + j));
+  loop-i = λ now. (i j : ℕ) → i < now.i → j < now.c → get_elem? now.ob.old (j * now.r + i) ≡ get_elem? now.xb.now (i * now.c + j);
+  loop-j = λ now. ((i j : ℕ) → i < now.i → j < now.c → get_elem? now.ob.old (j * now.r + i) ≡ get_elem? now.xb.now (i * now.c + j))
+      × ((j : ℕ) → j < now.j → get_elem? now.ob.old (j * now.r + now.i) ≡ get_elem? now.xb.now (now.i * now.c + j));
+}
+
+-- patchify: the batch items before b are in their patches.
+abbrev pub cpu-patchify {𝓁} : cpu-patchify-given {𝓁, _}
+cpu-patchify = record {
+  loop-b = λ now. Patchified now.b now.channels now.hp now.wp now.p now.img.now now.out.old;
+}
+
+-- patchify_image: the channels before c are in their cells.
+abbrev pub cpu-patchify_image {𝓁} : cpu-patchify_image-given {𝓁, _}
+cpu-patchify_image = record {
+  loop-c = λ now. ImagePatched now.channels now.hp now.wp now.p now.c now.imgb.now now.outb.old;
+}
+
+-- patchify_plane writes the cells of channel c: the rows of patches before py are done and the other
+-- channels' cells keep their floats; within row py (lent as prow) the pixel rows before oy are done, and in
+-- pixel row oy the patches before px; within a patch the line's pixels before ox. Positions inside prow
+-- are px * patch_len + (c * cell + (oy * p + ox)), as the kernel slices them.
+abbrev pub cpu-patchify_plane {𝓁} : cpu-patchify_plane-given {𝓁, _}
+cpu-patchify_plane = record {
+  loop-py = λ now. PlanePatched now.channels now.wp now.p now.c now.py now.plane.now now.outb.old
+      × OthersKept now.channels now.hp now.wp now.p now.c now.args.outb.old now.outb.old;
+  loop-oy = λ now. ((oy px ox : ℕ) → oy < now.oy → px < now.wp → ox < now.p
+        → get_elem? now.prow.old (px * now.patch_len + (now.c * now.cell + (oy * now.p + ox))) ≡ get_elem? now.band.now (oy * now.w + (px * now.p + ox)))
+      × ((px c oy ox : ℕ) → px < now.wp → c < now.channels → oy < now.p → ox < now.p → ¬ (c ≡ now.c)
+        → get_elem? now.prow.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox)))
+          ≡ get_elem? now.prow-initial.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox))));
+  loop-px = λ now. ((oy px ox : ℕ) → oy < now.oy → px < now.wp → ox < now.p
+        → get_elem? now.prow.old (px * now.patch_len + (now.c * now.cell + (oy * now.p + ox))) ≡ get_elem? now.band.now (oy * now.w + (px * now.p + ox)))
+      × ((px ox : ℕ) → px < now.px → ox < now.p
+        → get_elem? now.prow.old (px * now.patch_len + (now.c * now.cell + (now.oy * now.p + ox))) ≡ get_elem? now.row.now (px * now.p + ox))
+      × ((px c oy ox : ℕ) → px < now.wp → c < now.channels → oy < now.p → ox < now.p → ¬ (c ≡ now.c)
+        → get_elem? now.prow.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox)))
+          ≡ get_elem? now.prow-initial.old (px * now.patch_len + (c * now.cell + (oy * now.p + ox))));
+  loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.line.old k ≡ get_elem? now.src.now k;
+}
+
+-- unpatchify: the batch items before b are in their images.
+abbrev pub cpu-unpatchify {𝓁} : cpu-unpatchify-given {𝓁, _}
+cpu-unpatchify = record {
+  loop-b = λ now. Unpatchified now.b now.channels now.hp now.wp now.p now.patches.now now.out.old;
+}
+
+-- unpatchify_image: the planes before c hold their cells.
+abbrev pub cpu-unpatchify_image {𝓁} : cpu-unpatchify_image-given {𝓁, _}
+cpu-unpatchify_image = record {
+  loop-c = λ now. ImageUnpatched now.channels now.hp now.wp now.p now.c now.inb.now now.outb.old;
+}
+
+-- unpatchify_plane fills one plane: the bands before py are done; within band py (lent as band) the rows
+-- before oy, within row oy (lent as row) the cells before px, within a cell (lent as dst) the pixels
+-- before ox.
+abbrev pub cpu-unpatchify_plane {𝓁} : cpu-unpatchify_plane-given {𝓁, _}
+cpu-unpatchify_plane = record {
+  loop-py = λ now. PlaneUnpatched now.channels now.wp now.p now.c now.py now.inb.now now.plane.old;
+  loop-oy = λ now. (oy px ox : ℕ) → oy < now.oy → px < now.wp → ox < now.p
+      → get_elem? now.band.old (oy * now.w + (px * now.p + ox)) ≡ get_elem? now.prow.now (px * now.patch_len + (now.c * now.cell + (oy * now.p + ox)));
+  loop-px = λ now. (px ox : ℕ) → px < now.px → ox < now.p
+      → get_elem? now.row.old (px * now.p + ox) ≡ get_elem? now.prow.now (px * now.patch_len + (now.c * now.cell + (now.oy * now.p + ox)));
+  loop-ox = λ now. (k : ℕ) → k < now.ox → get_elem? now.dst.old k ≡ get_elem? now.line.now k;
+}
+
+-- permute4 writes the output in order, with a running index: at (o0, o1, o2, o3) the index is the
+-- output position of that element, and every element at a position below the index is in place.
+abbrev pub cpu-permute4 {𝓁} : cpu-permute4-given {𝓁, _}
+cpu-permute4 = record {
+  loop-o0 = λ now. (now.index ≡ ((now.o0 * odim now.dims now.perm 1) * odim now.dims now.perm 2) * odim now.dims now.perm 3)
+      × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
+  loop-o1 = λ now. (now.index ≡ ((now.o0 * odim now.dims now.perm 1 + now.o1) * odim now.dims now.perm 2) * odim now.dims now.perm 3)
+      × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
+  loop-o2 = λ now. (now.index ≡ ((now.o0 * odim now.dims now.perm 1 + now.o1) * odim now.dims now.perm 2 + now.o2) * odim now.dims now.perm 3)
+      × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
+  loop-o3 = λ now. (now.index ≡ out4 now.dims now.perm now.o0 now.o1 now.o2 now.o3)
+      × Permuted4Below now.dims now.perm now.index now.x.now now.out.old;
+}
+
+-- scatter_add_row adds src into dst eight lanes at a time, then one at a time: the elements before i hold
+-- their sums, the others are as they were.
+abbrev pub cpu-scatter_add_row {𝓁} : cpu-scatter_add_row-given {𝓁, _}
+cpu-scatter_add_row = record {
+  loop-i = λ now. (now.i ≤ now.n)
+      × ((k : ℕ) (a b r : Float) → k < now.i → get_elem? now.args.dst.old k ≡ Some a → get_elem? now.src.now k ≡ Some b
+          → get_elem? now.dst.old k ≡ Some r → AddedTo a b r)
+      × ((k : ℕ) → now.i ≤ k → get_elem? now.dst.old k ≡ get_elem? now.args.dst.old k);
+  loop-i-2 = λ now. (now.i ≤ now.n)
+      × ((k : ℕ) (a b r : Float) → k < now.i → get_elem? now.args.dst.old k ≡ Some a → get_elem? now.src.now k ≡ Some b
+          → get_elem? now.dst.old k ≡ Some r → AddedTo a b r)
+      × ((k : ℕ) → now.i ≤ k → get_elem? now.dst.old k ≡ get_elem? now.args.dst.old k);
+}
+
+-- scatter_add_rows: under the clause's hypotheses, every table element has the value of its fold over the
+-- source rows before i.
+abbrev pub cpu-scatter_add_rows {𝓁} : cpu-scatter_add_rows-given {𝓁, _}
+cpu-scatter_add_rows = record {
+  loop-i = λ now. ScatterHyp now.idx.now now.dout.now now.args.dtable.old
+      → (r c : ℕ) (v : Float) → r < now.rows → c < now.cols → get_elem? now.dtable.old (r * now.cols + c) ≡ Some v
+      → HasVal v (sfold (hits now.idx.now r) (sterm now.dout.now now.cols c) (val (entry now.args.dtable.old (r * now.cols + c))) now.i);
 }

@@ -51,6 +51,7 @@ to return valid values of its types, and not to exit.
 | `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants, whose parameters are leaves and whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
 | The GLU, cross-entropy, softmax, LayerNorm and attention backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd` and `attention_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`, `AttnGradFull`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; for attention with `t` tokens and heads of `dh` columns, every query and key gradient within `(6 t + 3 dh + 15) 2^-24` of the size of its terms and every value gradient within `(2 t + 2) 2^-24` of the size of its terms, each plus an underflow part, of the bilinear maps `dS K`, `dS^T Q` and `P^T G` with `dS` the softmax backward of the saved weights; proved through loop invariants over the rows and columns (and, for attention, over the batch items, heads and query rows) and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`; for attention its general form `dot_gen`, `proofs/AttentionSums.antt`) |
+| The data-movement kernels move every float where they say, and `scatter_add_rows` adds within a stated error | **Proved**, element by element, for the whole output | `transpose2d`, `transpose_batched`, `permute4` (for any permutation with which it returns), `patchify` and `unpatchify` (and their image and plane helpers) and `gather_rows` carry clauses (`Transposed`, `TransposedBatched`, `Permuted4`, `Patchified`, `Unpatchified`, `Gathered`, `specs/Calculus/Movement.antt`, which writes out each index map) that every output element is the input element at its mapped position, the same float; `scatter_add_rows` adds, and its clause (`ScatterAdded`) says that with at most `2^20` indices and every element of the source rows and of the table finite and at most `2^64` in magnitude, every table element ends finite, with the value of the kernel's fold of rounded additions (its old value, then the source rows that name its row, in order) and within `2 n 2^-24` of the size of its terms plus `2 n 2^-150` of the exact sum, for `n` indices; proved through invariants on every loop (the positions written so far hold their floats, the others the old ones) and, for the eight-lane addition, the lane facts of `f32x8` |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -379,6 +380,38 @@ relation between each kernel's f32 result and its real formula. Both are checked
   states them; the f32 tensors `backward` computes are related to those formulas only by the kernel
   clauses above, one kernel at a time, and the model's walk is tied to the code's by the loop invariant
   and by mirroring its branches, not by a proof about the floats.
+- **The data-movement kernels.** `specs/Calculus/Movement.antt` writes out each kernel's index map, and
+  the kernels carry clauses that the output element at every position is the input element at the mapped
+  position, stated as an equation between the two lists' elements, so the same float bit for bit:
+  `transpose2d` and `transpose_batched` (`out[b, j, i] = x[b, i, j]`); `permute4` (`Permuted4`: output
+  `(o0, o1, o2, o3)` at its row-major position `out4` is the input element at `src4 = Σ_j o_j
+  stride(perm[j])`, the input position whose dimension `perm[j]` is `o_j`; the clause holds whenever the
+  kernel returns, for any `perm` it accepts, and its index stays a run-time check as before);
+  `patchify` and `unpatchify` (`Patchified`, `Unpatchified`: pixel `(oy, ox)` of channel `c` of patch
+  `(py, px)` of image `b` sits at `patch_at` among the patches `[batch, hp * wp, channels * p * p]` and at
+  `pixel_at` in the images `[batch, channels, hp * p, wp * p]`), with clauses on their image and plane
+  helpers (`patchify_plane` writes one channel into the whole batch item, so its clause also says that the
+  other channels' cells keep their floats, `OthersKept`); and `gather_rows` (output row `i` is table row
+  `idx[i]`). `rows_as_bands` and `cols_as_cells` keep their count clauses. Every loop carries what it has
+  written so far and, where a kernel writes part of its output, that the rest keeps its floats; a block
+  lent as `&mut x[k * S..(k + 1) * S]` comes back through three lemmas (`proofs/MoveLemmas.antt`:
+  `block_read`, `block_same`, `block_other`, also through the three levels of lending in `patchify_plane`,
+  `proofs/Patches.antt`), and two positions `r * w + c` with `c < w` are equal only for the same row and
+  column, so no write lands on an element already in place (`proofs/Gather.antt`, `Transpose.antt`,
+  `Permute.antt`, `Patchify.antt`, `Unpatchify.antt`). `scatter_add_rows` adds instead of copying: its row
+  addition is `scatter_add_row`, the body of `add_in_place` with the same operations in the same order
+  (eight lanes of `f32x8` at a time, then one at a time), whose clause (`RowAdded`) says that an element
+  with finite operands whose exact sum is at most `2^127` holds the rounded sum, read off the vector sum's
+  lane fact (each lane the IEEE sum, up to a NaN's bits) and the store of `copy_to_slice`
+  (`proofs/Lanes.antt`). The kernel's clause (`ScatterAdded`): with at most `2^20` indices and every
+  element of `dout` and of the table finite and at most `2^64` in magnitude, every table element `(r, c)`
+  ends finite with the value of `sfold`, the kernel's fold on values (the old value, then for each source
+  row `i` in order whose index is `r` one rounded addition of `dout[i, c]`), within `2 n 2^-24 S + 2 n
+  2^-150` of the exact sum `old + Σ_i [idx_i = r] dout[i, c]` over ℝ (the form of `scatter_add_sem` in
+  `NodesLinear.antt`), where `S` is the sum of the magnitudes of those terms and `n` the number of indices
+  (`proofs/ScatterMath.antt`, one induction over ℚ like `Sums.sum_inv`, then over ℝ; `proofs/Scatter.antt`).
+  The scatter clauses are about values: they say nothing about a NaN's bits, which the vector sum does not
+  fix, nor about the sign of a zero.
 - **What the kinks say.** At `x = 0` the kernel returns 0 for ReLU's and `abs`'s derivative, and at a
   bound it returns 1 for clamp's; no derivative exists there, and the clauses say nothing about those
   points. With `p0 == p1` clamp is constant, so its derivative is 0, but the kernel returns 1 at `x ==

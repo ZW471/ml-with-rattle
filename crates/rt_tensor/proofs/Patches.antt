@@ -1,0 +1,107 @@
+-- Bounds of the patch positions: a pixel of a plane is below the plane's size, a cell of the patches of one
+-- batch item below their size, and the same for the positions as the kernels write them, with the sizes
+-- given by the kernels' `let`s.
+from Rattle.rt_tensor.specs.Calculus.Movement use cell_at, plane_at
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use block_other, block_read, block_same, nat_dec_eq, row_before
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, length, take
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub plane_at_lt : (hp wp p py oy px ox : ℕ) → py < hp → oy < p → px < wp → ox < p
+    → plane_at wp p py oy px ox < hp * (p * (wp * p))
+plane_at_lt hp wp p py oy px ox lpy loy lpx lox =
+    let l1 : px * p + ox < wp * p = row_before px wp p ox lpx lox in
+    let l2 : oy * (wp * p) + (px * p + ox) < p * (wp * p) = row_before oy p (wp * p) (px * p + ox) loy l1 in
+    row_before py hp (p * (wp * p)) (oy * (wp * p) + (px * p + ox)) lpy l2
+
+pub cell_at_lt : (channels hp wp p py px c oy ox : ℕ) → py < hp → px < wp → c < channels → oy < p → ox < p
+    → cell_at channels wp p py px c oy ox < hp * (wp * (channels * (p * p)))
+cell_at_lt channels hp wp p py px c oy ox lpy lpx lc loy lox =
+    let l1 : oy * p + ox < p * p = row_before oy p p ox loy lox in
+    let l2 : c * (p * p) + (oy * p + ox) < channels * (p * p) = row_before c channels (p * p) (oy * p + ox) lc l1 in
+    let l3 : px * (channels * (p * p)) + (c * (p * p) + (oy * p + ox)) < wp * (channels * (p * p)) =
+      row_before px wp (channels * (p * p)) (c * (p * p) + (oy * p + ox)) lpx l2 in
+    row_before py hp (wp * (channels * (p * p))) (px * (channels * (p * p)) + (c * (p * p) + (oy * p + ox))) lpy l3
+
+-- a pixel of a band row, and of a band, in the kernels' sizes w = wp * p and band = p * w
+pub band_pos_lt : (wp p oy px ox w bl : ℕ) → w ≡ wp * p → bl ≡ p * w → oy < p → px < wp → ox < p
+    → (px * p + ox < w) × (oy * w + (px * p + ox) < bl)
+band_pos_lt wp p oy px ox w bl w_is bl_is loy lpx lox =
+    let l1 : px * p + ox < w = subst (λ m. px * p + ox < m) (sym w_is) (row_before px wp p ox lpx lox) in
+    let l2 : oy * w + (px * p + ox) < bl = subst (λ m. oy * w + (px * p + ox) < m) (sym bl_is) (row_before oy p w (px * p + ox) loy l1) in
+    (l1, l2)
+
+-- a pixel of a cell, of a patch, and of a row of patches, in the kernels' sizes cell = p * p,
+-- patch_len = channels * cell and patch_row = wp * patch_len
+pub cell_pos_lt : (channels wp p px c oy ox cell plen prl : ℕ) → cell ≡ p * p → plen ≡ channels * cell → prl ≡ wp * plen
+    → px < wp → c < channels → oy < p → ox < p
+    → (oy * p + ox < cell) × (c * cell + (oy * p + ox) < plen) × (px * plen + (c * cell + (oy * p + ox)) < prl)
+cell_pos_lt channels wp p px c oy ox cell plen prl cell_is pl_is pr_is lpx lc loy lox =
+    let l1 : oy * p + ox < cell = subst (λ m. oy * p + ox < m) (sym cell_is) (row_before oy p p ox loy lox) in
+    let l2 : c * cell + (oy * p + ox) < plen =
+      subst (λ m. c * cell + (oy * p + ox) < m) (sym pl_is) (row_before c channels cell (oy * p + ox) lc l1) in
+    let l3 : px * plen + (c * cell + (oy * p + ox)) < prl =
+      subst (λ m. px * plen + (c * cell + (oy * p + ox)) < m) (sym pr_is) (row_before px wp plen (c * cell + (oy * p + ox)) lpx l2) in
+    (l1, l2, l3)
+
+-- ---- Three levels of lending: patch block PX of a row of patches P, channel block c of the patch, line
+-- block OY of the channel. Afterwards the row of patches Pn holds the line's new floats LiN where the line
+-- was, and its old floats everywhere else.
+pub lend3_other : (P Pn PaO PaN B3 ChO ChN B4 LiO LiN : List Float) (PX plen c cell OY p : ℕ)
+    → (PX * plen ≤ (PX + 1) * plen) × ((PX + 1) * plen ≤ length P)
+    → (PaO ≡ drop (PX * plen) (take ((PX + 1) * plen) P)) × (Pn ≡ (take (PX * plen) (take ((PX + 1) * plen) P) ++ PaN) ++ drop ((PX + 1) * plen) P)
+    → length PaN ≡ length PaO → PaN ≡ B3
+    → (c * cell ≤ (c + 1) * cell) × ((c + 1) * cell ≤ length PaO)
+    → (ChO ≡ drop (c * cell) (take ((c + 1) * cell) PaO)) × (B3 ≡ (take (c * cell) (take ((c + 1) * cell) PaO) ++ ChN) ++ drop ((c + 1) * cell) PaO)
+    → length ChN ≡ length ChO → ChN ≡ B4
+    → (OY * p ≤ (OY + 1) * p) × ((OY + 1) * p ≤ length ChO)
+    → (LiO ≡ drop (OY * p) (take ((OY + 1) * p) ChO)) × (B4 ≡ (take (OY * p) (take ((OY + 1) * p) ChO) ++ LiN) ++ drop ((OY + 1) * p) ChO)
+    → length LiN ≡ length LiO
+    → (px c' oy ox : ℕ) → ox < p → oy * p + ox < cell → c' * cell + (oy * p + ox) < plen
+    → (px ≡ PX → c' ≡ c → oy ≡ OY → ⊥)
+    → get_elem? Pn (px * plen + (c' * cell + (oy * p + ox))) ≡ get_elem? P (px * plen + (c' * cell + (oy * p + ox)))
+lend3_other P Pn PaO PaN B3 ChO ChN B4 LiO LiN PX plen c cell OY p fPa kPa lPa ePa fCh kCh lCh eCh fLi kLi lLi px c' oy ox lox lq lr ne =
+    let q = oy * p + ox in
+    let r = c' * cell + q in
+    elim (nat_dec_eq px PX) [
+    | inr npx ↦ block_other P Pn PaO PaN PX plen px r fPa kPa lPa lr npx
+    | inl epx ↦
+        let toPatch : get_elem? Pn (px * plen + r) ≡ get_elem? B3 r =
+          ap (λ m. get_elem? Pn (m * plen + r)) epx ∙ block_same P Pn PaO PaN PX plen r fPa kPa lPa lr ∙ ap (λ l. get_elem? l r) ePa in
+        let fromPatch : get_elem? PaO r ≡ get_elem? P (px * plen + r) =
+          block_read P PaO PX plen r fPa kPa.0 lr ∙ ap (λ m. get_elem? P (m * plen + r)) (sym epx) in
+        elim (nat_dec_eq c' c) [
+        | inr nc ↦ toPatch ∙ block_other PaO B3 ChO ChN c cell c' q fCh kCh lCh lq nc ∙ fromPatch
+        | inl ec ↦
+            let toCh : get_elem? B3 r ≡ get_elem? B4 q =
+              ap (λ m. get_elem? B3 (m * cell + q)) ec ∙ block_same PaO B3 ChO ChN c cell q fCh kCh lCh lq ∙ ap (λ l. get_elem? l q) eCh in
+            let fromCh : get_elem? ChO q ≡ get_elem? PaO r =
+              block_read PaO ChO c cell q fCh kCh.0 lq ∙ ap (λ m. get_elem? PaO (m * cell + q)) (sym ec) in
+            elim (nat_dec_eq oy OY) [
+            | inr noy ↦ toPatch ∙ toCh ∙ block_other ChO B4 LiO LiN OY p oy ox fLi kLi lLi lox noy ∙ fromCh ∙ fromPatch
+            | inl eoy ↦ absurd (ne epx ec eoy)
+            ]
+        ]
+    ]
+
+pub lend3_written : (P Pn PaO PaN B3 ChO ChN B4 LiO LiN : List Float) (PX plen c cell OY p : ℕ)
+    → (PX * plen ≤ (PX + 1) * plen) × ((PX + 1) * plen ≤ length P)
+    → (PaO ≡ drop (PX * plen) (take ((PX + 1) * plen) P)) × (Pn ≡ (take (PX * plen) (take ((PX + 1) * plen) P) ++ PaN) ++ drop ((PX + 1) * plen) P)
+    → length PaN ≡ length PaO → PaN ≡ B3
+    → (c * cell ≤ (c + 1) * cell) × ((c + 1) * cell ≤ length PaO)
+    → (ChO ≡ drop (c * cell) (take ((c + 1) * cell) PaO)) × (B3 ≡ (take (c * cell) (take ((c + 1) * cell) PaO) ++ ChN) ++ drop ((c + 1) * cell) PaO)
+    → length ChN ≡ length ChO → ChN ≡ B4
+    → (OY * p ≤ (OY + 1) * p) × ((OY + 1) * p ≤ length ChO)
+    → (LiO ≡ drop (OY * p) (take ((OY + 1) * p) ChO)) × (B4 ≡ (take (OY * p) (take ((OY + 1) * p) ChO) ++ LiN) ++ drop ((OY + 1) * p) ChO)
+    → length LiN ≡ length LiO
+    → (ox : ℕ) → ox < p → OY * p + ox < cell → c * cell + (OY * p + ox) < plen
+    → get_elem? Pn (PX * plen + (c * cell + (OY * p + ox))) ≡ get_elem? LiN ox
+lend3_written P Pn PaO PaN B3 ChO ChN B4 LiO LiN PX plen c cell OY p fPa kPa lPa ePa fCh kCh lCh eCh fLi kLi lLi ox lox lq lr =
+    let q = OY * p + ox in
+    let r = c * cell + q in
+    block_same P Pn PaO PaN PX plen r fPa kPa lPa lr ∙ ap (λ l. get_elem? l r) ePa
+      ∙ block_same PaO B3 ChO ChN c cell q fCh kCh lCh lq ∙ ap (λ l. get_elem? l q) eCh
+      ∙ block_same ChO B4 LiO LiN OY p ox fLi kLi lLi lox

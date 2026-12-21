@@ -1,0 +1,240 @@
+-- The goals of `cpu::unpatchify` and its helpers. Each loop lends a block of its output (a batch item's
+-- image, a plane, a band of p rows, a row, the p pixels of one cell's line) to the next and gets it back:
+-- in the block, what the inner loops wrote; in the other blocks, the floats before. A cell's line is read
+-- through the patch, channel and line blocks of the batch item's patches.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod Unpatchify ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-unpatchify_plane-loop-ox-preserved-goal, cpu-unpatchify_plane-loop-px-preserved-goal,
+    cpu-unpatchify_plane-loop-oy-preserved-goal, cpu-unpatchify_plane-loop-py-preserved-goal,
+    cpu-unpatchify_image-loop-c-preserved-goal, cpu-unpatchify-loop-b-preserved-goal
+from Rattle.rt_tensor.specs.Calculus.Movement use cell_at, plane_at
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use block_other, block_read, block_same, row_before, set_here, set_other
+from Rattle.rt_tensor.crate.proofs.Patches use band_pos_lt, cell_at_lt, cell_pos_lt, plane_at_lt
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, set
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- a pixel of the line: the cell's pixel ox
+pub cpu-unpatchify_plane-loop-ox-preserved {𝓁} : cpu-unpatchify_plane-loop-ox-preserved-goal {𝓁}
+cpu-unpatchify_plane-loop-ox-preserved known k k_lt =
+    let OX = known.loop-ox.ox in
+    let D = known.loop-ox.dst in
+    let v = known.element-line.value in
+    let line = known.checked_subslice-line.result.now in
+    let small : OX + 1 < address_space known.target = omega only (known.loop-ox-test.is, known.ranges.p) in
+    let k_le : k < OX + 1 = subst (λ m. k < m) (mod-eq_of_lt small) k_lt in
+    elim (dec_lt k OX) [
+    | yes before ↦ set_other D OX k v (λ e. omega only (e, before)) ∙ known.loop-ox.invariant k before
+    | no last ↦
+        let at_k : k ≡ OX = omega only (k_le, last) in
+        ap (λ m. get_elem? (set D OX v) m) at_k ∙ set_here D OX v known.check_bound-2.ensures.value
+          ∙ sym known.element-line.is ∙ ap (λ m. get_elem? line m) (sym at_k)
+    ]
+
+-- a cell of the row: the line px of the patch, read through the patch, channel and line blocks
+pub cpu-unpatchify_plane-loop-px-preserved {𝓁} : cpu-unpatchify_plane-loop-px-preserved-goal {𝓁}
+cpu-unpatchify_plane-loop-px-preserved known px ox px_lt ox_lt =
+    let PX = known.loop-px.px in
+    let OY = known.loop-oy.oy in
+    let p = known.args.p in
+    let c = known.args.c in
+    let cell = known.cell.result in
+    let plen = known.patch_len.result in
+    let R = known.loop-px.row in
+    let Rnew = known.borrow-checked_subslice-3.new in
+    let dst = known.checked_subslice-dst.result in
+    let prow = known.checked_subslice-prow.result.now in
+    let patch = known.checked_subslice-patch.result.now in
+    let channel = known.checked_subslice-channel.result.now in
+    let line = known.checked_subslice-line.result.now in
+    let small : PX + 1 < address_space known.target = omega only (known.loop-px-test.is, known.ranges.wp) in
+    let px_le : px < PX + 1 = subst (λ m. px < m) (mod-eq_of_lt small) px_lt in
+    elim (dec_lt px PX) [
+    | yes before ↦
+        block_other R Rnew dst.old dst.new PX p px ox known.checked_subslice-dst.ensures.fits known.checked_subslice-dst.ensures.picks
+          known.checked_subslice-dst.range-last_length ox_lt (λ e. omega only (e, before))
+          ∙ known.loop-px.invariant px ox before ox_lt
+    | no last ↦
+        let at_px : px ≡ PX = omega only (px_le, last) in
+        let (q1_lt, q2_lt, _) = cell_pos_lt known.args.channels known.args.wp p PX c OY ox cell plen known.patch_row.result
+          known.cell.is known.patch_len.is known.patch_row.is known.loop-px-test.is known.requires.0 known.loop-oy-test.is ox_lt in
+        ap (λ m. get_elem? Rnew (m * p + ox)) at_px
+          ∙ block_same R Rnew dst.old dst.new PX p ox known.checked_subslice-dst.ensures.fits known.checked_subslice-dst.ensures.picks
+              known.checked_subslice-dst.range-last_length ox_lt
+          ∙ ap (λ l. get_elem? l ox) known.end-dst
+          ∙ known.loop-ox.invariant ox (omega only (ox_lt, known.loop-ox-test.is))
+          ∙ block_read channel line OY p ox known.checked_subslice-line.ensures.fits known.checked_subslice-line.ensures.picks ox_lt
+          ∙ block_read patch channel c cell (OY * p + ox) known.checked_subslice-channel.ensures.fits known.checked_subslice-channel.ensures.picks q1_lt
+          ∙ block_read prow patch PX plen (c * cell + (OY * p + ox)) known.checked_subslice-patch.ensures.fits
+              known.checked_subslice-patch.ensures.picks q2_lt
+          ∙ ap (λ m. get_elem? prow (m * plen + (c * cell + (OY * p + ox)))) (sym at_px)
+    ]
+
+-- a row of the band: the cells of pixel row oy of the patches of the band
+pub cpu-unpatchify_plane-loop-oy-preserved {𝓁} : cpu-unpatchify_plane-loop-oy-preserved-goal {𝓁}
+cpu-unpatchify_plane-loop-oy-preserved known oy px ox oy_lt px_lt ox_lt =
+    let OY = known.loop-oy.oy in
+    let p = known.args.p in
+    let w = known.w.result in
+    let B = known.loop-oy.band in
+    let Bnew = known.borrow-checked_subslice-2.new in
+    let row = known.checked_subslice-row.result in
+    let prow = known.checked_subslice-prow.result.now in
+    let small : OY + 1 < address_space known.target = omega only (known.loop-oy-test.is, known.ranges.p) in
+    let oy_le : oy < OY + 1 = subst (λ m. oy < m) (mod-eq_of_lt small) oy_lt in
+    let (q_lt, _) = band_pos_lt known.args.wp p OY px ox w known.band_len.result known.w.is known.band_len.is known.loop-oy-test.is px_lt ox_lt in
+    elim (dec_lt oy OY) [
+    | yes before ↦
+        block_other B Bnew row.old row.new OY w oy (px * p + ox) known.checked_subslice-row.ensures.fits known.checked_subslice-row.ensures.picks
+          known.checked_subslice-row.range-last_length q_lt (λ e. omega only (e, before))
+          ∙ known.loop-oy.invariant oy px ox before px_lt ox_lt
+    | no last ↦
+        let at_oy : oy ≡ OY = omega only (oy_le, last) in
+        ap (λ m. get_elem? Bnew (m * w + (px * p + ox))) at_oy
+          ∙ block_same B Bnew row.old row.new OY w (px * p + ox) known.checked_subslice-row.ensures.fits known.checked_subslice-row.ensures.picks
+              known.checked_subslice-row.range-last_length q_lt
+          ∙ ap (λ l. get_elem? l (px * p + ox)) known.end-row
+          ∙ known.loop-px.invariant px ox (omega only (px_lt, known.loop-px-test.is)) ox_lt
+          ∙ ap (λ m. get_elem? prow (px * known.patch_len.result + (known.args.c * known.cell.result + (m * p + ox)))) (sym at_oy)
+    ]
+
+-- a band of the plane: the lines of the patches of row py
+pub cpu-unpatchify_plane-loop-py-preserved {𝓁} : cpu-unpatchify_plane-loop-py-preserved-goal {𝓁}
+cpu-unpatchify_plane-loop-py-preserved known py oy px ox py_lt oy_lt px_lt ox_lt =
+    let PY = known.loop-py.py in
+    let p = known.args.p in
+    let wp = known.args.wp in
+    let channels = known.args.channels in
+    let c = known.args.c in
+    let w = known.w.result in
+    let bl = known.band_len.result in
+    let cell = known.cell.result in
+    let plen = known.patch_len.result in
+    let prl = known.patch_row.result in
+    let L = known.loop-py.plane in
+    let Lnew = known.borrow-checked_subslice.new in
+    let band = known.checked_subslice-band.result in
+    let inb = known.args.inb.now in
+    let prow = known.checked_subslice-prow.result.now in
+    let w_is : w ≡ wp * p = known.w.is in
+    let bl_is : bl ≡ p * (wp * p) = known.band_len.is ∙ ap (λ m. p * m) w_is in
+    let cell_is : cell ≡ p * p = known.cell.is in
+    let pl_is : plen ≡ channels * (p * p) = known.patch_len.is ∙ ap (λ m. channels * m) cell_is in
+    let pr_is : prl ≡ wp * (channels * (p * p)) = known.patch_row.is ∙ ap (λ m. wp * m) pl_is in
+    let q = oy * w + (px * p + ox) in
+    let pos_is : py * bl + q ≡ plane_at wp p py oy px ox =
+      ap (λ m. py * m + q) bl_is ∙ ap (λ m. py * (p * (wp * p)) + (oy * m + (px * p + ox))) w_is in
+    let (_, q_lt) = band_pos_lt wp p oy px ox w bl w_is known.band_len.is oy_lt px_lt ox_lt in
+    let small : PY + 1 < address_space known.target = omega only (known.loop-py-test.is, known.ranges.hp) in
+    let py_le : py < PY + 1 = subst (λ m. py < m) (mod-eq_of_lt small) py_lt in
+    elim (dec_lt py PY) [
+    | yes before ↦
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ block_other L Lnew band.old band.new PY bl py q known.checked_subslice-band.ensures.fits known.checked_subslice-band.ensures.picks
+              known.checked_subslice-band.range-last_length q_lt (λ e. omega only (e, before))
+          ∙ ap (λ m. get_elem? L m) pos_is
+          ∙ known.loop-py.invariant py oy px ox before oy_lt px_lt ox_lt
+    | no last ↦
+        let at_py : py ≡ PY = omega only (py_le, last) in
+        let r = px * plen + (c * cell + (oy * p + ox)) in
+        let (_, _, r_lt) = cell_pos_lt channels wp p px c oy ox cell plen prl cell_is known.patch_len.is known.patch_row.is
+          px_lt known.requires.0 oy_lt ox_lt in
+        let cell_is2 : PY * prl + r ≡ cell_at channels wp p py px c oy ox =
+          ap (λ m. m * prl + r) (sym at_py) ∙ ap (λ m. py * m + r) pr_is
+            ∙ ap (λ m. py * (wp * (channels * (p * p))) + (px * m + (c * cell + (oy * p + ox)))) pl_is
+            ∙ ap (λ m. py * (wp * (channels * (p * p))) + (px * (channels * (p * p)) + (c * m + (oy * p + ox)))) cell_is in
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ ap (λ m. get_elem? Lnew (m * bl + q)) at_py
+          ∙ block_same L Lnew band.old band.new PY bl q known.checked_subslice-band.ensures.fits known.checked_subslice-band.ensures.picks
+              known.checked_subslice-band.range-last_length q_lt
+          ∙ ap (λ l. get_elem? l q) known.end-band
+          ∙ known.loop-oy.invariant oy px ox (omega only (oy_lt, known.loop-oy-test.is)) px_lt ox_lt
+          ∙ block_read inb prow PY prl r known.checked_subslice-prow.ensures.fits known.checked_subslice-prow.ensures.picks r_lt
+          ∙ ap (λ m. get_elem? inb m) cell_is2
+    ]
+
+-- a plane of the image: channel c's cells of every patch
+pub cpu-unpatchify_image-loop-c-preserved {𝓁} : cpu-unpatchify_image-loop-c-preserved-goal {𝓁}
+cpu-unpatchify_image-loop-c-preserved known c py oy px ox c_lt py_lt oy_lt px_lt ox_lt =
+    let C = known.loop-c.c in
+    let hp = known.args.hp in
+    let wp = known.args.wp in
+    let p = known.args.p in
+    let pl = known.plane_len.result in
+    let L = known.loop-c.outb in
+    let Lnew = known.borrow-checked_subslice.new in
+    let part = known.checked_subslice.result in
+    let inb = known.args.inb.now in
+    let q = plane_at wp p py oy px ox in
+    let pl_is : pl ≡ hp * (p * (wp * p)) = known.plane_len.is in
+    let q_lt : q < pl = subst (λ m. q < m) (sym pl_is) (plane_at_lt hp wp p py oy px ox py_lt oy_lt px_lt ox_lt) in
+    let pos_is : c * pl + q ≡ c * (hp * (p * (wp * p))) + q = ap (λ m. c * m + q) pl_is in
+    let small : C + 1 < address_space known.target = omega only (known.loop-c-test.is, known.ranges.channels) in
+    let c_le : c < C + 1 = subst (λ m. c < m) (mod-eq_of_lt small) c_lt in
+    elim (dec_lt c C) [
+    | yes before ↦
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ block_other L Lnew part.old part.new C pl c q known.checked_subslice.ensures.fits known.checked_subslice.ensures.picks
+              known.checked_subslice.range-last_length q_lt (λ e. omega only (e, before))
+          ∙ ap (λ m. get_elem? L m) pos_is
+          ∙ known.loop-c.invariant c py oy px ox before py_lt oy_lt px_lt ox_lt
+    | no last ↦
+        let at_c : c ≡ C = omega only (c_le, last) in
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ ap (λ m. get_elem? Lnew (m * pl + q)) at_c
+          ∙ block_same L Lnew part.old part.new C pl q known.checked_subslice.ensures.fits known.checked_subslice.ensures.picks
+              known.checked_subslice.range-last_length q_lt
+          ∙ ap (λ l. get_elem? l q) known.end-value
+          ∙ known.unpatchify_plane.ensures.value py oy px ox py_lt oy_lt px_lt ox_lt
+          ∙ ap (λ m. get_elem? inb (cell_at known.args.channels wp p py px m oy ox)) (sym at_c)
+    ]
+
+-- a batch item: its image from its patches
+pub cpu-unpatchify-loop-b-preserved {𝓁} : cpu-unpatchify-loop-b-preserved-goal {𝓁}
+cpu-unpatchify-loop-b-preserved known b c py oy px ox b_lt c_lt py_lt oy_lt px_lt ox_lt =
+    let B = known.loop-b.b in
+    let channels = known.args.channels in
+    let hp = known.args.hp in
+    let wp = known.args.wp in
+    let p = known.args.p in
+    let il = known.image_len.result in
+    let pb = known.per_batch.result in
+    let L = known.loop-b.out in
+    let Lnew = known.borrow-checked_subslice.new in
+    let part = known.checked_subslice.result in
+    let patches = known.args.patches.now in
+    let inb = known.checked_subslice-2.result.now in
+    let PL = hp * (p * (wp * p)) in
+    let q = c * PL + plane_at wp p py oy px ox in
+    let il_is : il ≡ channels * PL = known.image_len.is in
+    let pb_is : pb ≡ hp * (wp * (channels * (p * p))) = known.per_batch.is in
+    let q_lt : q < il = subst (λ m. q < m) (sym il_is) (row_before c channels PL (plane_at wp p py oy px ox) c_lt (plane_at_lt hp wp p py oy px ox py_lt oy_lt px_lt ox_lt)) in
+    let pos_is : b * il + q ≡ b * (channels * PL) + q = ap (λ m. b * m + q) il_is in
+    let r = cell_at channels wp p py px c oy ox in
+    let r_lt : r < pb = subst (λ m. r < m) (sym pb_is) (cell_at_lt channels hp wp p py px c oy ox py_lt px_lt c_lt oy_lt ox_lt) in
+    let small : B + 1 < address_space known.target = omega only (known.loop-b-test.is, known.ranges.batch) in
+    let b_le : b < B + 1 = subst (λ m. b < m) (mod-eq_of_lt small) b_lt in
+    elim (dec_lt b B) [
+    | yes before ↦
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ block_other L Lnew part.old part.new B il b q known.checked_subslice.ensures.fits known.checked_subslice.ensures.picks
+              known.checked_subslice.range-last_length q_lt (λ e. omega only (e, before))
+          ∙ ap (λ m. get_elem? L m) pos_is
+          ∙ known.loop-b.invariant b c py oy px ox before c_lt py_lt oy_lt px_lt ox_lt
+    | no last ↦
+        let at_b : b ≡ B = omega only (b_le, last) in
+        ap (λ m. get_elem? Lnew m) (sym pos_is)
+          ∙ ap (λ m. get_elem? Lnew (m * il + q)) at_b
+          ∙ block_same L Lnew part.old part.new B il q known.checked_subslice.ensures.fits known.checked_subslice.ensures.picks
+              known.checked_subslice.range-last_length q_lt
+          ∙ ap (λ l. get_elem? l q) known.end-value
+          ∙ known.unpatchify_image.ensures.value c py oy px ox c_lt py_lt oy_lt px_lt ox_lt
+          ∙ block_read patches inb B pb r known.checked_subslice-2.ensures.fits known.checked_subslice-2.ensures.picks r_lt
+          ∙ ap (λ m. get_elem? patches (m * pb + r)) (sym at_b)
+          ∙ ap (λ m. get_elem? patches (b * m + r)) pb_is
+    ]

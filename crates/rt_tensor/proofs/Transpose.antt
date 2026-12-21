@@ -1,0 +1,144 @@
+-- The goals of the transposes. `transpose2d` fills a vector: turn (r, c) writes x[r, c] at c * rows + r,
+-- which no other turn writes (two positions c * rows + r with r below rows are one only for the same r and
+-- c). `transpose_batched` lends each batch item's block of out to its two loops and gets it back.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod Transpose ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-transpose2d-loop-c-preserved-goal, cpu-transpose_batched-loop-j-preserved-goal, cpu-transpose_batched-loop-b-preserved-goal
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use row_before, row_within, same_col, same_row, set_here, set_other
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, length, length-set, set, take
+from native.Nat use mod-eq_of_lt, mul_comm
+from std.List use ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub cpu-transpose2d-loop-c-preserved {𝓁} : cpu-transpose2d-loop-c-preserved-goal {𝓁}
+cpu-transpose2d-loop-c-preserved known =
+    let R = known.loop-r.r in
+    let C = known.loop-c.c in
+    let rows = known.args.rows in
+    let cols = known.args.cols in
+    let O = known.loop-c.out in
+    let x = known.args.x.now in
+    let v = known.element-row.value in
+    let A = address_space known.target in
+    let (len0, done0, row0) = known.loop-c.invariant in
+    let k = C * rows + R in
+    let new_is : known.borrow-deref_mut.new ≡ set O k v =
+      sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l k v) known.deref_mut.ensures.before in
+    let k_in : k < length O = subst (λ l. k < length l) known.deref_mut.ensures.before known.check_bound-2.ensures.value in
+    let R_lt : R < rows = known.loop-r-test.is in
+    let small : C + 1 < A = omega only (known.loop-c-test.is, known.ranges.cols) in
+    let len_new : length known.borrow-deref_mut.new ≡ rows * cols = ap length new_is ∙ length-set O k v ∙ len0 in
+    let done_new : (r c : ℕ) → r < R → c < cols → get_elem? known.borrow-deref_mut.new (c * rows + r) ≡ get_elem? x (r * cols + c) =
+      λ r c r_lt c_lt.
+        let ne : ¬ (k ≡ c * rows + r) = λ e. let same : R ≡ r = same_col C R c r rows R_lt (omega only (r_lt, R_lt)) e in omega only (same, r_lt) in
+        ap (λ l. get_elem? l (c * rows + r)) new_is ∙ set_other O k (c * rows + r) v ne ∙ done0 r c r_lt c_lt in
+    let row_new : (c : ℕ) → c < (C + 1) % A → get_elem? known.borrow-deref_mut.new (c * rows + R) ≡ get_elem? x (R * cols + c) =
+      λ c c_lt.
+        let c_le : c < C + 1 = subst (λ m. c < m) (mod-eq_of_lt small) c_lt in
+        elim (dec_lt c C) [
+        | yes before ↦
+            let ne : ¬ (k ≡ c * rows + R) = λ e. let same : C ≡ c = same_row C R c R rows R_lt R_lt e in omega only (same, before) in
+            ap (λ l. get_elem? l (c * rows + R)) new_is ∙ set_other O k (c * rows + R) v ne ∙ row0 c before
+        | no last ↦
+            let at_c : c ≡ C = omega only (c_le, last) in
+            let fits = known.checked_subslice-row.ensures.fits in
+            ap (λ j. get_elem? known.borrow-deref_mut.new (j * rows + R)) at_c
+              ∙ ap (λ l. get_elem? l k) new_is ∙ set_here O k v k_in
+              ∙ sym known.element-row.is
+              ∙ ap (λ l. get_elem? l C) known.checked_subslice-row.ensures.picks
+              ∙ at_between x (R * cols) ((R + 1) * cols) C (row_within R cols C known.loop-c-test.is) fits.1
+              ∙ ap (λ j. get_elem? x (R * cols + j)) (sym at_c)
+        ]
+    in (len_new, done_new, row_new)
+
+-- transpose_batched, the inner loop: turn (i, j) writes xb[i, j] at j * r + i of the batch item's block
+pub cpu-transpose_batched-loop-j-preserved {𝓁} : cpu-transpose_batched-loop-j-preserved-goal {𝓁}
+cpu-transpose_batched-loop-j-preserved known =
+    let I = known.loop-i.i in
+    let J = known.loop-j.j in
+    let r = known.args.r in
+    let c = known.args.c in
+    let O = known.loop-j.ob in
+    let xb = known.checked_subslice-xb.result.now in
+    let v = known.element-xb.value in
+    let A = address_space known.target in
+    let (done0, row0) = known.loop-j.invariant in
+    let k = J * r + I in
+    let I_lt : I < r = known.loop-i-test.is in
+    let small : J + 1 < A = omega only (known.loop-j-test.is, known.ranges.c) in
+    let done_new : (i j : ℕ) → i < I → j < c → get_elem? (set O k v) (j * r + i) ≡ get_elem? xb (i * c + j) =
+      λ i j i_lt j_lt.
+        let ne : ¬ (k ≡ j * r + i) = λ e. let same : I ≡ i = same_col J I j i r I_lt (omega only (i_lt, I_lt)) e in omega only (same, i_lt) in
+        set_other O k (j * r + i) v ne ∙ done0 i j i_lt j_lt in
+    let row_new : (j : ℕ) → j < (J + 1) % A → get_elem? (set O k v) (j * r + I) ≡ get_elem? xb (I * c + j) =
+      λ j j_lt.
+        let j_le : j < J + 1 = subst (λ m. j < m) (mod-eq_of_lt small) j_lt in
+        elim (dec_lt j J) [
+        | yes before ↦
+            let ne : ¬ (k ≡ j * r + I) = λ e. let same : J ≡ j = same_row J I j I r I_lt I_lt e in omega only (same, before) in
+            set_other O k (j * r + I) v ne ∙ row0 j before
+        | no last ↦
+            let at_j : j ≡ J = omega only (j_le, last) in
+            ap (λ m. get_elem? (set O k v) (m * r + I)) at_j
+              ∙ set_here O k v known.check_bound-2.ensures.value
+              ∙ sym known.element-xb.is
+              ∙ ap (λ m. get_elem? xb (I * c + m)) (sym at_j)
+        ]
+    in (done_new, row_new)
+
+-- transpose_batched, the loop over batch items: item b's block comes back transposed, the blocks before it
+-- are untouched
+pub cpu-transpose_batched-loop-b-preserved {𝓁} : cpu-transpose_batched-loop-b-preserved-goal {𝓁}
+cpu-transpose_batched-loop-b-preserved known b i j b_lt i_lt j_lt =
+    let B = known.loop-b.b in
+    let r = known.args.r in
+    let c = known.args.c in
+    let sz = known.size.result in
+    let L = known.loop-b.out in
+    let x = known.args.x.now in
+    let A = address_space known.target in
+    let sz_is : sz ≡ r * c = known.size.is in
+    let small : B + 1 < A = omega only (known.loop-b-test.is, known.ranges.batch) in
+    let b_le : b < B + 1 = subst (λ m. b < m) (mod-eq_of_lt small) b_lt in
+    let s = B * sz in
+    let e = (B + 1) * sz in
+    let fits : (s ≤ e) × (e ≤ length L) = known.checked_subslice-ob.ensures.fits in
+    let part_is : known.checked_subslice-ob.result.old ≡ drop s (take e L) = known.checked_subslice-ob.ensures.picks.0 in
+    let P = known.checked_subslice-ob.result.new in
+    let back : known.borrow-checked_subslice.new ≡ (take s (take e L) ++ P) ++ drop e L = known.checked_subslice-ob.ensures.picks.1 in
+    let lP : length P ≡ e - s = known.checked_subslice-ob.range-last_length ∙ ap length part_is ∙ length_between L s e fits.0 fits.1 in
+    let q = j * r + i in
+    let cr : c * r ≡ r * c = mul_comm c r in
+    let q_lt : q < r * c = subst (λ m. q < m) cr (row_before j c r i j_lt i_lt) in
+    let q_sz : q < sz = subst (λ m. q < m) (sym sz_is) q_lt in
+    elim (dec_lt b B) [
+    | yes before ↦
+        let lt0 : b * sz + q < s = row_before b B sz q before q_sz in
+        let lt : b * (r * c) + q < s = subst (λ m. b * m + q < s) sz_is lt0 in
+        ap (λ l. get_elem? l (b * (r * c) + q)) back
+          ∙ splice_left L P s e (b * (r * c) + q) fits.0 fits.1 lP lt
+          ∙ known.loop-b.invariant b i j before i_lt j_lt
+    | no last ↦
+        let at_b : b ≡ B = omega only (b_le, last) in
+        let pos_is : b * (r * c) + q ≡ s + q = ap (λ m. m * (r * c) + q) at_b ∙ ap (λ m. B * m + q) (sym sz_is) in
+        let inside : s + q < e = row_within B sz q q_sz in
+        let sq : s ≤ s + q = omega in
+        let off : s + q - s ≡ q = omega in
+        let p_lt : i * c + j < r * c = row_before i r c j i_lt j_lt in
+        let p_sz : i * c + j < sz = subst (λ m. i * c + j < m) (sym sz_is) p_lt in
+        let src_pos : s + (i * c + j) ≡ b * (r * c) + (i * c + j) = ap (λ m. B * m + (i * c + j)) sz_is ∙ ap (λ m. m * (r * c) + (i * c + j)) (sym at_b) in
+        ap (λ l. get_elem? l (b * (r * c) + q)) back
+          ∙ ap (λ m. get_elem? ((take s (take e L) ++ P) ++ drop e L) m) pos_is
+          ∙ splice_mid L P s e (s + q) fits.0 fits.1 lP sq inside
+          ∙ ap (λ m. get_elem? P m) off
+          ∙ ap (λ l. get_elem? l q) known.end-ob
+          ∙ known.loop-i.invariant i j (omega only (i_lt, known.loop-i-test.is)) j_lt
+          ∙ ap (λ l. get_elem? l (i * c + j)) known.checked_subslice-xb.ensures.picks
+          ∙ at_between x s e (i * c + j) (row_within B sz (i * c + j) p_sz) known.checked_subslice-xb.ensures.fits.1
+          ∙ ap (λ m. get_elem? x m) src_pos
+    ]

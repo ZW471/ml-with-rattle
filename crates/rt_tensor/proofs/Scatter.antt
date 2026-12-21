@@ -1,0 +1,288 @@
+-- The goals of `cpu::scatter_add_row`: eight lanes at a time, the vector sum of the source's and the
+-- destination's lanes (every lane the IEEE sum, up to a NaN's bits) stored over the destination's next
+-- eight elements; then one element at a time. Either way an element with finite operands whose exact sum
+-- is in range ends finite, with the rounded sum as its value, in whichever order the operands came.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod Scatter ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-scatter_add_row-loop-i-preserved-goal, cpu-scatter_add_row-loop-i-2-preserved-goal, cpu-scatter_add_row-returns-goal,
+    cpu-scatter_add_rows-loop-i-init-goal, cpu-scatter_add_rows-loop-i-preserved-goal, cpu-scatter_add_rows-returns-goal
+from Rattle.rt_tensor.specs.Calculus.Movement use AddedTo, hits, irow, sfold, sterm
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.Lanes use store_after, store_before, store_lane
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use
+    block_other, block_read, block_same, cast_index, get_or_some, nat_dec_eq, row_before, set_here, set_other, some_below
+from Rattle.rt_tensor.crate.proofs.ScatterMath use scatter_real, sfold-next, sfold_small
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use abs_zero
+from RattleLanguage.Target use address_space
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Ieee use fin
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from Rattle.rt_tensor.crate.proofs.Numerics use binary_step, result_of
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from RattleTypes.Slice.Masks use get_or-zip_with
+from RattleFloats.Proofs.FloatOps use add_val
+from RattleFloats.Value use HasVal, IsFinite, fl, underflow_error, unit_error, val
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from Prim.Native.Nat use ℕ, ◌%◌ as ◌%ℕ◌, ◌^◌ as ◌^ℕ◌
+use Prim.Native.Nat as N
+from native.Decide use dec_lt
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-eq_default, get_or-map_of_lt, get_or-take, length,
+    length-drop, length-map, length-take_of_le, length-zip_with, set, take
+from std.List use List, map, zip_with, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- a lane of a vector sum: the IEEE sum of the operands' lanes, up to a NaN's bits
+lane_value : (R A B : List Float) (j : ℕ) (d : Float) → map canonicalize R ≡ zip_with (F.add binary32) A B
+    → N.◌<◌ j (length R) → N.◌<◌ j (length A) → N.◌<◌ j (length B)
+    → canonicalize (get_or R j d) ≡ F.add binary32 (get_or A j d) (get_or B j d)
+lane_value R A B j d gives lR lA lB =
+    sym (get_or-map_of_lt R d (canonicalize d) j canonicalize lR)
+      ∙ ap (λ l. get_or l j (canonicalize d)) gives
+      ∙ get_or-zip_with (F.add binary32) A B j d d (canonicalize d) lA lB
+
+-- the eight lanes read at i
+lane_read : (S : List Float) (I j : ℕ) (d : Float) → N.◌<◌ j 8 → get_or (take 8 (drop I S)) j d ≡ get_or S (N.◌+◌ I j) d
+lane_read S I j d lt = get_or-take 8 (drop I S) j d lt ∙ get_or-drop I S j d
+
+-- the sum of b and a in either order
+add_comm_val : (a b : Float) → val b + val a ≡ val a + val b
+add_comm_val a b = SR.ring (reify atom) unfold alike in tt
+
+-- an element of the vector loop: r is the IEEE sum b + a up to a NaN's bits, so with finite operands in
+-- range it has the rounded sum as its value
+from_lane : (a b r : Float) → canonicalize r ≡ F.add binary32 b a → AddedTo a b r
+from_lane a b r same fa fb bound =
+    let bound' : abs (val b + val a) ≤ nat (2 ^ℕ 127) = subst (λ q. abs q ≤ nat (2 ^ℕ 127)) (sym (add_comm_val a b)) bound in
+    let h = add_val binary32 b a fb fa (in_range (val b + val a) bound') in
+    let r_is : r ≡ F.add binary32 b a = result_of r _ same h.0 in
+    (subst IsFinite (sym r_is) h.0, ap val r_is ∙ h.1 ∙ ap (fl binary32) (add_comm_val a b))
+
+pub cpu-scatter_add_row-loop-i-preserved {𝓁} : cpu-scatter_add_row-loop-i-preserved-goal {𝓁}
+cpu-scatter_add_row-loop-i-preserved known =
+    let I = known.loop-i.i in
+    let n = known.len-n.result in
+    let D = known.loop-i.dst in
+    let S = known.args.src.now in
+    let O = known.args.dst.old in
+    let R = known.add-r.result in
+    let A = known.from_slice.result in
+    let B = known.from_slice-2.result in
+    let Dn = known.borrow-checked_subslice.new in
+    let (le0, done0, same0) = known.loop-i.invariant in
+    let n_is : n ≡ length O = known.len-n.ensures.value in
+    let lD : length D ≡ length O = known.loop-i.dst-keeps_length in
+    let lS : length S ≡ length O = known.requires in
+    let fitD : N.◌≤◌ (N.◌+◌ I 8) (length D) = omega only (known.loop-i-test.is, n_is, lD) in
+    let fitS : N.◌≤◌ (N.◌+◌ I 8) (length S) = omega only (known.loop-i-test.is, n_is, lS) in
+    let A_is : A ≡ take 8 (drop I S) = known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let B_is : B ≡ take 8 (drop I D) = known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let gives : map canonicalize R ≡ zip_with (F.add binary32) A B = known.add-r.ensures.value in
+    let lA : length A ≡ 8 = ap length A_is ∙ length-take_of_le 8 (drop I S) (omega only (length-drop I S, fitS)) in
+    let lB : length B ≡ 8 = ap length B_is ∙ length-take_of_le 8 (drop I D) (omega only (length-drop I D, fitD)) in
+    let lR : length R ≡ 8 = sym (length-map R canonicalize) ∙ ap length gives ∙ omega only (length-zip_with (F.add binary32) A B, lA, lB) in
+    let P = known.checked_subslice-3.result in
+    let pold : P.old ≡ drop I D = known.checked_subslice-3.ensures.picks.0 in
+    let back : Dn ≡ take I D ++ P.new = known.checked_subslice-3.ensures.picks.1 in
+    let pnew : P.new ≡ R ++ drop 8 (drop I D) = known.end-value ∙ known.copy_to_slice.ensures.value ∙ ap (λ l. R ++ drop 8 l) pold in
+    let Dn_is : Dn ≡ take I D ++ (R ++ drop 8 (drop I D)) = back ∙ ap (λ l. take I D ++ l) pnew in
+    let i_is : known.i.result ≡ N.◌+◌ I 8 = known.i.is in
+    let le1 : N.◌≤◌ known.i.result n = omega only (i_is, known.loop-i-test.is) in
+    let done1 : (k : ℕ) (a b r : Float) → N.◌<◌ k known.i.result → get_elem? O k ≡ Some a → get_elem? S k ≡ Some b
+        → get_elem? Dn k ≡ Some r → AddedTo a b r =
+      λ k a b r k_lt oa sb dr.
+        elim (dec_lt k I) [
+        | yes before ↦ done0 k a b r before oa sb (sym (ap (λ l. get_elem? l k) Dn_is ∙ store_before D R I k fitD lR before) ∙ dr)
+        | no lane ↦
+            let j = N.◌-◌ k I in
+            let k_is : k ≡ N.◌+◌ I j = omega only (lane) in
+            let j_lt : N.◌<◌ j 8 = omega only (k_lt, i_is, lane) in
+            let rR : get_elem? R j ≡ Some r =
+              sym (ap (λ l. get_elem? l (N.◌+◌ I j)) Dn_is ∙ store_lane D R I j fitD lR j_lt)
+                ∙ ap (λ m. get_elem? Dn m) (sym k_is) ∙ dr in
+            let aD : get_elem? D k ≡ Some a = same0 k (omega only (lane)) ∙ oa in
+            let lane = lane_value R A B j r gives (omega only (lR, j_lt)) (omega only (lA, j_lt)) (omega only (lB, j_lt)) in
+            let r_is : get_or R j r ≡ r = get_or_some R j r r rR in
+            let b_is : get_or A j r ≡ b =
+              ap (λ l. get_or l j r) A_is ∙ lane_read S I j r j_lt ∙ ap (λ m. get_or S m r) (sym k_is) ∙ get_or_some S k b r sb in
+            let a_is : get_or B j r ≡ a =
+              ap (λ l. get_or l j r) B_is ∙ lane_read D I j r j_lt ∙ ap (λ m. get_or D m r) (sym k_is) ∙ get_or_some D k a r aD in
+            from_lane a b r (sym (ap canonicalize r_is) ∙ lane ∙ ap (λ x. F.add binary32 x (get_or B j r)) b_is ∙ ap (F.add binary32 b) a_is)
+        ] in
+    let same1 : (k : ℕ) → N.◌≤◌ known.i.result k → get_elem? Dn k ≡ get_elem? O k =
+      λ k le. ap (λ l. get_elem? l k) Dn_is ∙ store_after D R I k fitD lR (omega only (le, i_is)) ∙ same0 k (omega only (le, i_is)) in
+    (le1, done1, same1)
+
+pub cpu-scatter_add_row-loop-i-2-preserved {𝓁} : cpu-scatter_add_row-loop-i-2-preserved-goal {𝓁}
+cpu-scatter_add_row-loop-i-2-preserved known =
+    let I = known.loop-i-2.i in
+    let n = known.len-n.result in
+    let D = known.loop-i-2.dst in
+    let S = known.args.src.now in
+    let O = known.args.dst.old in
+    let r = known.add-dst.result in
+    let ed = known.element-dst.value in
+    let es = known.element-src.value in
+    let (le0, done0, same0) = known.loop-i-2.invariant in
+    let i_is : known.i.result ≡ N.◌+◌ I 1 = known.i.is in
+    let le1 : N.◌≤◌ known.i.result n = omega only (i_is, known.loop-i-2-test.is) in
+    let done1 : (k : ℕ) (a b r' : Float) → N.◌<◌ k known.i.result → get_elem? O k ≡ Some a → get_elem? S k ≡ Some b
+        → get_elem? (set D I r) k ≡ Some r' → AddedTo a b r' =
+      λ k a b r' k_lt oa sb dr.
+        elim (dec_lt k I) [
+        | yes before ↦ done0 k a b r' before oa sb (sym (set_other D I k r (λ e. omega only (e, before))) ∙ dr)
+        | no last ↦
+            let k_is : k ≡ I = omega only (k_lt, i_is, last) in
+            let r_same : r' ≡ r = sym (get_or_some (set D I r) k r' r dr) ∙ ap (λ m. get_or (set D I r) m r) k_is
+              ∙ get_or_some (set D I r) I r r (set_here D I r known.check_bound-2.ensures.value) in
+            let a_is : a ≡ ed = sym (get_or_some O k a ed oa) ∙ ap (λ m. get_or O m ed) k_is
+              ∙ get_or_some O I ed ed (sym (same0 I omega) ∙ known.element-dst.is) in
+            let b_is : b ≡ es = sym (get_or_some S k b es sb) ∙ ap (λ m. get_or S m es) k_is ∙ get_or_some S I es es known.element-src.is in
+            λ fa fb bound.
+              let fd : IsFinite ed = subst IsFinite a_is fa in
+              let fs : IsFinite es = subst IsFinite b_is fb in
+              let bound' : abs (val ed + val es) ≤ nat (2 ^ℕ 127) = subst (λ x. abs (val x + val es) ≤ nat (2 ^ℕ 127)) a_is
+                (subst (λ y. abs (val a + val y) ≤ nat (2 ^ℕ 127)) b_is bound) in
+              let h = add_val binary32 ed es fd fs (in_range (val ed + val es) bound') in
+              let step : r ≡ F.add binary32 ed es =
+                binary_step F.add r ed es known.add-dst.ensures.value known.ranges-dst.value.0 fd known.ranges-src.value.0 fs h.0 in
+              (subst IsFinite (sym (r_same ∙ step)) h.0,
+                ap val (r_same ∙ step) ∙ h.1 ∙ ap (λ x. fl binary32 (val x + val es)) (sym a_is) ∙ ap (λ y. fl binary32 (val a + val y)) (sym b_is))
+        ] in
+    let same1 : (k : ℕ) → N.◌≤◌ known.i.result k → get_elem? (set D I r) k ≡ get_elem? O k =
+      λ k le. set_other D I k r (λ e. omega only (e, le, i_is)) ∙ same0 k (omega only (le, i_is)) in
+    (le1, done1, same1)
+
+pub cpu-scatter_add_row-returns {𝓁} : cpu-scatter_add_row-returns-goal {𝓁}
+cpu-scatter_add_row-returns known k a b r oa sb dr =
+    let (le0, done0, same0) = known.loop-i-2.invariant in
+    let k_lt : N.◌<◌ k known.loop-i-2.i = omega only (some_below _ k a oa, known.len-n.ensures.value, known.loop-i-2-test.is) in
+    done0 k a b r k_lt oa sb (sym (ap (λ l. get_elem? l k) known.end-dst) ∙ dr)
+
+-- ---- scatter_add_rows: each turn adds source row i into table row idx[i]
+
+nonneg_pos : (v : ℤ) → pos 0 ≤ℤ v → v ≡ pos (positive_part v)
+nonneg_pos (pos k) _ = refl
+nonneg_pos (negsuc k) h = absurd (omega only (h))
+
+-- an element of a list whose elements are bounded, as `entry` reads it (+0 past the end)
+entry_bound : (xs : List Float) (k : ℕ)
+    → ((j : ℕ) (v : Float) → get_elem? xs j ≡ Some v → IsFinite v × abs (val v) ≤ nat (2 ^ℕ 64))
+    → abs (val (entry xs k)) ≤ nat (2 ^ℕ 64)
+entry_bound xs k H = elim (dec_lt k (length xs)) [
+  | yes lt ↦ (H k (entry xs k) (get_elem?-eq-get_or xs (fin false 0 (pos 0)) lt)).1
+  | no ge ↦
+      let z : val (entry xs k) ≡ 𝟘 = ap val (get_or-eq_default xs (fin false 0 (pos 0)) {n = k} (omega only (ge))) ∙ val-zero false (pos 0) in
+      subst (λ q. abs q ≤ nat (2 ^ℕ 64)) (sym z) (lin abs_zero (reify atom) unfold follows in tt)
+  ]
+
+pub cpu-scatter_add_rows-loop-i-init {𝓁} : cpu-scatter_add_rows-loop-i-init-goal {𝓁}
+unfolding sfold
+cpu-scatter_add_rows-loop-i-init known hyp r c v r_lt c_lt dv =
+    let k = N.◌+◌ (N.◌*◌ r known.args.cols) c in
+    let e : entry known.args.dtable.old k ≡ v = get_or_some known.args.dtable.old k v (fin false 0 (pos 0)) dv in
+    ((hyp.2 k v dv).0, ap val (sym e))
+
+pub cpu-scatter_add_rows-loop-i-preserved {𝓁} : cpu-scatter_add_rows-loop-i-preserved-goal {𝓁}
+cpu-scatter_add_rows-loop-i-preserved known hyp r c v r_lt c_lt dv =
+    let I = known.loop-i.i in
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    let D = known.loop-i.dtable in
+    let Dn = known.borrow-checked_subslice.new in
+    let O = known.args.dtable.old in
+    let S = known.args.dout.now in
+    let idx = known.args.idx.now in
+    let A = address_space known.target in
+    let P = known.checked_subslice.result in
+    let src = known.checked_subslice-2.result.now in
+    let h = hits idx r in
+    let t = sterm S cols c in
+    let o = val (entry O (N.◌+◌ (N.◌*◌ r cols) c)) in
+    let small : N.◌<◌ (N.◌+◌ I 1) A = omega only (known.loop-i-test.is, known.len.range) in
+    let I1 : (N.◌+◌ I 1) %ℕ A ≡ N.◌+◌ I 1 = mod-eq_of_lt small in
+    let v0 = known.element-idx.value in
+    let in_range0 = known.requires.2 I v0 known.check_bound.ensures.value known.element-idx.is in
+    let k = positive_part v0 in
+    let v0_is : v0 ≡ pos k = nonneg_pos v0 in_range0.0 in
+    let kr : pos k <ℤ pos rows = subst (λ z. z <ℤ pos rows) v0_is in_range0.1 in
+    let k_rows : N.◌<◌ k rows = omega only (kr) in
+    let k_A : N.◌<◌ k A = omega only (k_rows, known.ranges.rows) in
+    let row_k : known.row.result ≡ k = known.row.is ∙ cast_index v0 k A v0_is k_A in
+    let irow_I : irow idx I ≡ k = ap positive_part (get_or_some idx I v0 (pos 0) known.element-idx.is) in
+    let next = sfold-next h t o I in
+    let fits = known.checked_subslice.ensures.fits in
+    let picks = known.checked_subslice.ensures.picks in
+    let keeps = known.checked_subslice.range-last_length in
+    let I_le : N.◌≤◌ I (N.◌^◌ 2 20) = omega only (hyp.0, known.loop-i-test.is, known.len.ensures.value) in
+    let o_b : abs o ≤ nat (2 ^ℕ 64) = entry_bound O (N.◌+◌ (N.◌*◌ r cols) c) hyp.2 in
+    let t_b : (i : ℕ) → N.◌<◌ i I → abs (t i) ≤ nat (2 ^ℕ 64) = λ i _. entry_bound S (N.◌+◌ (N.◌*◌ i cols) c) hyp.1 in
+    let fix : HasVal v (sfold h t o (N.◌+◌ I 1)) → HasVal v (sfold h t o ((N.◌+◌ I 1) %ℕ A)) =
+      λ hv. subst (λ m. HasVal v (sfold h t o m)) (sym I1) hv in
+    fix (elim (nat_dec_eq r k) [
+      | inr ne ↦
+          let hf : h I ≡ false = (eqb-eq-false_iff (irow idx I) r).1 (λ e. ne (sym e ∙ irow_I)) in
+          let old : get_elem? Dn (N.◌+◌ (N.◌*◌ r cols) c) ≡ get_elem? D (N.◌+◌ (N.◌*◌ r cols) c) =
+            block_other D Dn P.old P.new known.row.result cols r c fits picks keeps c_lt (λ e. ne (e ∙ row_k)) in
+          let hv = known.loop-i.invariant hyp r c v r_lt c_lt (sym old ∙ dv) in
+          let same : sfold h t o (N.◌+◌ I 1) ≡ sfold h t o I =
+            next ∙ ap (λ b. cond b (fl binary32 (sfold h t o I + t I)) (sfold h t o I)) hf in
+          subst (λ q. HasVal v q) (sym same) hv
+      | inl e ↦
+          let ht : h I ≡ true = (eqb-eq-true_iff (irow idx I) r).1 (irow_I ∙ sym e) in
+          let rr : known.row.result ≡ r = row_k ∙ sym e in
+          let pos_r = N.◌+◌ (N.◌*◌ r cols) c in
+          let pos_I = N.◌+◌ (N.◌*◌ I cols) c in
+          let atP : get_elem? P.new c ≡ Some v =
+            sym (block_same D Dn P.old P.new known.row.result cols c fits picks keeps c_lt)
+              ∙ ap (λ m. get_elem? Dn (N.◌+◌ (N.◌*◌ m cols) c)) rr ∙ dv in
+          let atB : get_elem? known.borrow.new c ≡ Some v = sym (ap (λ l. get_elem? l c) known.end-value) ∙ atP in
+          let a = entry D pos_r in
+          let b = entry S pos_I in
+          let lD : N.◌<◌ pos_r (length D) = omega only (row_before r rows cols c r_lt c_lt, known.loop-i.dtable-keeps_length, known.requires.1) in
+          let lS : N.◌<◌ pos_I (length S) =
+            omega only (row_before I (length idx) cols c (omega only (known.loop-i-test.is, known.len.ensures.value)) c_lt, known.requires.0) in
+          let aD : get_elem? D pos_r ≡ Some a = get_elem?-eq-get_or D (fin false 0 (pos 0)) lD in
+          let bS : get_elem? S pos_I ≡ Some b = get_elem?-eq-get_or S (fin false 0 (pos 0)) lS in
+          let aP : get_elem? P.old c ≡ Some a =
+            block_read D P.old known.row.result cols c fits picks.0 c_lt ∙ ap (λ m. get_elem? D (N.◌+◌ (N.◌*◌ m cols) c)) rr ∙ aD in
+          let bsrc : get_elem? src c ≡ Some b =
+            block_read S src I cols c known.checked_subslice-2.ensures.fits known.checked_subslice-2.ensures.picks c_lt ∙ bS in
+          let ha = known.loop-i.invariant hyp r c a r_lt c_lt aD in
+          let hb = hyp.1 pos_I b bS in
+          let sz = sfold_small h t o I I_le o_b t_b in
+          let a_b : abs (val a) ≤ nat (2 ^ℕ 90) = subst (λ q. abs q ≤ nat (2 ^ℕ 90)) (sym ha.1) sz in
+          let bound : abs (val a + val b) ≤ nat (2 ^ℕ 127) =
+            lin (Ord.abs-add ℚ_algebra (val a) (val b) & a_b & hb.1) (reify atom) unfold follows in tt in
+          let added = known.scatter_add_row.ensures.value c a b v aP bsrc atB ha.0 hb.0 bound in
+          let val_is : fl binary32 (val a + val b) ≡ sfold h t o (N.◌+◌ I 1) =
+            ap (λ q. fl binary32 (q + val b)) ha.1
+              ∙ sym (next ∙ ap (λ bb. cond bb (fl binary32 (sfold h t o I + t I)) (sfold h t o I)) ht) in
+          (added.0, added.1 ∙ val_is)
+    ])
+
+pub cpu-scatter_add_rows-returns {𝓁} : cpu-scatter_add_rows-returns-goal {𝓁}
+cpu-scatter_add_rows-returns known hyp r c v r_lt c_lt dv =
+    let cols = known.args.cols in
+    let idx = known.args.idx.now in
+    let n = length idx in
+    let h = hits idx r in
+    let t = sterm known.args.dout.now cols c in
+    let o = val (entry known.args.dtable.old (N.◌+◌ (N.◌*◌ r cols) c)) in
+    let I_is : known.loop-i.i ≡ n = omega only (known.loop-i.is-between, known.loop-i-test.is, known.len.ensures.value) in
+    let dv' : get_elem? known.loop-i.dtable (N.◌+◌ (N.◌*◌ r cols) c) ≡ Some v =
+      sym (ap (λ l. get_elem? l (N.◌+◌ (N.◌*◌ r cols) c)) known.end-dtable) ∙ dv in
+    let hv0 = known.loop-i.invariant hyp r c v r_lt c_lt dv' in
+    let hv : HasVal v (sfold h t o n) = subst (λ m. HasVal v (sfold h t o m)) I_is hv0 in
+    (hv, scatter_real h t o n (val v) hv.1 hyp.0)
