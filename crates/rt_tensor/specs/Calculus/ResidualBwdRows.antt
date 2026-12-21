@@ -1,0 +1,231 @@
+-- Backward residuals of the row operations and the unary ones (`BwdRes` of `Residual.antt`): for each operation of
+-- `graph.rt` in this family, the kernel's clause on the gradient list it writes, with the clause's own hypotheses,
+-- bounds on the upstream gradient (and on the inputs where the bound needs them) and, for a kernel that reads a
+-- saved tensor, the forward residual of that tensor, give the gradient handed to the input within an explicit
+-- constant of the node's local gradient (its `vjp`) at the node's input lists, for any domain and smoothness proof.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌
+use Prim.Native.Nat as N
+from native.Nat use div-add-mod', mod-lt
+from native.List use drop, get_elem?, get_or, length, take
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use val
+from RattleFloats.Proofs.Real use rat-mul
+from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg, ≤_trans
+from reals.Field.Size use whole_nonneg
+from reals.Field.Sum use sum, sum_nonneg
+use reals.Rational.Rat as Q
+from std.List use List
+from std.Option use some as Some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Rows use softmax
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-div, flat-lt, flat-mod, row-lt, rows_open, softmax_sem
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use SoftmaxSpec, abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sm_abs, sum-sub
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp, entry, row_of
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, real_le, row_get, row_len, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+
+-- ---- 0. small bounds
+
+-- a size times a factor of size at most 1
+pub le_times_one : (x y G : ℝ) → abs x ≤ G → abs y ≤ 𝟙 → abs (x * y) ≤ G
+le_times_one x y G h k = lin (mul_le x y G 𝟙 h k) (reify atom) unfold follows in tt
+
+-- the coefficient (m) 2^-23 of the row kernels' relative errors is not negative
+pub coef_nonneg : (m : ℕ) → ◌≤◌ {R = ℝ} 𝟘 (rat (Q.◌*◌ (Q.nat m) (bit 23)))
+coef_nonneg m =
+    let b0 : ◌≤◌ {R = ℝ} 𝟘 (rat (bit 23)) = lin tt (reify atom) unfold follows in tt in
+    subst (λ z. 𝟘 ≤ z) (sym (rat-mul (Q.nat m) (bit 23))) (mul_nonneg _ _ (whole_nonneg ℝ m) b0)
+
+-- ---- 1. softmax rows: the kernel reads the saved output y
+
+-- the softmax node's own fields, read where its constructor unfolds
+pub sm_spec : (x rows cols : ℕ) (s : ℝ) → SoftmaxSpec (softmax_sem x rows cols s) rows cols s
+unfolding rows_open
+sm_spec x rows cols s = record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins p. (p, tt); pos = λ ins d. d.0; sm = λ ins. tt;
+  fwd = λ ins d k. refl; vjp = λ ins d h dout p k. refl; }
+
+-- the kernel's formula on saved outputs a, with the upstream gradient g: s a_k (g_k - Σ_j g_j a_j) over k's row
+abbrev pub sm_phi : ℝ → ℕ → RT → RT → RT
+sm_phi s cols g a k = s * a k * (g k - sum (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * a (k /ℕ cols *ℕ cols +ℕ j)) cols)
+
+-- the clause's error for a row of n columns, an upstream gradient of size at most G and outputs of size at most 1
+abbrev pub sm_err : ℕ → ℝ → ℝ → ℝ
+sm_err n s G =
+    rat (Q.◌*◌ (Q.nat (N.◌+◌ n 4)) (bit 23)) * (abs s * (G + whole n * G))
+      + rat (bit 149) * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 n) 2)) * abs s + (G + whole n * G))
+
+-- what an error δ of the saved outputs adds: |s| (2 n + 1) G δ
+abbrev pub sm_lipc : ℕ → ℝ → ℝ → ℝ → ℝ
+sm_lipc n s G δ = abs s * ((G + whole n * G) * δ + whole n * G * δ)
+
+-- the clause's bound at one element, with the sizes bounded
+pub sm_elem : (n : ℕ) (s v yc gc D Ds G : ℝ)
+    → abs (v - s * yc * (gc - D))
+        ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ n 4)) (bit 23)) * (abs s * abs yc * (abs gc + Ds))
+          + rat (bit 149) * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 n) 2)) * abs s + abs gc + Ds)
+    → abs yc ≤ 𝟙 → abs gc ≤ G → Ds ≤ whole n * G → 𝟘 ≤ Ds
+    → abs (v - s * yc * (gc - D)) ≤ sm_err n s G
+sm_elem n s v yc gc D Ds G h hy hg hD hD0 =
+    let c1 = coef_nonneg (N.◌+◌ n 4) in
+    let X0 : 𝟘 ≤ abs s * (abs gc + Ds) = mul_nonneg _ _ (abs_nonneg s) (lin (abs_nonneg gc & hD0) (reify atom) unfold follows in tt) in
+    let X1 : abs gc + Ds ≤ G + whole n * G = lin (hg & hD) (reify atom) unfold follows in tt in
+    let I1 : abs s * abs yc * (abs gc + Ds) ≤ abs s * (G + whole n * G) =
+      lin (hy ✕ X0 & abs_nonneg s ✕ X1) (reify atom) unfold follows in tt in
+    lin (h & c1 ✕ I1 & X1) (reify atom) unfold follows in tt
+
+-- the clause read on the flat lists: every element is within sm_err of the formula on the saved outputs
+pub sm_clause : (rows cols : ℕ) (s : Float) (y dout gs : List Float) (G : ℝ)
+    → length y ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → SoftmaxRowsGrad rows cols dout y s gs → SoftmaxRowsHyp rows cols dout y s → Within (vals dout) (rows *ℕ cols) G
+    → Near (vals gs) (sm_phi (real s) cols (vals dout) (vals y)) (rows *ℕ cols) (sm_err cols (real s) G)
+sm_clause rows cols s y dout gs G ly ld lg cl hyp wd k kn =
+    let pc : 0 <ℕ cols = cols-pos k kn in
+    let lr : k /ℕ cols <ℕ rows = row-lt k kn in
+    let lj : k %ℕ cols <ℕ cols = mod-lt k pc in
+    let dm : k /ℕ cols *ℕ cols +ℕ k %ℕ cols ≡ k = div-add-mod' k cols in
+    let el : get_elem? gs (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or gs k zf) =
+      subst (λ i. get_elem? gs i ≡ Some (get_or gs k zf)) (sym dm) (elem_at gs k (subst (λ m. k <ℕ m) (sym lg) kn)) in
+    let E = cl (k /ℕ cols) (k %ℕ cols) (get_or gs k zf) lr lj el in
+    let gr : List Float = row_of cols dout (k /ℕ cols) in
+    let yr : List Float = row_of cols y (k /ℕ cols) in
+    let lgr : length gr ≡ cols = row_len rows cols (k /ℕ cols) dout ld lr in
+    let lyr : length yr ≡ cols = row_len rows cols (k /ℕ cols) y ly lr in
+    let H = hyp (k /ℕ cols) lr in
+    let ix : (j : ℕ) → j <ℕ cols → k /ℕ cols *ℕ cols +ℕ j <ℕ rows *ℕ cols = λ j l. flat-lt (k /ℕ cols) j lr l in
+    let gj : (j : ℕ) → j <ℕ cols → entry gr j ≡ get_or dout (k /ℕ cols *ℕ cols +ℕ j) zf = λ j l. row_get cols (k /ℕ cols) j dout l in
+    let yj : (j : ℕ) → j <ℕ cols → entry yr j ≡ get_or y (k /ℕ cols *ℕ cols +ℕ j) zf = λ j l. row_get cols (k /ℕ cols) j y l in
+    let yb : (j : ℕ) → j <ℕ cols → abs (real (entry yr j)) ≤ 𝟙 = λ j l.
+      let F = H.2 j (entry yr j) (elem_at yr j (subst (λ m. j <ℕ m) (sym lyr) l)) in
+      lin (real_le (entry yr j) Q.𝟙 F.1) (reify atom) unfold follows in tt in
+    let gb : (j : ℕ) → j <ℕ cols → abs (real (entry gr j)) ≤ G = λ j l.
+      subst (λ z. abs (real z) ≤ G) (sym (gj j l)) (wd _ (ix j l)) in
+    let T : abs (real (get_or gs k zf) - real s * real (entry yr (k %ℕ cols))
+                  * (real (entry gr (k %ℕ cols)) - sum (λ j. real (entry gr j) * real (entry yr j)) cols))
+          ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ cols 4)) (bit 23))
+              * (abs (real s) * abs (real (entry yr (k %ℕ cols))) * (abs (real (entry gr (k %ℕ cols))) + sum (λ j. abs (real (entry gr j) * real (entry yr j))) cols))
+            + rat (bit 149) * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 cols) 2)) * abs (real s) + abs (real (entry gr (k %ℕ cols)))
+                + sum (λ j. abs (real (entry gr j) * real (entry yr j))) cols) =
+      subst (λ m. abs (real (get_or gs k zf) - real s * real (entry yr (k %ℕ cols))
+                  * (real (entry gr (k %ℕ cols)) - sum (λ j. real (entry gr j) * real (entry yr j)) m))
+          ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ m 4)) (bit 23))
+              * (abs (real s) * abs (real (entry yr (k %ℕ cols))) * (abs (real (entry gr (k %ℕ cols))) + sum (λ j. abs (real (entry gr j) * real (entry yr j))) m))
+            + rat (bit 149) * (𝟙 + rat (Q.nat (N.◌+◌ (N.◌*◌ 2 m) 2)) * abs (real s) + abs (real (entry gr (k %ℕ cols)))
+                + sum (λ j. abs (real (entry gr j) * real (entry yr j))) m))
+        lgr E.1 in
+    let B = sm_elem cols (real s) (real (get_or gs k zf)) (real (entry yr (k %ℕ cols))) (real (entry gr (k %ℕ cols)))
+      (sum (λ j. real (entry gr j) * real (entry yr j)) cols) (sum (λ j. abs (real (entry gr j) * real (entry yr j))) cols) G T
+      (yb (k %ℕ cols) lj) (gb (k %ℕ cols) lj)
+      (sum_abs_le_n _ cols G (λ j l. le_times_one _ _ G (gb j l) (yb j l)))
+      (sum_nonneg _ cols (λ j l. abs_nonneg _)) in
+    let ey : real (entry yr (k %ℕ cols)) ≡ vals y k = ap real (yj (k %ℕ cols) lj ∙ ap (λ i. get_or y i zf) dm) in
+    let eg : real (entry gr (k %ℕ cols)) ≡ vals dout k = ap real (gj (k %ℕ cols) lj ∙ ap (λ i. get_or dout i zf) dm) in
+    let eD : sum (λ j. real (entry gr j) * real (entry yr j)) cols
+          ≡ sum (λ j. vals dout (k /ℕ cols *ℕ cols +ℕ j) * vals y (k /ℕ cols *ℕ cols +ℕ j)) cols =
+      sum-ext-lt _ _ cols (λ j l. ap₂ (λ u w. real u * real w) (gj j l) (yj j l)) in
+    subst (λ z. abs (vals gs k - z) ≤ sm_err cols (real s) G)
+      (ap₂ (λ u w. real s * u * w) ey (ap₂ (λ u w. u - w) eg eD)) B
+
+-- the saved outputs are at most 1 in size, by the clause's hypotheses
+pub sm_y_le1 : (rows cols : ℕ) (s : Float) (y dout : List Float) → length y ≡ rows *ℕ cols
+    → SoftmaxRowsHyp rows cols dout y s → Within (vals y) (rows *ℕ cols) 𝟙
+sm_y_le1 rows cols s y dout ly hyp k kn =
+    let pc : 0 <ℕ cols = cols-pos k kn in
+    let lr : k /ℕ cols <ℕ rows = row-lt k kn in
+    let lj : k %ℕ cols <ℕ cols = mod-lt k pc in
+    let yr : List Float = row_of cols y (k /ℕ cols) in
+    let lyr : length yr ≡ cols = row_len rows cols (k /ℕ cols) y ly lr in
+    let F = (hyp (k /ℕ cols) lr).2 (k %ℕ cols) (entry yr (k %ℕ cols)) (elem_at yr (k %ℕ cols) (subst (λ m. k %ℕ cols <ℕ m) (sym lyr) lj)) in
+    let e : entry yr (k %ℕ cols) ≡ get_or y k zf = row_get cols (k /ℕ cols) (k %ℕ cols) y lj ∙ ap (λ i. get_or y i zf) (div-add-mod' k cols) in
+    subst (λ z. abs (real z) ≤ 𝟙) e (lin (real_le (entry yr (k %ℕ cols)) Q.𝟙 F.1) (reify atom) unfold follows in tt)
+
+-- the formula on outputs a and b within δ, both of size at most 1, differs by at most sm_lipc
+pub sm_core : (s ak bk gk Da Db G n δ : ℝ) → abs (ak - bk) ≤ δ → abs bk ≤ 𝟙 → abs gk ≤ G → abs Da ≤ n * G
+    → abs (Da - Db) ≤ n * (G * δ)
+    → abs (s * ak * (gk - Da) - s * bk * (gk - Db)) ≤ abs s * ((G + n * G) * δ + n * G * δ)
+sm_core s ak bk gk Da Db G n δ h1 h2 h3 h4 h5 =
+    let (a1, a2) = abs_ge gk in
+    let (b1, b2) = abs_ge Da in
+    let T : abs (gk - Da) ≤ G + n * G =
+      abs_le _ _ (lin (a1 & b2 & h3 & h4) (reify atom) unfold follows in tt) (lin (a2 & b1 & h3 & h4) (reify atom) unfold follows in tt) in
+    let (u1, v1) = mul_sz (ak - bk) (gk - Da) δ (G + n * G) h1 T in
+    let (u2, v2) = mul_sz bk (Da - Db) 𝟙 (n * (G * δ)) h2 h5 in
+    let IN : abs (ak * (gk - Da) - bk * (gk - Db)) ≤ δ * (G + n * G) + 𝟙 * (n * (G * δ)) =
+      abs_le _ _ (lin (u1 & v2) (reify atom) unfold follows in tt) (lin (v1 & u2) (reify atom) unfold follows in tt) in
+    let (u3, v3) = mul_sz s (ak * (gk - Da) - bk * (gk - Db)) (abs s) (δ * (G + n * G) + 𝟙 * (n * (G * δ)))
+      (lin tt (reify atom) unfold follows in tt) IN in
+    abs_le _ _ (lin u3 (reify atom) unfold follows in tt) (lin v3 (reify atom) unfold follows in tt)
+
+pub sm_phi_lip : (s : ℝ) (rows cols : ℕ) (g a b : RT) (G δ : ℝ) → Within g (rows *ℕ cols) G
+    → Within a (rows *ℕ cols) 𝟙 → Within b (rows *ℕ cols) 𝟙 → Near a b (rows *ℕ cols) δ
+    → Near (sm_phi s cols g a) (sm_phi s cols g b) (rows *ℕ cols) (sm_lipc cols s G δ)
+sm_phi_lip s rows cols g a b G δ wg wa wb nab k kn =
+    let ix : (j : ℕ) → j <ℕ cols → k /ℕ cols *ℕ cols +ℕ j <ℕ rows *ℕ cols = λ j l. flat-lt (k /ℕ cols) j (row-lt k kn) l in
+    let hDa : abs (sum (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * a (k /ℕ cols *ℕ cols +ℕ j)) cols) ≤ whole cols * G =
+      sum_le_n _ cols G (λ j l. le_times_one _ _ G (wg _ (ix j l)) (wa _ (ix j l))) in
+    let hD : abs (sum (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * a (k /ℕ cols *ℕ cols +ℕ j)) cols
+                  - sum (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * b (k /ℕ cols *ℕ cols +ℕ j)) cols) ≤ whole cols * (G * δ) =
+      subst (λ z. abs z ≤ whole cols * (G * δ))
+        (sum-sub (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * a (k /ℕ cols *ℕ cols +ℕ j)) (λ j. g (k /ℕ cols *ℕ cols +ℕ j) * b (k /ℕ cols *ℕ cols +ℕ j)) cols)
+        (sum_le_n _ cols (G * δ) (λ j l. scale_diff _ _ _ G δ (wg _ (ix j l)) (nab _ (ix j l)))) in
+    sm_core s (a k) (b k) (g k) _ _ G (whole cols) δ (nab k kn) (wb k kn) (wg k kn) hDa hD
+
+-- the exact softmax is at most 1 in size
+pub sm_fwd_le1 : (S : NodeSem) (rows cols : ℕ) (s : ℝ) (Gs : SoftmaxSpec S rows cols s) (ins : ℕ → RT) (d : S.Dom ins)
+    → Within (S.fwd ins d) (rows *ℕ cols) 𝟙
+sm_fwd_le1 S rows cols s Gs ins d k kn =
+    subst (λ z. abs z ≤ 𝟙) (sym (Gs.fwd ins d k))
+      (sm_abs s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) (Gs.pos ins d) (mod-lt k (Gs.pos ins d)))
+
+-- the formula on the exact softmax is the node's local gradient
+pub sm_phi_vjp : (S : NodeSem) (rows cols : ℕ) (s : ℝ) (Gs : SoftmaxSpec S rows cols s) (ins : ℕ → RT) (d : S.Dom ins)
+    (h : S.Sm ins) (g : RT) (c : ℕ) → sm_phi s cols g (S.fwd ins d) c ≡ S.vjp ins d h g 0 c
+sm_phi_vjp S rows cols s Gs ins d h g c =
+    let ej : (j : ℕ) → j <ℕ cols
+          → S.fwd ins d (c /ℕ cols *ℕ cols +ℕ j) ≡ softmax s (λ i. ins 0 (c /ℕ cols *ℕ cols +ℕ i)) cols (Gs.pos ins d) j =
+      λ j lj.
+        Gs.fwd ins d (c /ℕ cols *ℕ cols +ℕ j)
+          ∙ ap (λ q. softmax s (λ i. ins 0 (q *ℕ cols +ℕ i)) cols (Gs.pos ins d) ((c /ℕ cols *ℕ cols +ℕ j) %ℕ cols)) (flat-div (c /ℕ cols) j lj)
+          ∙ ap (λ q. softmax s (λ i. ins 0 (c /ℕ cols *ℕ cols +ℕ i)) cols (Gs.pos ins d) q) (flat-mod (c /ℕ cols) j lj) in
+    ap₂ (λ u w. s * u * (g c - w)) (Gs.fwd ins d c)
+        (sum-ext-lt _ _ cols (λ j lj. ap (λ u. g (c /ℕ cols *ℕ cols +ℕ j) * u) (ej j lj)))
+      ∙ sym (Gs.vjp ins d h g 0 c)
+
+-- Softmax rows (any node whose fields are softmax's): the kernel's clause, its hypotheses, the saved outputs within δ
+-- of the exact softmax (the forward residual) and an upstream gradient of size at most G give the backward residual
+-- sm_err + sm_lipc: (n + 4) 2^-23 |s| (n + 1) G + 2^-149 (1 + (2 n + 2) |s| + (n + 1) G) + |s| (2 n + 1) G δ.
+pub softmax_bwd_spec : (S : NodeSem) (rows cols : ℕ) (s : Float) (Gs : SoftmaxSpec S rows cols (real s))
+    (ls : ℕ → List Float) (y dout gs : List Float) (G δ : ℝ)
+    → length y ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → (SoftmaxRowsHyp rows cols dout y s → SoftmaxRowsGrad rows cols dout y s gs) → SoftmaxRowsHyp rows cols dout y s
+    → FwdRes S ls y δ → Within (vals dout) (rows *ℕ cols) G
+    → BwdRes S ls dout 0 gs (sm_err cols (real s) G + sm_lipc cols (real s) G δ)
+softmax_bwd_spec S rows cols s Gs ls y dout gs G δ ly ld lg clause hyp fres wd =
+    saved_bwd S ls dout gs 0 (sm_err cols (real s) G) (sm_lipc cols (real s) G δ)
+      RT (λ a b. Near a b (rows *ℕ cols) δ) (λ a. Within a (rows *ℕ cols) 𝟙) (vals y) (λ d. S.fwd (ins_of ls) d)
+      (sm_phi (real s) cols (vals dout))
+      (subst (λ m. Near (vals gs) (sm_phi (real s) cols (vals dout) (vals y)) m (sm_err cols (real s) G)) (sym (Gs.nin 0))
+        (sm_clause rows cols s y dout gs G ly ld lg (clause hyp) hyp wd))
+      (λ d. subst (λ m. Near (vals y) (S.fwd (ins_of ls) d) m δ) Gs.n (fres d))
+      (sm_y_le1 rows cols s y dout ly hyp)
+      (λ d. sm_fwd_le1 S rows cols (real s) Gs (ins_of ls) d)
+      (λ a b ra rb nab.
+        subst (λ m. Near (sm_phi (real s) cols (vals dout) a) (sm_phi (real s) cols (vals dout) b) m (sm_lipc cols (real s) G δ))
+          (sym (Gs.nin 0)) (sm_phi_lip (real s) rows cols (vals dout) a b G δ wd ra rb nab))
+      (λ d h c l. sm_phi_vjp S rows cols (real s) Gs (ins_of ls) d h (vals dout) c)
+
+-- `Op.Softmax` with causal false: the node `softmax_sem x rows cols (real s)`
+pub softmax_bwd_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) (y dout gs : List Float) (G δ : ℝ)
+    → length y ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → (SoftmaxRowsHyp rows cols dout y s → SoftmaxRowsGrad rows cols dout y s gs) → SoftmaxRowsHyp rows cols dout y s
+    → FwdRes (softmax_sem x rows cols (real s)) ls y δ → Within (vals dout) (rows *ℕ cols) G
+    → BwdRes (softmax_sem x rows cols (real s)) ls dout 0 gs (sm_err cols (real s) G + sm_lipc cols (real s) G δ)
+softmax_bwd_res x rows cols s = softmax_bwd_spec (softmax_sem x rows cols (real s)) rows cols s (sm_spec x rows cols (real s))

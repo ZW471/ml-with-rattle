@@ -1,0 +1,104 @@
+-- The shared steps of the backward residuals in `ResidualBwdRows`: the general step for a kernel that reads a
+-- saved tensor (`saved_bwd`), the rows of a row-major list as the row kernels' clauses slice them, and a few
+-- bounds over the reals.
+from Prim.Native.Nat use ℕ, suc, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_right, suc-mul
+from native.List use drop, get_elem?, get_or, length, take, get_elem?-eq-get_or, get_or-drop, get_or-take, length-drop, length-take_of_le
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use real
+from RattleFloats.Value use val
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_trans
+from reals.Field.Sum use sum, sum-const, sum_mono
+use reals.Rational.Rat as Q
+use reals.Solver.Order as Ord
+from std.Bool use false
+from std.List use List
+from std.Option use some as Some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sum_abs_le, sum-sub
+
+-- ---- 1. the triangle inequality, and the general step
+
+pub tri : (a b c e1 e2 : ℝ) → abs (a - b) ≤ e1 → abs (b - c) ≤ e2 → abs (a - c) ≤ e1 + e2
+tri a b c e1 e2 h k =
+    let (p, q) = abs_ge (a - b) in
+    let (r, s) = abs_ge (b - c) in
+    abs_le (a - c) (e1 + e2) (lin (p & r & h & k) (reify atom) unfold follows in tt) (lin (q & s & h & k) (reify atom) unfold follows in tt)
+
+-- A backward kernel that reads a saved tensor (the node's output, or statistics its forward kept) computes a
+-- formula Phi of the saved values ys, to within k (its clause). The saved values are close to an exact function Y
+-- of the inputs (the forward kernel's residual), both lie in a range R where Phi moves by at most e between close
+-- points, and Phi at Y is the node's local gradient. Then the gradient is within k + e of the local gradient.
+pub saved_bwd : (S : NodeSem) (ls : ℕ → List Float) (dout gs : List Float) (p : ℕ) (k e : ℝ)
+    (Sv : Type 1) (Close : Sv → Sv → Type 0) (R : Sv → Type 0) (ys : Sv) (Y : S.Dom (ins_of ls) → Sv) (Phi : Sv → RT)
+    → Near (vals gs) (Phi ys) (S.nin p) k
+    → ((d : S.Dom (ins_of ls)) → Close ys (Y d))
+    → R ys → ((d : S.Dom (ins_of ls)) → R (Y d))
+    → ((a b : Sv) → R a → R b → Close a b → Near (Phi a) (Phi b) (S.nin p) e)
+    → ((d : S.Dom (ins_of ls)) (s : S.Sm (ins_of ls)) (c : ℕ) → c <ℕ S.nin p
+        → Phi (Y d) c ≡ S.vjp (ins_of ls) d s (vals dout) p c)
+    → BwdRes S ls dout p gs (k + e)
+saved_bwd S ls dout gs p k e Sv Close R ys Y Phi hk hc rys rY lip eq d s c l =
+    subst (λ z. abs (vals gs c - z) ≤ k + e) (eq d s c l)
+      (tri (vals gs c) (Phi ys c) (Phi (Y d) c) k e (hk c l) (lip ys (Y d) rys (rY d) (hc d) c l))
+
+-- ---- 2. lists: an element in range, and the rows of a row-major list
+
+-- +0, what a list reads past its end
+abbrev pub zf : Float
+zf = fin false 0 (pos 0)
+
+pub elem_at : (xs : List Float) (k : ℕ) → k <ℕ length xs → get_elem? xs k ≡ Some (get_or xs k zf)
+elem_at xs k l = get_elem?-eq-get_or xs zf l
+
+-- the element j of row r of a row-major list (the slice `&xs[r * cols..r * cols + cols]`) is its element r * cols + j
+pub row_get : (cols r j : ℕ) (xs : List Float) → j <ℕ cols
+    → get_or (drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs)) j zf ≡ get_or xs (r *ℕ cols +ℕ j) zf
+row_get cols r j xs l =
+    get_or-drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs) j zf ∙ get_or-take (r *ℕ cols +ℕ cols) xs (r *ℕ cols +ℕ j) zf omega
+
+-- a row of a list of rows * cols elements ends inside the list
+pub row_end : (rows cols r : ℕ) → r <ℕ rows → r *ℕ cols +ℕ cols ≤ℕ rows *ℕ cols
+row_end rows cols r l = subst (λ m. m ≤ℕ rows *ℕ cols) (suc-mul r cols) (mul-le-mul_right cols l)
+
+-- and has cols elements
+pub row_len : (rows cols r : ℕ) (xs : List Float) → length xs ≡ rows *ℕ cols → r <ℕ rows
+    → length (drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs)) ≡ cols
+row_len rows cols r xs e l =
+    let le : r *ℕ cols +ℕ cols ≤ℕ length xs = subst (λ m. r *ℕ cols +ℕ cols ≤ℕ m) (sym e) (row_end rows cols r l) in
+    length-drop (r *ℕ cols) (take (r *ℕ cols +ℕ cols) xs)
+      ∙ ap (λ m. m -ℕ r *ℕ cols) (length-take_of_le (r *ℕ cols +ℕ cols) xs le)
+      ∙ sub_back (r *ℕ cols) cols
+  where
+    sub_back : (a b : ℕ) → a +ℕ b -ℕ a ≡ b
+    sub_back a b = omega
+
+-- ---- 3. bounds over the reals
+
+-- a float's value of size at most q (a rational) has a real value of size at most rat q
+pub real_le : (v : Float) (q : Q.ℚ) → Q.◌≤◌ (Q.abs (val v)) q → abs (real v) ≤ rat q
+real_le v q h = subst (λ z. z ≤ rat q) (rat-abs ℝ_algebra (val v)) (rat_mono _ _ h)
+
+-- n terms each at most b in size sum to at most n b in size
+pub sum_le_n : (f : ℕ → ℝ) (n : ℕ) (b : ℝ) → ((j : ℕ) → j <ℕ n → abs (f j) ≤ b) → abs (sum f n) ≤ whole n * b
+sum_le_n f n b h = subst (λ z. abs (sum f n) ≤ z) (sum-const b n) (sum_abs_le f (λ j. b) n h)
+
+-- the same for a sum of sizes
+pub sum_abs_le_n : (f : ℕ → ℝ) (n : ℕ) (b : ℝ) → ((j : ℕ) → j <ℕ n → abs (f j) ≤ b) → sum (λ j. abs (f j)) n ≤ whole n * b
+sum_abs_le_n f n b h = subst (λ z. sum (λ j. abs (f j)) n ≤ z) (sum-const b n) (sum_mono _ _ n h)
+
+-- x a - x b is at most G d in size when x is at most G and a, b are within d
+pub scale_diff : (x a b G d : ℝ) → abs x ≤ G → abs (a - b) ≤ d → abs (x * a - x * b) ≤ G * d
+scale_diff x a b G d h k =
+    let (u, v) = mul_sz x (a - b) G d h k in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)

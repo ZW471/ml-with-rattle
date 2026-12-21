@@ -1,0 +1,9 @@
+# NOTES for r_bwd_rows (wave 3 stage 1)
+
+Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op.Unary, Glu, Softmax, CrossEntropy, LayerNorm, Attention.
+
+## Log
+- Scratch: host /sg-pretrain/zhiyu/rattle_work/antt_scratch_w3_r_bwd_rows; local staging /private/tmp/claude-501/s/038583958324/scratchpad/r_bwd_rows_work/scratch_src (tocopy.sh copies crate specs with scratch. renames; push.sh; check.sh File).
+- dev.sh shape ~75 s.
+- Kernel reads: Unary x; Glu x; Softmax saved y (node's own value), same kernel causal or not; CE saved probs; LN x + saved mean,rstd; Attention saved weights + qkv.
+- Plan: ResidualBwdRowsBase.antt (saved_bwd general lemma, row/list lemmas, real helpers), ResidualBwdRows.antt (per-op).
