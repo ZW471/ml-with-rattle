@@ -386,6 +386,20 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
+- **Perturbation data of the products.** `crates/rt_tensor/specs/Calculus/PerturbMatMul.antt` gives
+  both product semantics their `PerturbSem` (`Perturb.antt`), with the range "both operands at most `B`
+  in magnitude" (a product has no kinks and no domain, so the margin `m` only bounds the change `d ≤
+  m / 2`). `matmul_perturb` (any `ta` and `tb`, so all four layouts) has `FB = K B²`, `LF = K (2 B +
+  m)`, `JB = [M N > 0] (M + N) (B + m)` and `LJ = [M N > 0] (M + N)`, where `[M N > 0]` (`ind`) is 1 for
+  a non-empty output and 0 otherwise: with no output coordinate nothing bounds the upstream bound `g`
+  from below, and the gradients are then 0. `matmul_batched_perturb` (a batched or a shared `b`) has the
+  same `FB` and `LF`, and `JB = [Bn M N > 0] (C + N) (B + m)`, `LJ = [Bn M N > 0] (C + N)` with `C = M`
+  for a batched `b` and `C = Bn M` for a shared one, whose gradient sums the batches'. The bounds are
+  term by term (`sum_within`: n terms of size c sum to at most n c; `prod_near`: `x y - x' y' = x (y -
+  y') + (x - x') y - (x - x') (y - y')`); `matmul_perturb-range` and `-FB`, `-LF`, `-JB`, `-LJ` (and the
+  batched ones) state the range and the constants for the record's users, and `NodesMatMul.antt`
+  exports the constructors' other fields as lemmas (`matmul_sem-n`, `-nin`, `-dom`, `-sm`, `-fwd`,
+  `-vjp`, and the batched ones), since a constructor unfolds only in its own module.
 
 ## What is not proved yet, and how it is covered instead
 

@@ -1,0 +1,636 @@
+-- The perturbation data (`PerturbSem`) of the matrix products of `NodesMatMul.antt`: `matmul` in its
+-- four layouts and `matmul_batched` with a shared or batched second operand. A product is bilinear: on
+-- operands at most B in magnitude an output entry (a sum of K products) is at most K B², and operands
+-- moved by d ≤ m / 2 move it by at most K (2 B + m) d; the gradient to a sums N products of the upstream
+-- gradient with entries of b and the one to b sums M, so for an upstream gradient at most g both are at
+-- most (M + N) (B + m) g, and their change is bounded term by term. There are no kinks and no domain:
+-- the margin m only bounds the change.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from native.Nat use eq-zero-or-pos, mul-pos, mul_assoc, mul_comm
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use abs-≤, whole-mul, whole_nonneg, ≤±-mul, ≤±_more, ≤±_of_abs-≤
+from reals.Field.Sum use sum, sum-const, ≤±-sum
+from reals.Solver.Linear use decide, lin, over, ◌&◌, ◌✕◌
+from reals.Solver.Order use abs_nonneg
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at, lay_c, lay_r, lay-lt, matmul_sem, mm_fwd, mm_vjp_a, mm_vjp_b, out-col-lt, out-row-lt, pos2, pos2r, pos_right, rect-lt
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use bcount, bgrad, bmm_da, bmm_db, bmm_fwd, boff, boff-lt, matmul_batched_sem
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_batched_sem-ar, matmul_batched_sem-dom, matmul_batched_sem-fwd, matmul_batched_sem-n, matmul_batched_sem-nin, matmul_batched_sem-sm, matmul_batched_sem-vjp
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use matmul_sem-ar, matmul_sem-dom, matmul_sem-fwd, matmul_sem-n, matmul_sem-nin, matmul_sem-sm, matmul_sem-vjp
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, NearIns, PerturbSem, Within
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sums and products of bounded numbers
+
+-- a sum of n terms, each at most c in size, is at most n c in size
+pub sum_within : (f : ℕ → ℝ) (n : ℕ) (c : ℝ) → ((k : ℕ) → k <ℕ n → f k ≤± c) → sum f n ≤± whole n * c
+sum_within f n c h = subst (λ z. sum f n ≤± z) (sum-const c n) (≤±-sum f (λ k. c) n h)
+
+-- the difference of two sums is the sum of the differences
+pub sum-sub : (f g : ℕ → ℝ) (n : ℕ) → sum f n - sum g n ≡ sum (λ k. f k - g k) n
+unfolding sum
+sum-sub f g zero = self_sub 𝟘
+  where
+    self_sub : (x : ℝ) → x - x ≡ 𝟘
+    self_sub = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+sum-sub f g (suc n) = regroup (sum f n) (sum g n) (f n) (g n) ∙ ap (λ u. u + (f n - g n)) (sum-sub f g n)
+  where
+    regroup : (a b c d : ℝ) → a + c - (b + d) ≡ a - b + (c - d)
+    regroup = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the change of a product, x y - x' y' = x (y - y') + (x - x') y - (x - x') (y - y'), term by term
+pub prod_near : (x y x' y' P Q d e : ℝ) → x ≤± P → y ≤± Q → x - x' ≤± d → y - y' ≤± e
+    → x * y - x' * y' ≤± P * e + d * Q + d * e
+prod_near x y x' y' P Q d e hx hy hd he =
+    combine x y x' y' P Q d e (≤±-mul x P (y - y') e hx he) (≤±-mul (x - x') d y Q hd hy) (≤±-mul (x - x') d (y - y') e hd he)
+  where
+    combine : (x y x' y' P Q d e : ℝ) → x * (y - y') ≤± P * e → (x - x') * y ≤± d * Q → (x - x') * (y - y') ≤± d * e
+        → x * y - x' * y' ≤± P * e + d * Q + d * e
+    combine = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3.
+        (lin (h1.0 & h2.0 & h3.1) unfold follows in tt, lin (h1.1 & h2.1 & h3.0) unfold follows in tt)
+
+-- the same, with the bounds named from the second factor's side
+pub prod_near_r : (x y x' y' P Q d e : ℝ) → x ≤± P → y ≤± Q → x - x' ≤± d → y - y' ≤± e
+    → x * y - x' * y' ≤± Q * d + e * P + e * d
+prod_near_r x y x' y' P Q d e hx hy hd he =
+    ≤±_more _ _ _ (prod_near x y x' y' P Q d e hx hy hd he) (same P Q d e)
+  where
+    same : (P Q d e : ℝ) → P * e + d * Q + d * e ≤ Q * d + e * P + e * d
+    same = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- a product of two bounded numbers, with the bounds named from the second factor's side
+pub prod_within_r : (x y P Q : ℝ) → x ≤± P → y ≤± Q → x * y ≤± Q * P
+prod_within_r x y P Q hx hy = ≤±_more _ _ _ (≤±-mul x P y Q hx hy) (same P Q)
+  where
+    same : (P Q : ℝ) → P * Q ≤ Q * P
+    same = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- ---- 2. the indices: a stored entry's row and column, and a tensor's coordinates as two-sided bounds
+
+pub lay_r-lt : (t : Bool) (R C x : ℕ) → x <ℕ R *ℕ C → lay_r t R C x <ℕ R
+lay_r-lt true R C x l = out-col-lt x C R (subst (λ z. x <ℕ z) (mul_comm R C) l)
+lay_r-lt false R C x l = out-row-lt x R C l
+
+pub lay_c-lt : (t : Bool) (R C x : ℕ) → x <ℕ R *ℕ C → lay_c t R C x <ℕ C
+lay_c-lt true R C x l = out-row-lt x C R (subst (λ z. x <ℕ z) (mul_comm R C) l)
+lay_c-lt false R C x l = out-col-lt x R C l
+
+pub pos_left : (x R C : ℕ) → x <ℕ R *ℕ C → 0 <ℕ R
+pos_left x R C l = pos_right x C R (subst (λ z. x <ℕ z) (mul_comm R C) l)
+
+-- a product that is 0 with one factor positive has the other factor 0
+pub zero_right : (M N : ℕ) → M *ℕ N ≡ zero → 0 <ℕ M → N ≡ zero
+zero_right M N e pm = elim (eq-zero-or-pos N) [
+  | inl z ↦ z
+  | inr pn ↦ absurd (contra (mul-pos pm pn) e)
+  ]
+  where
+    contra : 0 <ℕ M *ℕ N → M *ℕ N ≡ zero → ⊥
+    contra l e = omega
+
+pub zero_left : (M N : ℕ) → M *ℕ N ≡ zero → 0 <ℕ N → M ≡ zero
+zero_left M N e pn = zero_right N M (mul_comm N M ∙ e) pn
+
+pub at_within : (x : RT) (n : ℕ) (b : ℝ) → Within x n b → (c : ℕ) → c <ℕ n → x c ≤± b
+at_within x n b w c l = ≤±_of_abs-≤ (x c) b (w c l)
+
+pub at_near : (x y : RT) (n : ℕ) (d : ℝ) → Near x y n d → (c : ℕ) → c <ℕ n → x c - y c ≤± d
+at_near x y n d w c l = ≤±_of_abs-≤ (x c - y c) d (w c l)
+
+-- a bound on a tensor that has a coordinate is not negative
+pub bound_nonneg : (x : RT) (n : ℕ) (b : ℝ) → Within x n b → (c : ℕ) → c <ℕ n → 𝟘 ≤ b
+bound_nonneg x n b w c l = ≤_trans 𝟘 (abs (x c)) b (abs_nonneg (algebra ℝ) (x c)) (w c l)
+
+pub near_nonneg : (x y : RT) (n : ℕ) (d : ℝ) → Near x y n d → 0 <ℕ n → 𝟘 ≤ d
+near_nonneg x y n d w l = ≤_trans 𝟘 (abs (x 0 - y 0)) d (abs_nonneg (algebra ℝ) (x 0 - y 0)) (w 0 l)
+
+-- a point within d of one at most B in magnitude is at most B + d in magnitude
+pub within_near : (x x' : RT) (n : ℕ) (B d : ℝ) → Within x n B → Near x x' n d → Within x' n (B + d)
+within_near x x' n B d w nr c l = abs-≤ (x' c) (B + d) (step (x c) (x' c) B d (at_within x n B w c l) (at_near x x' n d nr c l))
+  where
+    step : (u u' B d : ℝ) → u ≤± B → u - u' ≤± d → u' ≤± B + d
+    step = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k.
+        (lin (h.0 & k.1) unfold follows in tt, lin (h.1 & k.0) unfold follows in tt)
+
+-- ---- 3. one product: an output entry and the two gradients, bounded and changed
+
+-- an entry of the product is a sum of K products of entries at most B: at most K B² in size
+pub mm_fwd_within : (ta tb : Bool) (M K N : ℕ) (A Bm : RT) (B : ℝ) → Within A (M *ℕ K) B → Within Bm (K *ℕ N) B
+    → (x : ℕ) → x <ℕ M *ℕ N → mm_fwd ta tb M K N A Bm x ≤± whole K * (B * B)
+mm_fwd_within ta tb M K N A Bm B wa wb x l =
+    sum_within _ K (B * B) (λ k lk.
+      ≤±-mul _ B _ B
+        (at_within A (M *ℕ K) B wa _ (lay-lt ta M K (x /ℕ N) k (out-row-lt x M N l) lk))
+        (at_within Bm (K *ℕ N) B wb _ (lay-lt tb K N k (x %ℕ N) lk (out-col-lt x M N l))))
+
+-- and it moves by at most K (2 B d + d²) when the operands move by d
+pub mm_fwd_near : (ta tb : Bool) (M K N : ℕ) (A Bm A' Bm' : RT) (B d : ℝ) → Within A (M *ℕ K) B → Within Bm (K *ℕ N) B
+    → Near A A' (M *ℕ K) d → Near Bm Bm' (K *ℕ N) d
+    → (x : ℕ) → x <ℕ M *ℕ N
+    → mm_fwd ta tb M K N A Bm x - mm_fwd ta tb M K N A' Bm' x ≤± whole K * (B * d + d * B + d * d)
+mm_fwd_near ta tb M K N A Bm A' Bm' B d wa wb na nb x l =
+    subst (λ z. z ≤± whole K * (B * d + d * B + d * d))
+      (sym (sum-sub (λ k. A (lay_at ta M K (x /ℕ N) k) * Bm (lay_at tb K N k (x %ℕ N)))
+                    (λ k. A' (lay_at ta M K (x /ℕ N) k) * Bm' (lay_at tb K N k (x %ℕ N))) K))
+      (sum_within _ K (B * d + d * B + d * d) (λ k lk.
+        let la = lay-lt ta M K (x /ℕ N) k (out-row-lt x M N l) lk in
+        let lb = lay-lt tb K N k (x %ℕ N) lk (out-col-lt x M N l) in
+        prod_near _ _ _ _ B B d d (at_within A (M *ℕ K) B wa _ la) (at_within Bm (K *ℕ N) B wb _ lb)
+          (at_near A A' (M *ℕ K) d na _ la) (at_near Bm Bm' (K *ℕ N) d nb _ lb)))
+
+-- the gradient to a, dA i k = sum_j dout (i N + j) b k j: at most N g B in size
+pub mm_vjp_a_within : (ta tb : Bool) (M K N : ℕ) (Bm dout : RT) (B g : ℝ) → Within Bm (K *ℕ N) B → Within dout (M *ℕ N) g
+    → (x : ℕ) → x <ℕ M *ℕ K → mm_vjp_a ta tb M K N Bm dout x ≤± whole N * (g * B)
+mm_vjp_a_within ta tb M K N Bm dout B g wb wd x l =
+    sum_within _ N (g * B) (λ j lj.
+      ≤±-mul _ g _ B
+        (at_within dout (M *ℕ N) g wd _ (rect-lt (lay_r ta M K x) j M N (lay_r-lt ta M K x l) lj))
+        (at_within Bm (K *ℕ N) B wb _ (lay-lt tb K N (lay_c ta M K x) j (lay_c-lt ta M K x l) lj)))
+
+-- the gradient to b, dB k j = sum_i a i k dout (i N + j): at most M g B in size
+pub mm_vjp_b_within : (ta tb : Bool) (M K N : ℕ) (A dout : RT) (B g : ℝ) → Within A (M *ℕ K) B → Within dout (M *ℕ N) g
+    → (x : ℕ) → x <ℕ K *ℕ N → mm_vjp_b ta tb M K N A dout x ≤± whole M * (g * B)
+mm_vjp_b_within ta tb M K N A dout B g wa wd x l =
+    sum_within _ M (g * B) (λ i li.
+      prod_within_r _ _ B g
+        (at_within A (M *ℕ K) B wa _ (lay-lt ta M K i (lay_r tb K N x) li (lay_r-lt tb K N x l)))
+        (at_within dout (M *ℕ N) g wd _ (rect-lt i (lay_c tb K N x) M N li (lay_c-lt tb K N x l))))
+
+-- the gradient to a moves by at most N (g d + e B + e d) when b moves by d and dout by e
+pub mm_vjp_a_near : (ta tb : Bool) (M K N : ℕ) (Bm Bm' dout dout' : RT) (B g d e : ℝ)
+    → Within Bm (K *ℕ N) B → Within dout (M *ℕ N) g → Near Bm Bm' (K *ℕ N) d → Near dout dout' (M *ℕ N) e
+    → (x : ℕ) → x <ℕ M *ℕ K
+    → mm_vjp_a ta tb M K N Bm dout x - mm_vjp_a ta tb M K N Bm' dout' x ≤± whole N * (g * d + e * B + e * d)
+mm_vjp_a_near ta tb M K N Bm Bm' dout dout' B g d e wb wd nb nd x l =
+    subst (λ z. z ≤± whole N * (g * d + e * B + e * d))
+      (sym (sum-sub (λ j. dout (lay_r ta M K x *ℕ N +ℕ j) * Bm (lay_at tb K N (lay_c ta M K x) j))
+                    (λ j. dout' (lay_r ta M K x *ℕ N +ℕ j) * Bm' (lay_at tb K N (lay_c ta M K x) j)) N))
+      (sum_within _ N (g * d + e * B + e * d) (λ j lj.
+        let lo = rect-lt (lay_r ta M K x) j M N (lay_r-lt ta M K x l) lj in
+        let lb = lay-lt tb K N (lay_c ta M K x) j (lay_c-lt ta M K x l) lj in
+        prod_near _ _ _ _ g B e d (at_within dout (M *ℕ N) g wd _ lo) (at_within Bm (K *ℕ N) B wb _ lb)
+          (at_near dout dout' (M *ℕ N) e nd _ lo) (at_near Bm Bm' (K *ℕ N) d nb _ lb)))
+
+-- the gradient to b moves by at most M (g d + e B + e d) when a moves by d and dout by e
+pub mm_vjp_b_near : (ta tb : Bool) (M K N : ℕ) (A A' dout dout' : RT) (B g d e : ℝ)
+    → Within A (M *ℕ K) B → Within dout (M *ℕ N) g → Near A A' (M *ℕ K) d → Near dout dout' (M *ℕ N) e
+    → (x : ℕ) → x <ℕ K *ℕ N
+    → mm_vjp_b ta tb M K N A dout x - mm_vjp_b ta tb M K N A' dout' x ≤± whole M * (g * d + e * B + e * d)
+mm_vjp_b_near ta tb M K N A A' dout dout' B g d e wa wd na nd x l =
+    subst (λ z. z ≤± whole M * (g * d + e * B + e * d))
+      (sym (sum-sub (λ i. A (lay_at ta M K i (lay_r tb K N x)) * dout (i *ℕ N +ℕ lay_c tb K N x))
+                    (λ i. A' (lay_at ta M K i (lay_r tb K N x)) * dout' (i *ℕ N +ℕ lay_c tb K N x)) M))
+      (sum_within _ M (g * d + e * B + e * d) (λ i li.
+        let la = lay-lt ta M K i (lay_r tb K N x) li (lay_r-lt tb K N x l) in
+        let lo = rect-lt i (lay_c tb K N x) M N li (lay_c-lt tb K N x l) in
+        prod_near_r _ _ _ _ B g d e (at_within A (M *ℕ K) B wa _ la) (at_within dout (M *ℕ N) g wd _ lo)
+          (at_near A A' (M *ℕ K) d na _ la) (at_near dout dout' (M *ℕ N) e nd _ lo)))
+
+-- ---- 4. from the bounds above to the record's constants
+
+-- 1 for a positive size, 0 for size 0: a product with no output entries has gradients 0, which are
+-- within any bound, even for an upstream bound g below 0 (nothing bounds g when there is no coordinate)
+abbrev pub ind : ℕ → ℝ
+ind zero = 𝟘
+ind (suc n) = 𝟙
+
+pub ind_cases : (n : ℕ) → ((n ≡ zero) × (ind n ≡ 𝟘)) ⊎ ((0 <ℕ n) × (ind n ≡ 𝟙))
+ind_cases zero = inl (refl, refl)
+ind_cases (suc n) = inr (omega, refl)
+
+-- a sum of no terms is 0
+pub zero_count : (n : ℕ) (S a : ℝ) → n ≡ zero → a ≤ whole n * S → a ≤ 𝟘
+zero_count n S a e h = drop S a (subst (λ k. a ≤ whole k * S) e h)
+  where
+    drop : (S a : ℝ) → a ≤ whole zero * S → a ≤ 𝟘
+    drop = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- the output's change: K (2 B d + d²) ≤ K (2 B + m) d for d ≤ m / 2
+pub lip_const : (w B m d a : ℝ) → 𝟘 ≤ w → 𝟘 ≤ d → d + d ≤ m → a ≤ w * (B * d + d * B + d * d) → a ≤ w * (B + B + m) * d
+lip_const = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3 h4.
+    lin (h4 & (h1 ✕ h2) ✕ h3 & (h1 ✕ h2) ✕ h2) unfold follows in tt
+
+-- a gradient that sums P terms of size g B is within (W (B + m)) g for P ≤ W
+pub fin_bound : (W wP B m g a : ℝ) → 𝟘 ≤ wP → wP ≤ W → 𝟘 ≤ B → 𝟘 ≤ m → 𝟘 ≤ g → a ≤ wP * (g * B)
+    → a ≤ 𝟙 * (W * (B + m)) * g
+fin_bound = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3 h4 h5 h6.
+    lin (h6 & (h2 ✕ h3) ✕ h5 & (h2 ✕ h4) ✕ h5 & (h1 ✕ h4) ✕ h5) unfold follows in tt
+
+-- and its change, P (g d + e B + e d), is within W g d + W (B + m) e for d ≤ m / 2
+pub fin_lip : (W wP B m g d e a : ℝ) → 𝟘 ≤ wP → wP ≤ W → 𝟘 ≤ B → 𝟘 ≤ g → 𝟘 ≤ d → 𝟘 ≤ e → d + d ≤ m
+    → a ≤ wP * (g * d + e * B + e * d) → a ≤ 𝟙 * W * g * d + 𝟙 * (W * (B + m)) * e
+fin_lip = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ h1 h2 h3 h4 h5 h6 h7 h8.
+    lin (h8 & (h2 ✕ h4) ✕ h5 & (h2 ✕ h3) ✕ h6 & (h2 ✕ h7) ✕ h6 & (h2 ✕ h5) ✕ h6 & (h1 ✕ h7) ✕ h6 & (h1 ✕ h5) ✕ h6)
+      unfold follows in tt
+
+pub fin_zero_bound : (X g a : ℝ) → a ≤ 𝟘 → a ≤ 𝟘 * X * g
+fin_zero_bound = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+pub fin_zero_lip : (X Y g d e a : ℝ) → a ≤ 𝟘 → a ≤ 𝟘 * X * g * d + 𝟘 * Y * e
+fin_zero_lip = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- a gradient bound against the constants, by the output size n: when n is 0 the count P is 0; when it is
+-- positive, the upstream bound g is not negative
+pub grad_bound : (n P : ℕ) (W v B m g : ℝ) → v ≤± whole P * (g * B) → (n ≡ zero → P ≡ zero) → (0 <ℕ n → 𝟘 ≤ g)
+    → 𝟘 ≤ B → 𝟘 < m → whole P ≤ W
+    → abs v ≤ ind n * (W * (B + m)) * g
+grad_bound n P W v B m g h zp gp hB hm hW = elim (ind_cases n) [
+  | inl z ↦ subst (λ I. abs v ≤ I * (W * (B + m)) * g) (sym z.1)
+      (fin_zero_bound (W * (B + m)) g (abs v) (zero_count P (g * B) (abs v) (zp z.0) (abs-≤ v _ h)))
+  | inr o ↦ subst (λ I. abs v ≤ I * (W * (B + m)) * g) (sym o.1)
+      (fin_bound W (whole P) B m g (abs v) (whole_nonneg ℝ P) hW hB (≤_of_< 𝟘 m hm) (gp o.0) (abs-≤ v _ h))
+  ]
+
+pub grad_lip : (n P : ℕ) (W v B m g d e : ℝ) → v ≤± whole P * (g * d + e * B + e * d) → (n ≡ zero → P ≡ zero)
+    → (0 <ℕ n → 𝟘 ≤ g) → (0 <ℕ n → 𝟘 ≤ e) → 𝟘 ≤ B → 𝟘 ≤ d → d + d ≤ m → whole P ≤ W
+    → abs v ≤ ind n * W * g * d + ind n * (W * (B + m)) * e
+grad_lip n P W v B m g d e h zp gp ep hB hd hdm hW = elim (ind_cases n) [
+  | inl z ↦ subst (λ I. abs v ≤ I * W * g * d + I * (W * (B + m)) * e) (sym z.1)
+      (fin_zero_lip W (W * (B + m)) g d e (abs v)
+        (zero_count P (g * d + e * B + e * d) (abs v) (zp z.0) (abs-≤ v _ h)))
+  | inr o ↦ subst (λ I. abs v ≤ I * W * g * d + I * (W * (B + m)) * e) (sym o.1)
+      (fin_lip W (whole P) B m g d e (abs v) (whole_nonneg ℝ P) hW hB (gp o.0) hd (ep o.0) hdm (abs-≤ v _ h))
+  ]
+
+pub le_add_left : (a b : ℝ) → 𝟘 ≤ b → a ≤ a + b
+le_add_left = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+pub le_add_right : (a b : ℝ) → 𝟘 ≤ a → b ≤ a + b
+le_add_right = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- 5. the matrix product
+
+-- the range of a product: both operands at most B in magnitude; the margin plays no part
+abbrev pub Range2 : ℕ → ℕ → ℝ → ℝ → (ℕ → RT) → Type 1
+Range2 na nb B m ins = Within (ins 0) na B × Within (ins 1) nb B × Unit {1}
+
+-- the gradient to either input, against the constants
+pub mm_vjp_bound_at : (ta tb : Bool) (M K N : ℕ) (ins : ℕ → RT) (dout : RT) (B m g : ℝ) → 𝟘 < m
+    → Within (ins 0) (M *ℕ K) B → Within (ins 1) (K *ℕ N) B → Within dout (M *ℕ N) g
+    → (p c : ℕ) → c <ℕ pos2 p (M *ℕ K) (K *ℕ N)
+    → abs (pos2r p (mm_vjp_a ta tb M K N (ins 1) dout c) (mm_vjp_b ta tb M K N (ins 0) dout c))
+        ≤ ind (M *ℕ N) * ((whole M + whole N) * (B + m)) * g
+mm_vjp_bound_at ta tb M K N ins dout B m g pm wa wb wd zero c lc =
+    grad_bound (M *ℕ N) N (whole M + whole N) _ B m g (mm_vjp_a_within ta tb M K N (ins 1) dout B g wb wd c lc)
+      (λ z. zero_right M N z (pos_left c M K lc)) (λ o. bound_nonneg dout (M *ℕ N) g wd 0 o)
+      (bound_nonneg (ins 0) (M *ℕ K) B wa c lc) pm (le_add_right (whole M) (whole N) (whole_nonneg ℝ M))
+mm_vjp_bound_at ta tb M K N ins dout B m g pm wa wb wd (suc q) c lc =
+    grad_bound (M *ℕ N) M (whole M + whole N) _ B m g (mm_vjp_b_within ta tb M K N (ins 0) dout B g wa wd c lc)
+      (λ z. zero_left M N z (pos_right c K N lc)) (λ o. bound_nonneg dout (M *ℕ N) g wd 0 o)
+      (bound_nonneg (ins 1) (K *ℕ N) B wb c lc) pm (le_add_left (whole M) (whole N) (whole_nonneg ℝ N))
+
+-- and its change
+pub mm_vjp_lip_at : (ta tb : Bool) (M K N : ℕ) (ins ins' : ℕ → RT) (dout dout' : RT) (B m g d e : ℝ)
+    → Within (ins 0) (M *ℕ K) B → Within (ins 1) (K *ℕ N) B
+    → Near (ins 0) (ins' 0) (M *ℕ K) d → Near (ins 1) (ins' 1) (K *ℕ N) d
+    → Within dout (M *ℕ N) g → Near dout dout' (M *ℕ N) e → 𝟘 ≤ d → d + d ≤ m
+    → (p c : ℕ) → c <ℕ pos2 p (M *ℕ K) (K *ℕ N)
+    → abs (pos2r p (mm_vjp_a ta tb M K N (ins 1) dout c) (mm_vjp_b ta tb M K N (ins 0) dout c)
+          - pos2r p (mm_vjp_a ta tb M K N (ins' 1) dout' c) (mm_vjp_b ta tb M K N (ins' 0) dout' c))
+        ≤ ind (M *ℕ N) * (whole M + whole N) * g * d + ind (M *ℕ N) * ((whole M + whole N) * (B + m)) * e
+mm_vjp_lip_at ta tb M K N ins ins' dout dout' B m g d e wa wb na nb wd nd hd hdm zero c lc =
+    grad_lip (M *ℕ N) N (whole M + whole N) _ B m g d e
+      (mm_vjp_a_near ta tb M K N (ins 1) (ins' 1) dout dout' B g d e wb wd nb nd c lc)
+      (λ z. zero_right M N z (pos_left c M K lc)) (λ o. bound_nonneg dout (M *ℕ N) g wd 0 o)
+      (λ o. near_nonneg dout dout' (M *ℕ N) e nd o)
+      (bound_nonneg (ins 0) (M *ℕ K) B wa c lc) hd hdm (le_add_right (whole M) (whole N) (whole_nonneg ℝ M))
+mm_vjp_lip_at ta tb M K N ins ins' dout dout' B m g d e wa wb na nb wd nd hd hdm (suc q) c lc =
+    grad_lip (M *ℕ N) M (whole M + whole N) _ B m g d e
+      (mm_vjp_b_near ta tb M K N (ins 0) (ins' 0) dout dout' B g d e wa wd na nd c lc)
+      (λ z. zero_left M N z (pos_right c K N lc)) (λ o. bound_nonneg dout (M *ℕ N) g wd 0 o)
+      (λ o. near_nonneg dout dout' (M *ℕ N) e nd o)
+      (bound_nonneg (ins 1) (K *ℕ N) B wb c lc) hd hdm (le_add_left (whole M) (whole N) (whole_nonneg ℝ N))
+
+-- the record for any node whose fields are those of a product (the fields of `matmul_sem`, which is
+-- abstract here, enter as equations)
+pub mm_perturb_of : (S : NodeSem) (ta tb : Bool) (M K N : ℕ)
+    → S.ar ≡ 2 → S.n ≡ M *ℕ N → ((q : ℕ) → S.nin q ≡ pos2 q (M *ℕ K) (K *ℕ N))
+    → ((ins : ℕ → RT) → S.Dom ins) → ((ins : ℕ → RT) → S.Sm ins)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (x : ℕ) → S.fwd ins d x ≡ mm_fwd ta tb M K N (ins 0) (ins 1) x)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (q x : ℕ)
+        → S.vjp ins d s dout q x ≡ pos2r q (mm_vjp_a ta tb M K N (ins 1) dout x) (mm_vjp_b ta tb M K N (ins 0) dout x))
+    → PerturbSem S
+mm_perturb_of S ta tb M K N ear en enin mdom msm efwd evjp = record {
+  Range = λ B m ins. Range2 (M *ℕ K) (K *ℕ N) B m ins;
+  dom = λ B m ins pm r. mdom ins;
+  sm = λ B m ins pm r. msm ins;
+  range_near = λ B m d ins ins' r hd hdm near.
+    (within_near (ins 0) (ins' 0) (M *ℕ K) B d r.0 (near_at 0 omega ins ins' d near),
+     within_near (ins 1) (ins' 1) (K *ℕ N) B d r.1 (near_at 1 omega ins ins' d near), tt);
+  FB = λ B m. whole K * (B * B);
+  LF = λ B m. whole K * (B + B + m);
+  JB = λ B m. ind (M *ℕ N) * ((whole M + whole N) * (B + m));
+  LJ = λ B m. ind (M *ℕ N) * (whole M + whole N);
+  fwd_bound = λ B m ins pm r c lc.
+    rw (efwd ins (mdom ins) c)
+      (abs-≤ _ _ (mm_fwd_within ta tb M K N (ins 0) (ins 1) B r.0 r.1 c (subst (λ z. c <ℕ z) en lc)));
+  fwd_lip = λ B m d ins ins' pm r d' hd hdm near c lc.
+    rw (efwd ins (mdom ins) c, efwd ins' d' c)
+      (lip_const (whole K) B m d _ (whole_nonneg ℝ K) hd hdm
+        (abs-≤ _ _ (mm_fwd_near ta tb M K N (ins 0) (ins 1) (ins' 0) (ins' 1) B d r.0 r.1
+          (near_at 0 omega ins ins' d near) (near_at 1 omega ins ins' d near) c (subst (λ z. c <ℕ z) en lc))));
+  vjp_bound = λ B m g ins pm r dout wd p lp c lc.
+    rw (evjp ins (mdom ins) (msm ins) dout p c)
+      (mm_vjp_bound_at ta tb M K N ins dout B m g pm r.0 r.1 (subst (λ z. Within dout z g) en wd) p c
+        (subst (λ z. c <ℕ z) (enin p) lc));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' hd hdm near wd nd p lp c lc.
+    rw (evjp ins (mdom ins) (msm ins) dout p c, evjp ins' d' s' dout' p c)
+      (mm_vjp_lip_at ta tb M K N ins ins' dout dout' B m g d e r.0 r.1
+        (near_at 0 omega ins ins' d near) (near_at 1 omega ins ins' d near)
+        (subst (λ z. Within dout z g) en wd) (subst (λ z. Near dout dout' z e) en nd) hd hdm p c
+        (subst (λ z. c <ℕ z) (enin p) lc)); }
+  where
+    near_at : (q : ℕ) → q <ℕ 2 → (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d
+        → Near (ins q) (ins' q) (pos2 q (M *ℕ K) (K *ℕ N)) d
+    near_at q l ins ins' d near = subst (λ z. Near (ins q) (ins' q) z d) (enin q) (near q (subst (λ z. q <ℕ z) (sym ear) l))
+
+-- matmul, a [M, K] (or [K, M] when ta) times b [K, N] (or [N, K] when tb). Range B m: both operands at
+-- most B in magnitude. FB = K B² (an entry sums K products). LF = K (2 B + m) (each product moves by at
+-- most 2 B d + d² ≤ (2 B + m) d). JB = (M + N) (B + m) and LJ = M + N when the output is not empty, 0
+-- when M N = 0 (the gradient to a sums N products dout b, the one to b sums M products a dout; B + m
+-- bounds the moved operand, B + d with d ≤ m / 2).
+pub matmul_perturb : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) → PerturbSem (matmul_sem a b ta tb M K N)
+matmul_perturb a b ta tb M K N =
+    mm_perturb_of (matmul_sem a b ta tb M K N) ta tb M K N (matmul_sem-ar a b ta tb M K N) (matmul_sem-n a b ta tb M K N)
+      (matmul_sem-nin a b ta tb M K N) (matmul_sem-dom a b ta tb M K N) (matmul_sem-sm a b ta tb M K N)
+      (matmul_sem-fwd a b ta tb M K N) (matmul_sem-vjp a b ta tb M K N)
+
+-- what the record holds, for whoever uses it: the range from the operands' bounds, and the constants
+pub matmul_perturb-range : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → Within (ins 0) (M *ℕ K) B → Within (ins 1) (K *ℕ N) B → (matmul_perturb a b ta tb M K N).Range B m ins
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-range a b ta tb M K N B m ins wa wb = (wa, wb, tt)
+
+pub matmul_perturb-FB : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ)
+    → (matmul_perturb a b ta tb M K N).FB B m ≡ whole K * (B * B)
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-FB a b ta tb M K N B m = refl
+
+pub matmul_perturb-LF : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ)
+    → (matmul_perturb a b ta tb M K N).LF B m ≡ whole K * (B + B + m)
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-LF a b ta tb M K N B m = refl
+
+pub matmul_perturb-JB : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ)
+    → (matmul_perturb a b ta tb M K N).JB B m ≡ ind (M *ℕ N) * ((whole M + whole N) * (B + m))
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-JB a b ta tb M K N B m = refl
+
+pub matmul_perturb-LJ : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ)
+    → (matmul_perturb a b ta tb M K N).LJ B m ≡ ind (M *ℕ N) * (whole M + whole N)
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-LJ a b ta tb M K N B m = refl
+
+-- ---- 6. the batched product: per batch a product of the batch's slices, a shared b's gradient summed over the batches
+
+-- the slice of batch bb of an operand stored per batch, or shared, is bounded and moved as the operand is
+pub view_within : (sh : Bool) (Bn S bb : ℕ) (X : RT) (b : ℝ) → bb <ℕ Bn → Within X (bcount sh Bn S) b
+    → Within (λ c. X (boff sh S bb c)) S b
+view_within sh Bn S bb X b lb w c l = w (boff sh S bb c) (boff-lt sh Bn S bb c lb l)
+
+pub view_near : (sh : Bool) (Bn S bb : ℕ) (X Y : RT) (d : ℝ) → bb <ℕ Bn → Near X Y (bcount sh Bn S) d
+    → Near (λ c. X (boff sh S bb c)) (λ c. Y (boff sh S bb c)) S d
+view_near sh Bn S bb X Y d lb w c l = w (boff sh S bb c) (boff-lt sh Bn S bb c lb l)
+
+-- n terms of size a (b S): a b of size S
+pub count_mul : (a b : ℕ) (S x : ℝ) → x ≤± whole a * (whole b * S) → x ≤± whole (a *ℕ b) * S
+count_mul a b S x h = subst (λ w. x ≤± w * S) (sym (whole-mul a b)) (≤±_more _ _ _ h (assoc (whole a) (whole b) S))
+  where
+    assoc : (u v S : ℝ) → u * (v * S) ≤ u * v * S
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- the number of products that an entry of b's gradient sums: M, over every batch when b is shared
+abbrev pub bcm : Bool → ℕ → ℕ → ℕ
+bcm true Bn M = Bn *ℕ M
+bcm false Bn M = M
+
+pub bmm_fwd_within : (ta tb sh : Bool) (Bn M K N : ℕ) (A Bm : RT) (B : ℝ)
+    → Within A (Bn *ℕ (M *ℕ K)) B → Within Bm (bcount sh Bn (K *ℕ N)) B
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ N) → bmm_fwd ta tb sh M K N A Bm x ≤± whole K * (B * B)
+bmm_fwd_within ta tb sh Bn M K N A Bm B wa wb x l =
+    let lb = out-row-lt x Bn (M *ℕ N) l in
+    mm_fwd_within ta tb M K N (λ c. A (boff false (M *ℕ K) (x /ℕ (M *ℕ N)) c)) (λ c. Bm (boff sh (K *ℕ N) (x /ℕ (M *ℕ N)) c)) B
+      (view_within false Bn (M *ℕ K) (x /ℕ (M *ℕ N)) A B lb wa) (view_within sh Bn (K *ℕ N) (x /ℕ (M *ℕ N)) Bm B lb wb)
+      (x %ℕ (M *ℕ N)) (out-col-lt x Bn (M *ℕ N) l)
+
+pub bmm_fwd_near : (ta tb sh : Bool) (Bn M K N : ℕ) (A Bm A' Bm' : RT) (B d : ℝ)
+    → Within A (Bn *ℕ (M *ℕ K)) B → Within Bm (bcount sh Bn (K *ℕ N)) B
+    → Near A A' (Bn *ℕ (M *ℕ K)) d → Near Bm Bm' (bcount sh Bn (K *ℕ N)) d
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ N)
+    → bmm_fwd ta tb sh M K N A Bm x - bmm_fwd ta tb sh M K N A' Bm' x ≤± whole K * (B * d + d * B + d * d)
+bmm_fwd_near ta tb sh Bn M K N A Bm A' Bm' B d wa wb na nb x l =
+    let lb = out-row-lt x Bn (M *ℕ N) l in
+    mm_fwd_near ta tb M K N (λ c. A (boff false (M *ℕ K) (x /ℕ (M *ℕ N)) c)) (λ c. Bm (boff sh (K *ℕ N) (x /ℕ (M *ℕ N)) c))
+      (λ c. A' (boff false (M *ℕ K) (x /ℕ (M *ℕ N)) c)) (λ c. Bm' (boff sh (K *ℕ N) (x /ℕ (M *ℕ N)) c)) B d
+      (view_within false Bn (M *ℕ K) (x /ℕ (M *ℕ N)) A B lb wa) (view_within sh Bn (K *ℕ N) (x /ℕ (M *ℕ N)) Bm B lb wb)
+      (view_near false Bn (M *ℕ K) (x /ℕ (M *ℕ N)) A A' d lb na) (view_near sh Bn (K *ℕ N) (x /ℕ (M *ℕ N)) Bm Bm' d lb nb)
+      (x %ℕ (M *ℕ N)) (out-col-lt x Bn (M *ℕ N) l)
+
+-- the gradient to a: one batch's gradient
+pub bmm_vjp_a_within : (ta tb sh : Bool) (Bn M K N : ℕ) (Bm dout : RT) (B g : ℝ)
+    → Within Bm (bcount sh Bn (K *ℕ N)) B → Within dout (Bn *ℕ (M *ℕ N)) g
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ K) → bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N Bm dout) x ≤± whole N * (g * B)
+bmm_vjp_a_within ta tb sh Bn M K N Bm dout B g wb wd x l =
+    let lb = out-row-lt x Bn (M *ℕ K) l in
+    mm_vjp_a_within ta tb M K N (λ c. Bm (boff sh (K *ℕ N) (x /ℕ (M *ℕ K)) c)) (λ r. dout (x /ℕ (M *ℕ K) *ℕ (M *ℕ N) +ℕ r)) B g
+      (view_within sh Bn (K *ℕ N) (x /ℕ (M *ℕ K)) Bm B lb wb) (view_within false Bn (M *ℕ N) (x /ℕ (M *ℕ K)) dout g lb wd)
+      (x %ℕ (M *ℕ K)) (out-col-lt x Bn (M *ℕ K) l)
+
+pub bmm_vjp_a_near : (ta tb sh : Bool) (Bn M K N : ℕ) (Bm Bm' dout dout' : RT) (B g d e : ℝ)
+    → Within Bm (bcount sh Bn (K *ℕ N)) B → Within dout (Bn *ℕ (M *ℕ N)) g
+    → Near Bm Bm' (bcount sh Bn (K *ℕ N)) d → Near dout dout' (Bn *ℕ (M *ℕ N)) e
+    → (x : ℕ) → x <ℕ Bn *ℕ (M *ℕ K)
+    → bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N Bm dout) x - bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N Bm' dout') x
+        ≤± whole N * (g * d + e * B + e * d)
+bmm_vjp_a_near ta tb sh Bn M K N Bm Bm' dout dout' B g d e wb wd nb nd x l =
+    let lb = out-row-lt x Bn (M *ℕ K) l in
+    mm_vjp_a_near ta tb M K N (λ c. Bm (boff sh (K *ℕ N) (x /ℕ (M *ℕ K)) c)) (λ c. Bm' (boff sh (K *ℕ N) (x /ℕ (M *ℕ K)) c))
+      (λ r. dout (x /ℕ (M *ℕ K) *ℕ (M *ℕ N) +ℕ r)) (λ r. dout' (x /ℕ (M *ℕ K) *ℕ (M *ℕ N) +ℕ r)) B g d e
+      (view_within sh Bn (K *ℕ N) (x /ℕ (M *ℕ K)) Bm B lb wb) (view_within false Bn (M *ℕ N) (x /ℕ (M *ℕ K)) dout g lb wd)
+      (view_near sh Bn (K *ℕ N) (x /ℕ (M *ℕ K)) Bm Bm' d lb nb) (view_near false Bn (M *ℕ N) (x /ℕ (M *ℕ K)) dout dout' e lb nd)
+      (x %ℕ (M *ℕ K)) (out-col-lt x Bn (M *ℕ K) l)
+
+-- the gradient to b: one batch's gradient, or the sum over the batches when b is shared
+pub bmm_vjp_b_within : (ta tb sh : Bool) (Bn M K N : ℕ) (A dout : RT) (B g : ℝ)
+    → Within A (Bn *ℕ (M *ℕ K)) B → Within dout (Bn *ℕ (M *ℕ N)) g
+    → (x : ℕ) → x <ℕ bcount sh Bn (K *ℕ N) → bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N A dout) x ≤± whole (bcm sh Bn M) * (g * B)
+bmm_vjp_b_within ta tb true Bn M K N A dout B g wa wd x l =
+    count_mul Bn M (g * B) _
+      (sum_within _ Bn (whole M * (g * B)) (λ bb lb.
+        mm_vjp_b_within ta tb M K N (λ c. A (boff false (M *ℕ K) bb c)) (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r)) B g
+          (view_within false Bn (M *ℕ K) bb A B lb wa) (view_within false Bn (M *ℕ N) bb dout g lb wd) x l))
+bmm_vjp_b_within ta tb false Bn M K N A dout B g wa wd x l =
+    let lb = out-row-lt x Bn (K *ℕ N) l in
+    mm_vjp_b_within ta tb M K N (λ c. A (boff false (M *ℕ K) (x /ℕ (K *ℕ N)) c)) (λ r. dout (x /ℕ (K *ℕ N) *ℕ (M *ℕ N) +ℕ r)) B g
+      (view_within false Bn (M *ℕ K) (x /ℕ (K *ℕ N)) A B lb wa) (view_within false Bn (M *ℕ N) (x /ℕ (K *ℕ N)) dout g lb wd)
+      (x %ℕ (K *ℕ N)) (out-col-lt x Bn (K *ℕ N) l)
+
+pub bmm_vjp_b_near : (ta tb sh : Bool) (Bn M K N : ℕ) (A A' dout dout' : RT) (B g d e : ℝ)
+    → Within A (Bn *ℕ (M *ℕ K)) B → Within dout (Bn *ℕ (M *ℕ N)) g
+    → Near A A' (Bn *ℕ (M *ℕ K)) d → Near dout dout' (Bn *ℕ (M *ℕ N)) e
+    → (x : ℕ) → x <ℕ bcount sh Bn (K *ℕ N)
+    → bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N A dout) x - bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N A' dout') x
+        ≤± whole (bcm sh Bn M) * (g * d + e * B + e * d)
+bmm_vjp_b_near ta tb true Bn M K N A A' dout dout' B g d e wa wd na nd x l =
+    count_mul Bn M (g * d + e * B + e * d) _
+      (subst (λ z. z ≤± whole Bn * (whole M * (g * d + e * B + e * d)))
+        (sym (sum-sub (λ bb. bmm_db ta tb M K N A dout bb x) (λ bb. bmm_db ta tb M K N A' dout' bb x) Bn))
+        (sum_within _ Bn (whole M * (g * d + e * B + e * d)) (λ bb lb.
+          mm_vjp_b_near ta tb M K N (λ c. A (boff false (M *ℕ K) bb c)) (λ c. A' (boff false (M *ℕ K) bb c))
+            (λ r. dout (bb *ℕ (M *ℕ N) +ℕ r)) (λ r. dout' (bb *ℕ (M *ℕ N) +ℕ r)) B g d e
+            (view_within false Bn (M *ℕ K) bb A B lb wa) (view_within false Bn (M *ℕ N) bb dout g lb wd)
+            (view_near false Bn (M *ℕ K) bb A A' d lb na) (view_near false Bn (M *ℕ N) bb dout dout' e lb nd) x l)))
+bmm_vjp_b_near ta tb false Bn M K N A A' dout dout' B g d e wa wd na nd x l =
+    let lb = out-row-lt x Bn (K *ℕ N) l in
+    mm_vjp_b_near ta tb M K N (λ c. A (boff false (M *ℕ K) (x /ℕ (K *ℕ N)) c)) (λ c. A' (boff false (M *ℕ K) (x /ℕ (K *ℕ N)) c))
+      (λ r. dout (x /ℕ (K *ℕ N) *ℕ (M *ℕ N) +ℕ r)) (λ r. dout' (x /ℕ (K *ℕ N) *ℕ (M *ℕ N) +ℕ r)) B g d e
+      (view_within false Bn (M *ℕ K) (x /ℕ (K *ℕ N)) A B lb wa) (view_within false Bn (M *ℕ N) (x /ℕ (K *ℕ N)) dout g lb wd)
+      (view_near false Bn (M *ℕ K) (x /ℕ (K *ℕ N)) A A' d lb na) (view_near false Bn (M *ℕ N) (x /ℕ (K *ℕ N)) dout dout' e lb nd)
+      (x %ℕ (K *ℕ N)) (out-col-lt x Bn (K *ℕ N) l)
+
+-- an empty output: the gradient to a non-empty b sums no products
+pub bcm_zero : (sh : Bool) (Bn M K N c : ℕ) → c <ℕ bcount sh Bn (K *ℕ N) → Bn *ℕ (M *ℕ N) ≡ zero → bcm sh Bn M ≡ zero
+bcm_zero true Bn M K N c l z = zero_left (Bn *ℕ M) N (mul_assoc Bn M N ∙ z) (pos_right c K N l)
+bcm_zero false Bn M K N c l z =
+    zero_left M N (zero_right Bn (M *ℕ N) z (pos_left c Bn (K *ℕ N) l)) (pos_right 0 K N (pos_right c Bn (K *ℕ N) l))
+
+-- and the gradient to a non-empty a sums no products either
+pub bn_zero : (Bn M K N c : ℕ) → c <ℕ Bn *ℕ (M *ℕ K) → Bn *ℕ (M *ℕ N) ≡ zero → N ≡ zero
+bn_zero Bn M K N c l z =
+    zero_right M N (zero_right Bn (M *ℕ N) z (pos_left c Bn (M *ℕ K) l)) (pos_left 0 M K (pos_right c Bn (M *ℕ K) l))
+
+pub bmm_vjp_bound_at : (ta tb sh : Bool) (Bn M K N : ℕ) (ins : ℕ → RT) (dout : RT) (B m g : ℝ) → 𝟘 < m
+    → Within (ins 0) (Bn *ℕ (M *ℕ K)) B → Within (ins 1) (bcount sh Bn (K *ℕ N)) B → Within dout (Bn *ℕ (M *ℕ N)) g
+    → (p c : ℕ) → c <ℕ pos2 p (Bn *ℕ (M *ℕ K)) (bcount sh Bn (K *ℕ N))
+    → abs (pos2r p (bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (ins 1) dout) c)
+                   (bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N (ins 0) dout) c))
+        ≤ ind (Bn *ℕ (M *ℕ N)) * ((whole (bcm sh Bn M) + whole N) * (B + m)) * g
+bmm_vjp_bound_at ta tb sh Bn M K N ins dout B m g pm wa wb wd zero c lc =
+    grad_bound (Bn *ℕ (M *ℕ N)) N (whole (bcm sh Bn M) + whole N) _ B m g
+      (bmm_vjp_a_within ta tb sh Bn M K N (ins 1) dout B g wb wd c lc)
+      (λ z. bn_zero Bn M K N c lc z) (λ o. bound_nonneg dout (Bn *ℕ (M *ℕ N)) g wd 0 o)
+      (bound_nonneg (ins 0) (Bn *ℕ (M *ℕ K)) B wa c lc) pm
+      (le_add_right (whole (bcm sh Bn M)) (whole N) (whole_nonneg ℝ (bcm sh Bn M)))
+bmm_vjp_bound_at ta tb sh Bn M K N ins dout B m g pm wa wb wd (suc q) c lc =
+    grad_bound (Bn *ℕ (M *ℕ N)) (bcm sh Bn M) (whole (bcm sh Bn M) + whole N) _ B m g
+      (bmm_vjp_b_within ta tb sh Bn M K N (ins 0) dout B g wa wd c lc)
+      (λ z. bcm_zero sh Bn M K N c lc z) (λ o. bound_nonneg dout (Bn *ℕ (M *ℕ N)) g wd 0 o)
+      (bound_nonneg (ins 1) (bcount sh Bn (K *ℕ N)) B wb c lc) pm
+      (le_add_left (whole (bcm sh Bn M)) (whole N) (whole_nonneg ℝ N))
+
+pub bmm_vjp_lip_at : (ta tb sh : Bool) (Bn M K N : ℕ) (ins ins' : ℕ → RT) (dout dout' : RT) (B m g d e : ℝ)
+    → Within (ins 0) (Bn *ℕ (M *ℕ K)) B → Within (ins 1) (bcount sh Bn (K *ℕ N)) B
+    → Near (ins 0) (ins' 0) (Bn *ℕ (M *ℕ K)) d → Near (ins 1) (ins' 1) (bcount sh Bn (K *ℕ N)) d
+    → Within dout (Bn *ℕ (M *ℕ N)) g → Near dout dout' (Bn *ℕ (M *ℕ N)) e → 𝟘 ≤ d → d + d ≤ m
+    → (p c : ℕ) → c <ℕ pos2 p (Bn *ℕ (M *ℕ K)) (bcount sh Bn (K *ℕ N))
+    → abs (pos2r p (bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (ins 1) dout) c)
+                   (bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N (ins 0) dout) c)
+          - pos2r p (bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (ins' 1) dout') c)
+                   (bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N (ins' 0) dout') c))
+        ≤ ind (Bn *ℕ (M *ℕ N)) * (whole (bcm sh Bn M) + whole N) * g * d
+          + ind (Bn *ℕ (M *ℕ N)) * ((whole (bcm sh Bn M) + whole N) * (B + m)) * e
+bmm_vjp_lip_at ta tb sh Bn M K N ins ins' dout dout' B m g d e wa wb na nb wd nd hd hdm zero c lc =
+    grad_lip (Bn *ℕ (M *ℕ N)) N (whole (bcm sh Bn M) + whole N) _ B m g d e
+      (bmm_vjp_a_near ta tb sh Bn M K N (ins 1) (ins' 1) dout dout' B g d e wb wd nb nd c lc)
+      (λ z. bn_zero Bn M K N c lc z) (λ o. bound_nonneg dout (Bn *ℕ (M *ℕ N)) g wd 0 o)
+      (λ o. near_nonneg dout dout' (Bn *ℕ (M *ℕ N)) e nd o)
+      (bound_nonneg (ins 0) (Bn *ℕ (M *ℕ K)) B wa c lc) hd hdm
+      (le_add_right (whole (bcm sh Bn M)) (whole N) (whole_nonneg ℝ (bcm sh Bn M)))
+bmm_vjp_lip_at ta tb sh Bn M K N ins ins' dout dout' B m g d e wa wb na nb wd nd hd hdm (suc q) c lc =
+    grad_lip (Bn *ℕ (M *ℕ N)) (bcm sh Bn M) (whole (bcm sh Bn M) + whole N) _ B m g d e
+      (bmm_vjp_b_near ta tb sh Bn M K N (ins 0) (ins' 0) dout dout' B g d e wa wd na nd c lc)
+      (λ z. bcm_zero sh Bn M K N c lc z) (λ o. bound_nonneg dout (Bn *ℕ (M *ℕ N)) g wd 0 o)
+      (λ o. near_nonneg dout dout' (Bn *ℕ (M *ℕ N)) e nd o)
+      (bound_nonneg (ins 1) (bcount sh Bn (K *ℕ N)) B wb c lc) hd hdm
+      (le_add_left (whole (bcm sh Bn M)) (whole N) (whole_nonneg ℝ N))
+
+-- the record for any node whose fields are those of a batched product
+pub bmm_perturb_of : (S : NodeSem) (ta tb : Bool) (Bn M K N : ℕ) (sh : Bool)
+    → S.ar ≡ 2 → S.n ≡ Bn *ℕ (M *ℕ N) → ((q : ℕ) → S.nin q ≡ pos2 q (Bn *ℕ (M *ℕ K)) (bcount sh Bn (K *ℕ N)))
+    → ((ins : ℕ → RT) → S.Dom ins) → ((ins : ℕ → RT) → S.Sm ins)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (x : ℕ) → S.fwd ins d x ≡ bmm_fwd ta tb sh M K N (ins 0) (ins 1) x)
+    → ((ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (q x : ℕ)
+        → S.vjp ins d s dout q x ≡ pos2r q (bgrad false Bn (M *ℕ K) (bmm_da ta tb sh M K N (ins 1) dout) x)
+            (bgrad sh Bn (K *ℕ N) (bmm_db ta tb M K N (ins 0) dout) x))
+    → PerturbSem S
+bmm_perturb_of S ta tb Bn M K N sh ear en enin mdom msm efwd evjp = record {
+  Range = λ B m ins. Range2 (Bn *ℕ (M *ℕ K)) (bcount sh Bn (K *ℕ N)) B m ins;
+  dom = λ B m ins pm r. mdom ins;
+  sm = λ B m ins pm r. msm ins;
+  range_near = λ B m d ins ins' r hd hdm near.
+    (within_near (ins 0) (ins' 0) (Bn *ℕ (M *ℕ K)) B d r.0 (near_at 0 omega ins ins' d near),
+     within_near (ins 1) (ins' 1) (bcount sh Bn (K *ℕ N)) B d r.1 (near_at 1 omega ins ins' d near), tt);
+  FB = λ B m. whole K * (B * B);
+  LF = λ B m. whole K * (B + B + m);
+  JB = λ B m. ind (Bn *ℕ (M *ℕ N)) * ((whole (bcm sh Bn M) + whole N) * (B + m));
+  LJ = λ B m. ind (Bn *ℕ (M *ℕ N)) * (whole (bcm sh Bn M) + whole N);
+  fwd_bound = λ B m ins pm r c lc.
+    rw (efwd ins (mdom ins) c)
+      (abs-≤ _ _ (bmm_fwd_within ta tb sh Bn M K N (ins 0) (ins 1) B r.0 r.1 c (subst (λ z. c <ℕ z) en lc)));
+  fwd_lip = λ B m d ins ins' pm r d' hd hdm near c lc.
+    rw (efwd ins (mdom ins) c, efwd ins' d' c)
+      (lip_const (whole K) B m d _ (whole_nonneg ℝ K) hd hdm
+        (abs-≤ _ _ (bmm_fwd_near ta tb sh Bn M K N (ins 0) (ins 1) (ins' 0) (ins' 1) B d r.0 r.1
+          (near_at 0 omega ins ins' d near) (near_at 1 omega ins ins' d near) c (subst (λ z. c <ℕ z) en lc))));
+  vjp_bound = λ B m g ins pm r dout wd p lp c lc.
+    rw (evjp ins (mdom ins) (msm ins) dout p c)
+      (bmm_vjp_bound_at ta tb sh Bn M K N ins dout B m g pm r.0 r.1 (subst (λ z. Within dout z g) en wd) p c
+        (subst (λ z. c <ℕ z) (enin p) lc));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' hd hdm near wd nd p lp c lc.
+    rw (evjp ins (mdom ins) (msm ins) dout p c, evjp ins' d' s' dout' p c)
+      (bmm_vjp_lip_at ta tb sh Bn M K N ins ins' dout dout' B m g d e r.0 r.1
+        (near_at 0 omega ins ins' d near) (near_at 1 omega ins ins' d near)
+        (subst (λ z. Within dout z g) en wd) (subst (λ z. Near dout dout' z e) en nd) hd hdm p c
+        (subst (λ z. c <ℕ z) (enin p) lc)); }
+  where
+    near_at : (q : ℕ) → q <ℕ 2 → (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d
+        → Near (ins q) (ins' q) (pos2 q (Bn *ℕ (M *ℕ K)) (bcount sh Bn (K *ℕ N))) d
+    near_at q l ins ins' d near = subst (λ z. Near (ins q) (ins' q) z d) (enin q) (near q (subst (λ z. q <ℕ z) (sym ear) l))
+
+-- matmul_batched, a [Bn, M, K] (or [Bn, K, M] when ta) times b [Bn, K, N] (or [Bn, N, K] when tb), or a
+-- shared b [K, N] (or [N, K]). Range B m: both operands at most B in magnitude. FB = K B² and LF = K (2 B + m),
+-- as for one product (an output entry is an entry of one batch's product). JB = (C + N) (B + m) and
+-- LJ = C + N when the output is not empty, 0 when Bn M N = 0, where C = M for a batched b and C = Bn M for
+-- a shared one (its gradient sums the Bn batches' gradients).
+pub matmul_batched_perturb : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool)
+    → PerturbSem (matmul_batched_sem a b ta tb Bn M K N shared)
+matmul_batched_perturb a b ta tb Bn M K N shared =
+    bmm_perturb_of (matmul_batched_sem a b ta tb Bn M K N shared) ta tb Bn M K N shared
+      (matmul_batched_sem-ar a b ta tb Bn M K N shared) (matmul_batched_sem-n a b ta tb Bn M K N shared)
+      (matmul_batched_sem-nin a b ta tb Bn M K N shared) (matmul_batched_sem-dom a b ta tb Bn M K N shared)
+      (matmul_batched_sem-sm a b ta tb Bn M K N shared) (matmul_batched_sem-fwd a b ta tb Bn M K N shared)
+      (matmul_batched_sem-vjp a b ta tb Bn M K N shared)
+
+pub matmul_batched_perturb-range : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ) (ins : ℕ → RT)
+    → Within (ins 0) (Bn *ℕ (M *ℕ K)) B → Within (ins 1) (bcount shared Bn (K *ℕ N)) B
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).Range B m ins
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-range a b ta tb Bn M K N shared B m ins wa wb = (wa, wb, tt)
+
+pub matmul_batched_perturb-FB : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ)
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).FB B m ≡ whole K * (B * B)
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-FB a b ta tb Bn M K N shared B m = refl
+
+pub matmul_batched_perturb-LF : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ)
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).LF B m ≡ whole K * (B + B + m)
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-LF a b ta tb Bn M K N shared B m = refl
+
+pub matmul_batched_perturb-JB : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ)
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).JB B m
+        ≡ ind (Bn *ℕ (M *ℕ N)) * ((whole (bcm shared Bn M) + whole N) * (B + m))
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-JB a b ta tb Bn M K N shared B m = refl
+
+pub matmul_batched_perturb-LJ : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ)
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).LJ B m ≡ ind (Bn *ℕ (M *ℕ N)) * (whole (bcm shared Bn M) + whole N)
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-LJ a b ta tb Bn M K N shared B m = refl
