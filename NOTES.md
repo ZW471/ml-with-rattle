@@ -9,3 +9,4 @@ Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op
 - Plan: ResidualBwdRowsBase.antt (saved_bwd general lemma, row/list lemmas, real helpers), ResidualBwdRows.antt (per-op).
 - softmax (non-causal) done in scratch + dev shape passes (commit WIP)
 - CE done in scratch (29 decls)
+- GLU done in scratch (38 decls)
