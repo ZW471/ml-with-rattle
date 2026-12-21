@@ -51,7 +51,7 @@ to return valid values of its types, and not to exit.
 | `backward` computes the gradient of the loss (the chain rule) | **Proved** over the reals, for every operation of the graph | `graph_chain_rule` (`crates/rt_nn/specs/Chain.antt`): for a graph with `Graph`'s own invariant, along any differentiable curve of the parameters (the inputs fixed, every other node its operation's real formula on its inputs, in its domain, and off its kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself |
 | Every forward kernel computes its formula | **Proved**, element by element, each with a stated error under stated ranges | Every forward kernel of `cpu.rt` carries a clause on every element it writes: the IEEE operation itself (`binary`, `binary_scalar`, the three broadcasts, `add_in_place`, `axpy`), the same float (`transpose2d`, `transpose_batched`, `permute4`, `patchify`, `unpatchify`, `gather_rows`), the correctly rounded value or a value within a part in 2^e of the real formula (`unary`, op by op), a mixed absolute-and-relative bound (`glu`, `modulate`), or a fold of rounded operations within a stated bound of the exact sum (`sum_all`, `reduce_rows`, `reduce_cols_sum`, `reduce_mid_sum`, `scatter_add_rows`, `gemm`, `gemm_batched`, `softmax_rows`, `softmax_causal`, `cross_entropy` and the mean it returns, `layernorm_rows`, `attention_fwd`). "The kernel clauses" and "The kernels that sum" below give every bound with its hypotheses |
 | Every backward kernel computes its formula | **Proved**, element by element, each with a stated error under stated ranges | `un_deriv` and `unary_bwd` (all eighteen unary ops, `powf` included), `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd`, `modulate_bwd_cond` and `attention_bwd` carry clauses on every element they write, against the formulas proved to be derivatives; the other operations' gradients are products, sums and copies that the forward kernels' clauses cover |
-| The f32 gradients `backward` leaves are within an explicit worst-case bound of the derivative, under range hypotheses (the final theorem) | **Proved** for every operation of the graph, on the CPU, under the hypotheses listed in "The hypotheses of the final theorem" below. It is a worst-case bound: logically non-vacuous, but with the current a priori constants only small, shallow, unbatched graphs meet its hypotheses, it is far from tight, and it says nothing about the shipped examples or about CUDA | `graph_float_bound_concrete` (`crates/rt_nn/specs/FloatFinal.antt`), which `Graph::backward` ensures (`FloatBoundConcrete`): after `backward`, every node's f32 gradient, every parameter's among them, is within `gamma_c` of the gradient of the real model, an explicit recursion over the graph in the ranges of the nodes' exact inputs and the operations' constants. `graph_float_chain_concrete` adds that the real gradient is the derivative of the loss along any curve of the parameters, so the derivative the f32 gradients give along velocities `w` is within `Σ \|w\| gamma_c` of the true one. On CUDA the `ensures` holds vacuously (`dev ≡ Cpu` is a hypothesis). For mnist_mlp, mnist_flow and tiny_shakespeare the hypotheses fail by orders of magnitude for any realistic weights. Where they hold, `gamma_c` is far above the gradients (about 4.8 for batch-1 logistic regression, whose gradients are at most 1). See "What the composed bound says, and what it does not" |
+| The f32 gradients `backward` leaves are within an explicit worst-case bound of the derivative, under range hypotheses (the final theorem) | **Proved** for every operation of the graph, on the CPU, under the hypotheses listed in "The hypotheses of the final theorem" below. Like every worst-case rounding bound it grows exponentially with depth: it is informative only for small graphs, its hypotheses are out of reach for the shipped models, and it covers the CPU path only | `graph_float_bound_concrete` (`crates/rt_nn/specs/FloatFinal.antt`), which `Graph::backward` ensures (`FloatBoundConcrete`): after `backward`, every node's f32 gradient, every parameter's among them, is within `gamma_c` of the gradient of the real model, an explicit recursion over the graph in the ranges of the nodes' exact inputs and the operations' constants. `graph_float_chain_concrete` adds that the real gradient is the derivative of the loss along any curve of the parameters, so the derivative the f32 gradients give along velocities `w` is within `Σ \|w\| gamma_c` of the true one. On CUDA the `ensures` holds vacuously (`dev ≡ Cpu` is a hypothesis). For mnist_mlp, mnist_flow and tiny_shakespeare the hypotheses fail by orders of magnitude for any realistic weights. Where they hold, `gamma_c` is far above the gradients (about 4.8 for batch-1 logistic regression, whose gradients are at most 1). See "What the composed bound says, and what it does not" |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -67,10 +67,10 @@ gradient of the loss along any differentiable curve of the parameters, for every
 and on the CPU the f32 gradients `backward` leaves are proved to be within an explicit, composable
 worst-case bound of that gradient, under the hypotheses the theorem lists: ranges with margins for every
 node's exact inputs, caps on sizes, bounds and parameters, and run-time facts about the leaves that no
-clause states. That bound is logically non-vacuous, but with its a priori constants only small, shallow,
-unbatched graphs can meet its hypotheses, it is far from tight even there, and it says nothing about the
-shipped examples, whose hypotheses fail by orders of magnitude, nor about CUDA, where it holds vacuously.
-For the real models what is proved is the per-kernel clauses and the chain rule over the reals.*
+clause states. Like every worst-case rounding bound it grows exponentially with depth: it is informative
+only for small graphs (about 4.8 for batch-1 logistic regression), its hypotheses are out of reach for the
+shipped examples, and it covers the CPU path only. What the shipped models rest on is the proved
+per-kernel clauses and the chain rule over the reals.*
 
 ## What is proved, in detail
 
@@ -614,9 +614,9 @@ underflow error `2^-150`.
 
 The chain rule is about real formulas, and the kernels' clauses are about one kernel at a time. The final
 theorem joins them: it bounds how far the f32 gradients `backward` leaves can be from the real model's,
-through every node of the graph. It is built in the steps below, and it is a worst-case bound whose
-hypotheses only small, shallow, unbatched graphs can meet: read "What the composed bound says, and what
-it does not" below before taking it as a statement about a trained model.
+through every node of the graph. It is built in the steps below. Like every worst-case rounding bound it
+grows exponentially with depth, so read "What the composed bound says, and what it does not" below before
+taking it as a statement about a trained model.
 
 - **The op layer.** `crates/rt_tensor/src/ops.rt` gives every operation the graph calls a clause in three
   parts: the result's shape; that the result is on its inputs' device (`on_cpu`, `specs/Lib.antt`); and,
@@ -961,27 +961,28 @@ upper bound, not an estimate.
 
 #### What the composed bound says, and what it does not
 
-This is a proved, explicit, composable worst-case error bound under range hypotheses. It is logically
-non-vacuous: small smooth graphs meet every hypothesis (the example above; batch-1 logistic regression).
-But its residuals are a priori worst-case bounds (`mm_kappa = (K + 1) 2^-23 K B² + ...`, LayerNorm's `K³`
-terms). Every node has one `JB` and one `LJ` for all its inputs, so a broadcast's row count and a
-matmul's fan-in multiply the walk's gradient bound `Gat` at every layer. And every margin must be at
-least twice the forward error below it. With these constants only small, shallow, unbatched graphs can
-meet the hypotheses, and even there the bound is far from tight. Evaluated by hand as above, `gamma_c` is
-about 4.8 for batch-1 logistic regression, whose gradients are at most 1. For a 784-256-10 ReLU MLP at
+This is a proved, explicit, composable worst-case error bound under range hypotheses, the first
+end-to-end rounding bound for the graph, and it is logically non-vacuous: small smooth graphs meet every
+hypothesis (the example above; batch-1 logistic regression). Like every worst-case bound of its kind it
+grows exponentially with depth, for three reasons. Its residuals are a priori worst-case bounds
+(`mm_kappa = (K + 1) 2^-23 K B² + ...`, LayerNorm's `K³` terms). Every node has one `JB` and one `LJ` for
+all its inputs, so a broadcast's row count and a matmul's fan-in multiply the walk's gradient bound `Gat`
+at every layer. And every margin must be at least twice the forward error below it. So it is informative
+only for small graphs: evaluated by hand as above, `gamma_c` is about 4.8 for batch-1 logistic regression,
+whose gradients are at most 1. For a 784-256-10 ReLU MLP at
 batch 1 it is about 10^7 (W2) and 2·10^10 (W1) with every bound at 8 (a point the margins in fact
 exclude), and about 4·10^4 and 10^7 at the tightest bounds the data allow, against gradients of about 1.
 
-It says nothing about the shipped examples: for mnist_mlp, mnist_flow and tiny_shakespeare the hypotheses
-fail by orders of magnitude for any realistic weights. In mnist_mlp the ReLU margins would exclude every
+Its hypotheses are out of reach for the shipped examples: for mnist_mlp, mnist_flow and tiny_shakespeare
+they fail by orders of magnitude for any realistic weights. In mnist_mlp the ReLU margins would exclude every
 first-layer pre-activation within about 0.3 of 0, and `Gat` exceeds the matmul cap `2^40`. In mnist_flow
 and tiny_shakespeare LayerNorm's forward residual puts GLU's input bound far above 64, and `Gat` exceeds
-LayerNorm's `2^20` and attention's `2^15` caps. Nor does it say anything about CUDA: `backward` ensures
+LayerNorm's `2^20` and attention's `2^15` caps. It covers the CPU path only: `backward` ensures
 `FloatBoundConcrete` on every device, but `dev ≡ Cpu` is a hypothesis, so on CUDA, where every published
 run is made, the clause holds vacuously.
 
-What holds for the real models is the per-kernel clauses and the chain rule over the reals. The composed
-bound is not a proof that the shipped models' f32 gradients are accurate.
+What the shipped models rest on is the proved per-kernel clauses and the chain rule over the reals; the
+composed bound adds no guarantee about their f32 gradients.
 
 #### Run time
 
@@ -1022,15 +1023,13 @@ The gradient checks, the parity test and short runs of the examples pass.
     (every whole `p0`, every `p0` from 1/2 up) the clause gives a part in `2^22`, which the family's
     constant does not use;
   - *the caps* on sizes, bounds and parameters, at the widened ranges and the walk's bound `Gat`.
-- **The f32 gradients of the shipped models.** The composed bound is a proved worst-case bound and
-  logically non-vacuous, but with its a priori constants and one `JB` and one `LJ` per node only small,
-  shallow, unbatched graphs can meet its hypotheses, and even there it is far from tight (`gamma_c` about
-  4.8 for batch-1 logistic regression, whose gradients are at most 1). It says nothing about the shipped
-  examples: for mnist_mlp, mnist_flow and tiny_shakespeare its hypotheses fail by orders of magnitude for
-  any realistic weights. Nor does it say anything about CUDA, where every published run is made and the
-  clause holds vacuously. What holds for the real models is the per-kernel clauses and the chain rule
-  over the reals; the composed bound is not a proof that the shipped models' f32 gradients are accurate.
-  "What the composed bound says, and what it does not" gives the numbers and the reasons.
+- **The f32 gradients of the shipped models.** The composed bound is proved and non-vacuous, but like
+  every worst-case rounding bound it grows exponentially with depth: it is informative only for small
+  graphs (`gamma_c` about 4.8 for batch-1 logistic regression, whose gradients are at most 1), its
+  hypotheses are out of reach for mnist_mlp, mnist_flow and tiny_shakespeare for any realistic weights,
+  and it covers the CPU path only, where no published run is made. What the shipped models rest on is the
+  proved per-kernel clauses and the chain rule over the reals. "What the composed bound says, and what it
+  does not" gives the numbers and the reasons.
 - **`permute4`'s index bound.** It stays a run-time check (see "The CPU reference kernels"): a bad call
   aborts and never touches memory.
 - **Adam beyond one element.** `adam` has no slice-level clause, and the optimizer's step is outside the
