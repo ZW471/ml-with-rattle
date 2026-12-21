@@ -386,6 +386,19 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
+- **The composed bound, over the reals.** `crates/rt_tensor/specs/Calculus/Compose.antt` compares a
+  computed run of the arena (`Run`: every node's computed value, the local gradients the backward kernels
+  compute, the gradients the accumulation leaves) with the exact model, given each node's perturbation
+  data at the range `(B m, M m)` of its exact inputs and the kernels' residuals as hypotheses (`kappa m D`
+  for a forward kernel whose inputs are within `D`, `kappa' id D G` for a backward kernel whose upstream
+  gradient is at most `G`, `alpha id m S` for an accumulation of terms at most `S`). `fwd_close` proves
+  every node's computed value within `delta m` of the exact one, with `delta` 0 on a parameter or an input
+  and `LF Din + kappa m Din` otherwise (`Din` the largest `delta` of the node's inputs, the margins
+  `Din + Din <= M` assumed). `bwd_close` proves the gradients the run's walk leaves within `gamma` of those
+  `bwd` leaves, the gradients `graph_chain_rule` proves are the derivative: `gamma` and the bound `GB` on
+  the exact gradients come from a walk that mirrors `bwd`, starting from `GB = 1` on the loss, in which a
+  processed node with bounds `g` and `e` adds to each input it pushes to `JB g` to `GB` and
+  `LJ g Din + JB e + kappa' id Din (g + e)` to `gamma` per position, plus one `alpha` per accumulation.
 
 ## What is not proved yet, and how it is covered instead
 

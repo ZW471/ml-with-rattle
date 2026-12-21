@@ -52,6 +52,7 @@ pub mod NodesFlow
 pub mod Attention
 pub mod AttentionBwd
 pub mod Perturb
+pub mod Compose
 
 -- -1.0
 abbrev pub minus_one : Float
