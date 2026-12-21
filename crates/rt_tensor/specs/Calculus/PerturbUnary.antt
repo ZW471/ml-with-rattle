@@ -1,0 +1,726 @@
+-- The perturbation data (`PerturbSem`) of the eighteen unary operations, as `sem_of` instantiates them
+-- (`NodesUnaryDom.antt`). Every one is built by `unary_perturb` from the node's view (`UnaryView`: its
+-- sizes and its formulas coordinate by coordinate) and a record of one-coordinate bounds (`UnaryBounds`):
+-- the range of one coordinate, and the bounds and Lipschitz constants of f and f' there.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Analysis.Exp use exp, exp_mono, exp_nonneg
+from reals.Analysis.Log use log
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-pos, sqrt_nonneg
+from reals.Analysis.Trig use cos, cos_lipschitz, cos_size, sin, sin_lipschitz, sin_size
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, min, neg, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_of_≤_of_<, ≤_of_<
+from reals.Field.Strict use square-pos
+use reals.Solver.Order as Ord
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, of_≡, ring, ◌&◌, ◌✕◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use
+    Up, abs_d, abs_sem, abs_sem-view, add_scalar_sem, add_scalar_sem-view, clamp_d, clamp_good, clamp_sem,
+    clamp_sem-view, cos_sem, cos_sem-view, exp_sem, exp_sem-view, log_sem, log_sem-view, neg_sem, neg_sem-view,
+    pow_sem, pow_sem-view, recip_sem, recip_sem-view, relu_d, relu_good, relu_sem, relu_sem-view, rsqrt_sem,
+    rsqrt_sem-view, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem,
+    sin_sem-view, sqrt_sem, sqrt_sem-view, square_sem, square_sem-view, tanh_sem, tanh_sem-view
+from Rattle.rt_tensor.specs.Calculus.Perturb use NearIns, PerturbSem
+from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use
+    abs_hi, abs_le, abs_lip, abs_lo, abs_nn, abs_side_same, abs_side_size, apart_of_abs, apart_of_margin,
+    clamp_lip, clamp_pick, clamp_side_same, clamp_side_size, clamp_size, exp_lip, log_lip, log_size, margin_near,
+    max_lip, mul_bound, mul_change, one_le, pinv_eq, pinv_size, pos_of_bound, pow_lip, pow_size, powd_lip,
+    powd_size, recip_lip, relu_pick, relu_side_same, relu_side_size, relu_size, rinv_lip, rinv_size, rinvd_lip,
+    rinvd_size, rs_lip, rs_size, same_zero, sig_lip, sig_size, sigd_lip, sigd_size, silu_lip, silu_size, silud_lip,
+    silud_size, size_near, size_within, sqrt_big, sqrt_le, sqrt_lip, tanh_lip, tanh_size, tanhd_lip, tanhd_size
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
+from Rattle.rt_tensor.specs.Calculus.Unary use tanh
+from std.Logic use inr
+from std.Path use subst, sym, ◌≡◌
+
+-- ---- 1. the bounds of one coordinate
+
+-- the range P B m of one coordinate (dom and sm follow from it for 0 < m, and it survives a move by d < m
+-- with the bound raised and the margin lowered by d), the constants, and the four bounds: f at a point in
+-- range; f, f' and the change of f' near one (within d, d + d ≤ m), for every domain and smoothness proof
+pub record UnaryBounds (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ) (f' : (u : ℝ) → D u → G u → ℝ)
+    : Type 2 where
+  pub P : ℝ → ℝ → ℝ → Type 0
+  pub P_dom : (B m u : ℝ) → 𝟘 < m → P B m u → D u
+  pub P_sm : (B m u : ℝ) → 𝟘 < m → P B m u → G u
+  pub P_near : (B m d u u' : ℝ) → P B m u → 𝟘 ≤ d → d < m → abs (u - u') ≤ d → P (B + d) (m - d) u'
+  pub FB : ℝ → ℝ → ℝ
+  pub LF : ℝ → ℝ → ℝ
+  pub JB : ℝ → ℝ → ℝ
+  pub LJ : ℝ → ℝ → ℝ
+  pub fb : (B m u : ℝ) → 𝟘 < m → P B m u → (h : D u) → abs (f u h) ≤ FB B m
+  pub lf : (B m d u u' : ℝ) → 𝟘 < m → P B m u → (h : D u) (h' : D u') → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+      → abs (f u h - f u' h') ≤ LF B m * d
+  pub jb : (B m d u u' : ℝ) → 𝟘 < m → P B m u → (h' : D u') (g' : G u') → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+      → abs (f' u' h' g') ≤ JB B m
+  pub lj : (B m d u u' : ℝ) → 𝟘 < m → P B m u → (h : D u) (g : G u) (h' : D u') (g' : G u') → 𝟘 ≤ d → d + d ≤ m
+      → abs (u - u') ≤ d → abs (f' u h g - f' u' h' g') ≤ LJ B m * d
+
+-- ---- 2. the arithmetic of the generic construction
+
+-- two sides rewritten
+pub abs_sides : (a a' b b' e : ℝ) → a ≡ a' → b ≡ b' → abs (a' - b') ≤ e → abs (a - b) ≤ e
+abs_sides a a' b b' e p q h = subst (λ z. abs (z - b) ≤ e) (sym p) (subst (λ z. abs (a' - z) ≤ e) (sym q) h)
+
+pub abs_side : (a a' e : ℝ) → a ≡ a' → abs a' ≤ e → abs a ≤ e
+abs_side a a' e p h = subst (λ z. abs z ≤ e) (sym p) h
+
+-- the point itself is at distance 0, and 0 + 0 ≤ m
+pub zero_dist : (m : ℝ) → 𝟘 < m → (◌≤◌ {R = ℝ} 𝟘 𝟘) × (𝟘 + 𝟘 ≤ m)
+zero_dist m pm =
+    let h = ≤_of_< 𝟘 m pm in (lin tt (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt)
+
+pub abs_self : (u : ℝ) → abs (u - u) ≤ 𝟘
+abs_self u = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- ---- 3. the generic construction
+
+-- the input coordinate c of a unary node moved by at most d
+pub near0 : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → G u → ℝ) (V : UnaryView S n D G f f') (ins ins' : ℕ → RT) (d : ℝ)
+    → NearIns S ins ins' d → (c : ℕ) → c <ℕ n → abs (ins 0 c - ins' 0 c) ≤ d
+near0 S n D G f f' V ins ins' d near c l =
+    let one : 0 <ℕ 1 = omega in
+    near 0 (subst (λ k. 0 <ℕ k) (sym V.ar) one) c (subst (λ k. c <ℕ k) (sym (V.size_in 0)) l)
+
+pub unary_perturb : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (G : ℝ → Type 1) (f : (u : ℝ) → D u → ℝ)
+    (f' : (u : ℝ) → D u → G u → ℝ) → UnaryView S n D G f f' → UnaryBounds D G f f' → PerturbSem S
+unary_perturb S n D G f f' V U = record {
+  Range = λ B m ins. Up ((c : ℕ) → c <ℕ n → U.P B m (ins 0 c));
+  dom = λ B m ins pm r. V.dom ins (λ c l. U.P_dom B m (ins 0 c) pm (r.down c l));
+  sm = λ B m ins pm r. V.sm ins (λ c l. U.P_sm B m (ins 0 c) pm (r.down c l));
+  range_near = λ B m d ins ins' r d0 dm near.
+    record { down = λ c l. U.P_near B m d (ins 0 c) (ins' 0 c) (r.down c l) d0 dm (near0 S n D G f f' V ins ins' d near c l) };
+  FB = U.FB;
+  LF = U.LF;
+  JB = U.JB;
+  LJ = U.LJ;
+  fwd_bound = λ B m ins pm r c l.
+    let l' : c <ℕ n = subst (λ k. c <ℕ k) V.size l in
+    let dm = V.dom ins (λ c l. U.P_dom B m (ins 0 c) pm (r.down c l)) in
+    abs_side _ _ _ (V.fwd ins dm c l') (U.fb B m (ins 0 c) pm (r.down c l') (V.dom_at ins dm c l'));
+  fwd_lip = λ B m d ins ins' pm r d' d0 dd near c l.
+    let l' : c <ℕ n = subst (λ k. c <ℕ k) V.size l in
+    let dm = V.dom ins (λ c l. U.P_dom B m (ins 0 c) pm (r.down c l)) in
+    abs_sides _ _ _ _ _ (V.fwd ins dm c l') (V.fwd ins' d' c l')
+      (U.lf B m d (ins 0 c) (ins' 0 c) pm (r.down c l') (V.dom_at ins dm c l') (V.dom_at ins' d' c l') d0 dd
+        (near0 S n D G f f' V ins ins' d near c l'));
+  vjp_bound = λ B m g ins pm r dout w p lp c l.
+    let l' : c <ℕ n = subst (λ k. c <ℕ k) (V.size_in p) l in
+    let dm = V.dom ins (λ c l. U.P_dom B m (ins 0 c) pm (r.down c l)) in
+    let sm = V.sm ins (λ c l. U.P_sm B m (ins 0 c) pm (r.down c l)) in
+    let z = zero_dist m pm in
+    abs_side _ _ _ (V.vjp ins dm sm dout p c l')
+      (mul_bound _ _ g (U.JB B m) (w c (subst (λ k. c <ℕ k) (sym V.size) l'))
+        (U.jb B m 𝟘 (ins 0 c) (ins 0 c) pm (r.down c l') (V.dom_at ins dm c l') (V.sm_at ins sm c l') z.0 z.1
+          (abs_self (ins 0 c))));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dd near w ne p lp c l.
+    let l' : c <ℕ n = subst (λ k. c <ℕ k) (V.size_in p) l in
+    let ln : c <ℕ S.n = subst (λ k. c <ℕ k) (sym V.size) l' in
+    let dm = V.dom ins (λ c l. U.P_dom B m (ins 0 c) pm (r.down c l)) in
+    let sm = V.sm ins (λ c l. U.P_sm B m (ins 0 c) pm (r.down c l)) in
+    let nr = near0 S n D G f f' V ins ins' d near c l' in
+    abs_sides _ _ _ _ _ (V.vjp ins dm sm dout p c l') (V.vjp ins' d' s' dout' p c l')
+      (mul_change _ _ _ _ g e (U.LJ B m) (U.JB B m) d (w c ln) (ne c ln)
+        (U.lj B m d (ins 0 c) (ins' 0 c) pm (r.down c l') (V.dom_at ins dm c l') (V.sm_at ins sm c l')
+          (V.dom_at ins' d' c l') (V.sm_at ins' s' c l') d0 dd nr)
+        (U.jb B m d (ins 0 c) (ins' 0 c) pm (r.down c l') (V.dom_at ins' d' c l') (V.sm_at ins' s' c l') d0 dd nr)); }
+
+-- ---- 4. the smooth operations: one coordinate is in range when |u| ≤ B, with no margin; a point moved by
+-- d ≤ m / 2 has size at most B + m, which the constants of f and f' near it are taken at
+
+-- the point and the moved point, both of size at most B + m
+pub wide : (B m d u u' : ℝ) → 𝟘 < m → abs u ≤ B → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+    → (abs u ≤ B + m) × (abs u' ≤ B + m)
+wide B m d u u' pm r d0 dd k =
+    (lin (r & ≤_of_< 𝟘 m pm) (reify atom) unfold follows in tt, size_within B m d u u' r d0 dd k)
+
+-- a bound L |u - u'| with L ≥ 0 is a bound L d
+pub scale_dist : (x L u u' d : ℝ) → 𝟘 ≤ L → x ≤ L * abs (u - u') → abs (u - u') ≤ d → x ≤ L * d
+scale_dist x L u u' d hL h k = lin (h & hL ✕ k) (reify atom) unfold follows in tt
+
+-- neg: FB = B, LF = 1, JB = 1, LJ = 0
+pub neg_lf : (u u' d : ℝ) → abs (u - u') ≤ d → abs (neg u - neg u') ≤ 𝟙 * d
+neg_lf u u' d k =
+    let all = k & abs_hi (u - u') & abs_lo (u - u') in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub neg_jb : abs (neg (𝟙 {R = ℝ})) ≤ 𝟙
+neg_jb = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+pub neg_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. neg u) (λ u h g. neg 𝟙)
+neg_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. subst (λ z. z ≤ B) (sym (Ord.abs-neg ℝ_algebra u)) r;
+  lf = λ B m d u u' pm r h h' d0 dd k. neg_lf u u' d k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. neg_jb;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. same_zero (neg 𝟙) d; }
+
+pub neg_perturb : (x n : ℕ) → PerturbSem (neg_sem x n)
+neg_perturb x n = unary_perturb (neg_sem x n) n _ _ _ _ (neg_sem-view x n) neg_bounds
+
+-- exp: FB = exp B, LF = JB = LJ = exp (B + m)
+pub exp_fb : (R u : ℝ) → abs u ≤ R → abs (exp u) ≤ exp R
+exp_fb R u r =
+    let e = Ord.abs_of_nonneg ℝ_algebra (exp u) (exp_nonneg u) in
+    lin (of_≡ e & exp_mono u R (lin (r & abs_hi u) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt
+
+pub exp_lf : (B m d u u' : ℝ) → 𝟘 < m → abs u ≤ B → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+    → abs (exp u - exp u') ≤ exp (B + m) * d
+exp_lf B m d u u' pm r d0 dd k =
+    let (w, w') = wide B m d u u' pm r d0 dd k in
+    let up : (v : ℝ) → abs v ≤ B + m → exp v ≤ exp (B + m) =
+      λ v h. exp_mono v (B + m) (lin (h & abs_hi v) (reify atom) unfold follows in tt) in
+    scale_dist _ _ u u' d (exp_nonneg (B + m)) (exp_lip u u' (exp (B + m)) (up u w) (up u' w')) k
+
+pub exp_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. exp u) (λ u h g. exp u)
+exp_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. exp B;
+  LF = λ B m. exp (B + m);
+  JB = λ B m. exp (B + m);
+  LJ = λ B m. exp (B + m);
+  fb = λ B m u pm r h. exp_fb B u r;
+  lf = λ B m d u u' pm r h h' d0 dd k. exp_lf B m d u u' pm r d0 dd k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. exp_fb (B + m) u' (wide B m d u u' pm r d0 dd k).1;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. exp_lf B m d u u' pm r d0 dd k; }
+
+pub exp_perturb : (x n : ℕ) → PerturbSem (exp_sem x n)
+exp_perturb x n = unary_perturb (exp_sem x n) n _ _ _ _ (exp_sem-view x n) exp_bounds
+
+-- square u u: FB = B B, LF = 2 (B + m), JB = 2 (B + m), LJ = 2
+pub square_lf : (B m d u u' : ℝ) → 𝟘 < m → abs u ≤ B → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+    → abs (u * u - u' * u') ≤ whole 2 * (B + m) * d
+square_lf B m d u u' pm r d0 dd k =
+    let (w, w') = wide B m d u u' pm r d0 dd k in
+    let split : u * u - u' * u' ≡ (u - u') * (u + u') = ring (reify atom) unfold alike in tt in
+    let s : abs (u + u') ≤ whole 2 * (B + m) =
+      abs_le _ _ (lin (w & w' & abs_hi u & abs_hi u') (reify atom) unfold follows in tt)
+        (lin (w & w' & abs_lo u & abs_lo u') (reify atom) unfold follows in tt) in
+    subst (λ z. abs z ≤ whole 2 * (B + m) * d) (sym split)
+      (lin (mul_bound (u - u') (u + u') d _ k s) (reify atom) unfold follows in tt)
+
+pub square_jb : (R u : ℝ) → abs u ≤ R → abs (whole 2 * u) ≤ whole 2 * R
+square_jb R u r =
+    abs_le _ _ (lin (r & abs_hi u) (reify atom) unfold follows in tt) (lin (r & abs_lo u) (reify atom) unfold follows in tt)
+
+pub square_lj : (u u' d : ℝ) → abs (u - u') ≤ d → abs (whole 2 * u - whole 2 * u') ≤ whole 2 * d
+square_lj u u' d k =
+    abs_le _ _ (lin (k & abs_hi (u - u')) (reify atom) unfold follows in tt)
+      (lin (k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+
+pub square_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * u) (λ u h g. whole 2 * u)
+square_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. B * B;
+  LF = λ B m. whole 2 * (B + m);
+  JB = λ B m. whole 2 * (B + m);
+  LJ = λ B m. whole 2;
+  fb = λ B m u pm r h. mul_bound u u B B r r;
+  lf = λ B m d u u' pm r h h' d0 dd k. square_lf B m d u u' pm r d0 dd k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. square_jb (B + m) u' (wide B m d u u' pm r d0 dd k).1;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. square_lj u u' d k; }
+
+pub square_perturb : (x n : ℕ) → PerturbSem (square_sem x n)
+square_perturb x n = unary_perturb (square_sem x n) n _ _ _ _ (square_sem-view x n) square_bounds
+
+-- scale u p: FB = B |p|, LF = |p|, JB = |p|, LJ = 0
+pub scale_lf : (p u u' d : ℝ) → abs (u - u') ≤ d → abs (u * p - u' * p) ≤ abs p * d
+scale_lf p u u' d k =
+    let split : u * p - u' * p ≡ (u - u') * p = ring (reify atom) unfold alike in tt in
+    subst (λ z. abs z ≤ abs p * d) (sym split) (mul_bound (u - u') p d (abs p) k (lin tt (reify atom) unfold follows in tt))
+
+pub scale_bounds : (p : ℝ) → UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * p) (λ u h g. p)
+scale_bounds p = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. B * abs p;
+  LF = λ B m. abs p;
+  JB = λ B m. abs p;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. lin (mul_bound u p B (abs p) r (lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt;
+  lf = λ B m d u u' pm r h h' d0 dd k. scale_lf p u u' d k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. lin tt (reify atom) unfold follows in tt;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. same_zero p d; }
+
+pub scale_perturb : (x n : ℕ) (p : ℝ) → PerturbSem (scale_sem x n p)
+scale_perturb x n p = unary_perturb (scale_sem x n p) n _ _ _ _ (scale_sem-view x n p) (scale_bounds p)
+
+-- add_scalar u + p: FB = B + |p|, LF = 1, JB = 1, LJ = 0
+pub add_fb : (B p u : ℝ) → abs u ≤ B → abs (u + p) ≤ B + abs p
+add_fb B p u r =
+    let all = r & abs_hi u & abs_lo u & abs_hi p & abs_lo p in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub add_lf : (p u u' d : ℝ) → abs (u - u') ≤ d → abs (u + p - (u' + p)) ≤ 𝟙 * d
+add_lf p u u' d k =
+    abs_le _ _ (lin (k & abs_hi (u - u')) (reify atom) unfold follows in tt)
+      (lin (k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+
+pub one_size : abs (𝟙 {R = ℝ}) ≤ 𝟙
+one_size = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+pub add_scalar_bounds : (p : ℝ) → UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u + p) (λ u h g. 𝟙)
+add_scalar_bounds p = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. B + abs p;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. add_fb B p u r;
+  lf = λ B m d u u' pm r h h' d0 dd k. add_lf p u u' d k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. one_size;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. same_zero 𝟙 d; }
+
+pub add_scalar_perturb : (x n : ℕ) (p : ℝ) → PerturbSem (add_scalar_sem x n p)
+add_scalar_perturb x n p =
+    unary_perturb (add_scalar_sem x n p) n _ _ _ _ (add_scalar_sem-view x n p) (add_scalar_bounds p)
+
+-- sigmoid: FB = LF = JB = LJ = 1
+pub unit_dist : (x u u' d : ℝ) → x ≤ abs (u - u') → abs (u - u') ≤ d → x ≤ 𝟙 * d
+unit_dist x u u' d h k = lin (h & k) (reify atom) unfold follows in tt
+
+pub sigmoid_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. sigmoid u)
+    (λ u h g. sigmoid u * (𝟙 - sigmoid u))
+sigmoid_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. 𝟙;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟙;
+  fb = λ B m u pm r h. sig_size u;
+  lf = λ B m d u u' pm r h h' d0 dd k. unit_dist _ u u' d (sig_lip u u') k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. sigd_size u';
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. unit_dist _ u u' d (sigd_lip u u') k; }
+
+pub sigmoid_perturb : (x n : ℕ) → PerturbSem (sigmoid_sem x n)
+sigmoid_perturb x n = unary_perturb (sigmoid_sem x n) n _ _ _ _ (sigmoid_sem-view x n) sigmoid_bounds
+
+-- SiLU u σ u: FB = B, LF = B + m + 1, JB = B + m + 1, LJ = B + m + 2
+pub silu_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. u * sigmoid u)
+    (λ u h g. sigmoid u * (𝟙 + u * (𝟙 - sigmoid u)))
+silu_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. B;
+  LF = λ B m. B + m + 𝟙;
+  JB = λ B m. B + m + 𝟙;
+  LJ = λ B m. B + m + whole 2;
+  fb = λ B m u pm r h. silu_size u B r;
+  lf = λ B m d u u' pm r h h' d0 dd k. silu_lip u u' (B + m) d (wide B m d u u' pm r d0 dd k).1 k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. silud_size u' (B + m) (wide B m d u u' pm r d0 dd k).1;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. silud_lip u u' (B + m) d (wide B m d u u' pm r d0 dd k).1 k; }
+
+pub silu_perturb : (x n : ℕ) → PerturbSem (silu_sem x n)
+silu_perturb x n = unary_perturb (silu_sem x n) n _ _ _ _ (silu_sem-view x n) silu_bounds
+
+-- tanh: FB = 1, LF = 4, JB = 1, LJ = 8
+pub tanh_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. tanh u) (λ u h g. 𝟙 - tanh u * tanh u)
+tanh_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. 𝟙;
+  LF = λ B m. whole 4;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. whole 8;
+  fb = λ B m u pm r h. tanh_size u;
+  lf = λ B m d u u' pm r h h' d0 dd k. scale_dist _ (whole 4) u u' d (lin tt (reify atom) unfold follows in tt) (tanh_lip u u') k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. tanhd_size u';
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    scale_dist _ (whole 8) u u' d (lin tt (reify atom) unfold follows in tt) (tanhd_lip u u') k; }
+
+pub tanh_perturb : (x n : ℕ) → PerturbSem (tanh_sem x n)
+tanh_perturb x n = unary_perturb (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) tanh_bounds
+
+-- sin and cos: FB = LF = JB = LJ = 1, from the library's sizes and Lipschitz bounds
+pub size_of : (x : ℝ) → x ≤± 𝟙 → abs x ≤ 𝟙
+size_of x h = abs_le _ _ h.1 (lin h.0 (reify atom) unfold follows in tt)
+
+pub dist_of : (u u' d : ℝ) → abs (u - u') ≤ d → u - u' ≤± d
+dist_of u u' d k = (lin (k & abs_lo (u - u')) (reify atom) unfold follows in tt, lin (k & abs_hi (u - u')) (reify atom) unfold follows in tt)
+
+pub lip_of : (y : ℝ) (d : ℝ) → y ≤± d → abs y ≤ 𝟙 * d
+lip_of y d h = abs_le _ _ (lin h.1 (reify atom) unfold follows in tt) (lin h.0 (reify atom) unfold follows in tt)
+
+pub sin_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. sin u) (λ u h g. cos u)
+sin_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. 𝟙;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟙;
+  fb = λ B m u pm r h. size_of _ (sin_size u);
+  lf = λ B m d u u' pm r h h' d0 dd k. lip_of _ d (sin_lipschitz u u' d (dist_of u u' d k));
+  jb = λ B m d u u' pm r h' g' d0 dd k. size_of _ (cos_size u');
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. lip_of _ d (cos_lipschitz u u' d (dist_of u u' d k)); }
+
+pub sin_perturb : (x n : ℕ) → PerturbSem (sin_sem x n)
+sin_perturb x n = unary_perturb (sin_sem x n) n _ _ _ _ (sin_sem-view x n) sin_bounds
+
+pub nsin_size : (u : ℝ) → abs (neg (sin u)) ≤ 𝟙
+nsin_size u = subst (λ z. z ≤ 𝟙) (sym (Ord.abs-neg ℝ_algebra (sin u))) (size_of _ (sin_size u))
+
+pub nsin_lip : (u u' d : ℝ) → abs (u - u') ≤ d → abs (neg (sin u) - neg (sin u')) ≤ 𝟙 * d
+nsin_lip u u' d k =
+    let h = sin_lipschitz u u' d (dist_of u u' d k) in
+    abs_le _ _ (lin h.0 (reify atom) unfold follows in tt) (lin h.1 (reify atom) unfold follows in tt)
+
+pub cos_bounds : UnaryBounds (λ u. Unit {0}) (λ u. Unit {1}) (λ u h. cos u) (λ u h g. neg (sin u))
+cos_bounds = record {
+  P = λ B m u. abs u ≤ B;
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. size_near B d u u' r k;
+  FB = λ B m. 𝟙;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟙;
+  fb = λ B m u pm r h. size_of _ (cos_size u);
+  lf = λ B m d u u' pm r h h' d0 dd k. lip_of _ d (cos_lipschitz u u' d (dist_of u u' d k));
+  jb = λ B m d u u' pm r h' g' d0 dd k. nsin_size u';
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. nsin_lip u u' d k; }
+
+pub cos_perturb : (x n : ℕ) → PerturbSem (cos_sem x n)
+cos_perturb x n = unary_perturb (cos_sem x n) n _ _ _ _ (cos_sem-view x n) cos_bounds
+
+-- ---- 5. the ops with a domain: one coordinate is in range when |u| ≤ B and 1 ≤ (u - m) B (for 1 / x,
+-- 1 ≤ (|u| - m) B), so u ≥ m + 1 / B. The constants are total functions of B and m, so 1 / m cannot be one
+-- of them: the range asks for the margin m on top of a distance 1 / B from the edge of the domain, which
+-- a move by d < m keeps, and 1 / u ≤ B holds on the whole moved range.
+
+pub B_nn : (B u : ℝ) → abs u ≤ B → 𝟘 ≤ B
+B_nn B u r = lin (r & abs_nn u) (reify atom) unfold follows in tt
+
+-- the margin's algebra, for x = u or x = |u|
+pub margin_here : (B m x : ℝ) → 𝟘 < m → 𝟘 ≤ B → 𝟙 ≤ (x - m) * B → (m ≤ x) × (𝟙 ≤ x * B)
+margin_here B m x pm hB k =
+    let p = ≤_of_< _ _ (pos_of_bound (x - m) B hB k) in
+    (lin p (reify atom) unfold follows in tt, lin (k & ≤_of_< 𝟘 m pm ✕ hB) (reify atom) unfold follows in tt)
+
+pub margin_moved : (B m d x x' : ℝ) → 𝟘 ≤ B → 𝟙 ≤ (x - m) * B → 𝟘 ≤ d → d + d ≤ m → x ≤ x' + d → 𝟙 ≤ x' * B
+margin_moved B m d x x' hB k d0 dd h =
+    let q : x - m ≤ x' = lin (h & d0 & dd) (reify atom) unfold follows in tt in
+    lin (k & q ✕ hB) (reify atom) unfold follows in tt
+
+pub margin_range : (B m d x x' : ℝ) → 𝟘 < m → 𝟘 ≤ B → 𝟙 ≤ (x - m) * B → 𝟘 ≤ d → x ≤ x' + d
+    → 𝟙 ≤ (x' - (m - d)) * (B + d)
+margin_range B m d x x' pm hB k d0 h =
+    let mx = (margin_here B m x pm hB k).0 in
+    let r : 𝟘 ≤ x' - m + d = lin (h & mx) (reify atom) unfold follows in tt in
+    lin (k & h ✕ hB & r ✕ d0) (reify atom) unfold follows in tt
+
+pub abs_moved : (u u' d : ℝ) → abs (u - u') ≤ d → abs u ≤ abs u' + d
+abs_moved u u' d k =
+    let all = k & abs_hi u' & abs_lo u' & abs_hi (u - u') & abs_lo (u - u') in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+-- for log, sqrt, 1 / sqrt and powers, on 0 < u
+pub pos_here : (B m u : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → (𝟘 ≤ B) × (𝟙 ≤ u * B) × (u ≤ B)
+pos_here B m u pm r =
+    let hB = B_nn B u r.0 in
+    (hB, (margin_here B m u pm hB r.1).1, lin (r.0 & abs_hi u) (reify atom) unfold follows in tt)
+
+pub pos_dom : (B m u : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → 𝟘 < u
+pos_dom B m u pm r = let (hB, uB, uleB) = pos_here B m u pm r in pos_of_bound u B hB uB
+
+pub pos_moved : (B m d u u' : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+    → (𝟙 ≤ u' * B) × (u' ≤ B + m)
+pos_moved B m d u u' pm r d0 dd k =
+    (margin_moved B m d u u' (B_nn B u r.0) r.1 d0 dd (lin (k & abs_hi (u - u')) (reify atom) unfold follows in tt),
+     lin (size_within B m d u u' r.0 d0 dd k & abs_hi u') (reify atom) unfold follows in tt)
+
+pub pos_range : (B m d u u' : ℝ) → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → 𝟘 ≤ d → d < m → abs (u - u') ≤ d
+    → (abs u' ≤ B + d) × (𝟙 ≤ (u' - (m - d)) * (B + d))
+pos_range B m d u u' r d0 dm k =
+    (size_near B d u u' r.0 k,
+     margin_range B m d u u' (<_of_≤_of_< 𝟘 d m d0 dm) (B_nn B u r.0) r.1 d0
+       (lin (k & abs_hi (u - u')) (reify atom) unfold follows in tt))
+
+-- log: Range |u| ≤ B, 1 ≤ (u - m) B; FB = B, LF = B, JB = B, LJ = B B
+pub log_bounds : UnaryBounds (λ u. 𝟘 < u) (λ u. Unit {1}) log (λ u h g. inv u (inr h))
+log_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (𝟙 ≤ (u - m) * B);
+  P_dom = λ B m u pm r. pos_dom B m u pm r;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. pos_range B m d u u' r d0 dm k;
+  FB = λ B m. B;
+  LF = λ B m. B;
+  JB = λ B m. B;
+  LJ = λ B m. B * B;
+  fb = λ B m u pm r h.
+    let (hB, uB, uleB) = pos_here B m u pm r in log_size u B B h uB uleB (lin tt (reify atom) unfold follows in tt);
+  lf = λ B m d u u' pm r h h' d0 dd k.
+    log_lip u u' B d h h' (pos_here B m u pm r).1 (pos_moved B m d u u' pm r d0 dd k).0 k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. pinv_size u' B h' (pos_moved B m d u u' pm r d0 dd k).0;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    recip_lip u u' _ _ B d (pinv_eq u h) (pinv_eq u' h') (pinv_size u B h (pos_here B m u pm r).1)
+      (pinv_size u' B h' (pos_moved B m d u u' pm r d0 dd k).0) k; }
+
+pub log_perturb : (x n : ℕ) → PerturbSem (log_sem x n)
+log_perturb x n = unary_perturb (log_sem x n) n _ _ _ _ (log_sem-view x n) log_bounds
+
+-- sqrt: Range as log; FB = B, LF = B, JB = B, LJ = B B B
+pub half_size : (x B : ℝ) → abs x ≤ B → abs (½ * x) ≤ B
+half_size x B r =
+    let all = r & abs_hi x & abs_lo x & abs_nn x in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub half_lip : (x y e : ℝ) → abs (x - y) ≤ e → abs (½ * x - ½ * y) ≤ e
+half_lip x y e r =
+    let all = r & abs_hi (x - y) & abs_lo (x - y) & abs_nn (x - y) in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+-- the roots of the point and the moved point are at least 1 / B, and B is at least 1
+pub roots : (B m d u u' : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → (h : 𝟘 < u) → (h' : 𝟘 < u') → 𝟘 ≤ d
+    → d + d ≤ m → abs (u - u') ≤ d → (𝟙 ≤ B) × (𝟙 ≤ sqrt u * B) × (𝟙 ≤ sqrt u' * B)
+roots B m d u u' pm r h h' d0 dd k =
+    let (hB, uB, uleB) = pos_here B m u pm r in
+    let B1 = one_le u B uB uleB hB in
+    (B1, sqrt_big u B (≤_of_< _ _ h) uB B1, sqrt_big u' B (≤_of_< _ _ h') (pos_moved B m d u u' pm r d0 dd k).0 B1)
+
+pub root_size : (B m u : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → (h : 𝟘 < u) → abs (sqrt u) ≤ B
+root_size B m u pm r h =
+    let (hB, uB, uleB) = pos_here B m u pm r in
+    let le = sqrt_le u B (≤_of_< _ _ h) uleB (one_le u B uB uleB hB) in
+    abs_le _ _ le (lin (sqrt_nonneg u & le) (reify atom) unfold follows in tt)
+
+pub sqrt_bounds : UnaryBounds (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. sqrt u) (λ u h g. ½ * inv (sqrt u) (inr (sqrt-pos u h)))
+sqrt_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (𝟙 ≤ (u - m) * B);
+  P_dom = λ B m u pm r. pos_dom B m u pm r;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. pos_range B m d u u' r d0 dm k;
+  FB = λ B m. B;
+  LF = λ B m. B;
+  JB = λ B m. B;
+  LJ = λ B m. B * B * B;
+  fb = λ B m u pm r h. root_size B m u pm r h;
+  lf = λ B m d u u' pm r h h' d0 dd k.
+    sqrt_lip u u' B d (≤_of_< _ _ h) (≤_of_< _ _ h') (B_nn B u r.0) (roots B m d u u' pm r h h' d0 dd k).1 k;
+  jb = λ B m d u u' pm r h' g' d0 dd k.
+    half_size _ B (rs_size u' B h' (roots B m d u u' pm r (pos_dom B m u pm r) h' d0 dd k).2);
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    let (B1, ru, ru') = roots B m d u u' pm r h h' d0 dd k in
+    lin (half_lip _ _ _ (rs_lip u u' B d h h' (B_nn B u r.0) ru ru' k)) (reify atom) unfold follows in tt; }
+
+pub sqrt_perturb : (x n : ℕ) → PerturbSem (sqrt_sem x n)
+sqrt_perturb x n = unary_perturb (sqrt_sem x n) n _ _ _ _ (sqrt_sem-view x n) sqrt_bounds
+
+-- 1 / sqrt: Range as log; FB = B, LF = B B B, JB = B B B, LJ = 2 B B (B B B)
+pub rsd_size : (x B : ℝ) → abs x ≤ B → abs (neg ½ * x * x * x) ≤ B * B * B
+rsd_size x B r =
+    let m2 = mul_bound x x B B r r in
+    let m3 = mul_bound (x * x) x (B * B) B m2 r in
+    let all = m3 & abs_hi (x * x * x) & abs_lo (x * x * x) & abs_nn (x * x * x) in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub rsd_lip : (x y B e : ℝ) → abs x ≤ B → abs y ≤ B → abs (x - y) ≤ e
+    → abs (neg ½ * x * x * x - neg ½ * y * y * y) ≤ whole 2 * (B * B) * e
+rsd_lip x y B e rx ry k =
+    let split : neg ½ * x * x * x - neg ½ * y * y * y ≡ neg ½ * ((x - y) * (x * x + x * y + y * y)) =
+      ring (reify atom) unfold alike in tt in
+    let s1 = mul_bound x x B B rx rx in
+    let s2 = mul_bound x y B B rx ry in
+    let s3 = mul_bound y y B B ry ry in
+    let sum : abs (x * x + x * y + y * y) ≤ whole 3 * (B * B) =
+      let all = s1 & s2 & s3 & abs_hi (x * x) & abs_lo (x * x) & abs_hi (x * y) & abs_lo (x * y) & abs_hi (y * y)
+        & abs_lo (y * y) in
+      abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    let m = mul_bound (x - y) _ e _ k sum in
+    let t = (x - y) * (x * x + x * y + y * y) in
+    let all = m & abs_hi t & abs_lo t & abs_nn t in
+    subst (λ z. abs z ≤ whole 2 * (B * B) * e) (sym split)
+      (abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt))
+
+pub rsqrt_bounds : UnaryBounds (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. inv (sqrt u) (inr (sqrt-pos u h)))
+    (λ u h g. neg ½ * inv (sqrt u) (inr (sqrt-pos u h)) * inv (sqrt u) (inr (sqrt-pos u h)) * inv (sqrt u) (inr (sqrt-pos u h)))
+rsqrt_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (𝟙 ≤ (u - m) * B);
+  P_dom = λ B m u pm r. pos_dom B m u pm r;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. pos_range B m d u u' r d0 dm k;
+  FB = λ B m. B;
+  LF = λ B m. B * B * B;
+  JB = λ B m. B * B * B;
+  LJ = λ B m. whole 2 * (B * B) * (B * B * B);
+  fb = λ B m u pm r h.
+    let (hB, uB, uleB) = pos_here B m u pm r in
+    rs_size u B h (sqrt_big u B (≤_of_< _ _ h) uB (one_le u B uB uleB hB));
+  lf = λ B m d u u' pm r h h' d0 dd k.
+    let (B1, ru, ru') = roots B m d u u' pm r h h' d0 dd k in
+    lin (rs_lip u u' B d h h' (B_nn B u r.0) ru ru' k) (reify atom) unfold follows in tt;
+  jb = λ B m d u u' pm r h' g' d0 dd k.
+    rsd_size _ B (rs_size u' B h' (roots B m d u u' pm r (pos_dom B m u pm r) h' d0 dd k).2);
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    let (B1, ru, ru') = roots B m d u u' pm r h h' d0 dd k in
+    lin (rsd_lip _ _ B _ (rs_size u B h ru) (rs_size u' B h' ru') (rs_lip u u' B d h h' (B_nn B u r.0) ru ru' k))
+      (reify atom) unfold follows in tt; }
+
+pub rsqrt_perturb : (x n : ℕ) → PerturbSem (rsqrt_sem x n)
+rsqrt_perturb x n = unary_perturb (rsqrt_sem x n) n _ _ _ _ (rsqrt_sem-view x n) rsqrt_bounds
+
+-- powers u ^ p: Range as log; FB = exp (|p| B), LF = exp (|p| (B + m)) |p| B, JB = |p| exp (|p - 1| (B + m)),
+-- LJ = |p| exp (|p - 1| (B + m)) |p - 1| B
+pub logs : (B m d u u' : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (u - m) * B) → (h : 𝟘 < u) → (h' : 𝟘 < u') → 𝟘 ≤ d
+    → d + d ≤ m → abs (u - u') ≤ d
+    → (abs (log u h) ≤ B + m) × (abs (log u' h') ≤ B + m) × (abs (log u h - log u' h') ≤ B * d)
+logs B m d u u' pm r h h' d0 dd k =
+    let (hB, uB, uleB) = pos_here B m u pm r in
+    let (uB', uleB') = pos_moved B m d u u' pm r d0 dd k in
+    let m0 = ≤_of_< 𝟘 m pm in
+    (log_size u B (B + m) h uB (lin (uleB & m0) (reify atom) unfold follows in tt) (lin m0 (reify atom) unfold follows in tt),
+     log_size u' B (B + m) h' uB' uleB' (lin m0 (reify atom) unfold follows in tt),
+     log_lip u u' B d h h' uB uB' k)
+
+pub pow_bounds : (p : ℝ) → UnaryBounds (λ u. 𝟘 < u) (λ u. Unit {1}) (λ u h. pow u h p) (λ u h g. p * pow u h (p - 𝟙))
+pow_bounds p = record {
+  P = λ B m u. (abs u ≤ B) × (𝟙 ≤ (u - m) * B);
+  P_dom = λ B m u pm r. pos_dom B m u pm r;
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k. pos_range B m d u u' r d0 dm k;
+  FB = λ B m. exp (abs p * B);
+  LF = λ B m. exp (abs p * (B + m)) * (abs p * B);
+  JB = λ B m. abs p * exp (abs (p - 𝟙) * (B + m));
+  LJ = λ B m. abs p * (exp (abs (p - 𝟙) * (B + m)) * (abs (p - 𝟙) * B));
+  fb = λ B m u pm r h.
+    let (hB, uB, uleB) = pos_here B m u pm r in
+    pow_size p u B h (log_size u B B h uB uleB (lin tt (reify atom) unfold follows in tt));
+  lf = λ B m d u u' pm r h h' d0 dd k.
+    let (L, L', D) = logs B m d u u' pm r h h' d0 dd k in pow_lip p u u' (B + m) B d h h' L L' D;
+  jb = λ B m d u u' pm r h' g' d0 dd k.
+    powd_size p u' (B + m) h' (logs B m d u u' pm r (pos_dom B m u pm r) h' d0 dd k).1;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    let (L, L', D) = logs B m d u u' pm r h h' d0 dd k in powd_lip p u u' (B + m) B d h h' L L' D; }
+
+pub pow_perturb : (x n : ℕ) (p : ℝ) → PerturbSem (pow_sem x n p)
+pow_perturb x n p = unary_perturb (pow_sem x n p) n _ _ _ _ (pow_sem-view x n p) (pow_bounds p)
+
+-- 1 / x: Range |u| ≤ B, 1 ≤ (|u| - m) B; FB = B, LF = B B, JB = B B, LJ = 2 B B B
+pub nz_here : (B m u : ℝ) → 𝟘 < m → (abs u ≤ B) × (𝟙 ≤ (abs u - m) * B) → (m ≤ abs u) × (𝟙 ≤ abs u * B)
+nz_here B m u pm r = margin_here B m (abs u) pm (B_nn B u r.0) r.1
+
+pub nz_moved : (B m d u u' : ℝ) → (abs u ≤ B) × (𝟙 ≤ (abs u - m) * B) → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d
+    → 𝟙 ≤ abs u' * B
+nz_moved B m d u u' r d0 dd k = margin_moved B m d (abs u) (abs u') (B_nn B u r.0) r.1 d0 dd (abs_moved u u' d k)
+
+pub recip_bounds : UnaryBounds (λ u. u # 𝟘) (λ u. Unit {1}) inv (λ u h g. neg (inv (u * u) (inr (square-pos u h))))
+recip_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (𝟙 ≤ (abs u - m) * B);
+  P_dom = λ B m u pm r. apart_of_abs u (<_of_<_of_≤ 𝟘 m (abs u) pm (nz_here B m u pm r).0);
+  P_sm = λ B m u pm r. tt;
+  P_near = λ B m d u u' r d0 dm k.
+    (size_near B d u u' r.0 k,
+     margin_range B m d (abs u) (abs u') (<_of_≤_of_< 𝟘 d m d0 dm) (B_nn B u r.0) r.1 d0 (abs_moved u u' d k));
+  FB = λ B m. B;
+  LF = λ B m. B * B;
+  JB = λ B m. B * B;
+  LJ = λ B m. whole 2 * (B * B * B);
+  fb = λ B m u pm r h. rinv_size u B h (nz_here B m u pm r).1;
+  lf = λ B m d u u' pm r h h' d0 dd k. rinv_lip u u' B d h h' (nz_here B m u pm r).1 (nz_moved B m d u u' r d0 dd k) k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. rinvd_size u' B h' (nz_moved B m d u u' r d0 dd k);
+  lj = λ B m d u u' pm r h g h' g' d0 dd k.
+    rinvd_lip u u' B d h h' (nz_here B m u pm r).1 (nz_moved B m d u u' r d0 dd k) k; }
+
+pub recip_perturb : (x n : ℕ) → PerturbSem (recip_sem x n)
+recip_perturb x n = unary_perturb (recip_sem x n) n _ _ _ _ (recip_sem-view x n) recip_bounds
+
+-- ---- 6. the piecewise ops: one coordinate is in range when |u| ≤ B and it is at least m from every kink;
+-- a move by d ≤ m / 2 keeps it on the same side, so the derivative does not change there (LJ = 0)
+
+pub margin_shift : (m d u u' p : ℝ) → m ≤ abs (u - p) → abs (u - u') ≤ d → m - d ≤ abs (u' - p)
+margin_shift m d u u' p h k =
+    let all = abs_hi (u' - p) & abs_lo (u' - p) & abs_hi (u - u') & abs_lo (u - u') in
+    let t : abs (u - p) ≤ abs (u' - p) + abs (u - u') =
+      abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    lin (h & k & t) (reify atom) unfold follows in tt
+
+-- ReLU: Range |u| ≤ B, m ≤ |u|; FB = B, LF = 1, JB = 1, LJ = 0
+pub relu_bounds : UnaryBounds (λ u. Unit {0}) relu_good (λ u h. max u 𝟘) (λ u h g. relu_d u g)
+relu_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (m ≤ abs u);
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. record { down = relu_pick u (apart_of_abs u (<_of_<_of_≤ 𝟘 m (abs u) pm r.1)) };
+  P_near = λ B m d u u' r d0 dm k. (size_near B d u u' r.0 k, margin_near m d u u' r.1 k);
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. lin (relu_size u & r.0) (reify atom) unfold follows in tt;
+  lf = λ B m d u u' pm r h h' d0 dd k. unit_dist _ u u' d (max_lip u u' 𝟘) k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. relu_side_size u' g'.down;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. relu_side_same u u' m d g.down g'.down pm r.1 d0 dd k; }
+
+pub relu_perturb : (x n : ℕ) → PerturbSem (relu_sem x n)
+relu_perturb x n = unary_perturb (relu_sem x n) n _ _ _ _ (relu_sem-view x n) relu_bounds
+
+-- abs: Range |u| ≤ B, m ≤ |u|; FB = B, LF = 1, JB = 1, LJ = 0
+pub abs_bounds : UnaryBounds (λ u. Unit {0}) relu_good (λ u h. abs u) (λ u h g. abs_d u g)
+abs_bounds = record {
+  P = λ B m u. (abs u ≤ B) × (m ≤ abs u);
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r. record { down = relu_pick u (apart_of_abs u (<_of_<_of_≤ 𝟘 m (abs u) pm r.1)) };
+  P_near = λ B m d u u' r d0 dm k. (size_near B d u u' r.0 k, margin_near m d u u' r.1 k);
+  FB = λ B m. B;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. subst (λ z. z ≤ B) (sym (Ord.abs_of_nonneg ℝ_algebra (abs u) (abs_nn u))) r.0;
+  lf = λ B m d u u' pm r h h' d0 dd k. unit_dist _ u u' d (abs_lip u u') k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. abs_side_size u' g'.down;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. abs_side_same u u' m d g.down g'.down pm r.1 d0 dd k; }
+
+pub abs_perturb : (x n : ℕ) → PerturbSem (abs_sem x n)
+abs_perturb x n = unary_perturb (abs_sem x n) n _ _ _ _ (abs_sem-view x n) abs_bounds
+
+-- clamp min (max u p0) p1: Range |u| ≤ B, m ≤ |u - p0|, m ≤ |u - p1|; FB = B + |p0| + |p1|, LF = 1, JB = 1, LJ = 0
+pub clamp_bounds : (p0 p1 : ℝ) → UnaryBounds (λ u. Unit {0}) (clamp_good p0 p1) (λ u h. min (max u p0) p1)
+    (λ u h g. clamp_d p0 p1 u g)
+clamp_bounds p0 p1 = record {
+  P = λ B m u. (abs u ≤ B) × (m ≤ abs (u - p0)) × (m ≤ abs (u - p1));
+  P_dom = λ B m u pm r. tt;
+  P_sm = λ B m u pm r.
+    record { down = clamp_pick p0 p1 u (apart_of_margin u p0 m pm r.1) (apart_of_margin u p1 m pm r.2) };
+  P_near = λ B m d u u' r d0 dm k.
+    (size_near B d u u' r.0 k, margin_shift m d u u' p0 r.1 k, margin_shift m d u u' p1 r.2 k);
+  FB = λ B m. B + abs p0 + abs p1;
+  LF = λ B m. 𝟙;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. 𝟘;
+  fb = λ B m u pm r h. lin (clamp_size u p0 p1 & r.0) (reify atom) unfold follows in tt;
+  lf = λ B m d u u' pm r h h' d0 dd k. unit_dist _ u u' d (clamp_lip u u' p0 p1) k;
+  jb = λ B m d u u' pm r h' g' d0 dd k. clamp_side_size p0 p1 u' g'.down;
+  lj = λ B m d u u' pm r h g h' g' d0 dd k. clamp_side_same p0 p1 u u' m d g.down g'.down pm r.1 r.2 d0 dd k; }
+
+pub clamp_perturb : (x n : ℕ) (p0 p1 : ℝ) → PerturbSem (clamp_sem x n p0 p1)
+clamp_perturb x n p0 p1 = unary_perturb (clamp_sem x n p0 p1) n _ _ _ _ (clamp_sem-view x n p0 p1) (clamp_bounds p0 p1)

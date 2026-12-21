@@ -1,0 +1,606 @@
+-- The one-variable bounds behind the perturbation data of the unary operations (`PerturbUnary.antt`),
+-- over AnTT's reals: sizes and Lipschitz bounds of exp, the sigmoid, tanh, log, sqrt, 1 / sqrt, 1 / x,
+-- powers, and the piecewise ReLU, abs and clamp. Each Lipschitz bound is proved by algebra: exp from
+-- 1 + x ≤ exp x, the others from it and from the identities of their inverses.
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp_lower, exp_mono, exp_nonneg
+from reals.Analysis.Log use exp-log, log
+from reals.Analysis.PartialReal use log_step
+from reals.Analysis.Power use pow
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt-pos, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, min, neg, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, not-lt_of_≤, <_of_<_of_≤, <_of_gap, ≤_of_<
+from reals.Field.Strict use #_prop, <-max, inv-pos, inv_unique, pos_of_mul-pos, square-pos, sub-pos, zero-lt-one
+use reals.Solver.Order as Ord
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use denom-pos, sigmoid
+from Rattle.rt_tensor.specs.Calculus.Unary use cosh, cosh-pos, tanh
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_side, clamp_side, relu_side
+from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sizes
+
+-- the three facts about abs x that the solver reads
+pub abs_lo : (x : ℝ) → neg x ≤ abs x
+abs_lo x = Ord.neg-≤-abs ℝ_algebra x
+
+pub abs_hi : (x : ℝ) → x ≤ abs x
+abs_hi x = Ord.≤-abs ℝ_algebra x
+
+pub abs_nn : (x : ℝ) → 𝟘 ≤ abs x
+abs_nn x = Ord.abs_nonneg ℝ_algebra x
+
+pub abs_le : (x e : ℝ) → x ≤ e → neg x ≤ e → abs x ≤ e
+abs_le x e h k = Ord.abs-≤ ℝ_algebra x e h k
+
+-- a coordinate moved by d from one of size at most B has size at most B + d
+pub size_near : (B d u u' : ℝ) → abs u ≤ B → abs (u - u') ≤ d → abs u' ≤ B + d
+size_near B d u u' h k =
+    let all = h & k & abs_hi u & abs_lo u & abs_hi (u - u') & abs_lo (u - u') in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+-- and one moved by d ≤ m / 2 has size at most B + m
+pub size_within : (B m d u u' : ℝ) → abs u ≤ B → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d → abs u' ≤ B + m
+size_within B m d u u' h d0 dd k = lin (size_near B d u u' h k & d0 & dd) (reify atom) unfold follows in tt
+
+-- a product of two bounded numbers
+pub mul_bound : (a b A Bb : ℝ) → abs a ≤ A → abs b ≤ Bb → abs (a * b) ≤ Bb * A
+mul_bound a b A Bb h k =
+    let e : abs (a * b) ≡ abs a * abs b = Ord.abs-mul ℝ_algebra a b in
+    lin (of_≡ e & h ✕ k & abs_nn a ✕ k & h ✕ abs_nn b) (reify atom) unfold follows in tt
+
+-- a difference by its two one-sided bounds
+pub abs_sub_le : (a b e : ℝ) → a - b ≤ e → b - a ≤ e → abs (a - b) ≤ e
+abs_sub_le a b e h k = abs_le _ _ h (lin k (reify atom) unfold follows in tt)
+
+-- the change of a product a F when a moves by e and F by L d, with |a| ≤ g and |F'| ≤ J
+pub mul_change : (a a' F F' g e L J d : ℝ) → abs a ≤ g → abs (a - a') ≤ e → abs (F - F') ≤ L * d → abs F' ≤ J
+    → abs (a * F - a' * F') ≤ L * g * d + J * e
+mul_change a a' F F' g e L J d ha he hF hJ =
+    let split : a * F - a' * F' ≡ a * (F - F') + (a - a') * F' = ring (reify atom) unfold alike in tt in
+    let t = Ord.abs-add ℝ_algebra (a * (F - F')) ((a - a') * F') in
+    let m1 = mul_bound a (F - F') g (L * d) ha hF in
+    let m2 = mul_bound (a - a') F' e J he hJ in
+    subst (λ z. abs z ≤ L * g * d + J * e) (sym split) (lin (t & m1 & m2) (reify atom) unfold follows in tt)
+
+-- ---- 2. exp
+
+-- exp b (1 + (a - b)) ≤ exp a
+pub exp_tangent : (a b : ℝ) → exp b * (𝟙 + (a - b)) ≤ exp a
+exp_tangent a b =
+    let split : exp a ≡ exp b * exp (a - b) = ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add b (a - b) in
+    lin (of_≡ split & exp_nonneg b ✕ exp_lower (a - b)) (reify atom) unfold follows in tt
+
+-- exp moves at most E |a - b| when exp a and exp b are at most E
+pub exp_lip : (a b E : ℝ) → exp a ≤ E → exp b ≤ E → abs (exp a - exp b) ≤ E * abs (a - b)
+exp_lip a b E ha hb =
+    let t1 = exp_tangent a b in
+    let t2 = exp_tangent b a in
+    let all = t1 & t2 & exp_nonneg a ✕ abs_hi (a - b) & exp_nonneg b ✕ abs_lo (a - b) & ha ✕ abs_nn (a - b)
+      & hb ✕ abs_nn (a - b) in
+    abs_sub_le _ _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+-- ---- 3. the sigmoid: 0 ≤ σ ≤ 1, σ and σ (1 - σ) are 1-Lipschitz
+
+pub sig_eq : (u : ℝ) → (𝟙 + exp (neg u)) * sigmoid u ≡ 𝟙
+sig_eq u = mul-inv _ (inr (denom-pos u))
+
+pub sig_nn : (u : ℝ) → 𝟘 ≤ sigmoid u
+sig_nn u = ≤_of_< _ _ (inv-pos _ (inr (denom-pos u)) (denom-pos u))
+
+pub sig_le : (u : ℝ) → sigmoid u ≤ 𝟙
+sig_le u = lin (of_≡ (sig_eq u) & exp_nonneg (neg u) ✕ sig_nn u) (reify atom) unfold follows in tt
+
+pub sig_size : (u : ℝ) → abs (sigmoid u) ≤ 𝟙
+sig_size u =
+    let all = sig_nn u & sig_le u in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub sig_lip : (a b : ℝ) → abs (sigmoid a - sigmoid b) ≤ abs (a - b)
+sig_lip a b =
+    let ea = sig_eq a in
+    let eb = sig_eq b in
+    let na = exp_nonneg (neg a) in
+    let nb = exp_nonneg (neg b) in
+    let L0 = exp_lip (neg b) (neg a) (exp (neg a) + exp (neg b)) (lin na (reify atom) unfold follows in tt)
+      (lin nb (reify atom) unfold follows in tt) in
+    let flip : abs (neg b - neg a) ≡ abs (a - b) = ap abs (ring (reify atom) unfold alike in tt) in
+    let L = subst (λ z. abs (exp (neg b) - exp (neg a)) ≤ (exp (neg a) + exp (neg b)) * z) flip L0 in
+    let eqs = multiple (sigmoid b) (of_≡ ea) & multiple (sigmoid a) (of_≡ eb) in
+    let K0 : 𝟘 ≤ sigmoid a * sigmoid b = lin (sig_nn a ✕ sig_nn b) (reify atom) unfold follows in tt in
+    let W : sigmoid a * sigmoid b * (exp (neg a) + exp (neg b)) ≤ 𝟙 =
+      lin (eqs & sig_le a ✕ sig_le b & K0) (reify atom) unfold follows in tt in
+    let all = eqs & K0 ✕ abs_hi (exp (neg b) - exp (neg a)) & K0 ✕ abs_lo (exp (neg b) - exp (neg a)) & K0 ✕ L
+      & W ✕ abs_nn (a - b) in
+    abs_sub_le _ _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+-- the derivative σ (1 - σ)
+pub sigd_size : (u : ℝ) → abs (sigmoid u * (𝟙 - sigmoid u)) ≤ 𝟙
+sigd_size u =
+    let all = sig_nn u & sig_le u & sig_nn u ✕ sig_le u & sig_nn u ✕ sig_nn u in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub sigd_lip : (a b : ℝ) → abs (sigmoid a * (𝟙 - sigmoid a) - sigmoid b * (𝟙 - sigmoid b)) ≤ abs (a - b)
+sigd_lip a b =
+    let split : sigmoid a * (𝟙 - sigmoid a) - sigmoid b * (𝟙 - sigmoid b)
+        ≡ (sigmoid a - sigmoid b) * (𝟙 - sigmoid a - sigmoid b) = ring (reify atom) unfold alike in tt in
+    let all = sig_nn a & sig_le a & sig_nn b & sig_le b in
+    let mid : abs (𝟙 - sigmoid a - sigmoid b) ≤ 𝟙 =
+      abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    let m = mul_bound _ _ _ _ (sig_lip a b) mid in
+    subst (λ z. abs z ≤ abs (a - b)) (sym split) (lin m (reify atom) unfold follows in tt)
+
+-- ---- 4. SiLU u σ u, derivative σ (1 + u (1 - σ)), at points of size at most R
+
+pub silu_size : (u R : ℝ) → abs u ≤ R → abs (u * sigmoid u) ≤ R
+silu_size u R h = lin (mul_bound u (sigmoid u) R 𝟙 h (sig_size u)) (reify atom) unfold follows in tt
+
+pub silu_lip : (u u' R d : ℝ) → abs u' ≤ R → abs (u - u') ≤ d → abs (u * sigmoid u - u' * sigmoid u') ≤ (R + 𝟙) * d
+silu_lip u u' R d h k =
+    let split : u * sigmoid u - u' * sigmoid u' ≡ (u - u') * sigmoid u + u' * (sigmoid u - sigmoid u') =
+      ring (reify atom) unfold alike in tt in
+    let t = Ord.abs-add ℝ_algebra ((u - u') * sigmoid u) (u' * (sigmoid u - sigmoid u')) in
+    let m1 = mul_bound (u - u') (sigmoid u) d 𝟙 k (sig_size u) in
+    let sd : abs (sigmoid u - sigmoid u') ≤ d = lin (sig_lip u u' & k) (reify atom) unfold follows in tt in
+    let m2 = mul_bound u' (sigmoid u - sigmoid u') R d h sd in
+    subst (λ z. abs z ≤ (R + 𝟙) * d) (sym split) (lin (t & m1 & m2) (reify atom) unfold follows in tt)
+
+pub silud_size : (u R : ℝ) → abs u ≤ R → abs (sigmoid u * (𝟙 + u * (𝟙 - sigmoid u))) ≤ R + 𝟙
+silud_size u R h =
+    let split : sigmoid u * (𝟙 + u * (𝟙 - sigmoid u)) ≡ sigmoid u + u * (sigmoid u * (𝟙 - sigmoid u)) =
+      ring (reify atom) unfold alike in tt in
+    let t = Ord.abs-add ℝ_algebra (sigmoid u) (u * (sigmoid u * (𝟙 - sigmoid u))) in
+    let m = mul_bound u (sigmoid u * (𝟙 - sigmoid u)) R 𝟙 h (sigd_size u) in
+    subst (λ z. abs z ≤ R + 𝟙) (sym split) (lin (t & m & sig_size u) (reify atom) unfold follows in tt)
+
+pub silud_lip : (u u' R d : ℝ) → abs u' ≤ R → abs (u - u') ≤ d
+    → abs (sigmoid u * (𝟙 + u * (𝟙 - sigmoid u)) - sigmoid u' * (𝟙 + u' * (𝟙 - sigmoid u'))) ≤ (R + whole 2) * d
+silud_lip u u' R d h k =
+    let H = λ (w : ℝ). sigmoid w * (𝟙 - sigmoid w) in
+    let split : sigmoid u * (𝟙 + u * (𝟙 - sigmoid u)) - sigmoid u' * (𝟙 + u' * (𝟙 - sigmoid u'))
+        ≡ (sigmoid u - sigmoid u') + (u - u') * (sigmoid u * (𝟙 - sigmoid u))
+          + u' * (sigmoid u * (𝟙 - sigmoid u) - sigmoid u' * (𝟙 - sigmoid u')) =
+      ring (reify atom) unfold alike in tt in
+    let t1 = Ord.abs-add ℝ_algebra ((sigmoid u - sigmoid u') + (u - u') * (sigmoid u * (𝟙 - sigmoid u)))
+      (u' * (sigmoid u * (𝟙 - sigmoid u) - sigmoid u' * (𝟙 - sigmoid u'))) in
+    let t2 = Ord.abs-add ℝ_algebra (sigmoid u - sigmoid u') ((u - u') * (sigmoid u * (𝟙 - sigmoid u))) in
+    let m1 = mul_bound (u - u') (sigmoid u * (𝟙 - sigmoid u)) d 𝟙 k (sigd_size u) in
+    let hd : abs (sigmoid u * (𝟙 - sigmoid u) - sigmoid u' * (𝟙 - sigmoid u')) ≤ d =
+      lin (sigd_lip u u' & k) (reify atom) unfold follows in tt in
+    let m2 = mul_bound u' _ R d h hd in
+    subst (λ z. abs z ≤ (R + whole 2) * d) (sym split)
+      (lin (t1 & t2 & m1 & m2 & sig_lip u u' & k) (reify atom) unfold follows in tt)
+
+-- ---- 5. tanh = 2 σ (2 u) - 1: |tanh| ≤ 1, 4-Lipschitz; its derivative 1 - tanh² is at most 1 and 8-Lipschitz
+
+pub tanh_sig : (u : ℝ) → tanh u ≡ sigmoid (u + u) + sigmoid (u + u) - 𝟙
+tanh_sig u =
+    let ee : exp u * exp (neg u) ≡ 𝟙 = exp-neg u in
+    let e2 : exp (neg (u + u)) ≡ exp (neg u) * exp (neg u) =
+      ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add (neg u) (neg u) in
+    let es = sig_eq (u + u) in
+    let ci : cosh u * inv (cosh u) (inr (cosh-pos u)) ≡ 𝟙 = mul-inv _ (inr (cosh-pos u)) in
+    let X : exp u * sigmoid (u + u) + exp (neg u) * sigmoid (u + u) ≡ exp u =
+      to_≡ (lin (multiple (exp u) (of_≡ es) & multiple (sigmoid (u + u) * exp u) (of_≡ e2)
+        & multiple (exp (neg u) * sigmoid (u + u)) (of_≡ ee)) (reify atom) unfold follows in tt) in
+    to_≡ (lin (of_≡ ci & multiple (sigmoid (u + u)) (of_≡ ci) & multiple (inv (cosh u) (inr (cosh-pos u))) (of_≡ X))
+      (reify atom) unfold follows in tt)
+
+pub tanh_size : (u : ℝ) → abs (tanh u) ≤ 𝟙
+tanh_size u =
+    let all = of_≡ (tanh_sig u) & sig_nn (u + u) & sig_le (u + u) in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub tanh_lip : (a b : ℝ) → abs (tanh a - tanh b) ≤ whole 4 * abs (a - b)
+tanh_lip a b =
+    let L = sig_lip (a + a) (b + b) in
+    let two : abs (a + a - (b + b)) ≤ whole 2 * abs (a - b) =
+      abs_le _ _ (lin (abs_hi (a - b) & abs_lo (a - b)) (reify atom) unfold follows in tt)
+        (lin (abs_hi (a - b) & abs_lo (a - b)) (reify atom) unfold follows in tt) in
+    let all = of_≡ (tanh_sig a) & of_≡ (tanh_sig b) & L & two & abs_hi (sigmoid (a + a) - sigmoid (b + b))
+      & abs_lo (sigmoid (a + a) - sigmoid (b + b)) in
+    abs_sub_le _ _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub tanhd_size : (u : ℝ) → abs (𝟙 - tanh u * tanh u) ≤ 𝟙
+tanhd_size u =
+    let s = tanh_size u in
+    let hi : tanh u ≤ 𝟙 = lin (s & abs_hi (tanh u)) (reify atom) unfold follows in tt in
+    let lo : neg 𝟙 ≤ tanh u = lin (s & abs_lo (tanh u)) (reify atom) unfold follows in tt in
+    let all = hi ✕ lo & square (tanh u) in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub tanhd_lip : (a b : ℝ) → abs ((𝟙 - tanh a * tanh a) - (𝟙 - tanh b * tanh b)) ≤ whole 8 * abs (a - b)
+tanhd_lip a b =
+    let split : (𝟙 - tanh a * tanh a) - (𝟙 - tanh b * tanh b) ≡ (tanh a - tanh b) * (neg (tanh a) - tanh b) =
+      ring (reify atom) unfold alike in tt in
+    let all = tanh_size a & tanh_size b & abs_hi (tanh a) & abs_lo (tanh a) & abs_hi (tanh b) & abs_lo (tanh b) in
+    let two : abs (neg (tanh a) - tanh b) ≤ whole 2 =
+      abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    let m = mul_bound _ _ _ _ (tanh_lip a b) two in
+    subst (λ z. abs z ≤ whole 8 * abs (a - b)) (sym split) (lin m (reify atom) unfold follows in tt)
+
+-- ---- 6. the domain ops: a coordinate in range has |u| ≤ B and 1 ≤ (u - m) B, so u ≥ m + 1 / B; a point
+-- moved by d ≤ m / 2 keeps 1 ≤ u' B, which bounds 1 / u' by B
+
+-- a factor of a product at least 1, with a nonnegative other factor, is positive
+pub pos_of_bound : (x B : ℝ) → 𝟘 ≤ B → 𝟙 ≤ x * B → 𝟘 < x
+pos_of_bound x B hB h =
+    pos_of_mul-pos B x hB (<_of_<_of_≤ 𝟘 𝟙 (B * x) (zero-lt-one ℝ) (lin h (reify atom) unfold follows in tt))
+
+-- 1 / w ≤ B when 1 ≤ w B
+pub inv_le : (w i B : ℝ) → w * i ≡ 𝟙 → 𝟘 ≤ i → 𝟙 ≤ w * B → i ≤ B
+inv_le w i B e hi h = lin (multiple B (of_≡ e) & hi ✕ h) (reify atom) unfold follows in tt
+
+-- the reciprocals of two numbers d apart, both at most B in size, are at most B² d apart
+pub recip_lip : (w w' i i' B d : ℝ) → w * i ≡ 𝟙 → w' * i' ≡ 𝟙 → abs i ≤ B → abs i' ≤ B → abs (w - w') ≤ d
+    → abs (i - i') ≤ B * B * d
+recip_lip w w' i i' B d e e' h h' k =
+    let split : i - i' ≡ i * i' * (w' - w) =
+      to_≡ (lin (multiple i' (of_≡ e) & multiple i (of_≡ e')) (reify atom) unfold follows in tt) in
+    let k' : abs (w' - w) ≤ d =
+      abs_le _ _ (lin (k & abs_lo (w - w')) (reify atom) unfold follows in tt)
+        (lin (k & abs_hi (w - w')) (reify atom) unfold follows in tt) in
+    let m = mul_bound (i * i') (w' - w) (B * B) d (mul_bound i i' B B h h') k' in
+    subst (λ z. abs z ≤ B * B * d) (sym split) (lin m (reify atom) unfold follows in tt)
+
+-- the reciprocal of a positive w: w (1 / w) = 1, 0 ≤ 1 / w, and 1 / w ≤ B when 1 ≤ w B
+pub pinv_eq : (w : ℝ) (h : 𝟘 < w) → w * inv w (inr h) ≡ 𝟙
+pinv_eq w h = mul-inv w (inr h)
+
+pub pinv_nn : (w : ℝ) (h : 𝟘 < w) → 𝟘 ≤ inv w (inr h)
+pinv_nn w h = ≤_of_< _ _ (inv-pos w (inr h) h)
+
+pub pinv_size : (w B : ℝ) (h : 𝟘 < w) → 𝟙 ≤ w * B → abs (inv w (inr h)) ≤ B
+pinv_size w B h k =
+    let n = pinv_nn w h in
+    let le = inv_le w (inv w (inr h)) B (pinv_eq w h) n k in
+    abs_le _ _ le (lin (n & le) (reify atom) unfold follows in tt)
+
+-- ---- 7. log: |log w| ≤ R for 1 ≤ w B, w ≤ R, B ≤ R; log is B-Lipschitz there
+
+pub log_upper : (w : ℝ) (h : 𝟘 < w) → log w h ≤ w - 𝟙
+log_upper w h = lin (exp_lower (log w h) & of_≡ (exp-log w h)) (reify atom) unfold follows in tt
+
+pub log_lower : (w : ℝ) (h : 𝟘 < w) → 𝟙 - inv w (inr h) ≤ log w h
+log_lower w h =
+    let L = log w h in
+    let i = inv w (inr h) in
+    let wE : w * exp (neg L) ≡ 𝟙 = ap (λ z. z * exp (neg L)) (sym (exp-log w h)) ∙ exp-neg L in
+    let Ei : exp (neg L) ≡ i =
+      to_≡ (lin (multiple i (of_≡ wE) & multiple (exp (neg L)) (of_≡ (pinv_eq w h))) (reify atom) unfold follows in tt) in
+    lin (exp_lower (neg L) & of_≡ Ei) (reify atom) unfold follows in tt
+
+pub log_size : (w B R : ℝ) (h : 𝟘 < w) → 𝟙 ≤ w * B → w ≤ R → B ≤ R → abs (log w h) ≤ R
+log_size w B R h k wR BR =
+    let i = inv_le w (inv w (inr h)) B (pinv_eq w h) (pinv_nn w h) k in
+    let hB : 𝟘 ≤ B = lin (pinv_nn w h & i) (reify atom) unfold follows in tt in
+    let all = log_upper w h & log_lower w h & i & wR & BR & hB in
+    abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt)
+
+pub log_lip : (w w' B d : ℝ) (h : 𝟘 < w) (h' : 𝟘 < w') → 𝟙 ≤ w * B → 𝟙 ≤ w' * B → abs (w - w') ≤ d
+    → abs (log w h - log w' h') ≤ B * d
+log_lip w w' B d h h' k k' near =
+    let i = inv w (inr h) in
+    let i' = inv w' (inr h') in
+    let iB = inv_le w i B (pinv_eq w h) (pinv_nn w h) k in
+    let iB' = inv_le w' i' B (pinv_eq w' h') (pinv_nn w' h') k' in
+    let n = pinv_nn w h in
+    let n' = pinv_nn w' h' in
+    let hB : 𝟘 ≤ B = lin (n & iB) (reify atom) unfold follows in tt in
+    let s1 = log_step w w' h h' in
+    let s2 = log_step w' w h' h in
+    let up : log w' h' - log w h ≤ B * d =
+      lin (n ✕ s1 & multiple (log w' h' - log w h) (of_≡ (pinv_eq w h)) & n ✕ abs_lo (w - w')
+        & iB ✕ abs_nn (w - w') & hB ✕ near) (reify atom) unfold follows in tt in
+    let dn : log w h - log w' h' ≤ B * d =
+      lin (n' ✕ s2 & multiple (log w h - log w' h') (of_≡ (pinv_eq w' h')) & n' ✕ abs_hi (w - w')
+        & iB' ✕ abs_nn (w - w') & hB ✕ near) (reify atom) unfold follows in tt in
+    abs_sub_le _ _ _ dn up
+
+-- ---- 8. sqrt and 1 / sqrt: with 1 ≤ w B and w ≤ B, B is at least 1, √w ≤ B and 1 ≤ √w B
+
+pub one_le : (w B : ℝ) → 𝟙 ≤ w * B → w ≤ B → 𝟘 ≤ B → 𝟙 ≤ B
+one_le w B k wB hB =
+    Ord.≤_of_squares ℝ_algebra 𝟙 B hB (lin (k & wB ✕ hB) (reify atom) unfold follows in tt)
+
+pub sqrt_le : (w R : ℝ) → 𝟘 ≤ w → w ≤ R → 𝟙 ≤ R → sqrt w ≤ R
+sqrt_le w R h0 wR R1 =
+    let sq = sqrt-mul-sqrt_of_nonneg w h0 in
+    Ord.≤_of_squares ℝ_algebra (sqrt w) R (lin R1 (reify atom) unfold follows in tt)
+      (lin (of_≡ sq & wR & R1 & R1 ✕ R1) (reify atom) unfold follows in tt)
+
+pub sqrt_big : (w B : ℝ) → 𝟘 ≤ w → 𝟙 ≤ w * B → 𝟙 ≤ B → 𝟙 ≤ sqrt w * B
+sqrt_big w B h0 k B1 =
+    let sq = sqrt-mul-sqrt_of_nonneg w h0 in
+    let hB : 𝟘 ≤ B = lin B1 (reify atom) unfold follows in tt in
+    Ord.≤_of_squares ℝ_algebra 𝟙 (sqrt w * B) (lin (sqrt_nonneg w ✕ hB) (reify atom) unfold follows in tt)
+      (lin (multiple (B * B) (of_≡ sq) & k ✕ hB & B1) (reify atom) unfold follows in tt)
+
+pub sqrt_lip : (w w' B d : ℝ) → 𝟘 ≤ w → 𝟘 ≤ w' → 𝟘 ≤ B → 𝟙 ≤ sqrt w * B → abs (w - w') ≤ d
+    → abs (sqrt w - sqrt w') ≤ B * d
+sqrt_lip w w' B d h0 h0' hB k near =
+    let sq = sqrt-mul-sqrt_of_nonneg w h0 in
+    let sq' = sqrt-mul-sqrt_of_nonneg w' h0' in
+    let split : w - w' ≡ (sqrt w - sqrt w') * (sqrt w + sqrt w') =
+      to_≡ (lin (of_≡ sq & of_≡ sq') (reify atom) unfold follows in tt) in
+    let pos : abs (sqrt w + sqrt w') ≡ sqrt w + sqrt w' =
+      Ord.abs_of_nonneg ℝ_algebra _ (lin (sqrt_nonneg w & sqrt_nonneg w') (reify atom) unfold follows in tt) in
+    let E : abs (w - w') ≡ abs (sqrt w - sqrt w') * (sqrt w + sqrt w') =
+      ap abs split ∙ Ord.abs-mul ℝ_algebra _ _ ∙ ap (λ z. abs (sqrt w - sqrt w') * z) pos in
+    let S : 𝟙 ≤ (sqrt w + sqrt w') * B = lin (k & sqrt_nonneg w' ✕ hB) (reify atom) unfold follows in tt in
+    lin (S ✕ abs_nn (sqrt w - sqrt w') & multiple B (of_≡ E) & hB ✕ near) (reify atom) unfold follows in tt
+
+-- 1 / √w ≤ B, and it moves by at most B³ d
+pub rs_size : (w B : ℝ) (h : 𝟘 < w) → 𝟙 ≤ sqrt w * B → abs (inv (sqrt w) (inr (sqrt-pos w h))) ≤ B
+rs_size w B h k = pinv_size (sqrt w) B (sqrt-pos w h) k
+
+pub rs_lip : (w w' B d : ℝ) (h : 𝟘 < w) (h' : 𝟘 < w') → 𝟘 ≤ B → 𝟙 ≤ sqrt w * B → 𝟙 ≤ sqrt w' * B → abs (w - w') ≤ d
+    → abs (inv (sqrt w) (inr (sqrt-pos w h)) - inv (sqrt w') (inr (sqrt-pos w' h'))) ≤ B * B * (B * d)
+rs_lip w w' B d h h' hB k k' near =
+    recip_lip (sqrt w) (sqrt w') _ _ B (B * d) (pinv_eq (sqrt w) (sqrt-pos w h)) (pinv_eq (sqrt w') (sqrt-pos w' h'))
+      (rs_size w B h k) (rs_size w' B h' k') (sqrt_lip w w' B d (≤_of_< _ _ h) (≤_of_< _ _ h') hB k near)
+
+-- ---- 9. 1 / x: with 1 ≤ |u| B, |1 / u| ≤ B
+
+pub rinv_size : (u B : ℝ) (h : u # 𝟘) → 𝟙 ≤ abs u * B → abs (inv u h) ≤ B
+rinv_size u B h k =
+    let one : abs (𝟙 {R = ℝ}) ≡ 𝟙 = Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let e : abs u * abs (inv u h) ≡ 𝟙 = sym (Ord.abs-mul ℝ_algebra u (inv u h)) ∙ ap abs (mul-inv u h) ∙ one in
+    inv_le (abs u) (abs (inv u h)) B e (abs_nn (inv u h)) k
+
+pub rinv_lip : (u u' B d : ℝ) (h : u # 𝟘) (h' : u' # 𝟘) → 𝟙 ≤ abs u * B → 𝟙 ≤ abs u' * B → abs (u - u') ≤ d
+    → abs (inv u h - inv u' h') ≤ B * B * d
+rinv_lip u u' B d h h' k k' near =
+    recip_lip u u' (inv u h) (inv u' h') B d (mul-inv u h) (mul-inv u' h') (rinv_size u B h k) (rinv_size u' B h' k') near
+
+-- the derivative -1 / (u u) is -(1 / u)²
+pub rinv_sq : (u : ℝ) (h : u # 𝟘) → inv (u * u) (inr (square-pos u h)) ≡ inv u h * inv u h
+rinv_sq u h =
+    inv_unique (u * u) (inv u h * inv u h) (inr (square-pos u h))
+      (to_≡ (lin (of_≡ (mul-inv u h) & multiple (u * inv u h) (of_≡ (mul-inv u h))) (reify atom) unfold follows in tt))
+
+pub rinvd_size : (u B : ℝ) (h : u # 𝟘) → 𝟙 ≤ abs u * B → abs (neg (inv (u * u) (inr (square-pos u h)))) ≤ B * B
+rinvd_size u B h k =
+    let s = rinv_size u B h k in
+    let m = mul_bound (inv u h) (inv u h) B B s s in
+    let e = rinv_sq u h in
+    abs_le _ _ (lin (of_≡ e & m & abs_hi (inv u h * inv u h) & abs_lo (inv u h * inv u h)) (reify atom) unfold follows in tt)
+      (lin (of_≡ e & m & abs_hi (inv u h * inv u h) & abs_lo (inv u h * inv u h)) (reify atom) unfold follows in tt)
+
+pub rinvd_lip : (u u' B d : ℝ) (h : u # 𝟘) (h' : u' # 𝟘) → 𝟙 ≤ abs u * B → 𝟙 ≤ abs u' * B → abs (u - u') ≤ d
+    → abs (neg (inv (u * u) (inr (square-pos u h))) - neg (inv (u' * u') (inr (square-pos u' h')))) ≤ whole 2 * (B * B * B) * d
+rinvd_lip u u' B d h h' k k' near =
+    let i = inv u h in
+    let i' = inv u' h' in
+    let s = rinv_size u B h k in
+    let s' = rinv_size u' B h' k' in
+    let L = rinv_lip u u' B d h h' k k' near in
+    let sum : abs (neg i - i') ≤ whole 2 * B =
+      abs_le _ _ (lin (s & s' & abs_hi i & abs_lo i & abs_hi i' & abs_lo i') (reify atom) unfold follows in tt)
+        (lin (s & s' & abs_hi i & abs_lo i & abs_hi i' & abs_lo i') (reify atom) unfold follows in tt) in
+    let m = mul_bound (i - i') (neg i - i') (B * B * d) (whole 2 * B) L sum in
+    let split : neg (inv (u * u) (inr (square-pos u h))) - neg (inv (u' * u') (inr (square-pos u' h')))
+        ≡ (i - i') * (neg i - i') =
+      to_≡ (lin (of_≡ (rinv_sq u h) & of_≡ (rinv_sq u' h')) (reify atom) unfold follows in tt) in
+    subst (λ z. abs z ≤ whole 2 * (B * B * B) * d) (sym split) (lin m (reify atom) unfold follows in tt)
+
+-- ---- 10. powers: pow w q = exp (q log w), with |log w| ≤ R
+
+pub pow_size : (q w R : ℝ) (h : 𝟘 < w) → abs (log w h) ≤ R → abs (pow w h q) ≤ exp (abs q * R)
+unfolding pow
+pow_size q w R h k =
+    let m = mul_bound q (log w h) (abs q) R (lin tt (reify atom) unfold follows in tt) k in
+    let up = exp_mono (q * log w h) (abs q * R) (lin (m & abs_hi (q * log w h)) (reify atom) unfold follows in tt) in
+    let e = Ord.abs_of_nonneg ℝ_algebra _ (exp_nonneg (q * log w h)) in
+    lin (of_≡ e & up) (reify atom) unfold follows in tt
+
+pub pow_lip : (q w w' R Lb d : ℝ) (h : 𝟘 < w) (h' : 𝟘 < w') → abs (log w h) ≤ R → abs (log w' h') ≤ R
+    → abs (log w h - log w' h') ≤ Lb * d → abs (pow w h q - pow w' h' q) ≤ exp (abs q * R) * (abs q * Lb) * d
+unfolding pow
+pow_lip q w w' R Lb d h h' k k' L =
+    let E = exp (abs q * R) in
+    let b1 = mul_bound q (log w h) (abs q) R (lin tt (reify atom) unfold follows in tt) k in
+    let b2 = mul_bound q (log w' h') (abs q) R (lin tt (reify atom) unfold follows in tt) k' in
+    let u1 = exp_mono (q * log w h) (abs q * R) (lin (b1 & abs_hi (q * log w h)) (reify atom) unfold follows in tt) in
+    let u2 = exp_mono (q * log w' h') (abs q * R) (lin (b2 & abs_hi (q * log w' h')) (reify atom) unfold follows in tt) in
+    let X = exp_lip (q * log w h) (q * log w' h') E u1 u2 in
+    let split : q * log w h - q * log w' h' ≡ q * (log w h - log w' h') = ring (reify atom) unfold alike in tt in
+    let m = mul_bound q (log w h - log w' h') (abs q) (Lb * d) (lin tt (reify atom) unfold follows in tt) L in
+    let m' : abs (q * log w h - q * log w' h') ≤ Lb * d * abs q = subst (λ z. abs z ≤ Lb * d * abs q) (sym split) m in
+    lin (X & exp_nonneg (abs q * R) ✕ m') (reify atom) unfold follows in tt
+
+pub powd_size : (p w R : ℝ) (h : 𝟘 < w) → abs (log w h) ≤ R → abs (p * pow w h (p - 𝟙)) ≤ abs p * exp (abs (p - 𝟙) * R)
+powd_size p w R h k =
+    lin (mul_bound p (pow w h (p - 𝟙)) (abs p) _ (lin tt (reify atom) unfold follows in tt) (pow_size (p - 𝟙) w R h k))
+      (reify atom) unfold follows in tt
+
+pub powd_lip : (p w w' R Lb d : ℝ) (h : 𝟘 < w) (h' : 𝟘 < w') → abs (log w h) ≤ R → abs (log w' h') ≤ R
+    → abs (log w h - log w' h') ≤ Lb * d
+    → abs (p * pow w h (p - 𝟙) - p * pow w' h' (p - 𝟙)) ≤ abs p * (exp (abs (p - 𝟙) * R) * (abs (p - 𝟙) * Lb)) * d
+powd_lip p w w' R Lb d h h' k k' L =
+    let P = pow_lip (p - 𝟙) w w' R Lb d h h' k k' L in
+    let split : p * pow w h (p - 𝟙) - p * pow w' h' (p - 𝟙) ≡ p * (pow w h (p - 𝟙) - pow w' h' (p - 𝟙)) =
+      ring (reify atom) unfold alike in tt in
+    let m = mul_bound p _ (abs p) _ (lin tt (reify atom) unfold follows in tt) P in
+    subst (λ z. abs z ≤ abs p * (exp (abs (p - 𝟙) * R) * (abs (p - 𝟙) * Lb)) * d) (sym split)
+      (lin m (reify atom) unfold follows in tt)
+
+-- ---- 11. the piecewise ops: max, min and abs are 1-Lipschitz; a point at least m from a kink is on one
+-- side of it, and keeps that side when it moves by d ≤ m / 2
+
+pub max_lip : (a b c : ℝ) → abs (max a c - max b c) ≤ abs (a - b)
+max_lip a b c =
+    let up : max a c ≤ max b c + abs (a - b) =
+      Ord.max-≤ ℝ_algebra a c _
+        (lin (Ord.≤-max_left ℝ_algebra b c & abs_hi (a - b)) (reify atom) unfold follows in tt)
+        (lin (Ord.≤-max_right ℝ_algebra b c & abs_nn (a - b)) (reify atom) unfold follows in tt) in
+    let dn : max b c ≤ max a c + abs (a - b) =
+      Ord.max-≤ ℝ_algebra b c _
+        (lin (Ord.≤-max_left ℝ_algebra a c & abs_lo (a - b)) (reify atom) unfold follows in tt)
+        (lin (Ord.≤-max_right ℝ_algebra a c & abs_nn (a - b)) (reify atom) unfold follows in tt) in
+    abs_sub_le _ _ _ (lin up (reify atom) unfold follows in tt) (lin dn (reify atom) unfold follows in tt)
+
+pub min_lip : (a b c : ℝ) → abs (min a c - min b c) ≤ abs (a - b)
+min_lip a b c =
+    let up : min b c - abs (a - b) ≤ min a c =
+      Ord.≤-min ℝ_algebra a c _
+        (lin (Ord.min-≤_left ℝ_algebra b c & abs_lo (a - b)) (reify atom) unfold follows in tt)
+        (lin (Ord.min-≤_right ℝ_algebra b c & abs_nn (a - b)) (reify atom) unfold follows in tt) in
+    let dn : min a c - abs (a - b) ≤ min b c =
+      Ord.≤-min ℝ_algebra b c _
+        (lin (Ord.min-≤_left ℝ_algebra a c & abs_hi (a - b)) (reify atom) unfold follows in tt)
+        (lin (Ord.min-≤_right ℝ_algebra a c & abs_nn (a - b)) (reify atom) unfold follows in tt) in
+    abs_sub_le _ _ _ (lin dn (reify atom) unfold follows in tt) (lin up (reify atom) unfold follows in tt)
+
+pub abs_lip : (a b : ℝ) → abs (abs a - abs b) ≤ abs (a - b)
+abs_lip a b =
+    let all = abs_hi a & abs_lo a & abs_hi b & abs_lo b & abs_hi (a - b) & abs_lo (a - b) in
+    let ua : abs a ≤ abs (a - b) + abs b = abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    let ub : abs b ≤ abs (a - b) + abs a = abs_le _ _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    abs_sub_le _ _ _ (lin ua (reify atom) unfold follows in tt) (lin ub (reify atom) unfold follows in tt)
+
+pub relu_size : (u : ℝ) → abs (max u 𝟘) ≤ abs u
+relu_size u =
+    let up = Ord.max-≤ ℝ_algebra u 𝟘 (abs u) (abs_hi u) (abs_nn u) in
+    let lo = Ord.≤-max_right ℝ_algebra u 𝟘 in
+    abs_le _ _ up (lin (lo & abs_nn u) (reify atom) unfold follows in tt)
+
+pub clamp_size : (u p0 p1 : ℝ) → abs (min (max u p0) p1) ≤ abs u + abs p0 + abs p1
+clamp_size u p0 p1 =
+    let all = abs_hi u & abs_nn u & abs_hi p0 & abs_lo p0 & abs_nn p0 & abs_hi p1 & abs_lo p1 & abs_nn p1 in
+    let mx : max u p0 ≤ abs u + abs p0 + abs p1 =
+      Ord.max-≤ ℝ_algebra u p0 _ (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt) in
+    let up : min (max u p0) p1 ≤ abs u + abs p0 + abs p1 =
+      lin (mx & Ord.min-≤_left ℝ_algebra (max u p0) p1) (reify atom) unfold follows in tt in
+    let lo : neg (abs u + abs p0 + abs p1) ≤ min (max u p0) p1 =
+      Ord.≤-min ℝ_algebra (max u p0) p1 _
+        (lin (all & Ord.≤-max_right ℝ_algebra u p0) (reify atom) unfold follows in tt)
+        (lin all (reify atom) unfold follows in tt) in
+    abs_le _ _ up (lin lo (reify atom) unfold follows in tt)
+
+pub clamp_lip : (u u' p0 p1 : ℝ) → abs (min (max u p0) p1 - min (max u' p0) p1) ≤ abs (u - u')
+clamp_lip u u' p0 p1 =
+    lin (min_lip (max u p0) (max u' p0) p1 & max_lip u u' p0) (reify atom) unfold follows in tt
+
+-- 0 < |u| decides the sign of u
+pub apart_of_abs : (u : ℝ) → 𝟘 < abs u → u # 𝟘
+apart_of_abs u h = ∥∥₁_elim (<-max u (neg u) 𝟘 h) (#_prop u 𝟘) λ s. elim s [
+  | inl a ↦ inr a
+  | inr b ↦ inl (<_of_gap u 𝟘 (neg u) b (lin tt (reify atom) unfold follows in tt))
+  ]
+
+-- a point at least m > 0 from p is below it or above it
+pub apart_of_margin : (u p m : ℝ) → 𝟘 < m → m ≤ abs (u - p) → (u < p) ⊎ (p < u)
+apart_of_margin u p m pm h = elim (apart_of_abs (u - p) (<_of_<_of_≤ 𝟘 m (abs (u - p)) pm h)) [
+  | inl a ↦ inl (<_of_gap u p (𝟘 - (u - p)) (sub-pos (u - p) 𝟘 a) (lin tt (reify atom) unfold follows in tt))
+  | inr b ↦ inr (<_of_gap p u (u - p) b (lin tt (reify atom) unfold follows in tt))
+  ]
+
+-- the distance m ≤ |x| is x when x > 0, and -x when x < 0
+pub above_by : (x m : ℝ) → 𝟘 < x → m ≤ abs x → m ≤ x
+above_by x m h k = subst (λ z. m ≤ z) (Ord.abs_of_nonneg ℝ_algebra x (≤_of_< _ _ h)) k
+
+pub below_by : (x m : ℝ) → x < 𝟘 → m ≤ abs x → m ≤ neg x
+below_by x m h k = subst (λ z. m ≤ z) (Ord.abs_of_nonpos ℝ_algebra x (≤_of_< _ _ h)) k
+
+-- a move by d ≤ m / 2 cannot cross a gap of m
+pub gap_kept : (m d g : ℝ) → 𝟘 < m → 𝟘 ≤ d → d + d ≤ m → m - d ≤ g → g ≤ 𝟘 → m ≤ 𝟘
+gap_kept m d g pm d0 dd h k = lin (d0 & dd & h & k) (reify atom) unfold follows in tt
+
+-- ReLU's and abs's sides, and clamp's three regions: the derivative is at most 1, and the same on both
+-- points when they are on the same side
+pub relu_side_size : (u : ℝ) (s : (𝟘 < u) ⊎ (u < 𝟘)) → abs (relu_side u s) ≤ 𝟙
+unfolding relu_side
+relu_side_size u (inl a) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+relu_side_size u (inr b) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+pub abs_side_size : (u : ℝ) (s : (𝟘 < u) ⊎ (u < 𝟘)) → abs (abs_side u s) ≤ 𝟙
+unfolding abs_side
+abs_side_size u (inl a) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+abs_side_size u (inr b) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+pub clamp_side_size : (p0 p1 u : ℝ) (s : ((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u))) → abs (clamp_side p0 p1 u s) ≤ 𝟙
+unfolding clamp_side
+clamp_side_size p0 p1 u (inl a) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+clamp_side_size p0 p1 u (inr (inl b)) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+clamp_side_size p0 p1 u (inr (inr c)) = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- the same side: no change
+pub same_zero : (a d : ℝ) → abs (a - a) ≤ 𝟘 * d
+same_zero a d = abs_le _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+pub relu_side_same : (u u' m d : ℝ) (s : (𝟘 < u) ⊎ (u < 𝟘)) (s' : (𝟘 < u') ⊎ (u' < 𝟘)) → 𝟘 < m → m ≤ abs u
+    → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d → abs (relu_side u s - relu_side u' s') ≤ 𝟘 * d
+unfolding relu_side
+relu_side_same u u' m d (inl a) (inl a') pm h d0 dd k = same_zero 𝟙 d
+relu_side_same u u' m d (inl a) (inr b') pm h d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d u' pm d0 dd
+      (lin (above_by u m a h & k & abs_hi (u - u')) (reify atom) unfold follows in tt) (≤_of_< _ _ b')) pm)
+relu_side_same u u' m d (inr b) (inl a') pm h d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (neg u') pm d0 dd
+      (lin (below_by u m b h & k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ a') (reify atom) unfold follows in tt)) pm)
+relu_side_same u u' m d (inr b) (inr b') pm h d0 dd k = same_zero 𝟘 d
+
+pub abs_side_same : (u u' m d : ℝ) (s : (𝟘 < u) ⊎ (u < 𝟘)) (s' : (𝟘 < u') ⊎ (u' < 𝟘)) → 𝟘 < m → m ≤ abs u
+    → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d → abs (abs_side u s - abs_side u' s') ≤ 𝟘 * d
+unfolding abs_side
+abs_side_same u u' m d (inl a) (inl a') pm h d0 dd k = same_zero 𝟙 d
+abs_side_same u u' m d (inl a) (inr b') pm h d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d u' pm d0 dd
+      (lin (above_by u m a h & k & abs_hi (u - u')) (reify atom) unfold follows in tt) (≤_of_< _ _ b')) pm)
+abs_side_same u u' m d (inr b) (inl a') pm h d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (neg u') pm d0 dd
+      (lin (below_by u m b h & k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ a') (reify atom) unfold follows in tt)) pm)
+abs_side_same u u' m d (inr b) (inr b') pm h d0 dd k = same_zero (neg 𝟙) d
+
+pub sub_neg : (x y : ℝ) → x < y → x - y < 𝟘
+sub_neg x y h = <_of_gap (x - y) 𝟘 (y - x) (sub-pos x y h) (lin tt (reify atom) unfold follows in tt)
+
+pub clamp_side_same : (p0 p1 u u' m d : ℝ) (s : ((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u)))
+    (s' : ((p0 < u') × (u' < p1)) ⊎ ((u' < p0) ⊎ (p1 < u'))) → 𝟘 < m → m ≤ abs (u - p0) → m ≤ abs (u - p1)
+    → 𝟘 ≤ d → d + d ≤ m → abs (u - u') ≤ d → abs (clamp_side p0 p1 u s - clamp_side p0 p1 u' s') ≤ 𝟘 * d
+unfolding clamp_side
+clamp_side_same p0 p1 u u' m d (inl (a, b)) (inl (a', b')) pm h0 h1 d0 dd k = same_zero 𝟙 d
+clamp_side_same p0 p1 u u' m d (inl (a, b)) (inr (inl c')) pm h0 h1 d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (u' - p0) pm d0 dd
+      (lin (above_by (u - p0) m (sub-pos p0 u a) h0 & k & abs_hi (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ c') (reify atom) unfold follows in tt)) pm)
+clamp_side_same p0 p1 u u' m d (inl (a, b)) (inr (inr e')) pm h0 h1 d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (p1 - u') pm d0 dd
+      (lin (below_by (u - p1) m (sub_neg u p1 b) h1 & k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ e') (reify atom) unfold follows in tt)) pm)
+clamp_side_same p0 p1 u u' m d (inr (inl c)) (inl (a', b')) pm h0 h1 d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (p0 - u') pm d0 dd
+      (lin (below_by (u - p0) m (sub_neg u p0 c) h0 & k & abs_lo (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ a') (reify atom) unfold follows in tt)) pm)
+clamp_side_same p0 p1 u u' m d (inr (inr e)) (inl (a', b')) pm h0 h1 d0 dd k =
+    absurd (not-lt_of_≤ m 𝟘 (gap_kept m d (u' - p1) pm d0 dd
+      (lin (above_by (u - p1) m (sub-pos p1 u e) h1 & k & abs_hi (u - u')) (reify atom) unfold follows in tt)
+      (lin (≤_of_< _ _ b') (reify atom) unfold follows in tt)) pm)
+clamp_side_same p0 p1 u u' m d (inr (inl c)) (inr (inl c')) pm h0 h1 d0 dd k = same_zero 𝟘 d
+clamp_side_same p0 p1 u u' m d (inr (inl c)) (inr (inr e')) pm h0 h1 d0 dd k = same_zero 𝟘 d
+clamp_side_same p0 p1 u u' m d (inr (inr e)) (inr (inl c')) pm h0 h1 d0 dd k = same_zero 𝟘 d
+clamp_side_same p0 p1 u u' m d (inr (inr e)) (inr (inr e')) pm h0 h1 d0 dd k = same_zero 𝟘 d
+
+-- the side of a point, from its distance to the kink
+pub relu_pick : (u : ℝ) → u # 𝟘 → (𝟘 < u) ⊎ (u < 𝟘)
+relu_pick u (inl a) = inr a
+relu_pick u (inr a) = inl a
+
+pub clamp_pick : (p0 p1 u : ℝ) → (u < p0) ⊎ (p0 < u) → (u < p1) ⊎ (p1 < u)
+    → ((p0 < u) × (u < p1)) ⊎ ((u < p0) ⊎ (p1 < u))
+clamp_pick p0 p1 u (inl a) s = inr (inl a)
+clamp_pick p0 p1 u (inr a) (inl b) = inl (a, b)
+clamp_pick p0 p1 u (inr a) (inr b) = inr (inr b)
+
+-- a margin m ≤ |x| survives a move by d < m, lowered by d
+pub margin_near : (m d x x' : ℝ) → m ≤ abs x → abs (x - x') ≤ d → m - d ≤ abs x'
+margin_near m d x x' h k =
+    lin (h & k & abs_hi x & abs_lo x & abs_hi x' & abs_lo x' & abs_hi (x - x') & abs_lo (x - x')
+      & (abs_le x (abs x' + abs (x - x')) (lin (abs_hi x' & abs_hi (x - x')) (reify atom) unfold follows in tt)
+          (lin (abs_lo x' & abs_lo (x - x')) (reify atom) unfold follows in tt)))
+      (reify atom) unfold follows in tt
