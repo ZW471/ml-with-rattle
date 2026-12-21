@@ -4,11 +4,19 @@
 from Prim.Native.Nat use ℕ, suc, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
 from native.Nat use div-add-mod', mod-lt, mul-le-mul_right, suc-mul
 from native.List use drop, get_elem?, get_or, length, take, get_elem?-eq-get_or, get_or-drop, get_or-take, length-drop, length-take_of_le
-from RattleFloats.Ieee use Float, fin
-from RattleFloats.Rounds use real
-from RattleFloats.Value use val
-from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Ieee use Float, Format, binary32, fin
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use RoundsWithin, Within as RWithin, bit, real, round_rat
+from RattleFloats.Value use IsFinite, fl, largest, underflow_error, unit_error, val
+from RattleFloats.Proofs.Real use of_abs_le, rat-add, rat-mul, rat_mono, rat_nonneg, rat_reflects, stable
 from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Rounds use bounds_of_Within
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat, neg_of_negative, round_rat_of_negative, val-round_rat
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Support.Numbers use T
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
 from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
 from RattleIntegers.Integer use pos
 from reals.Dedekind use ℝ
@@ -18,10 +26,12 @@ from reals.Field.FieldLaws use ≤_trans
 from reals.Field.Sum use sum, sum-const, sum_mono
 use reals.Rational.Rat as Q
 use reals.Solver.Order as Ord
-from std.Bool use false
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Option use Option, none
 from std.List use List
 from std.Option use some as Some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
 from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
@@ -102,3 +112,71 @@ pub scale_diff : (x a b G d : ℝ) → abs x ≤ G → abs (a - b) ≤ d → abs
 scale_diff x a b G d h k =
     let (u, v) = mul_sz x (a - b) G d h k in
     abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+-- ---- 4. one element read from a list of one, and the rounding of a rational
+
+abbrev pub unwrap : Option Float → Float
+unwrap (Some a) = a
+unwrap none = zf
+
+-- the element 0 of a list of one element, as the op layer reads it (`o[0]`)
+pub elem0 : (xs : List Float) (a : Float) → length xs ≡ 1 → get_elem? xs 0 ≡ Some a → get_or xs 0 zf ≡ a
+elem0 xs a l e = ap unwrap (sym (elem_at xs 0 (subst (λ m. 0 <ℕ m) (sym l) omega)) ∙ e)
+
+pub stable_T : (b : Bool) → ¬ ¬ (T b) → T b
+stable_T true _ = tt
+stable_T false n = absurd (n λ never. never)
+
+-- a rational of size at most the largest value of binary32 rounds to a finite float
+pub round_rat_finite : (q : Q.ℚ) → Q.◌≤◌ (Q.abs q) (largest binary32) → IsFinite (round_rat binary32 q)
+round_rat_finite q h =
+    let up : Q.◌≤◌ q (largest binary32) = SR.lin (h & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt in
+    let dn : Q.◌≤◌ (Q.neg q) (largest binary32) = SR.lin (h & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt in
+    elim (≤_dec Q.𝟘 q) [
+      | inl nn ↦ (HasVal-round_rat binary32 q nn up).0
+      | inr ng ↦
+          subst (λ z. IsFinite z) (sym (round_rat_of_negative binary32 q ng))
+            (neg_val (round_rat binary32 (Q.neg q)) (HasVal-round_rat binary32 (Q.neg q) (neg_of_negative q ng).0 dn).0).0
+      ]
+
+-- the rounding of q, as a real, is q to within the unit error and the underflow error (`fl_close` of proofs/Glue.antt)
+pub fl_near : (f : Format) (q : Q.ℚ)
+    → abs (rat {R = ℝ} (fl f q) - rat q) ≤ rat (unit_error f) * abs (rat q) + rat (underflow_error f)
+fl_near f q =
+    let (above, below) = fl_error f q in
+    let size : rat {R = ℝ} (Q.◌*◌ (unit_error f) (Q.abs q)) ≡ rat (unit_error f) * abs (rat q) =
+      rat-mul _ _ ∙ ap (λ z. rat (unit_error f) * z) (rat-abs ℝ_algebra q) in
+    let up = rat_mono _ _ above in
+    let down = rat_mono _ _ below in
+    let e1 = rat-add q (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e2 = rat-add (fl f q) (Q.◌+◌ (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f)) in
+    let e3 = rat-add (Q.◌*◌ (unit_error f) (Q.abs q)) (underflow_error f) in
+    abs_le _ _ (lin (up & of_≡ e1 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+      (lin (down & of_≡ e2 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+
+-- A float r within a part in 2^e of y (`RoundsWithin`), where y is well inside binary32, is finite, and its value
+-- is within (2^-e + u + 2^-e u) |y| + 2^-150 of y (u = 2^-24; the bound of `value_close` in proofs/Glue.antt).
+pub rw_close : (e : ℕ) (y : ℝ) (r : Float) → RoundsWithin binary32 e y r
+    → (𝟙 + rat (bit e)) * abs y ≤ rat (largest binary32)
+    → IsFinite r
+      × (abs (real r - y)
+          ≤ (rat (bit e) + rat (unit_error binary32) + rat (bit e) * rat (unit_error binary32)) * abs y + rat (underflow_error binary32))
+unfolding RoundsWithin
+rw_close e y r h big =
+    let u = Ord.≤-abs ℝ_algebra y in
+    let n = Ord.neg-≤-abs ℝ_algebra y in
+    let small : (q : Q.ℚ) → abs (rat {R = ℝ} q) ≤ abs y + rat (bit e) * abs y → Q.◌≤◌ (Q.abs q) (largest binary32) = λ q k.
+      rat_reflects _ _ (subst (λ z. z ≤ rat (largest binary32)) (sym (rat-abs ℝ_algebra q)) (lin (k & big) (reify atom) unfold follows in tt)) in
+    let size : (q : Q.ℚ) → RWithin e y q → abs (rat {R = ℝ} q) ≤ abs y + rat (bit e) * abs y = λ q w.
+      let (b1, b2) = bounds_of_Within e y q w in
+      abs_le _ _ (lin (b2 & u) (reify atom) unfold follows in tt) (lin (b1 & n) (reify atom) unfold follows in tt) in
+    let R : IsFinite r = stable_T _ λ no. h λ (q, w, is). no (subst (λ z. IsFinite z) is (round_rat_finite q (small q (size q w)))) in
+    (R, stable _ _ λ k. h λ (q, w, is).
+      let Fq : IsFinite (round_rat binary32 q) = subst (λ z. IsFinite z) (sym is) R in
+      let v : rat {R = ℝ} (val r) ≡ rat (fl binary32 q) = ap rat (ap val (sym is) ∙ val-round_rat binary32 q Fq) in
+      let (c1, c2) = of_abs_le _ _ (fl_near binary32 q) in
+      let (b1, b2) = bounds_of_Within e y q w in
+      let U = rat_nonneg (unit_error binary32) (//_nonneg _ _) in
+      k (abs_le _ _
+        (lin (b2 & c2 & of_≡ v & U ✕ size q w) (reify atom) unfold follows in tt)
+        (lin (b1 & c1 & of_≡ v & U ✕ size q w) (reify atom) unfold follows in tt)))

@@ -7,3 +7,5 @@ Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op
 - dev.sh shape ~75 s.
 - Kernel reads: Unary x; Glu x; Softmax saved y (node's own value), same kernel causal or not; CE saved probs; LN x + saved mean,rstd; Attention saved weights + qkv.
 - Plan: ResidualBwdRowsBase.antt (saved_bwd general lemma, row/list lemmas, real helpers), ResidualBwdRows.antt (per-op).
+- softmax (non-causal) done in scratch + dev shape passes (commit WIP)
+- CE done in scratch (29 decls)

@@ -6,31 +6,39 @@
 from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌
 use Prim.Native.Nat as N
 from native.Nat use div-add-mod', mod-lt
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
 from native.List use drop, get_elem?, get_or, length, take
-from RattleFloats.Ieee use Float
-from RattleFloats.Rounds use bit, real
-from RattleFloats.Value use val
-from RattleFloats.Proofs.Real use rat-mul
+from native.Rat use mul-inv_of_pos, nat_mono
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use RoundsWithin, bit, real
+from RattleFloats.Value use IsFinite, largest, least_normal, underflow_error, unit_error, val
+from RattleFloats.Proofs.Real use rat-mul, rat-sub
+from RattleIntegers.Integer use pos, positive_part, ℤ
+use RattleFloats.Solve.Rat as SR
 from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
-from reals.Field.FieldLaws use mul_nonneg, ≤_trans
+from reals.Analysis.Exp use exp
+from reals.Field.CompleteField use abs, inv, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul_nonneg, ≤_trans
 from reals.Field.Size use whole_nonneg
 from reals.Field.Sum use sum, sum_nonneg
 use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr
 from std.List use List
 from std.Option use some as Some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
 from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, FwdRes, ins_of, vals
-from Rattle.rt_tensor.specs.Calculus.Rows use softmax
+from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, softmax
 from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
-from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-div, flat-lt, flat-mod, row-lt, rows_open, softmax_sem
-from Rattle.rt_tensor.specs.Calculus.PerturbRows use SoftmaxSpec, abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sm_abs, sum-sub
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, cross_entropy_sem, flat-div, flat-lt, flat-mod, row-lt, rows_open, softmax_sem, whole-pos
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use CESpec, SoftmaxSpec, abs_ge, abs_le, abs_nonneg, abs_one, ce_prob_at, inv_whole_abs, mul_le, mul_sz, sm_abs, sum-sub
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp, entry, row_of
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, real_le, row_get, row_len, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem0, elem_at, real_le, row_get, row_len, rw_close, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm
 
 -- ---- 0. small bounds
 
@@ -229,3 +237,192 @@ pub softmax_bwd_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) 
     → FwdRes (softmax_sem x rows cols (real s)) ls y δ → Within (vals dout) (rows *ℕ cols) G
     → BwdRes (softmax_sem x rows cols (real s)) ls dout 0 gs (sm_err cols (real s) G + sm_lipc cols (real s) G δ)
 softmax_bwd_res x rows cols s = softmax_bwd_spec (softmax_sem x rows cols (real s)) rows cols s (sm_spec x rows cols (real s))
+
+-- ---- 2. cross-entropy: the kernel reads the saved probabilities and the scalar upstream gradient
+
+-- the cross-entropy node's own fields, read where its constructor unfolds
+pub ce_spec : (x rows cols : ℕ) (lab : ℕ → ℕ) → CESpec (cross_entropy_sem x rows cols lab) rows cols lab
+unfolding rows_open
+ce_spec x rows cols lab = record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins a b c. (a, b, c, tt); prow = λ ins d. d.0; pcol = λ ins d. d.1;
+  sm = λ ins. tt; fwd = λ ins d c. refl; vjp = λ ins d h dout p k. refl; }
+
+-- the exact probabilities: the softmax of each row of the logits
+abbrev pub ce_probs : (ins : ℕ → RT) (cols : ℕ) → 0 <ℕ cols → RT
+ce_probs ins cols pc k =
+    exp (ins 0 k) * inv (sum (λ j. exp (ins 0 (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols pc))
+
+-- the one-hot target at the flat index k, as a real and as a rational
+abbrev pub ce_t : (lab : ℕ → ℕ) (cols k : ℕ) → ℝ
+ce_t lab cols k = cond (eqb (k %ℕ cols) (lab (k /ℕ cols))) 𝟙 𝟘
+
+abbrev pub ce_tq : (lab : ℕ → ℕ) (cols k : ℕ) → Q.ℚ
+ce_tq lab cols k = cond (eqb (k %ℕ cols) (lab (k /ℕ cols))) Q.𝟙 Q.𝟘
+
+-- the kernel's formula on saved probabilities a: dout / rows (a_k - t_k), the quotient as the kernel's rational
+abbrev pub ce_phi : Float → ℕ → ℕ → (ℕ → ℕ) → RT → RT
+ce_phi d0 rows cols lab a k = rat (Q.◌/◌ (val d0) (Q.nat rows)) * (a k - ce_t lab cols k)
+
+-- the clause's error with |dout| ≤ G and saved probabilities of size at most 1 + δ: (2^-22 + u + 2^-22 u) G (2 + δ) + 2^-150
+abbrev pub ce_err : ℝ → ℝ → ℝ
+ce_err G δ =
+    (rat (bit 22) + rat (unit_error binary32) + rat (bit 22) * rat (unit_error binary32)) * (G * (𝟙 + 𝟙 + δ))
+      + rat (underflow_error binary32)
+
+-- dout / rows, the kernel's rational quotient, is dout times the real 1 / rows
+pub q_div : (a : Float) (rows : ℕ) (pr : 0 <ℕ rows)
+    → rat (Q.◌/◌ (val a) (Q.nat rows)) ≡ real a * inv (whole rows) (inr (whole-pos rows pr))
+q_div a rows pr =
+    let np : Q.◌<◌ Q.𝟘 (Q.nat rows) = SR.lin (nat_mono 1 rows pr) (reify SR.atom) unfold SR.follows in tt in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let WJ : whole rows * rat (Q.inv (Q.nat rows)) ≡ 𝟙 =
+      sym (rat-mul (Q.nat rows) (Q.inv (Q.nat rows))) ∙ ap rat (mul-inv_of_pos (Q.nat rows) np) ∙ one in
+    let WI : whole rows * inv (whole rows) (inr (whole-pos rows pr)) ≡ 𝟙 = mul-inv _ (inr (whole-pos rows pr)) in
+    let e : rat (Q.◌/◌ (val a) (Q.nat rows)) ≡ real a * rat (Q.inv (Q.nat rows)) = rat-mul (val a) (Q.inv (Q.nat rows)) in
+    to_≡ (lin (of_≡ e & multiple (real a * rat (Q.inv (Q.nat rows))) (of_≡ WI)
+             & multiple (real a * inv (whole rows) (inr (whole-pos rows pr))) (of_≡ WJ)) (reify atom) unfold follows in tt)
+
+-- one element, against a target tq: the clause's rounding within a part in 2^22, the sizes bounded
+pub ce_case : (rows : ℕ) (d0 p g : Float) (tq : Q.ℚ) (G δ : ℝ)
+    → CrossEntropyTerm d0 rows tq p g
+    → N.◌≤◌ rows (2 ^ 24) → IsFinite d0 → IsFinite p → Q.◌≤◌ Q.𝟘 (val p)
+    → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌/◌ (val d0) (Q.nat rows))) → ¬ (Q.◌-◌ (val p) tq ≡ Q.𝟘)
+    → abs (rat (Q.◌/◌ (val d0) (Q.nat rows))) ≤ G → abs (real p) ≤ 𝟙 + δ → abs (rat {R = ℝ} tq) ≤ 𝟙
+    → G * (𝟙 + 𝟙 + δ) ≤ rat (Q.nat (2 ^ 120))
+    → abs (real g - rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - rat tq)) ≤ ce_err G δ
+ce_case rows d0 p g tq G δ T h1 h2 h3 h4 h5 h6 hq hp ht hb =
+    let RW : RoundsWithin binary32 22 (rat (Q.◌*◌ (Q.◌/◌ (val d0) (Q.nat rows)) (Q.◌-◌ (val p) tq))) g = T h1 h2 h3 h4 h5 h6 in
+    let ey : rat (Q.◌*◌ (Q.◌/◌ (val d0) (Q.nat rows)) (Q.◌-◌ (val p) tq))
+          ≡ rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - rat tq) =
+      rat-mul _ _ ∙ ap (λ z. rat (Q.◌/◌ (val d0) (Q.nat rows)) * z) (rat-sub (val p) tq) in
+    let (a1, a2) = abs_ge (real p) in
+    let (b1, b2) = abs_ge (rat {R = ℝ} tq) in
+    let D : abs (real p - rat tq) ≤ 𝟙 + 𝟙 + δ =
+      abs_le _ _ (lin (a1 & b2 & hp & ht) (reify atom) unfold follows in tt) (lin (a2 & b1 & hp & ht) (reify atom) unfold follows in tt) in
+    let hY : abs (rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - rat tq)) ≤ G * (𝟙 + 𝟙 + δ) = mul_le _ _ G _ hq D in
+    let (F, B) = rw_close 22 (rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - rat tq)) g
+      (subst (λ y. RoundsWithin binary32 22 y g) ey RW) (lin (hY & hb) (reify atom) unfold follows in tt) in
+    lin (B & hY) (reify atom) unfold follows in tt
+
+-- one element in either column kind: b says whether the column is the row's label
+pub ce_branch : (rows c lb : ℕ) (d0 p g : Float) (G δ : ℝ) (b : Bool) → eqb c lb ≡ b
+    → CrossEntropyElement d0 rows (pos lb) c p g
+    → N.◌≤◌ rows (2 ^ 24) → IsFinite d0 → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌/◌ (val d0) (Q.nat rows)))
+    → IsFinite p → Q.◌≤◌ Q.𝟘 (val p) → ¬ (Q.◌-◌ (val p) (cond b Q.𝟙 Q.𝟘) ≡ Q.𝟘)
+    → abs (rat (Q.◌/◌ (val d0) (Q.nat rows))) ≤ G → abs (real p) ≤ 𝟙 + δ → G * (𝟙 + 𝟙 + δ) ≤ rat (Q.nat (2 ^ 120))
+    → abs (real g - rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - cond b 𝟙 𝟘)) ≤ ce_err G δ
+ce_branch rows c lb d0 p g G δ true e E h24 hd hn hf h0 nz hq hp hb =
+    let T = (E (record { by_parts = omega })).0 (ap pos ((eqb-eq-true_iff c lb).0 e)) in
+    let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let o1 : abs (rat {R = ℝ} Q.𝟙) ≤ 𝟙 =
+      subst (λ z. abs z ≤ 𝟙) (sym one) (abs_one 𝟙 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+    subst (λ z. abs (real g - rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - z)) ≤ ce_err G δ) one
+      (ce_case rows d0 p g Q.𝟙 G δ T h24 hd hf h0 hn nz hq hp o1 hb)
+ce_branch rows c lb d0 p g G δ false e E h24 hd hn hf h0 nz hq hp hb =
+    let T = (E (record { by_parts = omega })).1 (λ pe. (eqb-eq-false_iff c lb).0 e (ap positive_part pe)) in
+    let zero : rat {R = ℝ} Q.𝟘 ≡ 𝟘 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let o0 : abs (rat {R = ℝ} Q.𝟘) ≤ 𝟙 =
+      subst (λ z. abs z ≤ 𝟙) (sym zero) (abs_one 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+    subst (λ z. abs (real g - rat (Q.◌/◌ (val d0) (Q.nat rows)) * (real p - z)) ≤ ce_err G δ) zero
+      (ce_case rows d0 p g Q.𝟘 G δ T h24 hd hf h0 hn nz hq hp o0 hb)
+
+-- the clause read on the flat lists: every element is within ce_err of the formula on the saved probabilities
+pub ce_clause : (rows cols : ℕ) (lab : ℕ → ℕ) (probs gs : List Float) (labs : List ℤ) (d0 : Float) (G δ : ℝ)
+    → length probs ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → ((r : ℕ) → r <ℕ rows → get_elem? labs r ≡ Some (pos (lab r)))
+    → ((r c : ℕ) (l : ℤ) (p g : Float) → r <ℕ rows → c <ℕ cols → get_elem? labs r ≡ Some l
+        → get_elem? probs (r *ℕ cols +ℕ c) ≡ Some p → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some g → CrossEntropyElement d0 rows l c p g)
+    → N.◌≤◌ rows (2 ^ 24) → IsFinite d0 → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌/◌ (val d0) (Q.nat rows)))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or probs k zf) × Q.◌≤◌ Q.𝟘 (val (get_or probs k zf))
+        × ¬ (Q.◌-◌ (val (get_or probs k zf)) (ce_tq lab cols k) ≡ Q.𝟘))
+    → Within (vals probs) (rows *ℕ cols) (𝟙 + δ) → abs (real d0) ≤ G → G * (𝟙 + 𝟙 + δ) ≤ rat (Q.nat (2 ^ 120))
+    → Near (vals gs) (ce_phi d0 rows cols lab (vals probs)) (rows *ℕ cols) (ce_err G δ)
+ce_clause rows cols lab probs gs labs d0 G δ lp lg hl cl h24 hd hn hp wp hg hb k kn =
+    let pc : 0 <ℕ cols = cols-pos k kn in
+    let lr : k /ℕ cols <ℕ rows = row-lt k kn in
+    let pr : 0 <ℕ rows = omega in
+    let lc : k %ℕ cols <ℕ cols = mod-lt k pc in
+    let dm : k /ℕ cols *ℕ cols +ℕ k %ℕ cols ≡ k = div-add-mod' k cols in
+    let elP : get_elem? probs (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or probs k zf) =
+      subst (λ i. get_elem? probs i ≡ Some (get_or probs k zf)) (sym dm) (elem_at probs k (subst (λ m. k <ℕ m) (sym lp) kn)) in
+    let elG : get_elem? gs (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or gs k zf) =
+      subst (λ i. get_elem? gs i ≡ Some (get_or gs k zf)) (sym dm) (elem_at gs k (subst (λ m. k <ℕ m) (sym lg) kn)) in
+    let E = cl (k /ℕ cols) (k %ℕ cols) (pos (lab (k /ℕ cols))) (get_or probs k zf) (get_or gs k zf) lr lc (hl (k /ℕ cols) lr) elP elG in
+    let H = hp k kn in
+    let hq : abs (rat (Q.◌/◌ (val d0) (Q.nat rows))) ≤ G =
+      subst (λ z. abs z ≤ G) (sym (q_div d0 rows pr)) (le_times_one _ _ G hg (inv_whole_abs rows pr)) in
+    ce_branch rows (k %ℕ cols) (lab (k /ℕ cols)) d0 (get_or probs k zf) (get_or gs k zf) G δ (eqb (k %ℕ cols) (lab (k /ℕ cols))) refl
+      E h24 hd hn H.0 H.1 H.2 hq (wp k kn) hb
+
+-- the formula on saved probabilities within δ moves by at most G δ
+pub ce_phi_lip : (d0 : Float) (rows cols : ℕ) (lab : ℕ → ℕ) (a b : RT) (G δ : ℝ) → abs (real d0) ≤ G
+    → Near a b (rows *ℕ cols) δ → Near (ce_phi d0 rows cols lab a) (ce_phi d0 rows cols lab b) (rows *ℕ cols) (G * δ)
+ce_phi_lip d0 rows cols lab a b G δ hd nab k kn =
+    let lr : k /ℕ cols <ℕ rows = row-lt k kn in
+    let pr : 0 <ℕ rows = omega in
+    let hq : abs (rat (Q.◌/◌ (val d0) (Q.nat rows))) ≤ G =
+      subst (λ z. abs z ≤ G) (sym (q_div d0 rows pr)) (le_times_one _ _ G hd (inv_whole_abs rows pr)) in
+    let (u, v) = abs_ge (a k - b k) in
+    let dd : abs ((a k - ce_t lab cols k) - (b k - ce_t lab cols k)) ≤ δ =
+      abs_le _ _ (lin (u & nab k kn) (reify atom) unfold follows in tt) (lin (v & nab k kn) (reify atom) unfold follows in tt) in
+    scale_diff _ _ _ G δ hq dd
+
+-- saved probabilities within δ of the exact ones are at most 1 + δ in size
+pub ce_probs_le : (rows cols : ℕ) (ins : ℕ → RT) (probs : List Float) (δ : ℝ)
+    → ((pc : 0 <ℕ cols) → Near (vals probs) (ce_probs ins cols pc) (rows *ℕ cols) δ)
+    → Within (vals probs) (rows *ℕ cols) (𝟙 + δ)
+ce_probs_le rows cols ins probs δ fres k kn =
+    let pc : 0 <ℕ cols = cols-pos k kn in
+    let (p0, p1) = ce_prob_at cols k (ins 0) pc in
+    let (u, v) = abs_ge (vals probs k - ce_probs ins cols pc k) in
+    let hk = fres pc k kn in
+    abs_le _ _ (lin (u & hk & p1) (reify atom) unfold follows in tt) (lin (v & hk & p0) (reify atom) unfold follows in tt)
+
+-- Cross-entropy (any node whose fields are cross-entropy's): the kernel's clause and its hypotheses (at most 2^24 rows,
+-- a finite upstream gradient d0 whose quotient by rows is normal, finite non-negative saved probabilities, none equal to
+-- its target), the labels as the node reads them, the saved probabilities within δ of the exact softmax rows (the
+-- forward residual) and |d0| ≤ G give the backward residual ce_err + G δ: (2^-22 + 2^-24 + 2^-46) G (2 + δ) + 2^-150 + G δ.
+pub ce_bwd_spec : (S : NodeSem) (rows cols : ℕ) (lab : ℕ → ℕ) (Gs : CESpec S rows cols lab)
+    (ls : ℕ → List Float) (probs dout gs : List Float) (labs : List ℤ) (d0 : Float) (G δ : ℝ)
+    → length probs ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols → length dout ≡ 1 → get_elem? dout 0 ≡ Some d0
+    → ((r : ℕ) → r <ℕ rows → get_elem? labs r ≡ Some (pos (lab r)))
+    → ((r c : ℕ) (l : ℤ) (p g : Float) → r <ℕ rows → c <ℕ cols → get_elem? labs r ≡ Some l
+        → get_elem? probs (r *ℕ cols +ℕ c) ≡ Some p → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some g → CrossEntropyElement d0 rows l c p g)
+    → N.◌≤◌ rows (2 ^ 24) → IsFinite d0 → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌/◌ (val d0) (Q.nat rows)))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or probs k zf) × Q.◌≤◌ Q.𝟘 (val (get_or probs k zf))
+        × ¬ (Q.◌-◌ (val (get_or probs k zf)) (ce_tq lab cols k) ≡ Q.𝟘))
+    → ((pc : 0 <ℕ cols) → Near (vals probs) (ce_probs (ins_of ls) cols pc) (rows *ℕ cols) δ)
+    → Within (vals dout) 1 G → G * (𝟙 + 𝟙 + δ) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes S ls dout 0 gs (ce_err G δ + G * δ)
+ce_bwd_spec S rows cols lab Gs ls probs dout gs labs d0 G δ lp lg ld e0 hl cl h24 hd hn hp fres wd hb =
+    let z0 : get_or dout 0 zf ≡ d0 = elem0 dout d0 ld e0 in
+    let hg : abs (real d0) ≤ G = subst (λ z. abs (real z) ≤ G) z0 (wd 0 omega) in
+    saved_bwd S ls dout gs 0 (ce_err G δ) (G * δ)
+      RT (λ a b. Near a b (rows *ℕ cols) δ) (λ a. Unit {0}) (vals probs) (λ d. ce_probs (ins_of ls) cols (Gs.pcol (ins_of ls) d))
+      (ce_phi d0 rows cols lab)
+      (subst (λ m. Near (vals gs) (ce_phi d0 rows cols lab (vals probs)) m (ce_err G δ)) (sym (Gs.nin 0))
+        (ce_clause rows cols lab probs gs labs d0 G δ lp lg hl cl h24 hd hn hp (ce_probs_le rows cols (ins_of ls) probs δ fres) hg hb))
+      (λ d. fres (Gs.pcol (ins_of ls) d))
+      tt (λ d. tt)
+      (λ a b ra rb nab.
+        subst (λ m. Near (ce_phi d0 rows cols lab a) (ce_phi d0 rows cols lab b) m (G * δ)) (sym (Gs.nin 0))
+          (ce_phi_lip d0 rows cols lab a b G δ hg nab))
+      (λ d h c l.
+        ap (λ z. z * (ce_probs (ins_of ls) cols (Gs.pcol (ins_of ls) d) c - ce_t lab cols c))
+            (q_div d0 rows (Gs.prow (ins_of ls) d) ∙ ap (λ w. real w * inv (whole rows) (inr (whole-pos rows (Gs.prow (ins_of ls) d)))) (sym z0))
+          ∙ sym (Gs.vjp (ins_of ls) d h (vals dout) 0 c))
+
+-- `Op.CrossEntropy`: the node `cross_entropy_sem x rows cols lab`
+pub ce_bwd_res : (x rows cols : ℕ) (lab : ℕ → ℕ)
+    (ls : ℕ → List Float) (probs dout gs : List Float) (labs : List ℤ) (d0 : Float) (G δ : ℝ)
+    → length probs ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols → length dout ≡ 1 → get_elem? dout 0 ≡ Some d0
+    → ((r : ℕ) → r <ℕ rows → get_elem? labs r ≡ Some (pos (lab r)))
+    → ((r c : ℕ) (l : ℤ) (p g : Float) → r <ℕ rows → c <ℕ cols → get_elem? labs r ≡ Some l
+        → get_elem? probs (r *ℕ cols +ℕ c) ≡ Some p → get_elem? gs (r *ℕ cols +ℕ c) ≡ Some g → CrossEntropyElement d0 rows l c p g)
+    → N.◌≤◌ rows (2 ^ 24) → IsFinite d0 → Q.◌≤◌ (least_normal binary32) (Q.abs (Q.◌/◌ (val d0) (Q.nat rows)))
+    → ((k : ℕ) → k <ℕ rows *ℕ cols → IsFinite (get_or probs k zf) × Q.◌≤◌ Q.𝟘 (val (get_or probs k zf))
+        × ¬ (Q.◌-◌ (val (get_or probs k zf)) (ce_tq lab cols k) ≡ Q.𝟘))
+    → ((pc : 0 <ℕ cols) → Near (vals probs) (ce_probs (ins_of ls) cols pc) (rows *ℕ cols) δ)
+    → Within (vals dout) 1 G → G * (𝟙 + 𝟙 + δ) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (cross_entropy_sem x rows cols lab) ls dout 0 gs (ce_err G δ + G * δ)
+ce_bwd_res x rows cols lab = ce_bwd_spec (cross_entropy_sem x rows cols lab) rows cols lab (ce_spec x rows cols lab)
