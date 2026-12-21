@@ -17,3 +17,8 @@
   proofs/GemmFloats|GemmLists|GemmLanes|GemmSimd|GemmFold|GemmRow.antt. Scratch: ~/..scratchpad/gemm_scratch (mirror).
 - Code restructure: gemm_nn_serial -> loop calling gemm_row(crow, arow, b, n, k, alpha, beta); beta scaling -> scale_in_place.
 - NEXT: numeric bound on gacc (scratch, pure Q), gemm_nn_rows (join closures with ensures), transpose2d + gemm, batched.
+- DONE: gemm_nn_rows via join (closure requires/ensures; .lower on closure posts). proofs/GemmJoin.antt, GemmThreads.antt.
+- DONE in scratch (gemm_scratch/GemmErr.antt, GemmClose.antt): cell_close_q (ℚ bound) and cell_close (ℝ, CellClose)
+  for one element: CellHyp A0 B0 C0 ... → canonicalize r ≡ canonicalize (gacc alpha (ginit beta c) a b k) → CellClose.
+  Bound: (k+1) 2^-23 (|βc| + |α| Σ|a b|) + 2^-149 (k + 1 + Σ|b|). Hyp: k ≤ 2^20, A0,B0,C0,kA0B0 ≤ 2^120, |α a_p| ≤ A0, |b_p| ≤ B0, |βc| ≤ C0 (c finite if β≠0).
+- NEXT: move GemmErr/GemmClose into crate; value clause on gemm_nn_serial? / gemm (layouts via transpose2d); batched.
