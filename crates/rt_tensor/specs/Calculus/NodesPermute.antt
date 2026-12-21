@@ -8,6 +8,7 @@
 -- dot product (`sum-perm2`, the two counts written apart). That p is a permutation (every entry below
 -- 4, no two equal: what `ops::permute4` checks) is the node's domain condition.
 pub mod ResidualPermute
+pub mod Glue
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
 from native.Nat use div-lt_iff_lt-mul, mod-lt
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-true_iff

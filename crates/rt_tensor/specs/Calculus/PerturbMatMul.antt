@@ -634,3 +634,16 @@ pub matmul_batched_perturb-LJ : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (sha
     → (matmul_batched_perturb a b ta tb Bn M K N shared).LJ B m ≡ ind (Bn *ℕ (M *ℕ N)) * (whole (bcm shared Bn M) + whole N)
 unfolding matmul_batched_perturb bmm_perturb_of
 matmul_batched_perturb-LJ a b ta tb Bn M K N shared B m = refl
+
+-- ---- 7. the converse of the `-range` lemmas: a point in range has both operands at most B in size
+
+pub matmul_perturb-within : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → (matmul_perturb a b ta tb M K N).Range B m ins → Within (ins 0) (M *ℕ K) B × Within (ins 1) (K *ℕ N) B
+unfolding matmul_perturb mm_perturb_of
+matmul_perturb-within a b ta tb M K N B m ins r = (r.0, r.1)
+
+pub matmul_batched_perturb-within : (a b : ℕ) (ta tb : Bool) (Bn M K N : ℕ) (shared : Bool) (B m : ℝ) (ins : ℕ → RT)
+    → (matmul_batched_perturb a b ta tb Bn M K N shared).Range B m ins
+    → Within (ins 0) (Bn *ℕ (M *ℕ K)) B × Within (ins 1) (bcount shared Bn (K *ℕ N)) B
+unfolding matmul_batched_perturb bmm_perturb_of
+matmul_batched_perturb-within a b ta tb Bn M K N shared B m ins r = (r.0, r.1)

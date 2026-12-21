@@ -7,6 +7,10 @@ from reals.Field.CompleteField use 𝟘, ◌<◌
 from Rattle.rt_tensor.specs.Calculus.NodesRows use cross_entropy_sem, glu_sem, layernorm_sem, rows_open, softmax_sem
 from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use ce_perturb_of, glu_perturb_of, layernorm_perturb_of, softmax_perturb_of
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use ce_perturb_of-range, glu_perturb_of-range, layernorm_perturb_of-range, softmax_perturb_of-range
+from Prim.Native.Nat use zero, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
 from std.Path use refl
 
 -- FB = 1, LF = 6 |s|, JB = 2 |s|, LJ = 24 s^2
@@ -36,3 +40,25 @@ unfolding rows_open
 layernorm_perturb x rows cols eps pe = layernorm_perturb_of (layernorm_sem x rows cols eps) rows cols eps pe record {
   ar = refl; n = refl; nin = λ p. refl; dom = λ ins p h. (p, h, tt); pos = λ ins d. d.0; rpos = λ ins d. d.1;
   sm = λ ins. tt; fwd = λ ins d k. refl; vjp = λ ins d h dout p k. refl; }
+
+-- what a point in range of these instances is, for the modules that cannot unfold them (PerturbRows.antt, section 19)
+pub softmax_perturb-range : (x rows cols : ℕ) (s : ℝ) (B m : ℝ) (ins : ℕ → RT)
+    → (softmax_perturb x rows cols s).Range B m ins → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding softmax_perturb
+softmax_perturb-range x rows cols s B m ins r = softmax_perturb_of-range _ rows cols s _ B m ins r
+
+pub cross_entropy_perturb-range : (x rows cols : ℕ) (lab : ℕ → ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → (cross_entropy_perturb x rows cols lab).Range B m ins
+    → (zero <ℕ rows) × (zero <ℕ cols) × ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding cross_entropy_perturb
+cross_entropy_perturb-range x rows cols lab B m ins r = ce_perturb_of-range _ rows cols lab _ B m ins r
+
+pub glu_perturb-range : (x rows cols : ℕ) (B m : ℝ) (ins : ℕ → RT)
+    → (glu_perturb x rows cols).Range B m ins → Within (ins 0) (rows *ℕ (cols +ℕ cols)) B
+unfolding glu_perturb
+glu_perturb-range x rows cols B m ins r = glu_perturb_of-range _ rows cols _ B m ins r
+
+pub layernorm_perturb-range : (x rows cols : ℕ) (eps : ℝ) (pe : 𝟘 < eps) (B m : ℝ) (ins : ℕ → RT)
+    → (layernorm_perturb x rows cols eps pe).Range B m ins → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding layernorm_perturb
+layernorm_perturb-range x rows cols eps pe B m ins r = layernorm_perturb_of-range _ rows cols eps pe _ B m ins r

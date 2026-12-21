@@ -7,6 +7,8 @@ from reals.Dedekind use ℝ
 from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem, index_map_sem, modulate_sem, permute_mid_sem, patchify_sem, unpatchify_sem
 from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem
 from Rattle.rt_tensor.specs.Calculus.PerturbFlow use attention_perturb, index_perturb, modulate_perturb
+from Rattle.rt_tensor.specs.Calculus.PerturbFlow use att_range, attention_perturb-range, mod_range, modulate_perturb-range
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
 from std.Bool use Bool
 from std.Option use Option
 from std.Path use refl, ◌≡◌
@@ -51,3 +53,16 @@ unfolding attention_sem
 attention_perturbsem qkv B T D H s c =
     attention_perturb (attention_sem qkv B T D H s c) B T D H s c refl refl (λ p. refl)
       (λ ins h. h) (λ ins. tt) (λ ins d. d.1.1.0) (λ ins d k. refl) (λ ins d sm dout p k. refl)
+
+-- what a point in range of Modulate's and Attention's data is, for the modules that cannot unfold these instances:
+-- `mod_range` (x and the conditioning row at most R, both windows inside the row, T D > 0) and `att_range` (qkv at most
+-- R, 0 < H, H (D / H) = D, 0 < T)
+pub modulate_perturbsem-range : (x cond : ℕ) (B T D C : ℕ) (scale_at : ℕ) (shift : Option ℕ) (base : ℝ) (R m : ℝ) (ins : ℕ → RT)
+    → (modulate_perturbsem x cond B T D C scale_at shift base).Range R m ins → mod_range B T D C scale_at shift R ins
+unfolding modulate_perturbsem
+modulate_perturbsem-range x cond B T D C a sh base R m ins r = modulate_perturb-range _ B T D C a sh base _ _ _ _ _ _ _ R m ins r
+
+pub attention_perturbsem-range : (qkv : ℕ) (B T D H : ℕ) (s : ℝ) (causal : Bool) (R m : ℝ) (ins : ℕ → RT)
+    → (attention_perturbsem qkv B T D H s causal).Range R m ins → att_range B T D H R ins
+unfolding attention_perturbsem
+attention_perturbsem-range qkv B T D H s c R m ins r = attention_perturb-range _ B T D H s c _ _ _ _ _ _ _ _ R m ins r

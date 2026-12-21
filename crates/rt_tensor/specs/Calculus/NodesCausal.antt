@@ -5,6 +5,7 @@
 -- the softmax backward of the prefix and 0 on the masked columns. The chain-rule lemma is the
 -- prefix's curve lemma (`Curves.softmax_curve`) summed over the rows, the masked terms dropped with
 -- `sum-mask`.
+pub mod Glue
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
 from native.Nat use lt_of_lt_of_le, mod-lt
 from native.Bool use ltb, ltb-eq-true_iff

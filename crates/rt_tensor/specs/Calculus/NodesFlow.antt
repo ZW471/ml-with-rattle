@@ -4,6 +4,7 @@
 pub mod Perturb
 pub mod ResidualMove
 pub mod ResidualFlow
+pub mod Glue
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
 from native.Nat use add-mul, add-zero, div-add-mod, div-eq_of_lt, div-lt_iff_lt-mul, eq-zero-or-pos, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, mul-pos, mul-zero, mul_assoc, mul_comm, mul_right_comm, suc-mul, zero-mul
 from native.Bridge use le_prop
