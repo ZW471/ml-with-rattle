@@ -15,6 +15,14 @@ ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.rt_tensor.specs.Calculus.Elementwise use BinElement };
 ghost { from Rattle.rt_tensor.specs.Calculus.Gemm use FmaElement };
 ghost { from Rattle.rt_tensor.types use ops-BinOp as BinOpT };
+ghost { from native.List use get_or as item_or };
+ghost { from Rattle.rt_tensor.specs use one };
+ghost { from Rattle.core.specs.Sequences.Slice use between };
+ghost { from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxRowsFwd, SoftmaxCausalFwd, CrossEntropyMean };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsHyp, SoftmaxRowsGrad };
+ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use MeanClose, RstdClose, OutClose };
+ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement };
 
 /// An elementwise binary operation.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -444,8 +452,16 @@ pub fn sum_all(x: &Tensor) -> f32 {
     }
 }
 
-/// softmax(x * scale) over the last dimension.
-pub fn softmax_rows(x: &Tensor, scale: f32) -> Tensor {
+/// softmax(x * scale) over the last dimension. The clause: the result has x's shape and is on x's device, and when
+/// both are on the CPU it has as many values as `x`, and every row of it is the softmax of its row of `x` to within
+/// the rounding of `cpu::softmax_rows`'s clause (`SoftmaxRowsFwd`, read through `cpu_values`).
+pub fn softmax_rows(x: &Tensor, scale: f32) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × SoftmaxRowsFwd x.now.shape.rows (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs scale os)
+    }
+{
     let rows = x.shape.rows();
     let cols = x.shape.cols();
     let mut out = output(x.shape, x.device());
@@ -457,8 +473,19 @@ pub fn softmax_rows(x: &Tensor, scale: f32) -> Tensor {
     out
 }
 
-/// The gradient of `softmax_rows` given its output `y`.
-pub fn softmax_rows_bwd(dout: &Tensor, y: &Tensor, scale: f32) -> Tensor {
+/// The gradient of `softmax_rows` given its output `y`. The clause: the result has y's shape and is on dout's
+/// device, as `y` is, and when the three tensors are on the CPU it has as many values as `dout`, as `y` has, and when
+/// every row satisfies `softmax_row_bwd`'s hypotheses every row of it is the gradient of its rows of `dout` and `y`
+/// to within the rounding of `cpu::softmax_rows_bwd`'s clause (`SoftmaxRowsHyp → SoftmaxRowsGrad`).
+pub fn softmax_rows_bwd(dout: &Tensor, y: &Tensor, scale: f32) -> Tensor
+    ensures {
+        (result.shape ≡ y.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu y.now.storage ≡ on_cpu dout.now.storage)
+        × ((gs ys os : List Float) → cpu_values dout.now.storage ≡ Some gs → cpu_values y.now.storage ≡ Some ys → cpu_values result.storage ≡ Some os
+           → (length os ≡ length gs) × (length ys ≡ length gs)
+             × (SoftmaxRowsHyp y.now.shape.rows (item_or y.now.shape.dims (y.now.shape.ndim - 1) 0) gs ys scale
+                → SoftmaxRowsGrad y.now.shape.rows (item_or y.now.shape.dims (y.now.shape.ndim - 1) 0) gs ys scale os))
+    }
+{
     same_device(dout, y, "softmax_rows_bwd");
     assert!(dout.numel() == y.numel(), "softmax_rows_bwd: sizes differ");
     let rows = y.shape.rows();
@@ -473,8 +500,28 @@ pub fn softmax_rows_bwd(dout: &Tensor, y: &Tensor, scale: f32) -> Tensor {
 }
 
 /// Normalizes each row to mean 0 and variance 1 (no affine part); also returns the means and the
-/// reciprocal standard deviations, which the backward pass needs.
-pub fn layernorm_rows(x: &Tensor, eps: f32) -> (Tensor, Tensor, Tensor) {
+/// reciprocal standard deviations, which the backward pass needs. The clause: the output has x's shape, the
+/// means and the deviations are 1-d with one value per row of `x`, the three are on x's device, and when all four
+/// tensors are on the CPU they have that many values, and every mean, deviation and output is close to its row's
+/// exact one as `cpu::layernorm_rows`'s clause says (`MeanClose`, `RstdClose`, `OutClose`, read through `cpu_values`).
+pub fn layernorm_rows(x: &Tensor, eps: f32) -> (Tensor, Tensor, Tensor)
+    ensures {
+        (result.0.shape ≡ x.now.shape)
+        × (result.1.shape.ndim ≡ 1) × (result.1.shape.numel ≡ x.now.shape.rows) × (result.1.shape.rows ≡ 1)
+        × (result.2.shape.ndim ≡ 1) × (result.2.shape.numel ≡ x.now.shape.rows) × (result.2.shape.rows ≡ 1)
+        × (on_cpu result.0.storage ≡ on_cpu x.now.storage) × (on_cpu result.1.storage ≡ on_cpu x.now.storage) × (on_cpu result.2.storage ≡ on_cpu x.now.storage)
+        × ((xs os ms rss : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.0.storage ≡ Some os
+           → cpu_values result.1.storage ≡ Some ms → cpu_values result.2.storage ≡ Some rss
+           → (length os ≡ length xs) × (length ms ≡ x.now.shape.rows) × (length rss ≡ x.now.shape.rows)
+             × ((r : ℕ) (mu : Float) → item_at ms r ≡ Some mu
+                → MeanClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) mu)
+             × ((r : ℕ) (rs : Float) → item_at rss r ≡ Some rs
+                → RstdClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps rs)
+             × ((r c : ℕ) (v : Float) → c < item_or x.now.shape.dims (x.now.shape.ndim - 1) 0
+                → item_at os (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + c) ≡ Some v
+                → OutClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps c v))
+    }
+{
     let rows = x.shape.rows();
     let cols = x.shape.cols();
     let mut out = output(x.shape, x.device());
@@ -490,7 +537,24 @@ pub fn layernorm_rows(x: &Tensor, eps: f32) -> (Tensor, Tensor, Tensor) {
     (out, mean, rstd)
 }
 
-pub fn layernorm_rows_bwd(dout: &Tensor, x: &Tensor, mean: &Tensor, rstd: &Tensor) -> Tensor {
+/// The gradient of `layernorm_rows` given the saved means and reciprocal deviations. The clause: the result has
+/// x's shape and is on dout's device, as `x`, `mean` and `rstd` are, and when the five tensors are on the CPU it has
+/// as many values as `dout`, as `x` has, `mean` and `rstd` have one value per row, and every element is close to
+/// the exact formula on its rows of `dout` and `x` as `cpu::layernorm_rows_bwd`'s clause says (`LayerNormBwdElement`).
+pub fn layernorm_rows_bwd(dout: &Tensor, x: &Tensor, mean: &Tensor, rstd: &Tensor) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu x.now.storage ≡ on_cpu dout.now.storage)
+        × (on_cpu mean.now.storage ≡ on_cpu dout.now.storage) × (on_cpu rstd.now.storage ≡ on_cpu dout.now.storage)
+        × ((gs xs ms rss os : List Float) → cpu_values dout.now.storage ≡ Some gs → cpu_values x.now.storage ≡ Some xs
+           → cpu_values mean.now.storage ≡ Some ms → cpu_values rstd.now.storage ≡ Some rss → cpu_values result.storage ≡ Some os
+           → (length os ≡ length gs) × (length xs ≡ length gs) × (length ms ≡ x.now.shape.rows) × (length rss ≡ x.now.shape.rows)
+             × ((r c : ℕ) (mu rs v : Float) → c < item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 → item_at ms r ≡ Some mu → item_at rss r ≡ Some rs
+                → item_at os (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + c) ≡ Some v
+                → LayerNormBwdElement (between gs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    mu rs (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) c v))
+    }
+{
     same_device(dout, x, "layernorm_rows_bwd");
     let rows = x.shape.rows();
     let cols = x.shape.cols();
@@ -651,8 +715,17 @@ pub fn unpatchify(patches: &Tensor, channels: usize, h: usize, w: usize, p: usiz
 // ---------------------------------------------------------------- fused losses and attention
 
 /// softmax(x * scale) per row with the causal mask built in: x is [batch * tokens, tokens] and row i of
-/// each square block sees only columns 0..=i (the rest are 0). No mask tensor is needed.
-pub fn softmax_causal(x: &Tensor, scale: f32) -> Tensor {
+/// each square block sees only columns 0..=i (the rest are 0). No mask tensor is needed. The clause: the result has
+/// x's shape and is on x's device, and when both are on the CPU it has as many values as `x`, its masked values are
+/// +0 and every row's unmasked prefix is the softmax of that prefix of x's row to within the rounding of
+/// `cpu::softmax_causal`'s clause (`SoftmaxCausalFwd`, read through `cpu_values`).
+pub fn softmax_causal(x: &Tensor, scale: f32) -> Tensor
+    ensures {
+        (result.shape ≡ x.now.shape) × (on_cpu result.storage ≡ on_cpu x.now.storage)
+        × ((xs os : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.storage ≡ Some os
+           → (length os ≡ length xs) × SoftmaxCausalFwd x.now.shape.rows (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) xs scale os)
+    }
+{
     let rows = x.shape.rows();
     let cols = x.shape.cols();
     assert!(rows % cols == 0, "softmax_causal: the rows must form square blocks");
@@ -689,8 +762,22 @@ pub fn fill_from_scalar(shape: Shape, scalar: &Tensor, factor: f32) -> Tensor {
 }
 
 /// The mean cross-entropy of `logits` [rows, classes] against integer labels, as a tensor of one element,
-/// together with the softmax probabilities that `cross_entropy_bwd` needs.
-pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor) {
+/// together with the softmax probabilities that `cross_entropy_bwd` needs. The clause: the loss is 1-d with one
+/// value and the probabilities have the logits' shape, both on the logits' device, and when the three tensors are
+/// on the CPU the probabilities are the softmax of the logits' rows at scale 1 (`SoftmaxRowsFwd` with `one`) and the
+/// loss is close to the mean of the rows' cross-entropies (`CrossEntropyMean`), as `cpu::cross_entropy`'s clause says.
+pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor)
+    ensures {
+        (result.0.shape.ndim ≡ 1) × (result.0.shape.numel ≡ 1) × (result.0.shape.rows ≡ 1) × (result.1.shape ≡ logits.now.shape)
+        × (on_cpu result.0.storage ≡ on_cpu logits.now.storage) × (on_cpu result.1.storage ≡ on_cpu logits.now.storage)
+        × ((xs ls ps : List Float) → cpu_values logits.now.storage ≡ Some xs → cpu_values result.0.storage ≡ Some ls
+           → cpu_values result.1.storage ≡ Some ps
+           → (length ls ≡ 1) × (length ps ≡ length xs)
+             × SoftmaxRowsFwd logits.now.shape.rows (item_or logits.now.shape.dims (logits.now.shape.ndim - 1) 0) xs one ps
+             × ((v : Float) → item_at ls 0 ≡ Some v
+                → CrossEntropyMean logits.now.shape.rows (item_or logits.now.shape.dims (logits.now.shape.ndim - 1) 0) xs labels.now.values v))
+    }
+{
     assert!(logits.shape.ndim() == 2, "cross_entropy: logits must be [rows, classes]");
     assert!(labels.device() == logits.device(), "cross_entropy: the labels are on another device");
     let rows = logits.shape.rows();
@@ -709,8 +796,23 @@ pub fn cross_entropy(logits: &Tensor, labels: &Indices) -> (Tensor, Tensor) {
     (loss, probs)
 }
 
-/// The gradient of `cross_entropy` for the logits: dout / rows * (probs - onehot(labels)).
-pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Tensor {
+/// The gradient of `cross_entropy` for the logits: dout / rows * (probs - onehot(labels)). The clause: the result has
+/// the probabilities' shape and is on dout's device, as `probs` is, and when the three tensors are on the CPU `dout`
+/// has one value, the result as many as `probs`, and every element is `CrossEntropyElement` of dout's value, its
+/// row's label and its probability (`cpu::cross_entropy_bwd`'s clause, read through `cpu_values`).
+pub fn cross_entropy_bwd(dout: &Tensor, probs: &Tensor, labels: &Indices) -> Tensor
+    ensures {
+        (result.shape ≡ probs.now.shape) × (on_cpu result.storage ≡ on_cpu dout.now.storage) × (on_cpu probs.now.storage ≡ on_cpu dout.now.storage)
+        × ((ds ps os : List Float) → cpu_values dout.now.storage ≡ Some ds → cpu_values probs.now.storage ≡ Some ps → cpu_values result.storage ≡ Some os
+           → (length ds ≡ 1) × (length os ≡ length ps)
+             × ((d : Float) → item_at ds 0 ≡ Some d
+                → (r c : ℕ) (l : ℤ) (p g : Float) → r < probs.now.shape.rows → c < item_or probs.now.shape.dims (probs.now.shape.ndim - 1) 0
+                → item_at labels.now.values r ≡ Some l
+                → item_at ps (r * item_or probs.now.shape.dims (probs.now.shape.ndim - 1) 0 + c) ≡ Some p
+                → item_at os (r * item_or probs.now.shape.dims (probs.now.shape.ndim - 1) 0 + c) ≡ Some g
+                → CrossEntropyElement d probs.now.shape.rows l c p g))
+    }
+{
     same_device(dout, probs, "cross_entropy_bwd");
     assert!(dout.numel() == 1, "cross_entropy_bwd: dout must have one element");
     assert!(probs.shape.ndim() == 2, "cross_entropy_bwd: probs must be [rows, classes]");

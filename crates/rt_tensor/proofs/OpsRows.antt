@@ -1,0 +1,56 @@
+-- Hand answers for the op-layer goals of the row family (`ops.rt`) that the default tactic leaves open.
+from RattleGenerated.Prelude use ThisTarget
+mod OpsRows ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use ops-cross_entropy-returns-goal
+from Rattle.rt_tensor.crate.proofs use default_tactic
+from Rattle.rt_tensor.crate.proofs.ElementwiseLists use set_at
+from Rattle.rt_tensor.crate.proofs.MoveLemmas use float_same
+from Rattle.rt_tensor.specs use cpu_values, on_cpu
+from Rattle.rt_tensor.types use Storage, Cpu, Cuda
+from RattleIeee.Float use Float
+from native.List use get_elem?, length, length-set, set
+from std.List use List
+from std.Option use Option, some, none
+from std.Logic use inl, inr
+from std.Path use ap, sym, subst, ◌∙◌, ◌≡◌
+
+-- `some` is injective
+some_inj : (a b : List Float) → some a ≡ some b → a ≡ b
+some_inj a b same = grind_qf
+
+-- the values of a storage that a match arm found on the CPU
+cpu_values-cpu : (s : Storage) (v w : List Float) → s ≡ Cpu v → cpu_values s ≡ some w → v ≡ w
+cpu_values-cpu s v w is h = some_inj v w (sym (ap cpu_values is) ∙ h)
+
+-- `cross_entropy` stores the loss with `l[0] = ...`: the loss list is the old one with its element 0 set, so it
+-- keeps its length and its element 0 is the kernel's result
+pub ops-cross_entropy-returns {𝓁} : ops-cross_entropy-returns-goal {𝓁}
+ops-cross_entropy-returns known =
+  (grind default_tactic, grind default_tactic, grind default_tactic, known.output-probs.ensures.value,
+   elim known.after-match.branch [
+   | inl way ↦ ap on_cpu way.end-value-field-0 ∙ sym (ap on_cpu way.in-Cpu-3.is)
+   | inr way ↦ ap on_cpu way.end-value-field-0 ∙ sym (ap on_cpu way.in-Cuda-5.is)
+   ],
+   elim known.after-match.branch [
+   | inl way ↦ ap on_cpu way.end-value-field-1 ∙ sym (ap on_cpu way.in-Cpu-3.is)
+   | inr way ↦ ap on_cpu way.end-value-field-1 ∙ sym (ap on_cpu way.in-Cuda-5.is)
+   ],
+   λ xs ls ps hx hl hp.
+     elim known.after-match.branch [
+     | inl way ↦
+         let xs_is : way.in-Cpu-3.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-3.is hx in
+         let ls_is : way.borrow-l.new ≡ ls = cpu_values-cpu _ _ ls way.end-value-field-0 hl in
+         let ps_is : way.borrow-p.new ≡ ps = cpu_values-cpu _ _ ps way.end-value-field-1 hp in
+         let l_new : way.deref_mut-in-Cpu.result.new ≡ ls = grind_qf only (way.deref_mut-in-Cpu.ensures.after, ls_is) in
+         let l_old : way.deref_mut-in-Cpu.result.old ≡ way.in-Cpu.field-0 = grind_qf only (way.deref_mut-in-Cpu.ensures.before) in
+         let ls_set : ls ≡ set way.deref_mut-in-Cpu.result.old 0 way.cross_entropy-deref_mut.result = sym l_new ∙ way.end-value in
+         let len_l : length ls ≡ length way.in-Cpu.field-0 = ap length ls_set ∙ length-set _ 0 _ ∙ ap length l_old in
+         let at0 : get_elem? ls 0 ≡ some way.cross_entropy-deref_mut.result =
+           ap (λ l. get_elem? l 0) ls_set ∙ set_at _ 0 _ way.check_bound.ensures.value in
+         (grind default_tactic, grind default_tactic, grind default_tactic,
+          λ v hv.
+            let r_is : way.cross_entropy-deref_mut.result ≡ v = float_same _ _ (sym at0 ∙ hv) in
+            grind default_tactic)
+     | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value-field-0) ∙ hl))
+     ])
