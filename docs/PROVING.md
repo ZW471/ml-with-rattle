@@ -472,6 +472,20 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and `dh = D / H`, through a Lipschitz bound of the softmax row proved there: scaled logits that move by at
   most `η` move the weights by at most `9 η` in all (`softmax-L1`; each weight by at most `9 η` times itself
   when `η ≤ 1`, `softmax-rel`, from `exp`'s bounds near 0).
+- **Perturbation data of the row operations.** `crates/rt_tensor/specs/Calculus/PerturbRows.antt` gives
+  the `PerturbSem` (`Perturb.antt`) of each row operation of `NodesRows`, built by `softmax_perturb_of`,
+  `ce_perturb_of`, `glu_perturb_of` and `layernorm_perturb_of` from a record that reads the operation off
+  a node's semantics (`SoftmaxSpec`, `CESpec`, `GluSpec`, `LnSpec`, every field `refl` for the constructor
+  where it unfolds); the range is every input coordinate at most B in size plus the domain's shape facts,
+  and with the margin m, the scale s, the row width n and eps the constants are these. A softmax row with
+  the scale s: FB = 1, LF = 6 |s|, JB = 2 |s|, LJ = 24 s² (for logits within d every weight moves by at most
+  6 |s| d, from e^(s x') ≤ e^(s x) (1 + 2 |s| d) when |s| d ≤ 1/2, and their dot product with a g of size
+  at most G by at most 12 |s| d G). Cross-entropy: FB = ln (n + 1) + 2B, LF = 2, JB = 1, LJ = 6 (the
+  log-sum-exp is 1-Lipschitz and lies between the label's logit and it plus ln n + 2B). GLU: FB = B,
+  LF = B + 1, JB = B + m + 1, LJ = B + 1 (the sigmoid and its derivative s (1 - s) are 1-Lipschitz).
+  LayerNorm, for eps > 0, with K = 1 / sqrt eps (`layernorm_perturb_with` takes any K ≥ 1 / sqrt eps) and
+  O = (2B + m) K: FB = 2 B K, LF = JB = K (2 + O²), LJ = 3 O K² (2 + O²), with no margin, since the variance
+  is not negative (Cauchy-Schwarz) and so var + eps ≥ eps.
 
 ## What is not proved yet, and how it is covered instead
 

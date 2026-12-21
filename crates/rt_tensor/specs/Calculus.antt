@@ -60,6 +60,7 @@ pub mod PerturbBinary
 pub mod PerturbMatMul
 pub mod PerturbLinear
 pub mod PerturbFlow
+pub mod PerturbRows
 
 -- -1.0
 abbrev pub minus_one : Float

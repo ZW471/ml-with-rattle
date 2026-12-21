@@ -1,0 +1,1301 @@
+-- Perturbation data (`PerturbSem` of `Perturb.antt`) of the row operations of `NodesRows`: a softmax row with its
+-- scale, cross-entropy with integer labels, GLU and LayerNorm, all in the sup norm. Each is built by `X_perturb_of`
+-- from a record `XSpec S ...` that reads the operation off a node's semantics S: its sizes, how its domain is entered
+-- and left, and its forward and backward formulas, each written exactly as the constructor of `NodesRows` writes it,
+-- so that for the constructor itself every field is `refl` (or `tt`, or a tuple). The constructors are plain `pub`
+-- definitions, which unfold only in `NodesRows` and the modules below it, so `PerturbSem (softmax_sem x rows cols s)`
+-- and the other three are one line each wherever the constructors unfold (after an `unfoldable` opener in
+-- `NodesRows` that names the four of them, for instance). The constants are stated above each builder.
+-- The mathematics: the softmax weights y = e^a / sum e^a move by at most 6 δ when the exponents move by δ
+-- (`nx_lip`, from `exp_near` for δ ≤ 1/2 and from y ∈ [0, 1] beyond), and relatively by 6 δ (y + y') (`nx_rel`);
+-- the log-sum-exp is 1-Lipschitz (`lse_lip`); the sigmoid and s (1 - s) are 1-Lipschitz (`sig_lip`,
+-- `sig_deriv_lip`, from 1 + x ≤ e^x); LayerNorm's variance is not negative (`var_nonneg`, Cauchy-Schwarz), so
+-- rs = 1 / sqrt (var + eps) ≤ K for any K ≥ 1 / sqrt eps, and rs is Lipschitz in the variance with K^3 / 2
+-- (`inv_sqrt_lip`); `layernorm_perturb_with` takes such a K, `layernorm_perturb_of` uses K = 1 / sqrt eps.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use add_assoc, div-add-mod', mod-lt
+from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Decide use dec_lt
+from native.Bridge use le_prop
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from reals.Analysis.Exp use exp, exp-add, exp_lower, exp_mono, exp_near, exp_nonneg, exp_reflects
+from reals.Analysis.Log use exp-log, log
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt-pos, sqrt_mono
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul_nonneg, not-≤_of_<, <_of_<_of_≤, ≤_of_<, ≤_trans
+from reals.Field.Strict use inv-pos, inv_irrelevant, whole-suc-pos
+from reals.Field.Size use whole-suc, whole_mono, whole_nonneg
+from reals.Field.Sum use sum, abs-sum, cauchy_schwarz, sum_mono, sum_nonneg, sum-const, sum-scale, sum-add
+use reals.Solver.Order as Ord
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, NearIns, PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use denom-pos, sigmoid
+from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, rest-nonneg, softmax, sum-rest, sum_exp-pos
+from Rattle.rt_tensor.specs.Calculus.Curves use ln_rs, ln_var, sum-ext
+from Rattle.rt_tensor.specs.Calculus.NodesRows use ce_loss, ce_row, cols-pos, fam-cong, flat-lt, glu_grad, ln_c, ln_dx, ln_out, row-lt, whole-pos
+from Rattle.rt_tensor.specs.Calculus.NodesUnary use guarded, guarded-lt
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. sizes: a bound from both sides, a point near a bounded one
+
+pub abs_le : (x b : ℝ) → x ≤ b → neg x ≤ b → abs x ≤ b
+abs_le = Ord.abs-≤ ℝ_algebra
+
+pub abs_ge : (x : ℝ) → (x ≤ abs x) × (neg x ≤ abs x)
+abs_ge x = (Ord.≤-abs ℝ_algebra x, Ord.neg-≤-abs ℝ_algebra x)
+
+-- a point within d of one of size at most b has size at most b + d
+pub near_size : (a a' b d : ℝ) → abs a ≤ b → abs (a - a') ≤ d → abs a' ≤ b + d
+near_size a a' b d h k =
+    let (p, q) = abs_ge a in
+    let (r, s) = abs_ge (a - a') in
+    abs_le a' (b + d) (lin (h & k & p & s) (reify atom) unfold follows in tt) (lin (h & k & q & r) (reify atom) unfold follows in tt)
+
+-- ---- 2. the sigmoid: between 0 and 1, and 1-Lipschitz
+
+pub sig_eq : (b : ℝ) → (𝟙 + exp (neg b)) * sigmoid b ≡ 𝟙
+sig_eq b = mul-inv _ (inr (denom-pos b))
+
+pub sig_nonneg : (b : ℝ) → 𝟘 ≤ sigmoid b
+sig_nonneg b = ≤_of_< _ _ (inv-pos _ (inr (denom-pos b)) (denom-pos b))
+
+pub sig_le_one : (b : ℝ) → sigmoid b ≤ 𝟙
+sig_le_one b =
+    lin (of_≡ (sig_eq b) & exp_nonneg (neg b) ✕ sig_nonneg b) (reify atom) unfold follows in tt
+
+-- e^(-b) is at least e^(-b') (1 + b' - b)
+pub exp_shift : (b b' : ℝ) → exp (neg b') * (𝟙 + (b' - b)) ≤ exp (neg b)
+exp_shift b b' =
+    let e : exp (neg b) ≡ exp (neg b') * exp (b' - b) =
+      ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add (neg b') (b' - b) in
+    lin (of_≡ e & exp_nonneg (neg b') ✕ exp_lower (b' - b)) (reify atom) unfold follows in tt
+
+pub sig_lip : (b b' d : ℝ) → abs (b - b') ≤ d → abs (sigmoid b - sigmoid b') ≤ d
+sig_lip b b' d h =
+    let F1 = sig_eq b in
+    let F2 = sig_eq b' in
+    let A = exp_shift b b' in
+    let B = exp_shift b' b in
+    let (p, q) = abs_ge (b - b') in
+    let dn : 𝟘 ≤ d = ≤_trans _ _ _ (Ord.abs_nonneg ℝ_algebra (b - b')) h in
+    let hb : b - b' ≤ d = lin (p & h) (reify atom) unfold follows in tt in
+    let hb' : b' - b ≤ d = lin (q & h) (reify atom) unfold follows in tt in
+    let P : 𝟘 ≤ sigmoid b * sigmoid b' = mul_nonneg _ _ (sig_nonneg b) (sig_nonneg b') in
+    let U : 𝟘 ≤ exp (neg b') * (sigmoid b * sigmoid b') = mul_nonneg _ _ (exp_nonneg (neg b')) P in
+    let U' : 𝟘 ≤ exp (neg b) * (sigmoid b * sigmoid b') = mul_nonneg _ _ (exp_nonneg (neg b)) P in
+    let D : sigmoid b - sigmoid b' ≡ (exp (neg b') - exp (neg b)) * (sigmoid b * sigmoid b') =
+      to_≡ (lin (multiple (sigmoid b') (of_≡ F1) & multiple (sigmoid b) (of_≡ F2)) (reify atom) unfold follows in tt) in
+    abs_le _ d
+      (lin (of_≡ D & A ✕ P & hb ✕ U & multiple (sigmoid b * d) (of_≡ F2) & sig_le_one b ✕ dn & P ✕ dn)
+        (reify atom) unfold follows in tt)
+      (lin (of_≡ D & B ✕ P & hb' ✕ U' & multiple (sigmoid b' * d) (of_≡ F1) & sig_le_one b' ✕ dn & P ✕ dn)
+        (reify atom) unfold follows in tt)
+
+-- a product of two numbers bounded in size, from both sides
+pub mul_sz : (x y a b : ℝ) → abs x ≤ a → abs y ≤ b → (x * y ≤ a * b) × (neg (x * y) ≤ a * b)
+mul_sz x y a b h k =
+    let (p, q) = abs_ge x in
+    let (r, s) = abs_ge y in
+    Ord.mul_sizes ℝ_algebra x y a b (lin (p & h) (reify atom) unfold follows in tt) (lin (q & h) (reify atom) unfold follows in tt)
+      (lin (r & k) (reify atom) unfold follows in tt) (lin (s & k) (reify atom) unfold follows in tt)
+
+pub mul_le : (x y a b : ℝ) → abs x ≤ a → abs y ≤ b → abs (x * y) ≤ a * b
+mul_le x y a b h k = let (u, v) = mul_sz x y a b h k in abs_le _ _ u v
+
+pub abs_one : (x : ℝ) → 𝟘 ≤ x → x ≤ 𝟙 → abs x ≤ 𝟙
+abs_one x h k = abs_le x 𝟙 k (lin h (reify atom) unfold follows in tt)
+
+pub sig_abs : (b : ℝ) → abs (sigmoid b) ≤ 𝟙
+sig_abs b = abs_one _ (sig_nonneg b) (sig_le_one b)
+
+-- the sigmoid's derivative s (1 - s): between 0 and 1, and 1-Lipschitz
+pub sig_deriv_abs : (b : ℝ) → abs (sigmoid b * (𝟙 - sigmoid b)) ≤ 𝟙
+sig_deriv_abs b =
+    abs_one _ (lin (sig_nonneg b ✕ sig_le_one b) (reify atom) unfold follows in tt)
+      (lin (sig_nonneg b ✕ sig_le_one b & sig_le_one b & sig_nonneg b ✕ sig_nonneg b) (reify atom) unfold follows in tt)
+
+pub sig_deriv_lip : (b b' d : ℝ) → abs (b - b') ≤ d
+    → abs (sigmoid b * (𝟙 - sigmoid b) - sigmoid b' * (𝟙 - sigmoid b')) ≤ d
+sig_deriv_lip b b' d h =
+    let (u, v) = mul_sz (sigmoid b - sigmoid b') (𝟙 - sigmoid b - sigmoid b') d 𝟙 (sig_lip b b' d h)
+      (abs_le _ _ (lin (sig_nonneg b & sig_nonneg b') (reify atom) unfold follows in tt)
+        (lin (sig_le_one b & sig_le_one b') (reify atom) unfold follows in tt)) in
+    abs_le _ d (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+-- ---- 3. GLU, one element: out = a s with s = sigmoid b; the local gradients g s to a, g a s (1 - s) to b
+
+pub glu_out_abs : (a b B : ℝ) → abs a ≤ B → abs (a * sigmoid b) ≤ B
+glu_out_abs a b B h =
+    let (u, v) = mul_sz a (sigmoid b) B 𝟙 h (sig_abs b) in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+pub glu_out_lip : (a a' b b' B d : ℝ) → abs a ≤ B → abs (a - a') ≤ d → abs (b - b') ≤ d
+    → abs (a * sigmoid b - a' * sigmoid b') ≤ (B + 𝟙) * d
+glu_out_lip a a' b b' B d ha hd hb =
+    let (u1, v1) = mul_sz a (sigmoid b - sigmoid b') B d ha (sig_lip b b' d hb) in
+    let (u2, v2) = mul_sz (a - a') (sigmoid b') d 𝟙 hd (sig_abs b') in
+    abs_le _ _ (lin (u1 & u2) (reify atom) unfold follows in tt) (lin (v1 & v2) (reify atom) unfold follows in tt)
+
+pub glu_ga_abs : (g b G : ℝ) → abs g ≤ G → abs (g * sigmoid b) ≤ G
+glu_ga_abs g b G h = glu_out_abs g b G h
+
+pub glu_ga_lip : (g g' b b' G d e : ℝ) → abs g ≤ G → abs (g - g') ≤ e → abs (b - b') ≤ d
+    → abs (g * sigmoid b - g' * sigmoid b') ≤ G * d + e
+glu_ga_lip g g' b b' G d e hg he hb =
+    let (u1, v1) = mul_sz g (sigmoid b - sigmoid b') G d hg (sig_lip b b' d hb) in
+    let (u2, v2) = mul_sz (g - g') (sigmoid b') e 𝟙 he (sig_abs b') in
+    abs_le _ _ (lin (u1 & u2) (reify atom) unfold follows in tt) (lin (v1 & v2) (reify atom) unfold follows in tt)
+
+pub glu_gb_abs : (g a b G B : ℝ) → abs g ≤ G → abs a ≤ B → abs (g * a * sigmoid b * (𝟙 - sigmoid b)) ≤ G * B
+glu_gb_abs g a b G B hg ha =
+    let (u2, v2) = mul_sz (g * a) (sigmoid b * (𝟙 - sigmoid b)) (G * B) 𝟙 (mul_le g a G B hg ha) (sig_deriv_abs b) in
+    abs_le _ _ (lin u2 (reify atom) unfold follows in tt) (lin v2 (reify atom) unfold follows in tt)
+
+pub glu_gb_lip : (g g' a a' b b' G B A d e : ℝ) → abs g ≤ G → abs (g - g') ≤ e → abs a ≤ B → abs a' ≤ A
+    → abs (a - a') ≤ d → abs (b - b') ≤ d
+    → abs (g * a * sigmoid b * (𝟙 - sigmoid b) - g' * a' * sigmoid b' * (𝟙 - sigmoid b')) ≤ (B + 𝟙) * G * d + A * e
+glu_gb_lip g g' a a' b b' G B A d e hg he ha ha' hd hb =
+    let (u1, v1) = mul_sz ((g - g') * a') (sigmoid b' * (𝟙 - sigmoid b')) (e * A) 𝟙 (mul_le (g - g') a' e A he ha') (sig_deriv_abs b') in
+    let (u2, v2) = mul_sz (g * a) (sigmoid b * (𝟙 - sigmoid b) - sigmoid b' * (𝟙 - sigmoid b')) (G * B) d (mul_le g a G B hg ha)
+      (sig_deriv_lip b b' d hb) in
+    let (u3, v3) = mul_sz (g * (a - a')) (sigmoid b' * (𝟙 - sigmoid b')) (G * d) 𝟙 (mul_le g (a - a') G d hg hd) (sig_deriv_abs b') in
+    abs_le _ _ (lin (u1 & u2 & u3) (reify atom) unfold follows in tt) (lin (v1 & v2 & v3) (reify atom) unfold follows in tt)
+
+-- ---- 4. what an instance reads of a node of one input
+
+-- the inputs of a node with one input of N coordinates, near: the coordinates of input 0
+pub near_one : (S : NodeSem) (N : ℕ) → S.ar ≡ 1 → S.nin 0 ≡ N → (ins ins' : ℕ → RT) (d : ℝ) → NearIns S ins ins' d
+    → Near (ins 0) (ins' 0) N d
+near_one S N ea en ins ins' d h = subst (λ a. Near (ins 0) (ins' 0) a d) en (h 0 (subst (λ a. 0 <ℕ a) (sym ea) omega))
+
+pub within_lift : (x x' : RT) (N : ℕ) (B d : ℝ) → Within x N B → Near x x' N d → Within x' N (B + d)
+within_lift x x' N B d w h c l = near_size _ _ B d (w c l) (h c l)
+
+pub abs_nonneg : (x : ℝ) → 𝟘 ≤ abs x
+abs_nonneg = Ord.abs_nonneg ℝ_algebra
+
+-- ---- 5. GLU, the instance
+
+-- the coordinates of a and b in the input row of output k
+pub glu_ia : (rows cols k : ℕ) → k <ℕ rows *ℕ cols
+    → k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols <ℕ rows *ℕ (cols +ℕ cols)
+glu_ia rows cols k kn =
+    let m = mod-lt k (cols-pos k kn) in
+    flat-lt {R = rows} {C = cols +ℕ cols} (k /ℕ cols) (k %ℕ cols) (row-lt k kn) omega
+
+pub glu_ib : (rows cols k : ℕ) → k <ℕ rows *ℕ cols
+    → k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols <ℕ rows *ℕ (cols +ℕ cols)
+glu_ib rows cols k kn =
+    let m = mod-lt k (cols-pos k kn) in
+    rw (add_assoc (k /ℕ cols *ℕ (cols +ℕ cols)) cols (k %ℕ cols))
+      (flat-lt {R = rows} {C = cols +ℕ cols} (k /ℕ cols) (cols +ℕ k %ℕ cols) (row-lt k kn) omega)
+
+-- the two halves of the local gradient
+pub glu_grad_a : (X dout : RT) (cols r j : ℕ) → j <ℕ cols
+    → glu_grad X dout cols r j ≡ dout (r *ℕ cols +ℕ j) * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ j))
+glu_grad_a X dout cols r j l = rw ((ltb-eq-true_iff j cols).1 l) refl
+
+pub glu_grad_b : (X dout : RT) (cols r j : ℕ) → cols ≤ℕ j
+    → glu_grad X dout cols r j
+      ≡ dout (r *ℕ cols +ℕ (j -ℕ cols)) * X (r *ℕ (cols +ℕ cols) +ℕ (j -ℕ cols))
+          * sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ (j -ℕ cols)))
+          * (𝟙 - sigmoid (X (r *ℕ (cols +ℕ cols) +ℕ cols +ℕ (j -ℕ cols))))
+glu_grad_b X dout cols r j l = rw ((ltb-eq-false_iff j cols).1 l) refl
+
+-- the local gradient at the input coordinate c, bounded
+pub glu_grad_bound : (rows cols : ℕ) (X dout : RT) (B m g : ℝ) → 𝟘 < m
+    → Within X (rows *ℕ (cols +ℕ cols)) B → Within dout (rows *ℕ cols) g
+    → (c : ℕ) → c <ℕ rows *ℕ (cols +ℕ cols)
+    → abs (glu_grad X dout cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))) ≤ (B + m + 𝟙) * g
+glu_grad_bound rows cols X dout B m g pm wx wd c cl =
+    let rl : c /ℕ (cols +ℕ cols) <ℕ rows = row-lt c cl in
+    let jl : c %ℕ (cols +ℕ cols) <ℕ cols +ℕ cols = mod-lt c (cols-pos c cl) in
+    let B0 : 𝟘 ≤ B = ≤_trans _ _ _ (abs_nonneg (X c)) (wx c cl) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    elim (dec_lt (c %ℕ (cols +ℕ cols)) cols) [
+    | yes lj ↦
+        let ig : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ c %ℕ (cols +ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ rl lj in
+        let hg = wd _ ig in
+        let g0 : 𝟘 ≤ g = ≤_trans _ _ _ (abs_nonneg _) hg in
+        rw (glu_grad_a X dout cols _ _ lj)
+          (≤_trans _ _ _ (glu_ga_abs _ _ g hg) (lin (B0 ✕ g0 & m0 ✕ g0) (reify atom) unfold follows in tt))
+    | no nj ↦
+        let le : cols ≤ℕ c %ℕ (cols +ℕ cols) = omega in
+        let lj' : c %ℕ (cols +ℕ cols) -ℕ cols <ℕ cols = omega in
+        let ig : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ rl lj' in
+        let ia : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ (cols +ℕ cols) =
+          flat-lt {R = rows} {C = cols +ℕ cols} _ _ rl omega in
+        let hg = wd _ ig in
+        let g0 : 𝟘 ≤ g = ≤_trans _ _ _ (abs_nonneg _) hg in
+        rw (glu_grad_b X dout cols _ _ le)
+          (≤_trans _ _ _ (glu_gb_abs _ _ _ g B hg (wx _ ia)) (lin (m0 ✕ g0 & g0) (reify atom) unfold follows in tt))
+    ]
+
+-- and Lipschitz in the inputs and the upstream gradient
+pub glu_grad_lip : (rows cols : ℕ) (X X' dout dout' : RT) (B m d g e : ℝ) → 𝟘 < m → 𝟘 ≤ d → d + d ≤ m
+    → Within X (rows *ℕ (cols +ℕ cols)) B → Near X X' (rows *ℕ (cols +ℕ cols)) d
+    → Within dout (rows *ℕ cols) g → Near dout dout' (rows *ℕ cols) e
+    → (c : ℕ) → c <ℕ rows *ℕ (cols +ℕ cols)
+    → abs (glu_grad X dout cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))
+           - glu_grad X' dout' cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols)))
+      ≤ (B + 𝟙) * g * d + (B + m + 𝟙) * e
+glu_grad_lip rows cols X X' dout dout' B m d g e pm d0 dm wx nx wd nd c cl =
+    let rl : c /ℕ (cols +ℕ cols) <ℕ rows = row-lt c cl in
+    let jl : c %ℕ (cols +ℕ cols) <ℕ cols +ℕ cols = mod-lt c (cols-pos c cl) in
+    let B0 : 𝟘 ≤ B = ≤_trans _ _ _ (abs_nonneg (X c)) (wx c cl) in
+    let m0 : 𝟘 ≤ m = ≤_of_< _ _ pm in
+    elim (dec_lt (c %ℕ (cols +ℕ cols)) cols) [
+    | yes lj ↦
+        let ig : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ c %ℕ (cols +ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ rl lj in
+        let ib : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ cols +ℕ c %ℕ (cols +ℕ cols) <ℕ rows *ℕ (cols +ℕ cols) =
+          rw (add_assoc (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols)) cols (c %ℕ (cols +ℕ cols)))
+            (flat-lt {R = rows} {C = cols +ℕ cols} _ (cols +ℕ c %ℕ (cols +ℕ cols)) rl omega) in
+        let hg = wd _ ig in
+        let g0 : 𝟘 ≤ g = ≤_trans _ _ _ (abs_nonneg _) hg in
+        let e0 : 𝟘 ≤ e = ≤_trans _ _ _ (abs_nonneg _) (nd _ ig) in
+        let gd0 : 𝟘 ≤ g * d = mul_nonneg _ _ g0 d0 in
+        rw (glu_grad_a X dout cols _ _ lj, glu_grad_a X' dout' cols _ _ lj)
+          (≤_trans _ _ _ (glu_ga_lip _ _ _ _ g d e hg (nd _ ig) (nx _ ib))
+            (lin (B0 ✕ gd0 & B0 ✕ e0 & m0 ✕ e0 & e0) (reify atom) unfold follows in tt))
+    | no nj ↦
+        let le : cols ≤ℕ c %ℕ (cols +ℕ cols) = omega in
+        let lj' : c %ℕ (cols +ℕ cols) -ℕ cols <ℕ cols = omega in
+        let ig : c /ℕ (cols +ℕ cols) *ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ cols = flat-lt _ _ rl lj' in
+        let ia : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ (cols +ℕ cols) =
+          flat-lt {R = rows} {C = cols +ℕ cols} _ _ rl omega in
+        let ib : c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols) <ℕ rows *ℕ (cols +ℕ cols) =
+          rw (add_assoc (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols)) cols (c %ℕ (cols +ℕ cols) -ℕ cols))
+            (flat-lt {R = rows} {C = cols +ℕ cols} _ (cols +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols)) rl omega) in
+        let hg = wd _ ig in
+        let g0 : 𝟘 ≤ g = ≤_trans _ _ _ (abs_nonneg _) hg in
+        let e0 : 𝟘 ≤ e = ≤_trans _ _ _ (abs_nonneg _) (nd _ ig) in
+        let ha' : abs (X' (c /ℕ (cols +ℕ cols) *ℕ (cols +ℕ cols) +ℕ (c %ℕ (cols +ℕ cols) -ℕ cols))) ≤ B + m =
+          ≤_trans _ _ _ (near_size _ _ B d (wx _ ia) (nx _ ia)) (lin (d0 & dm) (reify atom) unfold follows in tt) in
+        rw (glu_grad_b X dout cols _ _ le, glu_grad_b X' dout' cols _ _ le)
+          (≤_trans _ _ _ (glu_gb_lip _ _ _ _ _ _ g B (B + m) d e hg (nd _ ig) (wx _ ia) ha' (nx _ ia) (nx _ ib))
+            (lin e0 (reify atom) unfold follows in tt))
+    ]
+
+-- what the GLU instance reads of a node's semantics: `glu_sem`'s sizes, its domain (none) and its formulas
+pub record GluSpec (S : NodeSem) (rows cols : ℕ) : Type 2 where
+  pub ar : S.ar ≡ 1
+  pub n : S.n ≡ rows *ℕ cols
+  pub nin : (p : ℕ) → S.nin p ≡ rows *ℕ (cols +ℕ cols)
+  pub dom : (ins : ℕ → RT) → S.Dom ins
+  pub sm : (ins : ℕ → RT) → S.Sm ins
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ)
+      → S.fwd ins d k
+        ≡ ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ k %ℕ cols) * sigmoid (ins 0 (k /ℕ cols *ℕ (cols +ℕ cols) +ℕ cols +ℕ k %ℕ cols))
+  pub vjp : (ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins) (dout : RT) (p c : ℕ)
+      → S.vjp ins d s dout p c ≡ glu_grad (ins 0) dout cols (c /ℕ (cols +ℕ cols)) (c %ℕ (cols +ℕ cols))
+
+abbrev pub glu_range : (rows cols : ℕ) → ℝ → ℝ → (ℕ → RT) → Type 1
+glu_range rows cols B m ins = Within (ins 0) (rows *ℕ (cols +ℕ cols)) B × Unit {1}
+
+-- GLU. Range: every input coordinate at most B in size (no margin: GLU is smooth everywhere). FB = B (|a s| ≤ |a|);
+-- LF = B + 1 (s is 1-Lipschitz); JB = B + m + 1 (the gradient to a is at most g, to b at most g |a|); LJ = B + 1.
+pub glu_perturb_of : (S : NodeSem) (rows cols : ℕ) → GluSpec S rows cols → PerturbSem S
+glu_perturb_of S rows cols G = record {
+  Range = glu_range rows cols;
+  dom = λ B m ins pm r. G.dom ins;
+  sm = λ B m ins pm r. G.sm ins;
+  range_near = λ B m d ins ins' r d0 dm h.
+    (within_lift (ins 0) (ins' 0) _ B d r.0 (near_one S _ G.ar (G.nin 0) ins ins' d h), tt);
+  FB = λ B m. B;
+  LF = λ B m. B + 𝟙;
+  JB = λ B m. B + m + 𝟙;
+  LJ = λ B m. B + 𝟙;
+  fwd_bound = λ B m ins pm r k kn.
+    rw (G.fwd ins (G.dom ins) k) (glu_out_abs _ _ B (r.0 _ (glu_ia rows cols k (subst (λ a. k <ℕ a) G.n kn))));
+  fwd_lip = λ B m d ins ins' pm r d' d0 dm h k kn.
+    let kn' = subst (λ a. k <ℕ a) G.n kn in
+    let nr = near_one S _ G.ar (G.nin 0) ins ins' d h in
+    rw (G.fwd ins (G.dom ins) k, G.fwd ins' d' k)
+      (glu_out_lip _ _ _ _ B d (r.0 _ (glu_ia rows cols k kn')) (nr _ (glu_ia rows cols k kn')) (nr _ (glu_ib rows cols k kn')));
+  vjp_bound = λ B m g ins pm r dout wd p pl c cl.
+    rw (G.vjp ins (G.dom ins) (G.sm ins) dout p c)
+      (glu_grad_bound rows cols (ins 0) dout B m g pm r.0 (subst (λ a. Within dout a g) G.n wd) c (subst (λ a. c <ℕ a) (G.nin p) cl));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dm h wd nd p pl c cl.
+    rw (G.vjp ins (G.dom ins) (G.sm ins) dout p c, G.vjp ins' d' s' dout' p c)
+      (glu_grad_lip rows cols (ins 0) (ins' 0) dout dout' B m d g e pm d0 dm r.0 (near_one S _ G.ar (G.nin 0) ins ins' d h)
+        (subst (λ a. Within dout a g) G.n wd) (subst (λ a. Near dout dout' a e) G.n nd) c (subst (λ a. c <ℕ a) (G.nin p) cl)); }
+
+-- ---- 6. normalized exponentials: y_i = e^(a_i) / sum_j e^(a_j), a softmax row (scale folded into a)
+
+abbrev pub nx : (a : ℕ → ℝ) (n : ℕ) → sum (λ k. exp (a k)) n # 𝟘 → ℕ → ℝ
+nx a n h i = exp (a i) * inv (sum (λ k. exp (a k)) n) h
+
+pub sum-mul-r : (c : ℝ) (f : ℕ → ℝ) (n : ℕ) → sum (λ k. f k * c) n ≡ sum f n * c
+sum-mul-r c f n =
+    sum-ext _ _ n (λ k. to_≡ (lin tt (reify atom) unfold follows in tt)) ∙ sum-scale c f n
+      ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- a term of a sum of nonnegative terms is at most the sum
+pub term_le_sum : (f : ℕ → ℝ) (n i : ℕ) → i <ℕ n → ((k : ℕ) → 𝟘 ≤ f k) → f i ≤ sum f n
+term_le_sum f n i l h = lin (of_≡ (sum-rest f i n l) & rest-nonneg f i n h) (reify atom) unfold follows in tt
+
+pub nx_mul : (a : ℕ → ℝ) (n i : ℕ) (h : sum (λ k. exp (a k)) n # 𝟘)
+    → nx a n h i * sum (λ k. exp (a k)) n ≡ exp (a i)
+nx_mul a n i h = to_≡ (lin (multiple (exp (a i)) (of_≡ (mul-inv _ h))) (reify atom) unfold follows in tt)
+
+pub nx_nonneg : (a : ℕ → ℝ) (n i : ℕ) (h : sum (λ k. exp (a k)) n # 𝟘) → zero <ℕ n → 𝟘 ≤ nx a n h i
+nx_nonneg a n i h p = mul_nonneg _ _ (exp_nonneg (a i)) (≤_of_< _ _ (inv-pos _ h (lse-pos a n p)))
+
+pub nx_le_one : (a : ℕ → ℝ) (n i : ℕ) (h : sum (λ k. exp (a k)) n # 𝟘) → i <ℕ n → nx a n h i ≤ 𝟙
+nx_le_one a n i h l =
+    let I0 : 𝟘 ≤ inv (sum (λ k. exp (a k)) n) h = ≤_of_< _ _ (inv-pos _ h (lse-pos a n (lt_pos l))) in
+    lin (term_le_sum (λ k. exp (a k)) n i l (λ k. exp_nonneg (a k)) ✕ I0 & of_≡ (mul-inv _ h)) (reify atom) unfold follows in tt
+  where
+    lt_pos : {i n : ℕ} → i <ℕ n → zero <ℕ n
+    lt_pos l = omega
+
+pub nx_abs : (a : ℕ → ℝ) (n i : ℕ) (h : sum (λ k. exp (a k)) n # 𝟘) → i <ℕ n → abs (nx a n h i) ≤ 𝟙
+nx_abs a n i h l = abs_one _ (nx_nonneg a n i h (omega)) (nx_le_one a n i h l)
+
+pub nx_sum : (a : ℕ → ℝ) (n : ℕ) (h : sum (λ k. exp (a k)) n # 𝟘) → sum (λ j. nx a n h j) n ≡ 𝟙
+nx_sum a n h = sum-mul-r _ (λ k. exp (a k)) n ∙ mul-inv _ h
+
+-- for exponents within δ ≤ 1/2 of each other, y'_i - y_i ≤ 6 δ y_i: e^(a'_i) ≤ e^(a_i) (1 + 2δ) and
+-- S ≤ S' (1 + 2δ), so y'_i ≤ (1 + 2δ)^2 y_i
+pub nx_up : (a a' : ℕ → ℝ) (n i : ℕ) (δ : ℝ) (h : sum (λ k. exp (a k)) n # 𝟘) (h' : sum (λ k. exp (a' k)) n # 𝟘)
+    → i <ℕ n → 𝟘 ≤ δ → δ ≤ ½
+    → ((j : ℕ) → j <ℕ n → a' j ≤ a j + δ) → ((j : ℕ) → j <ℕ n → a j ≤ a' j + δ)
+    → nx a' n h' i - nx a n h i ≤ whole 6 * δ * nx a n h i
+nx_up a a' n i δ h h' l d0 dh up dn =
+    let d1 : δ ≤ 𝟙 = lin dh (reify atom) unfold follows in tt in
+    let Ei : exp (a' i) ≤ exp (a i) * (𝟙 + whole 2 * δ) = exp_near (a' i) (a i) δ (up i l) d0 d1 in
+    let SS : sum (λ k. exp (a k)) n ≤ sum (λ k. exp (a' k)) n * (𝟙 + whole 2 * δ) =
+      lin (sum_mono (λ k. exp (a k)) (λ k. exp (a' k) * (𝟙 + whole 2 * δ)) n (λ j lj. exp_near (a j) (a' j) δ (dn j lj) d0 d1)
+           & of_≡ (sum-mul-r (𝟙 + whole 2 * δ) (λ k. exp (a' k)) n))
+        (reify atom) unfold follows in tt in
+    let y0 : 𝟘 ≤ nx a n h i = nx_nonneg a n i h (omega) in
+    let q0 : 𝟘 ≤ (𝟙 + whole 2 * δ) * nx a n h i = mul_nonneg _ _ (lin d0 (reify atom) unfold follows in tt) y0 in
+    let T : nx a' n h' i * sum (λ k. exp (a' k)) n
+          ≤ (𝟙 + whole 2 * δ) * (𝟙 + whole 2 * δ) * nx a n h i * sum (λ k. exp (a' k)) n =
+      lin (of_≡ (nx_mul a' n i h') & Ei & multiple (𝟙 + whole 2 * δ) (of_≡ (nx_mul a n i h)) & SS ✕ q0)
+        (reify atom) unfold follows in tt in
+    let U : nx a' n h' i ≤ (𝟙 + whole 2 * δ) * (𝟙 + whole 2 * δ) * nx a n h i =
+      Ord.mul_cancel ℝ_algebra _ _ _ (not-≤_of_< _ _ (lse-pos a' n (omega))) T in
+    lin (U & dh ✕ mul_nonneg _ _ d0 y0) (reify atom) unfold follows in tt
+
+-- for exponents within δ of each other, |y_i - y'_i| ≤ 6 δ (for δ ≥ 1/2 both lie in [0, 1])
+pub nx_lip : (a a' : ℕ → ℝ) (n i : ℕ) (δ : ℝ) (h : sum (λ k. exp (a k)) n # 𝟘) (h' : sum (λ k. exp (a' k)) n # 𝟘)
+    → i <ℕ n → 𝟘 ≤ δ
+    → ((j : ℕ) → j <ℕ n → a' j ≤ a j + δ) → ((j : ℕ) → j <ℕ n → a j ≤ a' j + δ)
+    → abs (nx a n h i - nx a' n h' i) ≤ whole 6 * δ
+nx_lip a a' n i δ h h' l d0 up dn =
+    let y0 = nx_nonneg a n i h (omega) in
+    let y1 = nx_le_one a n i h l in
+    let z0 = nx_nonneg a' n i h' (omega) in
+    let z1 = nx_le_one a' n i h' l in
+    Ord.≤_cases ℝ_algebra δ ½
+      (λ small.
+        let u = nx_up a a' n i δ h h' l d0 small up dn in
+        let v = nx_up a' a n i δ h' h l d0 small dn up in
+        abs_le _ _ (lin (v & z1 ✕ d0) (reify atom) unfold follows in tt) (lin (u & y1 ✕ d0) (reify atom) unfold follows in tt))
+      (λ large. abs_le _ _ (lin (y1 & z0 & large) (reify atom) unfold follows in tt) (lin (z1 & y0 & large) (reify atom) unfold follows in tt))
+
+-- and relatively: |y_i - y'_i| ≤ 6 δ (y_i + y'_i)
+pub nx_rel : (a a' : ℕ → ℝ) (n i : ℕ) (δ : ℝ) (h : sum (λ k. exp (a k)) n # 𝟘) (h' : sum (λ k. exp (a' k)) n # 𝟘)
+    → i <ℕ n → 𝟘 ≤ δ
+    → ((j : ℕ) → j <ℕ n → a' j ≤ a j + δ) → ((j : ℕ) → j <ℕ n → a j ≤ a' j + δ)
+    → abs (nx a n h i - nx a' n h' i) ≤ whole 6 * δ * (nx a n h i + nx a' n h' i)
+nx_rel a a' n i δ h h' l d0 up dn =
+    let y0 = nx_nonneg a n i h (omega) in
+    let z0 = nx_nonneg a' n i h' (omega) in
+    Ord.≤_cases ℝ_algebra δ ½
+      (λ small.
+        let u = nx_up a a' n i δ h h' l d0 small up dn in
+        let v = nx_up a' a n i δ h' h l d0 small dn up in
+        abs_le _ _ (lin (v & d0 ✕ y0) (reify atom) unfold follows in tt) (lin (u & d0 ✕ z0) (reify atom) unfold follows in tt))
+      (λ large.
+        abs_le _ _ (lin (y0 & z0 & large ✕ y0 & d0 ✕ z0) (reify atom) unfold follows in tt)
+          (lin (y0 & z0 & large ✕ z0 & d0 ✕ y0) (reify atom) unfold follows in tt))
+
+pub sum-sub : (f g : ℕ → ℝ) (n : ℕ) → sum (λ k. f k - g k) n ≡ sum f n - sum g n
+unfolding sum
+sum-sub f g zero = to_≡ (lin tt (reify atom) unfold follows in tt)
+sum-sub f g (suc n) = to_≡ (lin (of_≡ (sum-sub f g n)) (reify atom) unfold follows in tt)
+
+-- a sum of terms bounded in size
+pub sum_abs_le : (f b : ℕ → ℝ) (n : ℕ) → ((j : ℕ) → j <ℕ n → abs (f j) ≤ b j) → abs (sum f n) ≤ sum b n
+sum_abs_le f b n h = ≤_trans _ _ _ (abs-sum f n) (sum_mono _ _ n h)
+
+-- the weights' dot product with any g of size at most G moves by at most 12 δ G
+pub nx_dot_lip : (a a' g : ℕ → ℝ) (n : ℕ) (δ G : ℝ) (h : sum (λ k. exp (a k)) n # 𝟘) (h' : sum (λ k. exp (a' k)) n # 𝟘)
+    → 𝟘 ≤ δ → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G)
+    → ((j : ℕ) → j <ℕ n → a' j ≤ a j + δ) → ((j : ℕ) → j <ℕ n → a j ≤ a' j + δ)
+    → abs (sum (λ j. g j * nx a n h j) n - sum (λ j. g j * nx a' n h' j) n) ≤ whole 12 * δ * G
+nx_dot_lip a a' g n δ G h h' d0 hg up dn =
+    let each : (j : ℕ) → j <ℕ n → abs (g j * nx a n h j - g j * nx a' n h' j) ≤ G * whole 6 * δ * (nx a n h j + nx a' n h' j) =
+      λ j lj.
+        let (u, v) = mul_sz (g j) (nx a n h j - nx a' n h' j) G (whole 6 * δ * (nx a n h j + nx a' n h' j)) (hg j lj)
+          (nx_rel a a' n j δ h h' lj d0 up dn) in
+        abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt) in
+    let total : sum (λ j. G * whole 6 * δ * (nx a n h j + nx a' n h' j)) n ≡ G * whole 6 * δ * (𝟙 + 𝟙) =
+      sum-scale (G * whole 6 * δ) (λ j. nx a n h j + nx a' n h' j) n
+        ∙ ap (λ w. G * whole 6 * δ * w) (sum-add (λ j. nx a n h j) (λ j. nx a' n h' j) n ∙ ap (λ w. w + sum (λ j. nx a' n h' j) n) (nx_sum a n h)
+            ∙ ap (λ w. 𝟙 + w) (nx_sum a' n h')) in
+    subst (λ w. abs w ≤ whole 12 * δ * G) (sum-sub (λ j. g j * nx a n h j) (λ j. g j * nx a' n h' j) n)
+      (lin (sum_abs_le _ _ n each & of_≡ total) (reify atom) unfold follows in tt)
+
+-- the weights' dot product with g of size at most G is at most G in size
+pub nx_dot_abs : (a g : ℕ → ℝ) (n : ℕ) (G : ℝ) (h : sum (λ k. exp (a k)) n # 𝟘) → zero <ℕ n
+    → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G) → abs (sum (λ j. g j * nx a n h j) n) ≤ G
+nx_dot_abs a g n G h p hg =
+    let each : (j : ℕ) → j <ℕ n → abs (g j * nx a n h j) ≤ G * nx a n h j =
+      λ j lj.
+        let (u, v) = abs_ge (g j) in
+        let y0 = nx_nonneg a n j h p in
+        let gu : g j ≤ G = lin (u & hg j lj) (reify atom) unfold follows in tt in
+        let gv : neg (g j) ≤ G = lin (v & hg j lj) (reify atom) unfold follows in tt in
+        abs_le _ _ (lin (gu ✕ y0) (reify atom) unfold follows in tt) (lin (gv ✕ y0) (reify atom) unfold follows in tt) in
+    let sc : sum (λ j. G * nx a n h j) n ≡ G * sum (λ j. nx a n h j) n = sum-scale G (λ j. nx a n h j) n in
+    lin (sum_abs_le _ _ n each & of_≡ sc & multiple G (of_≡ (nx_sum a n h))) (reify atom) unfold follows in tt
+
+pub dot_diff : (g g' y : ℕ → ℝ) (n : ℕ)
+    → sum (λ j. g j * y j) n - sum (λ j. g' j * y j) n ≡ sum (λ j. (g j - g' j) * y j) n
+dot_diff g g' y n =
+    sym (sum-ext _ _ n (λ j. to_≡ (lin tt (reify atom) unfold follows in tt)) ∙ sum-sub (λ j. g j * y j) (λ j. g' j * y j) n)
+
+-- coordinates within d, scaled by s, are within |s| d
+pub scaled_near : (s x x' d : ℝ) → abs (x - x') ≤ d → (s * x' ≤ s * x + abs s * d) × (s * x ≤ s * x' + abs s * d)
+scaled_near s x x' d h =
+    let (u, v) = mul_sz s (x - x') (abs s) d (lin tt (reify atom) unfold follows in tt) h in
+    (lin v (reify atom) unfold follows in tt, lin u (reify atom) unfold follows in tt)
+
+-- ---- 7. a softmax row with the scale s: y = softmax s x, the local gradient s y_i (g_i - sum_j g_j y_j)
+
+pub sm_abs : (s : ℝ) (y : ℕ → ℝ) (n i : ℕ) (p : zero <ℕ n) → i <ℕ n → abs (softmax s y n p i) ≤ 𝟙
+sm_abs s y n i p l = nx_abs (λ j. s * y j) n i (inr (sum_exp-pos s y n p)) l
+
+pub sm_lip : (s : ℝ) (y y' : ℕ → ℝ) (n i : ℕ) (p p' : zero <ℕ n) (d : ℝ) → i <ℕ n → 𝟘 ≤ d
+    → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → abs (softmax s y n p i - softmax s y' n p' i) ≤ whole 6 * (abs s * d)
+sm_lip s y y' n i p p' d l d0 h =
+    nx_lip (λ j. s * y j) (λ j. s * y' j) n i (abs s * d) (inr (sum_exp-pos s y n p)) (inr (sum_exp-pos s y' n p')) l
+      (mul_nonneg _ _ (abs_nonneg s) d0) (λ j lj. (scaled_near s (y j) (y' j) d (h j lj)).0)
+      (λ j lj. (scaled_near s (y j) (y' j) d (h j lj)).1)
+
+pub sm_vjp_abs : (s : ℝ) (y g : ℕ → ℝ) (n i : ℕ) (p : zero <ℕ n) (G : ℝ) → i <ℕ n → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G)
+    → abs (s * softmax s y n p i * (g i - sum (λ j. g j * softmax s y n p j) n)) ≤ whole 2 * abs s * G
+sm_vjp_abs s y g n i p G l hg =
+    let W0 : abs (sum (λ j. g j * softmax s y n p j) n) ≤ G = nx_dot_abs (λ j. s * y j) g n G (inr (sum_exp-pos s y n p)) p hg in
+    let (a1, a2) = abs_ge (sum (λ j. g j * softmax s y n p j) n) in
+    let (b1, b2) = abs_ge (g i) in
+    let T : abs (g i - sum (λ j. g j * softmax s y n p j) n) ≤ G + G =
+      abs_le _ _ (lin (b1 & a2 & hg i l & W0) (reify atom) unfold follows in tt) (lin (b2 & a1 & hg i l & W0) (reify atom) unfold follows in tt) in
+    let SY : abs (s * softmax s y n p i) ≤ abs s * 𝟙 = mul_le _ _ _ _ (lin tt (reify atom) unfold follows in tt) (sm_abs s y n i p l) in
+    let (u, v) = mul_sz (s * softmax s y n p i) (g i - sum (λ j. g j * softmax s y n p j) n) (abs s * 𝟙) (G + G) SY T in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+pub sm_vjp_lip : (s : ℝ) (y y' g g' : ℕ → ℝ) (n i : ℕ) (p p' : zero <ℕ n) (d G e : ℝ) → i <ℕ n → 𝟘 ≤ d
+    → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d) → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G)
+    → ((j : ℕ) → j <ℕ n → abs (g j - g' j) ≤ e)
+    → abs (s * softmax s y n p i * (g i - sum (λ j. g j * softmax s y n p j) n)
+           - s * softmax s y' n p' i * (g' i - sum (λ j. g' j * softmax s y' n p' j) n))
+      ≤ whole 24 * (s * s) * G * d + whole 2 * abs s * e
+sm_vjp_lip s y y' g g' n i p p' d G e l d0 hy hg he =
+    let δ0 : 𝟘 ≤ abs s * d = mul_nonneg _ _ (abs_nonneg s) d0 in
+    let D1 : abs (softmax s y n p i - softmax s y' n p' i) ≤ whole 6 * (abs s * d) = sm_lip s y y' n i p p' d l d0 hy in
+    let L1 : abs (sum (λ j. g j * softmax s y n p j) n - sum (λ j. g j * softmax s y' n p' j) n) ≤ whole 12 * (abs s * d) * G =
+      nx_dot_lip (λ j. s * y j) (λ j. s * y' j) g n (abs s * d) G (inr (sum_exp-pos s y n p)) (inr (sum_exp-pos s y' n p')) δ0 hg
+        (λ j lj. (scaled_near s (y j) (y' j) d (hy j lj)).0) (λ j lj. (scaled_near s (y j) (y' j) d (hy j lj)).1) in
+    let L2 : abs (sum (λ j. g j * softmax s y' n p' j) n - sum (λ j. g' j * softmax s y' n p' j) n) ≤ e =
+      subst (λ w. abs w ≤ e) (sym (dot_diff g g' (λ j. softmax s y' n p' j) n))
+        (nx_dot_abs (λ j. s * y' j) (λ j. g j - g' j) n e (inr (sum_exp-pos s y' n p')) p' he) in
+    let W0 : abs (sum (λ j. g j * softmax s y n p j) n) ≤ G = nx_dot_abs (λ j. s * y j) g n G (inr (sum_exp-pos s y n p)) p hg in
+    let (a1, a2) = abs_ge (sum (λ j. g j * softmax s y n p j) n) in
+    let (b1, b2) = abs_ge (g i) in
+    let T : abs (g i - sum (λ j. g j * softmax s y n p j) n) ≤ G + G =
+      abs_le _ _ (lin (b1 & a2 & hg i l & W0) (reify atom) unfold follows in tt) (lin (b2 & a1 & hg i l & W0) (reify atom) unfold follows in tt) in
+    let (c1, c2) = abs_ge (sum (λ j. g j * softmax s y n p j) n - sum (λ j. g j * softmax s y' n p' j) n) in
+    let (e1, e2) = abs_ge (sum (λ j. g j * softmax s y' n p' j) n - sum (λ j. g' j * softmax s y' n p' j) n) in
+    let (f1, f2) = abs_ge (g i - g' i) in
+    let TT : abs ((g i - sum (λ j. g j * softmax s y n p j) n) - (g' i - sum (λ j. g' j * softmax s y' n p' j) n))
+          ≤ whole 12 * (abs s * d) * G + e + e =
+      abs_le _ _ (lin (c2 & e2 & f1 & L1 & L2 & he i l) (reify atom) unfold follows in tt)
+        (lin (c1 & e1 & f2 & L1 & L2 & he i l) (reify atom) unfold follows in tt) in
+    let (u1, v1) = mul_sz (softmax s y n p i - softmax s y' n p' i) (g i - sum (λ j. g j * softmax s y n p j) n)
+      (whole 6 * (abs s * d)) (G + G) D1 T in
+    let (u2, v2) = mul_sz (softmax s y' n p' i) ((g i - sum (λ j. g j * softmax s y n p j) n) - (g' i - sum (λ j. g' j * softmax s y' n p' j) n))
+      𝟙 (whole 12 * (abs s * d) * G + e + e) (sm_abs s y' n i p' l) TT in
+    let IN : abs (softmax s y n p i * (g i - sum (λ j. g j * softmax s y n p j) n)
+                  - softmax s y' n p' i * (g' i - sum (λ j. g' j * softmax s y' n p' j) n))
+          ≤ whole 24 * (abs s * d) * G + whole 2 * e =
+      abs_le _ _ (lin (u1 & u2) (reify atom) unfold follows in tt) (lin (v1 & v2) (reify atom) unfold follows in tt) in
+    let (u3, v3) = mul_sz s (softmax s y n p i * (g i - sum (λ j. g j * softmax s y n p j) n)
+                  - softmax s y' n p' i * (g' i - sum (λ j. g' j * softmax s y' n p' j) n))
+      (abs s) (whole 24 * (abs s * d) * G + whole 2 * e) (lin tt (reify atom) unfold follows in tt) IN in
+    let sq : abs s * abs s ≡ s * s = Ord.abs-square ℝ_algebra s in
+    abs_le _ _ (lin (u3 & multiple (d * G) (of_≡ sq)) (reify atom) unfold follows in tt)
+      (lin (v3 & multiple (d * G) (of_≡ sq)) (reify atom) unfold follows in tt)
+
+-- ---- 8. the rows of a row-major tensor
+
+-- the row of output k, read from tensors within d of each other, or bounded by b
+pub row_near : (rows cols k : ℕ) (X X' : RT) (d : ℝ) → k <ℕ rows *ℕ cols → Near X X' (rows *ℕ cols) d
+    → (j : ℕ) → j <ℕ cols → abs (X (k /ℕ cols *ℕ cols +ℕ j) - X' (k /ℕ cols *ℕ cols +ℕ j)) ≤ d
+row_near rows cols k X X' d kn h j lj = h _ (flat-lt (k /ℕ cols) j (row-lt k kn) lj)
+
+pub row_within : (rows cols k : ℕ) (X : RT) (b : ℝ) → k <ℕ rows *ℕ cols → Within X (rows *ℕ cols) b
+    → (j : ℕ) → j <ℕ cols → abs (X (k /ℕ cols *ℕ cols +ℕ j)) ≤ b
+row_within rows cols k X b kn h j lj = h _ (flat-lt (k /ℕ cols) j (row-lt k kn) lj)
+
+-- ---- 9. softmax, the instance
+
+-- what the softmax instance reads of a node's semantics: `softmax_sem`'s sizes, domain and formulas
+pub record SoftmaxSpec (S : NodeSem) (rows cols : ℕ) (s : ℝ) : Type 2 where
+  pub ar : S.ar ≡ 1
+  pub n : S.n ≡ rows *ℕ cols
+  pub nin : (p : ℕ) → S.nin p ≡ rows *ℕ cols
+  pub dom : (ins : ℕ → RT) → zero <ℕ cols → S.Dom ins
+  pub pos : (ins : ℕ → RT) → S.Dom ins → zero <ℕ cols
+  pub sm : (ins : ℕ → RT) → S.Sm ins
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ)
+      → S.fwd ins d k ≡ softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (pos ins d) (k %ℕ cols)
+  pub vjp : (ins : ℕ → RT) (d : S.Dom ins) (h : S.Sm ins) (dout : RT) (p k : ℕ)
+      → S.vjp ins d h dout p k
+        ≡ s * softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (pos ins d) (k %ℕ cols)
+            * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (pos ins d) j) cols)
+
+abbrev pub softmax_range : (rows cols : ℕ) → ℝ → ℝ → (ℕ → RT) → Type 1
+softmax_range rows cols B m ins = (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B × Unit {1}
+
+-- the local gradient at k, with dout k read as the row's coordinate k % cols
+pub sm_vjp_at : (s : ℝ) (rows cols k : ℕ) (X dout : RT) (p : zero <ℕ cols) (g : ℝ) → k <ℕ rows *ℕ cols
+    → Within dout (rows *ℕ cols) g
+    → abs (s * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)
+           * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p j) cols))
+      ≤ whole 2 * abs s * g
+sm_vjp_at s rows cols k X dout p g kn wd =
+    subst (λ z. abs (s * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)
+                     * (dout z - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p j) cols))
+                ≤ whole 2 * abs s * g)
+      (div-add-mod' k cols)
+      (sm_vjp_abs s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) p g
+        (mod-lt k p) (row_within rows cols k dout g kn wd))
+
+pub sm_vjp_lip_at : (s : ℝ) (rows cols k : ℕ) (X X' dout dout' : RT) (p p' : zero <ℕ cols) (d g e : ℝ) → k <ℕ rows *ℕ cols
+    → 𝟘 ≤ d → Near X X' (rows *ℕ cols) d → Within dout (rows *ℕ cols) g → Near dout dout' (rows *ℕ cols) e
+    → abs (s * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)
+             * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p j) cols)
+           - s * softmax s (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols p' (k %ℕ cols)
+             * (dout' k - sum (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols p' j) cols))
+      ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e
+sm_vjp_lip_at s rows cols k X X' dout dout' p p' d g e kn d0 nx wd nd =
+    subst (λ z. abs (s * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p (k %ℕ cols)
+                       * (dout z - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols p j) cols)
+                     - s * softmax s (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols p' (k %ℕ cols)
+                       * (dout' z - sum (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j) * softmax s (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols p' j) cols))
+                ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e)
+      (div-add-mod' k cols)
+      (sm_vjp_lip s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j))
+        (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) p p' d g e (mod-lt k p) d0
+        (row_near rows cols k X X' d kn nx) (row_within rows cols k dout g kn wd) (row_near rows cols k dout dout' e kn nd))
+
+-- Softmax row with the scale s. Range: 0 < cols and every input coordinate at most B in size (neither B nor
+-- the margin enters: softmax is smooth). FB = 1; LF = 6 |s|; JB = 2 |s|; LJ = 24 s^2.
+pub softmax_perturb_of : (S : NodeSem) (rows cols : ℕ) (s : ℝ) → SoftmaxSpec S rows cols s → PerturbSem S
+softmax_perturb_of S rows cols s G = record {
+  Range = softmax_range rows cols;
+  dom = λ B m ins pm r. G.dom ins r.0;
+  sm = λ B m ins pm r. G.sm ins;
+  range_near = λ B m d ins ins' r d0 dm h.
+    (r.0, within_lift (ins 0) (ins' 0) _ B d r.1 (near_one S _ G.ar (G.nin 0) ins ins' d h), tt);
+  FB = λ B m. 𝟙;
+  LF = λ B m. whole 6 * abs s;
+  JB = λ B m. whole 2 * abs s;
+  LJ = λ B m. whole 24 * (s * s);
+  fwd_bound = λ B m ins pm r k kn.
+    rw (G.fwd ins (G.dom ins r.0) k)
+      (sm_abs s _ cols (k %ℕ cols) (G.pos ins (G.dom ins r.0)) (mod-lt k (G.pos ins (G.dom ins r.0))));
+  fwd_lip = λ B m d ins ins' pm r d' d0 dm h k kn.
+    rw (G.fwd ins (G.dom ins r.0) k, G.fwd ins' d' k)
+      (≤_trans _ _ _
+        (sm_lip s _ _ cols (k %ℕ cols) (G.pos ins (G.dom ins r.0)) (G.pos ins' d') d (mod-lt k (G.pos ins (G.dom ins r.0))) d0
+          (row_near rows cols k (ins 0) (ins' 0) d (subst (λ a. k <ℕ a) G.n kn) (near_one S _ G.ar (G.nin 0) ins ins' d h)))
+        (lin tt (reify atom) unfold follows in tt));
+  vjp_bound = λ B m g ins pm r dout wd p pl k kn.
+    rw (G.vjp ins (G.dom ins r.0) (G.sm ins) dout p k)
+      (sm_vjp_at s rows cols k (ins 0) dout (G.pos ins (G.dom ins r.0)) g (subst (λ a. k <ℕ a) (G.nin p) kn)
+        (subst (λ a. Within dout a g) G.n wd));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dm h wd nd p pl k kn.
+    rw (G.vjp ins (G.dom ins r.0) (G.sm ins) dout p k, G.vjp ins' d' s' dout' p k)
+      (sm_vjp_lip_at s rows cols k (ins 0) (ins' 0) dout dout' (G.pos ins (G.dom ins r.0)) (G.pos ins' d') d g e
+        (subst (λ a. k <ℕ a) (G.nin p) kn) d0 (near_one S _ G.ar (G.nin 0) ins ins' d h)
+        (subst (λ a. Within dout a g) G.n wd) (subst (λ a. Near dout dout' a e) G.n nd)); }
+
+-- ---- 10. log-sum-exp of a row: between the label's logit and it plus ln (n + 1) + 2B; 1-Lipschitz
+
+pub lse_ge : (y : ℕ → ℝ) (n l : ℕ) (h : 𝟘 < sum (λ j. exp (y j)) n) → l <ℕ n → y l ≤ log (sum (λ j. exp (y j)) n) h
+lse_ge y n l h ll =
+    exp_reflects _ _ (lin (of_≡ (exp-log _ h) & term_le_sum (λ j. exp (y j)) n l ll (λ k. exp_nonneg (y k))) (reify atom) unfold follows in tt)
+
+-- ln (n + 1) + 2B
+abbrev pub lse_room : ℕ → ℝ → ℝ
+lse_room n B = log (whole (suc n)) (whole-suc-pos ℝ n) + B + B
+
+pub lse_le : (y : ℕ → ℝ) (n l : ℕ) (B : ℝ) (h : 𝟘 < sum (λ j. exp (y j)) n) → l <ℕ n
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ B) → log (sum (λ j. exp (y j)) n) h ≤ y l + lse_room n B
+lse_le y n l B h ll hy =
+    let L = log (whole (suc n)) (whole-suc-pos ℝ n) in
+    let eL : exp (log (whole (suc n)) (whole-suc-pos ℝ n)) ≡ whole (suc n) = exp-log _ (whole-suc-pos ℝ n) in
+    let eA : exp (y l + lse_room n B) ≡ exp (y l + B + B) * exp (log (whole (suc n)) (whole-suc-pos ℝ n)) =
+      ap exp (to_≡ (lin tt (reify atom) unfold follows in tt)) ∙ exp-add (y l + B + B) (log (whole (suc n)) (whole-suc-pos ℝ n)) in
+    let (u, v) = abs_ge (y l) in
+    let mono : exp B ≤ exp (y l + B + B) = exp_mono _ _ (lin (v & hy l ll) (reify atom) unfold follows in tt) in
+    let terms : sum (λ j. exp (y j)) n ≤ sum (λ j. exp B) n =
+      sum_mono _ _ n (λ j lj. exp_mono _ _ (lin ((abs_ge (y j)).0 & hy j lj) (reify atom) unfold follows in tt)) in
+    let up : exp (log (sum (λ j. exp (y j)) n) h) ≤ exp (y l + lse_room n B) =
+      lin (of_≡ (exp-log _ h) & terms & of_≡ (sum-const (exp B) n) & of_≡ eA & multiple (exp (y l + B + B)) (of_≡ eL)
+           & multiple (exp (y l + B + B)) (of_≡ (whole-suc {R = ℝ} n)) & whole_nonneg ℝ n ✕ mono & exp_nonneg (y l + B + B))
+        (reify atom) unfold follows in tt in
+    exp_reflects _ _ up
+
+-- for rows within d, the log-sum-exps are within d
+pub lse_lip : (y y' : ℕ → ℝ) (n : ℕ) (d : ℝ) (h : 𝟘 < sum (λ j. exp (y j)) n) (h' : 𝟘 < sum (λ j. exp (y' j)) n)
+    → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → abs (log (sum (λ j. exp (y j)) n) h - log (sum (λ j. exp (y' j)) n) h') ≤ d
+lse_lip y y' n d h h' hy =
+    let side : (a b : ℕ → ℝ) (ha : 𝟘 < sum (λ j. exp (a j)) n) (hb : 𝟘 < sum (λ j. exp (b j)) n)
+          → ((j : ℕ) → j <ℕ n → b j ≤ a j + d) → log (sum (λ j. exp (b j)) n) hb ≤ log (sum (λ j. exp (a j)) n) ha + d =
+      λ a b ha hb ab.
+        let terms : sum (λ j. exp (b j)) n ≤ sum (λ j. exp (a j) * exp d) n =
+          sum_mono _ _ n (λ j lj. subst (λ w. exp (b j) ≤ w) (exp-add (a j) d) (exp_mono _ _ (ab j lj))) in
+        let sc : sum (λ j. exp (a j) * exp d) n ≡ sum (λ j. exp (a j)) n * exp d = sum-mul-r (exp d) (λ j. exp (a j)) n in
+        exp_reflects _ _
+          (lin (of_≡ (exp-log _ hb) & terms & of_≡ sc & of_≡ (exp-add (log (sum (λ j. exp (a j)) n) ha) d)
+               & multiple (exp d) (of_≡ (exp-log _ ha)))
+            (reify atom) unfold follows in tt) in
+    let s1 = side y y' h h' (λ j lj. lin ((abs_ge (y j - y' j)).1 & hy j lj) (reify atom) unfold follows in tt) in
+    let s2 = side y' y h' h (λ j lj. lin ((abs_ge (y j - y' j)).0 & hy j lj) (reify atom) unfold follows in tt) in
+    abs_le _ _ (lin s2 (reify atom) unfold follows in tt) (lin s1 (reify atom) unfold follows in tt)
+
+-- ---- 11. cross-entropy: a row's loss ln (sum_j e^(x_j)) - x_l, and the mean over the rows
+
+pub ce_row_bounds : (X : RT) (rows cols : ℕ) (lab : ℕ → ℕ) (p : zero <ℕ cols) (B : ℝ) (r : ℕ) → r <ℕ rows → lab r <ℕ cols
+    → Within X (rows *ℕ cols) B → (𝟘 ≤ ce_row X cols lab p r) × (ce_row X cols lab p r ≤ lse_room cols B)
+ce_row_bounds X rows cols lab p B r rl ll w =
+    let g : X (r *ℕ cols +ℕ lab r) ≤ log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p) =
+      lse_ge (λ j. X (r *ℕ cols +ℕ j)) cols (lab r) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p) ll in
+    let l : log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p)
+          ≤ X (r *ℕ cols +ℕ lab r) + lse_room cols B =
+      lse_le (λ j. X (r *ℕ cols +ℕ j)) cols (lab r) B (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p) ll (λ j lj. w _ (flat-lt r j rl lj)) in
+    (lin g (reify atom) unfold follows in tt, lin l (reify atom) unfold follows in tt)
+
+pub ce_loss_bound : (X : RT) (rows cols : ℕ) (lab : ℕ → ℕ) (pr : zero <ℕ rows) (pc : zero <ℕ cols) (B : ℝ)
+    → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) → Within X (rows *ℕ cols) B
+    → abs (ce_loss X rows cols lab pr pc) ≤ lse_room cols B
+ce_loss_bound X rows cols lab pr pc B lb w =
+    let A : 𝟘 ≤ sum (λ r. ce_row X cols lab pc r) rows =
+      sum_nonneg _ rows (λ r l. (ce_row_bounds X rows cols lab pc B r l (lb r l) w).0) in
+    let Bf : sum (λ r. ce_row X cols lab pc r) rows ≤ sum (λ r. lse_room cols B) rows =
+      sum_mono _ _ rows (λ r l. (ce_row_bounds X rows cols lab pc B r l (lb r l) w).1) in
+    let I0 : 𝟘 ≤ inv (whole rows) (inr (whole-pos rows pr)) = ≤_of_< _ _ (inv-pos _ _ (whole-pos rows pr)) in
+    let E : whole rows * inv (whole rows) (inr (whole-pos rows pr)) ≡ 𝟙 = mul-inv _ _ in
+    let sc : sum (λ r. lse_room cols B) rows ≡ whole rows * lse_room cols B = sum-const (lse_room cols B) rows in
+    let up : sum (λ r. ce_row X cols lab pc r) rows * inv (whole rows) (inr (whole-pos rows pr)) ≤ lse_room cols B =
+      lin (Bf ✕ I0 & multiple (inv (whole rows) (inr (whole-pos rows pr))) (of_≡ sc) & multiple (lse_room cols B) (of_≡ E)) (reify atom) unfold follows in tt in
+    let lo : 𝟘 ≤ sum (λ r. ce_row X cols lab pc r) rows * inv (whole rows) (inr (whole-pos rows pr)) =
+      lin (A ✕ I0) (reify atom) unfold follows in tt in
+    abs_le _ _ up (lin (up & lo) (reify atom) unfold follows in tt)
+
+pub ce_row_lip : (X X' : RT) (rows cols : ℕ) (lab : ℕ → ℕ) (p p' : zero <ℕ cols) (d : ℝ) (r : ℕ) → r <ℕ rows → lab r <ℕ cols
+    → Near X X' (rows *ℕ cols) d → abs (ce_row X cols lab p r - ce_row X' cols lab p' r) ≤ d + d
+ce_row_lip X X' rows cols lab p p' d r rl ll nx =
+    let L : abs (log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p)
+                 - log (sum (λ j. exp (X' (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X' (r *ℕ cols +ℕ j)) cols p')) ≤ d =
+      lse_lip (λ j. X (r *ℕ cols +ℕ j)) (λ j. X' (r *ℕ cols +ℕ j)) cols d _ _ (λ j lj. nx _ (flat-lt r j rl lj)) in
+    let Ll : abs (X (r *ℕ cols +ℕ lab r) - X' (r *ℕ cols +ℕ lab r)) ≤ d = nx _ (flat-lt r (lab r) rl ll) in
+    let (a1, a2) = abs_ge (log (sum (λ j. exp (X (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X (r *ℕ cols +ℕ j)) cols p)
+                           - log (sum (λ j. exp (X' (r *ℕ cols +ℕ j))) cols) (lse-pos (λ j. X' (r *ℕ cols +ℕ j)) cols p')) in
+    let (b1, b2) = abs_ge (X (r *ℕ cols +ℕ lab r) - X' (r *ℕ cols +ℕ lab r)) in
+    abs_le _ _ (lin (a1 & b2 & L & Ll) (reify atom) unfold follows in tt) (lin (a2 & b1 & L & Ll) (reify atom) unfold follows in tt)
+
+pub ce_loss_lip : (X X' : RT) (rows cols : ℕ) (lab : ℕ → ℕ) (pr pr' : zero <ℕ rows) (pc pc' : zero <ℕ cols) (d : ℝ)
+    → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) → Near X X' (rows *ℕ cols) d
+    → abs (ce_loss X rows cols lab pr pc - ce_loss X' rows cols lab pr' pc') ≤ whole 2 * d
+ce_loss_lip X X' rows cols lab pr pr' pc pc' d lb nx =
+    let sc : sum (λ r. d + d) rows ≡ whole rows * (d + d) = sum-const (d + d) rows in
+    let D : abs (sum (λ r. ce_row X cols lab pc r) rows - sum (λ r. ce_row X' cols lab pc' r) rows) ≤ whole rows * (d + d) =
+      subst (λ w. abs w ≤ whole rows * (d + d)) (sum-sub (λ r. ce_row X cols lab pc r) (λ r. ce_row X' cols lab pc' r) rows)
+        (lin (sum_abs_le _ (λ r. d + d) rows (λ r l. ce_row_lip X X' rows cols lab pc pc' d r l (lb r l) nx) & of_≡ sc)
+          (reify atom) unfold follows in tt) in
+    let (u, v) = abs_ge (sum (λ r. ce_row X cols lab pc r) rows - sum (λ r. ce_row X' cols lab pc' r) rows) in
+    let u' : sum (λ r. ce_row X cols lab pc r) rows - sum (λ r. ce_row X' cols lab pc' r) rows ≤ whole rows * (d + d) =
+      lin (u & D) (reify atom) unfold follows in tt in
+    let v' : neg (sum (λ r. ce_row X cols lab pc r) rows - sum (λ r. ce_row X' cols lab pc' r) rows) ≤ whole rows * (d + d) =
+      lin (v & D) (reify atom) unfold follows in tt in
+    let I0 : 𝟘 ≤ inv (whole rows) (inr (whole-pos rows pr)) = ≤_of_< _ _ (inv-pos _ _ (whole-pos rows pr)) in
+    let E : whole rows * inv (whole rows) (inr (whole-pos rows pr)) ≡ 𝟙 = mul-inv _ _ in
+    let eI : inv (whole rows) (inr (whole-pos rows pr')) ≡ inv (whole rows) (inr (whole-pos rows pr)) = inv_irrelevant _ _ _ in
+    abs_le _ _
+      (lin (u' ✕ I0 & multiple (sum (λ r. ce_row X' cols lab pc' r) rows) (of_≡ eI) & multiple (d + d) (of_≡ E))
+        (reify atom) unfold follows in tt)
+      (lin (v' ✕ I0 & multiple (sum (λ r. ce_row X' cols lab pc' r) rows) (of_≡ eI) & multiple (d + d) (of_≡ E))
+        (reify atom) unfold follows in tt)
+
+-- 1 / rows is at most 1
+pub inv_whole_abs : (n : ℕ) (p : zero <ℕ n) → abs (inv (whole n) (inr (whole-pos n p))) ≤ 𝟙
+inv_whole_abs n p =
+    let I0 : 𝟘 ≤ inv (whole n) (inr (whole-pos n p)) = ≤_of_< _ _ (inv-pos _ _ (whole-pos n p)) in
+    let W1 : whole {R = ℝ} 1 ≤ whole n = whole_mono ℝ 1 n p in
+    abs_one _ I0 (lin (W1 ✕ I0 & of_≡ (mul-inv (whole n) (inr (whole-pos n p)))) (reify atom) unfold follows in tt)
+
+-- a probability less the one-hot label's indicator is at most 1 in size
+pub onehot_abs : (b : Bool) (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟙 → abs (y - cond b 𝟙 𝟘) ≤ 𝟙
+onehot_abs true y h k =
+    let r : abs (y - 𝟙) ≤ 𝟙 = abs_le _ _ (lin (h & k) (reify atom) unfold follows in tt) (lin (h & k) (reify atom) unfold follows in tt) in r
+onehot_abs false y h k =
+    let r : abs (y - 𝟘) ≤ 𝟙 = abs_le _ _ (lin (h & k) (reify atom) unfold follows in tt) (lin (h & k) (reify atom) unfold follows in tt) in r
+
+pub ce_grad_abs : (g0 I y : ℝ) (b : Bool) (G : ℝ) → abs g0 ≤ G → abs I ≤ 𝟙 → 𝟘 ≤ y → y ≤ 𝟙
+    → abs (g0 * I * (y - cond b 𝟙 𝟘)) ≤ 𝟙 * G
+ce_grad_abs g0 I y b G hg hI y0 y1 =
+    let (u, v) = mul_sz (g0 * I) (y - cond b 𝟙 𝟘) (G * 𝟙) 𝟙 (mul_le g0 I G 𝟙 hg hI) (onehot_abs b y y0 y1) in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+pub ce_grad_lip : (g0 g0' I I' y y' : ℝ) (b : Bool) (G d e : ℝ) → abs g0 ≤ G → abs (g0 - g0') ≤ e → abs I ≤ 𝟙 → I' ≡ I
+    → 𝟘 ≤ y' → y' ≤ 𝟙 → abs (y - y') ≤ whole 6 * d
+    → abs (g0 * I * (y - cond b 𝟙 𝟘) - g0' * I' * (y' - cond b 𝟙 𝟘)) ≤ whole 6 * G * d + 𝟙 * e
+ce_grad_lip g0 g0' I I' y y' b G d e hg he hI eI y0 y1 hy =
+    let (u1, v1) = mul_sz (g0 * I) (y - y') (G * 𝟙) (whole 6 * d) (mul_le g0 I G 𝟙 hg hI) hy in
+    let (u2, v2) = mul_sz ((g0 - g0') * I) (y' - cond b 𝟙 𝟘) (e * 𝟙) 𝟙 (mul_le (g0 - g0') I e 𝟙 he hI) (onehot_abs b y' y0 y1) in
+    subst (λ w. abs (g0 * I * (y - cond b 𝟙 𝟘) - g0' * w * (y' - cond b 𝟙 𝟘)) ≤ whole 6 * G * d + 𝟙 * e) (sym eI)
+      (abs_le _ _ (lin (u1 & u2) (reify atom) unfold follows in tt) (lin (v1 & v2) (reify atom) unfold follows in tt))
+
+-- the row's probability at the flat index k, with X k read as the row's coordinate k % cols
+pub ce_prob_at : (cols k : ℕ) (X : RT) (pc : zero <ℕ cols)
+    → (𝟘 ≤ exp (X k) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)))
+      × (exp (X k) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)) ≤ 𝟙)
+ce_prob_at cols k X pc =
+    (subst (λ z. 𝟘 ≤ exp (X z) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)))
+       (div-add-mod' k cols)
+       (nx_nonneg (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)) pc),
+     subst (λ z. exp (X z) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)) ≤ 𝟙)
+       (div-add-mod' k cols)
+       (nx_le_one (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)) (mod-lt k pc)))
+
+pub ce_prob_lip_at : (rows cols k : ℕ) (X X' : RT) (pc pc' : zero <ℕ cols) (d : ℝ) → k <ℕ rows *ℕ cols → 𝟘 ≤ d
+    → Near X X' (rows *ℕ cols) d
+    → abs (exp (X k) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc))
+           - exp (X' k) * inv (sum (λ j. exp (X' (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols pc')))
+      ≤ whole 6 * d
+ce_prob_lip_at rows cols k X X' pc pc' d kn d0 nx =
+    let hr = row_near rows cols k X X' d kn nx in
+    subst (λ z. abs (exp (X z) * inv (sum (λ j. exp (X (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc))
+                     - exp (X' z) * inv (sum (λ j. exp (X' (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols pc')))
+                ≤ whole 6 * d)
+      (div-add-mod' k cols)
+      (nx_lip (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols (k %ℕ cols) d
+        (inr (lse-pos (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) cols pc)) (inr (lse-pos (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) cols pc'))
+        (mod-lt k pc) d0
+        (λ j lj. lin ((abs_ge (X (k /ℕ cols *ℕ cols +ℕ j) - X' (k /ℕ cols *ℕ cols +ℕ j))).1 & hr j lj) (reify atom) unfold follows in tt)
+        (λ j lj. lin ((abs_ge (X (k /ℕ cols *ℕ cols +ℕ j) - X' (k /ℕ cols *ℕ cols +ℕ j))).0 & hr j lj) (reify atom) unfold follows in tt))
+
+-- ---- 12. cross-entropy, the instance
+
+-- what the cross-entropy instance reads of a node's semantics: `cross_entropy_sem`'s sizes, domain and formulas
+pub record CESpec (S : NodeSem) (rows cols : ℕ) (lab : ℕ → ℕ) : Type 2 where
+  pub ar : S.ar ≡ 1
+  pub n : S.n ≡ 1
+  pub nin : (p : ℕ) → S.nin p ≡ rows *ℕ cols
+  pub dom : (ins : ℕ → RT) → zero <ℕ rows → zero <ℕ cols → ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) → S.Dom ins
+  pub prow : (ins : ℕ → RT) → S.Dom ins → zero <ℕ rows
+  pub pcol : (ins : ℕ → RT) → S.Dom ins → zero <ℕ cols
+  pub sm : (ins : ℕ → RT) → S.Sm ins
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (c : ℕ)
+      → S.fwd ins d c ≡ cond (eqb c 0) (ce_loss (ins 0) rows cols lab (prow ins d) (pcol ins d)) 𝟘
+  pub vjp : (ins : ℕ → RT) (d : S.Dom ins) (h : S.Sm ins) (dout : RT) (p k : ℕ)
+      → S.vjp ins d h dout p k
+        ≡ dout 0 * inv (whole rows) (inr (whole-pos rows (prow ins d)))
+            * (exp (ins 0 k)
+                 * inv (sum (λ j. exp (ins 0 (k /ℕ cols *ℕ cols +ℕ j))) cols) (inr (lse-pos (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (pcol ins d)))
+               - cond (eqb (k %ℕ cols) (lab (k /ℕ cols))) 𝟙 𝟘)
+
+abbrev pub ce_range : (rows cols : ℕ) (lab : ℕ → ℕ) → ℝ → ℝ → (ℕ → RT) → Type 1
+ce_range rows cols lab B m ins =
+    (zero <ℕ rows) × (zero <ℕ cols) × ((r : ℕ) → r <ℕ rows → lab r <ℕ cols) × Within (ins 0) (rows *ℕ cols) B × Unit {1}
+
+pub eqb-zero : (c : ℕ) → c <ℕ 1 → eqb c 0 ≡ true
+eqb-zero c l = (eqb-eq-true_iff c 0).1 omega
+
+-- Cross-entropy with integer labels, the mean over the rows. Range: 0 < rows, 0 < cols, every label below cols,
+-- every logit at most B in size (no margin: the loss is smooth). FB = ln (cols + 1) + 2B (0 ≤ lse - x_l ≤ ln n + 2B);
+-- LF = 2 (log-sum-exp and the label's logit are each 1-Lipschitz); JB = 1 (|p - onehot| ≤ 1, 1 / rows ≤ 1); LJ = 6.
+pub ce_perturb_of : (S : NodeSem) (rows cols : ℕ) (lab : ℕ → ℕ) → CESpec S rows cols lab → PerturbSem S
+ce_perturb_of S rows cols lab G = record {
+  Range = ce_range rows cols lab;
+  dom = λ B m ins pm r. G.dom ins r.0 r.1 r.2;
+  sm = λ B m ins pm r. G.sm ins;
+  range_near = λ B m d ins ins' r d0 dm h.
+    (r.0, r.1, r.2, within_lift (ins 0) (ins' 0) _ B d r.3 (near_one S _ G.ar (G.nin 0) ins ins' d h), tt);
+  FB = λ B m. lse_room cols B;
+  LF = λ B m. whole 2;
+  JB = λ B m. 𝟙;
+  LJ = λ B m. whole 6;
+  fwd_bound = λ B m ins pm r c cn.
+    rw (G.fwd ins (G.dom ins r.0 r.1 r.2) c, eqb-zero c (subst (λ a. c <ℕ a) G.n cn))
+      (ce_loss_bound (ins 0) rows cols lab (G.prow ins (G.dom ins r.0 r.1 r.2)) (G.pcol ins (G.dom ins r.0 r.1 r.2)) B r.2 r.3);
+  fwd_lip = λ B m d ins ins' pm r d' d0 dm h c cn.
+    rw (G.fwd ins (G.dom ins r.0 r.1 r.2) c, G.fwd ins' d' c, eqb-zero c (subst (λ a. c <ℕ a) G.n cn))
+      (ce_loss_lip (ins 0) (ins' 0) rows cols lab (G.prow ins (G.dom ins r.0 r.1 r.2)) (G.prow ins' d')
+        (G.pcol ins (G.dom ins r.0 r.1 r.2)) (G.pcol ins' d') d r.2 (near_one S _ G.ar (G.nin 0) ins ins' d h));
+  vjp_bound = λ B m g ins pm r dout wd p pl k kn.
+    rw (G.vjp ins (G.dom ins r.0 r.1 r.2) (G.sm ins) dout p k)
+      (ce_grad_abs _ _ _ _ g (wd 0 (subst (λ a. 0 <ℕ a) (sym G.n) omega)) (inv_whole_abs rows (G.prow ins (G.dom ins r.0 r.1 r.2)))
+        (ce_prob_at cols k (ins 0) (G.pcol ins (G.dom ins r.0 r.1 r.2))).0 (ce_prob_at cols k (ins 0) (G.pcol ins (G.dom ins r.0 r.1 r.2))).1);
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dm h wd nd p pl k kn.
+    rw (G.vjp ins (G.dom ins r.0 r.1 r.2) (G.sm ins) dout p k, G.vjp ins' d' s' dout' p k)
+      (ce_grad_lip _ _ _ _ _ _ _ g d e (wd 0 (subst (λ a. 0 <ℕ a) (sym G.n) omega)) (nd 0 (subst (λ a. 0 <ℕ a) (sym G.n) omega))
+        (inv_whole_abs rows (G.prow ins (G.dom ins r.0 r.1 r.2))) (inv_irrelevant _ _ _)
+        (ce_prob_at cols k (ins' 0) (G.pcol ins' d')).0 (ce_prob_at cols k (ins' 0) (G.pcol ins' d')).1
+        (ce_prob_lip_at rows cols k (ins 0) (ins' 0) (G.pcol ins (G.dom ins r.0 r.1 r.2)) (G.pcol ins' d') d
+          (subst (λ a. k <ℕ a) (G.nin p) kn) d0 (near_one S _ G.ar (G.nin 0) ins ins' d h))); }
+
+-- ---- 13. a LayerNorm row's statistics, with c = 1 / n (any c ≥ 0 with n c = 1)
+
+-- a sum of n terms at most R in size, times c, is at most R in size
+pub mean_abs : (c : ℝ) (y : ℕ → ℝ) (n : ℕ) (R : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R)
+    → abs (sum y n * c) ≤ R
+mean_abs c y n R c0 cn hy =
+    let sc : sum (λ j. R) n ≡ whole n * R = sum-const R n in
+    let S : abs (sum y n) ≤ whole n * R = lin (sum_abs_le y (λ j. R) n hy & of_≡ sc) (reify atom) unfold follows in tt in
+    let (u, v) = abs_ge (sum y n) in
+    let u' : sum y n ≤ whole n * R = lin (u & S) (reify atom) unfold follows in tt in
+    let v' : neg (sum y n) ≤ whole n * R = lin (v & S) (reify atom) unfold follows in tt in
+    abs_le _ _ (lin (u' ✕ c0 & multiple R (of_≡ cn)) (reify atom) unfold follows in tt)
+      (lin (v' ✕ c0 & multiple R (of_≡ cn)) (reify atom) unfold follows in tt)
+
+pub mean_lip : (c : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (d : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → abs (sum y n * c - sum y' n * c) ≤ d
+mean_lip c y y' n d c0 cn hy =
+    let m = mean_abs c (λ j. y j - y' j) n d c0 cn hy in
+    let e : sum (λ j. y j - y' j) n ≡ sum y n - sum y' n = sum-sub y y' n in
+    let (u, v) = abs_ge (sum (λ j. y j - y' j) n * c) in
+    abs_le _ _ (lin (u & m & multiple c (of_≡ e)) (reify atom) unfold follows in tt) (lin (v & m & multiple c (of_≡ e)) (reify atom) unfold follows in tt)
+
+-- the variance is not negative: (sum y)^2 ≤ n sum y^2 (Cauchy-Schwarz)
+pub var_nonneg : (c : ℝ) (y : ℕ → ℝ) (n : ℕ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ ln_var c y n
+var_nonneg c y n c0 cn =
+    let cs = cauchy_schwarz y (λ k. 𝟙) n in
+    let e1 : sum (λ k. y k * 𝟙) n ≡ sum y n = sum-ext _ _ n (λ k. to_≡ (lin tt (reify atom) unfold follows in tt)) in
+    let e2 : sum (λ k. 𝟙 * 𝟙) n ≡ whole n * (𝟙 * 𝟙) = sum-const (𝟙 * 𝟙) n in
+    let cs' : sum y n * sum y n ≤ sum (λ k. y k * y k) n * whole n =
+      lin (cs & multiple (sum (λ k. y k * 𝟙) n) (of_≡ e1) & multiple (sum y n) (of_≡ e1)
+           & multiple (sum (λ k. y k * y k) n) (of_≡ e2))
+        (reify atom) unfold follows in tt in
+    let cc : 𝟘 ≤ c * c = mul_nonneg _ _ c0 c0 in
+    lin (cs' ✕ cc & multiple (sum (λ k. y k * y k) n * c) (of_≡ cn)) (reify atom) unfold follows in tt
+
+-- the sum of two numbers at most R and R + d in size
+pub sum_size : (a a' R d : ℝ) → abs a ≤ R → abs (a - a') ≤ d → abs (a + a') ≤ R + R + d
+sum_size a a' R d h k =
+    let h' = near_size a a' R d h k in
+    let (p, q) = abs_ge a in
+    let (r, s) = abs_ge a' in
+    abs_le _ _ (lin (p & r & h & h') (reify atom) unfold follows in tt) (lin (q & s & h & h') (reify atom) unfold follows in tt)
+
+pub var_lip : (c : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (R d : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → abs (ln_var c y n - ln_var c y' n) ≤ whole 2 * d * (R + R + d)
+var_lip c y y' n R d c0 cn hy hd =
+    let each : (j : ℕ) → j <ℕ n → abs (y j * y j - y' j * y' j) ≤ d * (R + R + d) =
+      λ j lj.
+        let (u, v) = mul_sz (y j - y' j) (y j + y' j) d (R + R + d) (hd j lj) (sum_size (y j) (y' j) R d (hy j lj) (hd j lj)) in
+        abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt) in
+    let Q : abs (sum (λ j. y j * y j) n * c - sum (λ j. y' j * y' j) n * c) ≤ d * (R + R + d) =
+      mean_lip c (λ j. y j * y j) (λ j. y' j * y' j) n (d * (R + R + d)) c0 cn each in
+    let M : abs (sum y n * c - sum y' n * c) ≤ d = mean_lip c y y' n d c0 cn hd in
+    let A : abs (sum y n * c) ≤ R = mean_abs c y n R c0 cn hy in
+    let (u, v) = mul_sz (sum y n * c - sum y' n * c) (sum y n * c + sum y' n * c) d (R + R + d) M (sum_size _ _ R d A M) in
+    let (q1, q2) = abs_ge (sum (λ j. y j * y j) n * c - sum (λ j. y' j * y' j) n * c) in
+    abs_le _ _ (lin (q1 & Q & v) (reify atom) unfold follows in tt) (lin (q2 & Q & u) (reify atom) unfold follows in tt)
+
+-- ---- 14. the square root and its reciprocal above e1 > 0, with K ≥ 1 / e1
+
+pub sqrt_lip : (A A' e1 K : ℝ) → 𝟘 ≤ A → 𝟘 ≤ A' → e1 ≤ sqrt A → e1 ≤ sqrt A' → 𝟙 ≤ e1 * K → 𝟘 ≤ K
+    → abs (sqrt A' - sqrt A) ≤ ½ * K * abs (A - A')
+sqrt_lip A A' e1 K hA hA' l l' eK K0 =
+    let F1 : sqrt A * sqrt A ≡ A = sqrt-mul-sqrt_of_nonneg A hA in
+    let F2 : sqrt A' * sqrt A' ≡ A' = sqrt-mul-sqrt_of_nonneg A' hA' in
+    let two : e1 + e1 ≤ sqrt A + sqrt A' = lin (l & l') (reify atom) unfold follows in tt in
+    let (a1, a2) = abs_ge (A - A') in
+    let Ab0 : 𝟘 ≤ abs (A - A') = abs_nonneg _ in
+    let R0 : 𝟘 ≤ ½ * K * abs (A - A') = lin (K0 ✕ Ab0) (reify atom) unfold follows in tt in
+    Ord.≤_cases ℝ_algebra (sqrt A) (sqrt A')
+      (λ le.
+        let G1 : (e1 + e1) * (sqrt A' - sqrt A) ≤ A' - A = lin (le ✕ two & of_≡ F1 & of_≡ F2) (reify atom) unfold follows in tt in
+        let D0 : 𝟘 ≤ sqrt A' - sqrt A = lin le (reify atom) unfold follows in tt in
+        abs_le _ _ (lin (G1 ✕ K0 & eK ✕ D0 & a2 ✕ K0) (reify atom) unfold follows in tt)
+          (lin (le & R0) (reify atom) unfold follows in tt))
+      (λ ge.
+        let G1 : (e1 + e1) * (sqrt A - sqrt A') ≤ A - A' = lin (ge ✕ two & of_≡ F1 & of_≡ F2) (reify atom) unfold follows in tt in
+        let D0 : 𝟘 ≤ sqrt A - sqrt A' = lin ge (reify atom) unfold follows in tt in
+        abs_le _ _ (lin (ge & R0) (reify atom) unfold follows in tt)
+          (lin (G1 ✕ K0 & eK ✕ D0 & a1 ✕ K0) (reify atom) unfold follows in tt))
+
+pub inv_sqrt_lip : (A A' e1 K : ℝ) (h : sqrt A # 𝟘) (h' : sqrt A' # 𝟘) → 𝟘 ≤ A → 𝟘 ≤ A'
+    → e1 ≤ sqrt A → e1 ≤ sqrt A' → 𝟙 ≤ e1 * K → 𝟘 ≤ K
+    → abs (inv (sqrt A) h) ≤ K → abs (inv (sqrt A') h') ≤ K
+    → abs (inv (sqrt A) h - inv (sqrt A') h') ≤ ½ * (K * K * K) * abs (A - A')
+inv_sqrt_lip A A' e1 K h h' hA hA' l l' eK K0 r1 r2 =
+    let SD = sqrt_lip A A' e1 K hA hA' l l' eK K0 in
+    let E : inv (sqrt A) h - inv (sqrt A') h' ≡ inv (sqrt A) h * inv (sqrt A') h' * (sqrt A' - sqrt A) =
+      to_≡ (lin (multiple (inv (sqrt A') h') (of_≡ (mul-inv _ h)) & multiple (inv (sqrt A) h) (of_≡ (mul-inv _ h')))
+        (reify atom) unfold follows in tt) in
+    let (u, v) = mul_sz (inv (sqrt A) h * inv (sqrt A') h') (sqrt A' - sqrt A) (K * K) (½ * K * abs (A - A'))
+      (mul_le _ _ K K r1 r2) SD in
+    abs_le _ _ (lin (u & of_≡ E) (reify atom) unfold follows in tt) (lin (v & of_≡ E) (reify atom) unfold follows in tt)
+
+-- ---- 15. LayerNorm: rs = 1 / sqrt (var + eps) is at most any K ≥ 1 / sqrt eps, and Lipschitz in the row
+
+abbrev pub ln_K : (eps : ℝ) → 𝟘 < eps → ℝ
+ln_K eps pe = inv (sqrt eps) (inr (sqrt-pos eps pe))
+
+pub ln_K_nonneg : (eps : ℝ) (pe : 𝟘 < eps) → 𝟘 ≤ ln_K eps pe
+ln_K_nonneg eps pe = ≤_of_< _ _ (inv-pos _ _ (sqrt-pos eps pe))
+
+pub ln_K_one : (eps : ℝ) (pe : 𝟘 < eps) → 𝟙 ≤ sqrt eps * ln_K eps pe
+ln_K_one eps pe = lin (of_≡ (mul-inv (sqrt eps) (inr (sqrt-pos eps pe)))) (reify atom) unfold follows in tt
+
+-- rs is at most any K with sqrt eps K ≥ 1
+pub rs_abs : (c eps : ℝ) (y : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) → 𝟘 ≤ c → whole n * c ≡ 𝟙
+    → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K → abs (ln_rs c eps y n h) ≤ K
+rs_abs c eps y n K h c0 cn K0 hK =
+    let vn = var_nonneg c y n c0 cn in
+    let mono : sqrt eps ≤ sqrt (ln_var c y n + eps) = sqrt_mono eps (ln_var c y n + eps) (lin vn (reify atom) unfold follows in tt) in
+    let E : sqrt (ln_var c y n + eps) * ln_rs c eps y n h ≡ 𝟙 = mul-inv _ _ in
+    let T : ln_rs c eps y n h * sqrt (ln_var c y n + eps) ≤ K * sqrt (ln_var c y n + eps) =
+      lin (of_≡ E & hK & mono ✕ K0) (reify atom) unfold follows in tt in
+    let up : ln_rs c eps y n h ≤ K = Ord.mul_cancel ℝ_algebra _ _ _ (not-≤_of_< _ _ (sqrt-pos _ h)) T in
+    let lo : 𝟘 ≤ ln_rs c eps y n h = ≤_of_< _ _ (inv-pos _ _ (sqrt-pos _ h)) in
+    abs_le _ _ up (lin (lo & up) (reify atom) unfold follows in tt)
+
+pub rs_lip : (c eps : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) (h' : 𝟘 < ln_var c y' n + eps) (R d : ℝ)
+    → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → abs (ln_rs c eps y n h - ln_rs c eps y' n h') ≤ K * K * K * (d * (R + R + d))
+rs_lip c eps y y' n K h h' R d c0 cn K0 hK hy hd =
+    let vn = var_nonneg c y n c0 cn in
+    let vn' = var_nonneg c y' n c0 cn in
+    let e0 : 𝟘 ≤ ln_var c y n + eps = ≤_of_< _ _ h in
+    let e0' : 𝟘 ≤ ln_var c y' n + eps = ≤_of_< _ _ h' in
+    let V = var_lip c y y' n R d c0 cn hy hd in
+    let (v1, v2) = abs_ge (ln_var c y n - ln_var c y' n) in
+    let VA : abs (ln_var c y n + eps - (ln_var c y' n + eps)) ≤ whole 2 * d * (R + R + d) =
+      abs_le _ _ (lin (v1 & V) (reify atom) unfold follows in tt) (lin (v2 & V) (reify atom) unfold follows in tt) in
+    let I = inv_sqrt_lip (ln_var c y n + eps) (ln_var c y' n + eps) (sqrt eps) K (inr (sqrt-pos _ h)) (inr (sqrt-pos _ h'))
+      e0 e0' (sqrt_mono eps _ (lin vn (reify atom) unfold follows in tt)) (sqrt_mono eps _ (lin vn' (reify atom) unfold follows in tt))
+      hK K0 (rs_abs c eps y n K h c0 cn K0 hK) (rs_abs c eps y' n K h' c0 cn K0 hK) in
+    let K3 : 𝟘 ≤ K * K * K = mul_nonneg _ _ (mul_nonneg _ _ K0 K0) K0 in
+    lin (I & VA ✕ K3) (reify atom) unfold follows in tt
+
+-- ---- 16. LayerNorm: the normalized value (a - mean) rs
+
+pub out_abs : (c eps : ℝ) (y : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) (R a : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → abs a ≤ R → abs (ln_out c eps y n h a) ≤ (R + R) * K
+out_abs c eps y n K h R a c0 cn K0 hK hy ha =
+    let M : abs (sum y n * c) ≤ R = mean_abs c y n R c0 cn hy in
+    let (p, q) = abs_ge a in
+    let (r, s) = abs_ge (sum y n * c) in
+    let D : abs (a - sum y n * c) ≤ R + R =
+      abs_le _ _ (lin (p & s & ha & M) (reify atom) unfold follows in tt) (lin (q & r & ha & M) (reify atom) unfold follows in tt) in
+    mul_le (a - sum y n * c) (ln_rs c eps y n h) (R + R) (K) D (rs_abs c eps y n K h c0 cn K0 hK)
+
+pub out_lip : (c eps : ℝ) (y y' : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) (h' : 𝟘 < ln_var c y' n + eps)
+    (R d P a a' : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d) → abs a ≤ R → abs (a - a') ≤ d
+    → 𝟘 ≤ d → R + R + d + d ≤ P
+    → abs (ln_out c eps y n h a - ln_out c eps y' n h' a') ≤ K * (whole 2 + P * K * (P * K)) * d
+out_lip c eps y y' n K h h' R d P a a' c0 cn K0 hK hy hd ha had d0 dP =
+    let R0 : 𝟘 ≤ R = ≤_trans _ _ _ (abs_nonneg a) ha in
+    let M : abs (sum y n * c - sum y' n * c) ≤ d = mean_lip c y y' n d c0 cn hd in
+    let Ma' : abs (sum y' n * c) ≤ R + d = mean_abs c y' n (R + d) c0 cn (λ j lj. near_size _ _ R d (hy j lj) (hd j lj)) in
+    let (m1, m2) = abs_ge (sum y n * c - sum y' n * c) in
+    let (a1, a2) = abs_ge (a - a') in
+    let T1 : abs ((a - sum y n * c) - (a' - sum y' n * c)) ≤ d + d =
+      abs_le _ _ (lin (a1 & m2 & had & M) (reify atom) unfold follows in tt) (lin (a2 & m1 & had & M) (reify atom) unfold follows in tt) in
+    let ha' = near_size a a' R d ha had in
+    let (b1, b2) = abs_ge a' in
+    let (c1, c2) = abs_ge (sum y' n * c) in
+    let A' : abs (a' - sum y' n * c) ≤ R + d + (R + d) =
+      abs_le _ _ (lin (b1 & c2 & ha' & Ma') (reify atom) unfold follows in tt) (lin (b2 & c1 & ha' & Ma') (reify atom) unfold follows in tt) in
+    let (u1, v1) = mul_sz ((a - sum y n * c) - (a' - sum y' n * c)) (ln_rs c eps y n h) (d + d) (K) T1 (rs_abs c eps y n K h c0 cn K0 hK) in
+    let (u2, v2) = mul_sz (a' - sum y' n * c) (ln_rs c eps y n h - ln_rs c eps y' n h') (R + d + (R + d))
+      (K * K * K * (d * (R + R + d))) A' (rs_lip c eps y y' n K h h' R d c0 cn K0 hK hy hd) in
+    let Q1 : (R + d + (R + d)) * (R + R + d) ≤ P * P =
+      Ord.mul_mono₂ ℝ_algebra _ _ _ _ (lin (R0 & d0) (reify atom) unfold follows in tt) (lin (R0 & d0) (reify atom) unfold follows in tt)
+        (lin dP (reify atom) unfold follows in tt) (lin (dP & d0) (reify atom) unfold follows in tt) in
+    let K3d : 𝟘 ≤ K * K * K * d = mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ K0 K0) K0) d0 in
+    abs_le _ _ (lin (u1 & u2 & Q1 ✕ K3d) (reify atom) unfold follows in tt) (lin (v1 & v2 & Q1 ✕ K3d) (reify atom) unfold follows in tt)
+
+-- ---- 17. LayerNorm: the local gradient rs (g_a - (sum g) c - out_a (sum_j g_j out_j) c)
+
+pub dx_abs : (c eps : ℝ) (y g : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) (R G a ga : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G) → abs a ≤ R → abs ga ≤ G
+    → abs (ln_dx c eps y g n h a ga)
+      ≤ K * (whole 2 + (R + R) * K * ((R + R) * K)) * G
+dx_abs c eps y g n K h R G a ga c0 cn K0 hK hy hg ha hga =
+    let S : abs (sum g n * c) ≤ G = mean_abs c g n G c0 cn hg in
+    let OA : abs (ln_out c eps y n h a) ≤ (R + R) * K = out_abs c eps y n K h R a c0 cn K0 hK hy ha in
+    let each : (j : ℕ) → j <ℕ n → abs (g j * ln_out c eps y n h (y j)) ≤ G * ((R + R) * K) =
+      λ j lj. mul_le _ _ G _ (hg j lj) (out_abs c eps y n K h R (y j) c0 cn K0 hK hy (hy j lj)) in
+    let H : abs (sum (λ j. g j * ln_out c eps y n h (y j)) n * c) ≤ G * ((R + R) * K) =
+      mean_abs c (λ j. g j * ln_out c eps y n h (y j)) n _ c0 cn each in
+    let (u1, v1) = mul_sz (ln_out c eps y n h a) (sum (λ j. g j * ln_out c eps y n h (y j)) n * c)
+      ((R + R) * K) (G * ((R + R) * K)) OA H in
+    let (p1, p2) = abs_ge ga in
+    let (s1, s2) = abs_ge (sum g n * c) in
+    let T : abs (ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+          ≤ G + G + (R + R) * K * (G * ((R + R) * K)) =
+      abs_le _ _ (lin (p1 & s2 & v1 & hga & S) (reify atom) unfold follows in tt) (lin (p2 & s1 & u1 & hga & S) (reify atom) unfold follows in tt) in
+    let (u, v) = mul_sz (ln_rs c eps y n h) (ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+      (K) (G + G + (R + R) * K * (G * ((R + R) * K))) (rs_abs c eps y n K h c0 cn K0 hK) T in
+    abs_le _ _ (lin u (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt)
+
+pub dx_lip : (c eps : ℝ) (y y' g g' : ℕ → ℝ) (n : ℕ) (K : ℝ) (h : 𝟘 < ln_var c y n + eps) (h' : 𝟘 < ln_var c y' n + eps)
+    (R d G e P a a' ga ga' : ℝ) → 𝟘 ≤ c → whole n * c ≡ 𝟙 → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → ((j : ℕ) → j <ℕ n → abs (y j) ≤ R) → ((j : ℕ) → j <ℕ n → abs (y j - y' j) ≤ d)
+    → ((j : ℕ) → j <ℕ n → abs (g j) ≤ G) → ((j : ℕ) → j <ℕ n → abs (g j - g' j) ≤ e)
+    → abs a ≤ R → abs (a - a') ≤ d → abs ga ≤ G → abs (ga - ga') ≤ e → 𝟘 ≤ d → R + R + d + d ≤ P
+    → abs (ln_dx c eps y g n h a ga - ln_dx c eps y' g' n h' a' ga')
+      ≤ whole 3 * (P * K) * (K * K) * (whole 2 + P * K * (P * K)) * G * d
+        + K * (whole 2 + P * K * (P * K)) * e
+dx_lip c eps y y' g g' n K h h' R d G e P a a' ga ga' c0 cn K0 hK hy hd hg he ha had hga hgae d0 dP =
+    let R0 : 𝟘 ≤ R = ≤_trans _ _ _ (abs_nonneg a) ha in
+    let G0 : 𝟘 ≤ G = ≤_trans _ _ _ (abs_nonneg ga) hga in
+    let e0 : 𝟘 ≤ e = ≤_trans _ _ _ (abs_nonneg _) hgae in
+    let hy' : (j : ℕ) → j <ℕ n → abs (y' j) ≤ R + d = λ j lj. near_size _ _ R d (hy j lj) (hd j lj) in
+    let ha' : abs a' ≤ R + d = near_size a a' R d ha had in
+    -- the pieces at the exact point
+    let S0 : abs (sum g n * c) ≤ G = mean_abs c g n G c0 cn hg in
+    let OA : abs (ln_out c eps y n h a) ≤ (R + R) * K = out_abs c eps y n K h R a c0 cn K0 hK hy ha in
+    let H0 : abs (sum (λ j. g j * ln_out c eps y n h (y j)) n * c) ≤ G * ((R + R) * K) =
+      mean_abs c (λ j. g j * ln_out c eps y n h (y j)) n _ c0 cn
+        (λ j lj. mul_le _ _ G _ (hg j lj) (out_abs c eps y n K h R (y j) c0 cn K0 hK hy (hy j lj))) in
+    let (w1, w2) = mul_sz (ln_out c eps y n h a) (sum (λ j. g j * ln_out c eps y n h (y j)) n * c)
+      ((R + R) * K) (G * ((R + R) * K)) OA H0 in
+    let (p1, p2) = abs_ge ga in
+    let (s1, s2) = abs_ge (sum g n * c) in
+    let T0 : abs (ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+          ≤ G + G + (R + R) * K * (G * ((R + R) * K)) =
+      abs_le _ _ (lin (p1 & s2 & w2 & hga & S0) (reify atom) unfold follows in tt) (lin (p2 & s1 & w1 & hga & S0) (reify atom) unfold follows in tt) in
+    -- the differences
+    let SL : abs (sum g n * c - sum g' n * c) ≤ e = mean_lip c g g' n e c0 cn he in
+    let OL : abs (ln_out c eps y n h a - ln_out c eps y' n h' a') ≤ K * (whole 2 + P * K * (P * K)) * d =
+      out_lip c eps y y' n K h h' R d P a a' c0 cn K0 hK hy hd ha had d0 dP in
+    let OA' : abs (ln_out c eps y' n h' a') ≤ (R + d + (R + d)) * K = out_abs c eps y' n K h' (R + d) a' c0 cn K0 hK hy' ha' in
+    let eachH : (j : ℕ) → j <ℕ n
+          → abs (g j * ln_out c eps y n h (y j) - g' j * ln_out c eps y' n h' (y' j))
+            ≤ G * (K * (whole 2 + P * K * (P * K)) * d) + e * ((R + d + (R + d)) * K) =
+      λ j lj.
+        let (q1, q2) = mul_sz (g j) (ln_out c eps y n h (y j) - ln_out c eps y' n h' (y' j)) G
+          (K * (whole 2 + P * K * (P * K)) * d) (hg j lj)
+          (out_lip c eps y y' n K h h' R d P (y j) (y' j) c0 cn K0 hK hy hd (hy j lj) (hd j lj) d0 dP) in
+        let (q3, q4) = mul_sz (g j - g' j) (ln_out c eps y' n h' (y' j)) e ((R + d + (R + d)) * K) (he j lj)
+          (out_abs c eps y' n K h' (R + d) (y' j) c0 cn K0 hK hy' (hy' j lj)) in
+        abs_le _ _ (lin (q1 & q3) (reify atom) unfold follows in tt) (lin (q2 & q4) (reify atom) unfold follows in tt) in
+    let HL : abs (sum (λ j. g j * ln_out c eps y n h (y j)) n * c - sum (λ j. g' j * ln_out c eps y' n h' (y' j)) n * c)
+          ≤ G * (K * (whole 2 + P * K * (P * K)) * d) + e * ((R + d + (R + d)) * K) =
+      mean_lip c (λ j. g j * ln_out c eps y n h (y j)) (λ j. g' j * ln_out c eps y' n h' (y' j)) n _ c0 cn eachH in
+    let (x1, x2) = mul_sz (ln_out c eps y n h a - ln_out c eps y' n h' a') (sum (λ j. g j * ln_out c eps y n h (y j)) n * c)
+      (K * (whole 2 + P * K * (P * K)) * d) (G * ((R + R) * K)) OL H0 in
+    let (x3, x4) = mul_sz (ln_out c eps y' n h' a')
+      (sum (λ j. g j * ln_out c eps y n h (y j)) n * c - sum (λ j. g' j * ln_out c eps y' n h' (y' j)) n * c)
+      ((R + d + (R + d)) * K)
+      (G * (K * (whole 2 + P * K * (P * K)) * d) + e * ((R + d + (R + d)) * K)) OA' HL in
+    let (z1, z2) = abs_ge (ga - ga') in
+    let (y1, y2) = abs_ge (sum g n * c - sum g' n * c) in
+    let TL : abs ((ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+                  - (ga' - sum g' n * c - ln_out c eps y' n h' a' * (sum (λ j. g' j * ln_out c eps y' n h' (y' j)) n * c)))
+          ≤ e + e + K * (whole 2 + P * K * (P * K)) * d * (G * ((R + R) * K))
+            + (R + d + (R + d)) * K
+              * (G * (K * (whole 2 + P * K * (P * K)) * d) + e * ((R + d + (R + d)) * K)) =
+      abs_le _ _ (lin (z1 & y2 & x2 & x4 & hgae & SL) (reify atom) unfold follows in tt)
+        (lin (z2 & y1 & x1 & x3 & hgae & SL) (reify atom) unfold follows in tt) in
+    -- rs T - rs' T' = (rs - rs') T + rs' (T - T')
+    let RS' : abs (ln_rs c eps y' n h') ≤ K = rs_abs c eps y' n K h' c0 cn K0 hK in
+    let RL = rs_lip c eps y y' n K h h' R d c0 cn K0 hK hy hd in
+    let (u1, v1) = mul_sz (ln_rs c eps y n h - ln_rs c eps y' n h')
+      (ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+      (K * K * K * (d * (R + R + d))) (G + G + (R + R) * K * (G * ((R + R) * K))) RL T0 in
+    -- the constants, relaxed to P K
+    let PR : R + R ≤ P = lin (dP & d0) (reify atom) unfold follows in tt in
+    let PR' : R + d + (R + d) ≤ P = lin dP (reify atom) unfold follows in tt in
+    let O1n : 𝟘 ≤ (R + R) * K = mul_nonneg _ _ (lin R0 (reify atom) unfold follows in tt) K0 in
+    let O'n : 𝟘 ≤ (R + d + (R + d)) * K = mul_nonneg _ _ (lin (R0 & d0) (reify atom) unfold follows in tt) K0 in
+    let O1le : (R + R) * K ≤ P * K = lin (PR ✕ K0) (reify atom) unfold follows in tt in
+    let O'le : (R + d + (R + d)) * K ≤ P * K = lin (PR' ✕ K0) (reify atom) unfold follows in tt in
+    let O1sq : (R + R) * K * ((R + R) * K) ≤ P * K * (P * K) =
+      Ord.mul_mono₂ ℝ_algebra _ _ _ _ O1n O1n O1le O1le in
+    let O'sq : (R + d + (R + d)) * K * ((R + d + (R + d)) * K) ≤ P * K * (P * K) =
+      Ord.mul_mono₂ ℝ_algebra _ _ _ _ O'n O'n O'le O'le in
+    let K3d : 𝟘 ≤ K * K * K * d = mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ K0 K0) K0) d0 in
+    let RRdP : R + R + d ≤ P = lin (dP & d0) (reify atom) unfold follows in tt in
+    let RRd0 : 𝟘 ≤ R + R + d = lin (R0 & d0) (reify atom) unfold follows in tt in
+    let P0 : 𝟘 ≤ P = lin (PR & R0) (reify atom) unfold follows in tt in
+    let r1 : K * K * K * (d * (R + R + d)) ≤ K * K * (P * K) * d =
+      lin (RRdP ✕ K3d) (reify atom) unfold follows in tt in
+    let t1 : G + G + (R + R) * K * (G * ((R + R) * K)) ≤ (whole 2 + P * K * (P * K)) * G =
+      lin (O1sq ✕ G0) (reify atom) unfold follows in tt in
+    let prod1 : K * K * K * (d * (R + R + d)) * (G + G + (R + R) * K * (G * ((R + R) * K)))
+          ≤ K * K * (P * K) * d * ((whole 2 + P * K * (P * K)) * G) =
+      Ord.mul_mono₂ ℝ_algebra _ _ _ _ (lin (K3d ✕ RRd0) (reify atom) unfold follows in tt)
+        (lin (G0 & O1n ✕ mul_nonneg _ _ G0 O1n) (reify atom) unfold follows in tt) r1 t1 in
+    let PK0 : 𝟘 ≤ P * K = mul_nonneg _ _ P0 K0 in
+    let two0 : 𝟘 ≤ whole 2 + P * K * (P * K) = lin (mul_nonneg _ _ PK0 PK0) (reify atom) unfold follows in tt in
+    let LdG : 𝟘 ≤ K * (whole 2 + P * K * (P * K)) * d * G =
+      mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ K0 two0) d0) G0 in
+    let OO : (R + R) * K + (R + d + (R + d)) * K ≤ P * K + P * K =
+      lin (O1le & O'le) (reify atom) unfold follows in tt in
+    let t2 : e + e + K * (whole 2 + P * K * (P * K)) * d * (G * ((R + R) * K))
+            + (R + d + (R + d)) * K
+              * (G * (K * (whole 2 + P * K * (P * K)) * d) + e * ((R + d + (R + d)) * K))
+          ≤ (whole 2 + P * K * (P * K)) * e
+            + K * (whole 2 + P * K * (P * K)) * (P * K + P * K) * G * d =
+      lin (O'sq ✕ e0 & OO ✕ LdG) (reify atom) unfold follows in tt in
+    let (u2, v2) = mul_sz (ln_rs c eps y' n h')
+      ((ga - sum g n * c - ln_out c eps y n h a * (sum (λ j. g j * ln_out c eps y n h (y j)) n * c))
+        - (ga' - sum g' n * c - ln_out c eps y' n h' a' * (sum (λ j. g' j * ln_out c eps y' n h' (y' j)) n * c)))
+      (K)
+      ((whole 2 + P * K * (P * K)) * e
+        + K * (whole 2 + P * K * (P * K)) * (P * K + P * K) * G * d)
+      RS' (≤_trans _ _ _ TL t2) in
+    abs_le _ _ (lin (u1 & u2 & prod1) (reify atom) unfold follows in tt) (lin (v1 & v2 & prod1) (reify atom) unfold follows in tt)
+
+-- ---- 18. LayerNorm, the instance
+
+pub ln_c0 : (cols : ℕ) (p : zero <ℕ cols) → 𝟘 ≤ ln_c cols p
+ln_c0 cols p = ≤_of_< _ _ (inv-pos _ _ (whole-pos cols p))
+
+pub ln_cn : (cols : ℕ) (p : zero <ℕ cols) → whole cols * ln_c cols p ≡ 𝟙
+ln_cn cols p = mul-inv _ _
+
+-- with eps > 0, var + eps > 0 on every row: no margin is needed
+pub ln_pos : (cols : ℕ) (p : zero <ℕ cols) (y : ℕ → ℝ) (eps : ℝ) → 𝟘 < eps → 𝟘 < ln_var (ln_c cols p) y cols + eps
+ln_pos cols p y eps pe =
+    <_of_<_of_≤ _ _ _ pe (lin (var_nonneg (ln_c cols p) y cols (ln_c0 cols p) (ln_cn cols p)) (reify atom) unfold follows in tt)
+
+-- what the LayerNorm instance reads of a node's semantics: `layernorm_sem`'s sizes, domain and formulas
+pub record LnSpec (S : NodeSem) (rows cols : ℕ) (eps : ℝ) : Type 2 where
+  pub ar : S.ar ≡ 1
+  pub n : S.n ≡ rows *ℕ cols
+  pub nin : (p : ℕ) → S.nin p ≡ rows *ℕ cols
+  pub dom : (ins : ℕ → RT) (p : zero <ℕ cols)
+      → ((r : ℕ) → r <ℕ rows → 𝟘 < ln_var (ln_c cols p) (λ j. ins 0 (r *ℕ cols +ℕ j)) cols + eps) → S.Dom ins
+  pub pos : (ins : ℕ → RT) → S.Dom ins → zero <ℕ cols
+  pub rpos : (ins : ℕ → RT) (d : S.Dom ins) (r : ℕ) → r <ℕ rows
+      → 𝟘 < ln_var (ln_c cols (pos ins d)) (λ j. ins 0 (r *ℕ cols +ℕ j)) cols + eps
+  pub sm : (ins : ℕ → RT) → S.Sm ins
+  pub fwd : (ins : ℕ → RT) (d : S.Dom ins) (k : ℕ)
+      → S.fwd ins d k ≡ guarded (rows *ℕ cols) (λ k l.
+          ln_out (ln_c cols (pos ins d)) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols (rpos ins d (k /ℕ cols) (row-lt k l)) (ins 0 k)) k
+  pub vjp : (ins : ℕ → RT) (d : S.Dom ins) (h : S.Sm ins) (dout : RT) (p k : ℕ)
+      → S.vjp ins d h dout p k ≡ guarded (rows *ℕ cols) (λ k l.
+          ln_dx (ln_c cols (pos ins d)) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols
+            (rpos ins d (k /ℕ cols) (row-lt k l)) (ins 0 k) (dout k)) k
+
+abbrev pub ln_range : (rows cols : ℕ) → ℝ → ℝ → (ℕ → RT) → Type 1
+ln_range rows cols B m ins = (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B × Unit {1}
+
+-- the formulas at k, with the row's statistics taken with any proof of 0 < cols and of var + eps > 0
+pub ln_fwd_at : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) (G : LnSpec S rows cols eps) (ins : ℕ → RT) (d : S.Dom ins)
+    (k : ℕ) (l : k <ℕ rows *ℕ cols) (p : zero <ℕ cols)
+    (h : 𝟘 < ln_var (ln_c cols p) (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols + eps)
+    → S.fwd ins d k ≡ ln_out (ln_c cols p) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols h (ins 0 k)
+ln_fwd_at S rows cols eps G ins d k l p h =
+    G.fwd ins d k ∙ guarded-lt (rows *ℕ cols) _ k l
+      ∙ fam-cong (λ c. ln_var c (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols + eps)
+          (λ c hc. ln_out c eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols hc (ins 0 k))
+          _ _ (ap (λ q. ln_c cols q) (le_prop _ p)) _ h
+
+pub ln_vjp_at : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) (G : LnSpec S rows cols eps) (ins : ℕ → RT) (d : S.Dom ins) (s : S.Sm ins)
+    (dout : RT) (q k : ℕ) (l : k <ℕ rows *ℕ cols) (p : zero <ℕ cols)
+    (h : 𝟘 < ln_var (ln_c cols p) (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols + eps)
+    → S.vjp ins d s dout q k
+      ≡ ln_dx (ln_c cols p) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols h (ins 0 k) (dout k)
+ln_vjp_at S rows cols eps G ins d s dout q k l p h =
+    G.vjp ins d s dout q k ∙ guarded-lt (rows *ℕ cols) _ k l
+      ∙ fam-cong (λ c. ln_var c (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols + eps)
+          (λ c hc. ln_dx c eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols hc (ins 0 k) (dout k))
+          _ _ (ap (λ q. ln_c cols q) (le_prop _ p)) _ h
+
+-- the bound at the exact point, relaxed from 2B K to (2B + m) K
+pub ln_relax : (B m K g : ℝ) → 𝟘 ≤ B → 𝟘 ≤ m → 𝟘 ≤ K → 𝟘 ≤ g
+    → K * (whole 2 + (B + B) * K * ((B + B) * K)) * g ≤ K * (whole 2 + (B + B + m) * K * ((B + B + m) * K)) * g
+ln_relax B m K g B0 m0 K0 g0 =
+    let a0 : 𝟘 ≤ (B + B) * K = mul_nonneg _ _ (lin B0 (reify atom) unfold follows in tt) K0 in
+    let ab : (B + B) * K ≤ (B + B + m) * K = lin (m0 ✕ K0) (reify atom) unfold follows in tt in
+    let sq : (B + B) * K * ((B + B) * K) ≤ (B + B + m) * K * ((B + B + m) * K) = Ord.mul_mono₂ ℝ_algebra _ _ _ _ a0 a0 ab ab in
+    lin (sq ✕ mul_nonneg _ _ K0 g0) (reify atom) unfold follows in tt
+
+-- LayerNorm over the rows without the affine part, for eps > 0 and any K ≥ 1 / sqrt eps. Range: 0 < cols and every
+-- input coordinate at most B in size; no margin is needed, since var ≥ 0 keeps var + eps ≥ eps > 0 on every row.
+-- With O = (2B + m) K: FB = 2 B K; LF = K (2 + O^2); JB = K (2 + O^2); LJ = 3 O K^2 (2 + O^2).
+pub layernorm_perturb_with : (S : NodeSem) (rows cols : ℕ) (eps K : ℝ) → 𝟘 < eps → 𝟘 ≤ K → 𝟙 ≤ sqrt eps * K
+    → LnSpec S rows cols eps → PerturbSem S
+layernorm_perturb_with S rows cols eps K pe K0 hK G = record {
+  Range = ln_range rows cols;
+  dom = λ B m ins pm r. G.dom ins r.0 (λ r' l. ln_pos cols r.0 _ eps pe);
+  sm = λ B m ins pm r. G.sm ins;
+  range_near = λ B m d ins ins' r d0 dm h.
+    (r.0, within_lift (ins 0) (ins' 0) _ B d r.1 (near_one S _ G.ar (G.nin 0) ins ins' d h), tt);
+  FB = λ B m. (B + B) * K;
+  LF = λ B m. K * (whole 2 + (B + B + m) * K * ((B + B + m) * K));
+  JB = λ B m. K * (whole 2 + (B + B + m) * K * ((B + B + m) * K));
+  LJ = λ B m. whole 3 * ((B + B + m) * K) * (K * K)
+                * (whole 2 + (B + B + m) * K * ((B + B + m) * K));
+  fwd_bound = λ B m ins pm r k kn.
+    let kn' : k <ℕ rows *ℕ cols = subst (λ a. k <ℕ a) G.n kn in
+    rw (ln_fwd_at S rows cols eps G ins (G.dom ins r.0 (λ r' l. ln_pos cols r.0 _ eps pe)) k kn' r.0
+          (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe))
+      (out_abs (ln_c cols r.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) cols K (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe)
+        B (ins 0 k) (ln_c0 cols r.0) (ln_cn cols r.0) K0 hK (row_within rows cols k (ins 0) B kn' r.1) (r.1 k kn'));
+  fwd_lip = λ B m d ins ins' pm r d' d0 dm h k kn.
+    let kn' : k <ℕ rows *ℕ cols = subst (λ a. k <ℕ a) G.n kn in
+    let nr = near_one S _ G.ar (G.nin 0) ins ins' d h in
+    rw (ln_fwd_at S rows cols eps G ins (G.dom ins r.0 (λ r' l. ln_pos cols r.0 _ eps pe)) k kn' r.0
+          (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe),
+        ln_fwd_at S rows cols eps G ins' d' k kn' r.0 (ln_pos cols r.0 (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe))
+      (out_lip (ln_c cols r.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j)) cols K
+        (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe) (ln_pos cols r.0 (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe)
+        B d (B + B + m) (ins 0 k) (ins' 0 k) (ln_c0 cols r.0) (ln_cn cols r.0) K0 hK
+        (row_within rows cols k (ins 0) B kn' r.1) (row_near rows cols k (ins 0) (ins' 0) d kn' nr) (r.1 k kn') (nr k kn') d0
+        (lin dm (reify atom) unfold follows in tt));
+  vjp_bound = λ B m g ins pm r dout wd p pl k kn.
+    let kn' : k <ℕ rows *ℕ cols = subst (λ a. k <ℕ a) (G.nin p) kn in
+    let wd' : Within dout (rows *ℕ cols) g = subst (λ a. Within dout a g) G.n wd in
+    rw (ln_vjp_at S rows cols eps G ins (G.dom ins r.0 (λ r' l. ln_pos cols r.0 _ eps pe)) (G.sm ins) dout p k kn' r.0
+          (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe))
+      (≤_trans _ _ _
+        (dx_abs (ln_c cols r.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) cols K
+          (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe) B g (ins 0 k) (dout k) (ln_c0 cols r.0) (ln_cn cols r.0) K0 hK
+          (row_within rows cols k (ins 0) B kn' r.1) (row_within rows cols k dout g kn' wd') (r.1 k kn') (wd' k kn'))
+        (ln_relax B m K g (≤_trans _ _ _ (abs_nonneg _) (r.1 k kn')) (≤_of_< _ _ pm) K0
+          (≤_trans _ _ _ (abs_nonneg _) (wd' k kn'))));
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dm h wd nd p pl k kn.
+    let kn' : k <ℕ rows *ℕ cols = subst (λ a. k <ℕ a) (G.nin p) kn in
+    let nr = near_one S _ G.ar (G.nin 0) ins ins' d h in
+    let wd' : Within dout (rows *ℕ cols) g = subst (λ a. Within dout a g) G.n wd in
+    let nd' : Near dout dout' (rows *ℕ cols) e = subst (λ a. Near dout dout' a e) G.n nd in
+    rw (ln_vjp_at S rows cols eps G ins (G.dom ins r.0 (λ r' l. ln_pos cols r.0 _ eps pe)) (G.sm ins) dout p k kn' r.0
+          (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe),
+        ln_vjp_at S rows cols eps G ins' d' s' dout' p k kn' r.0 (ln_pos cols r.0 (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe))
+      (dx_lip (ln_c cols r.0) eps (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j))
+        (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j)) cols K
+        (ln_pos cols r.0 (λ j. ins 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe) (ln_pos cols r.0 (λ j. ins' 0 (k /ℕ cols *ℕ cols +ℕ j)) eps pe)
+        B d g e (B + B + m) (ins 0 k) (ins' 0 k) (dout k) (dout' k) (ln_c0 cols r.0) (ln_cn cols r.0) K0 hK
+        (row_within rows cols k (ins 0) B kn' r.1) (row_near rows cols k (ins 0) (ins' 0) d kn' nr)
+        (row_within rows cols k dout g kn' wd') (row_near rows cols k dout dout' e kn' nd')
+        (r.1 k kn') (nr k kn') (wd' k kn') (nd' k kn') d0 (lin dm (reify atom) unfold follows in tt)); }
+
+-- the same with K = 1 / sqrt eps: FB = 2 B K; LF = K (2 + O^2); JB = K (2 + O^2); LJ = 3 O K^2 (2 + O^2), O = (2B + m) K
+pub layernorm_perturb_of : (S : NodeSem) (rows cols : ℕ) (eps : ℝ) → 𝟘 < eps → LnSpec S rows cols eps → PerturbSem S
+layernorm_perturb_of S rows cols eps pe G =
+    layernorm_perturb_with S rows cols eps (ln_K eps pe) pe (ln_K_nonneg eps pe) (ln_K_one eps pe) G
