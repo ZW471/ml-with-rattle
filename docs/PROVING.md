@@ -1163,6 +1163,33 @@ relation between each kernel's f32 result and its real formula. Both are checked
   FB = B, LF = 1, JB = 1, LJ = 0), and the index maps' ranges are read through `index_perturb-range`,
   `patchify_perturb-range` and `unpatchify_perturb-range`.
 
+- **The row operations' residuals at the op level.** `specs/FloatFwdRows.antt` and `specs/FloatBwdRows.antt` (rt_nn)
+  prove `FwdOp` and `BwdOp` of `FloatIface.antt` for `Op.Softmax` (plain and causal), `Op.CrossEntropy` and
+  `Op.LayerNorm`, from the forward method's clause (`OpRel`), the clause of the gradient `local_gradients` hands on
+  (`GradRel`) and the residual lemmas, each under a Type-0 condition on the node's sizes, its parameters and the bounds B
+  (of the range) and G (of the upstream gradient), with an explicit constant; n is the number of columns. Softmax, plain
+  and causal: `FwdCond_softmax` (n at most 2^20, a finite scale s, B |s| at most 2^20), `kappa_softmax` =
+  (5 n + 16 + 3 B |s|) 2^-24; `BwdCond_softmax` adds |s| and G at most 2^50, `kappa'_softmax` = (n + 4) 2^-23 |s| (n + 1) G
+  + 2^-149 (1 + (2 n + 2) |s| + (n + 1) G) + |s| (2 n + 1) G δ, δ the forward constant. The causal softmax has
+  perturbation data now (`NodesCausal/Perturb.antt`, `softmax_causal_perturb`: the plain softmax's on each row's prefix and
+  0 on the masked entries, with the same constants), which `perturb_of` gives it. Cross-entropy: `FwdCond_ce` (at most
+  2^20 rows and columns of logits, every row's label a natural number, B at most 2^20), `kappa_ce` =
+  (5 n + 80 + 4 B) 2^-24 + (2 rows + 2) 2^-24 (2 B + 23); `BwdCond_ce` is the same condition, `kappa'_ce` = 2^-22 G
+  + 2^-148 + G (5 n + 16) 2^-24. LayerNorm: `FwdCond_layernorm` (n at most 2^20, eps finite, at most 2^20 and at least
+  2^-126, B at most 2^20), `kappa_layernorm` = (3 n + 32) 2^-23 (2 B) (K + B² K³) + 2^-96 (1 + 2 B) (1 + K + K³) with
+  K = 1 / sqrt eps; `BwdCond_layernorm` (n below 2^20, eps as above, B and G at most 2^20, and the caps B + dm and K + dr
+  at most 2^20 on the saved statistics, whose residuals are dm = (n + 9) 2^-23 B + 2^-145 and dr = (n + 12) 2^-23
+  (K + B² K³) + 2^-100 K³), `kappa'_layernorm` = `ln_err` n G (K + dr) X + `ln_lip` G (K + dr) X dX dr, with
+  X = (2 B + dm) (K + dr) and dX = (2 B + dm) dr + (K + dr) dm. No condition asks a value to be nonzero, which took two
+  stronger clauses. `SoftmaxFwdElement` now says too that every softmax output lies in [0, 1] (the largest exponential
+  rounds to 1, the fold from +0 is at least each of its terms, and 1 / sum, in (0, 1], rounds up by at most 2^-25, so
+  each product rounds to at most 1: `proofs/SoftmaxFwdMath.antt`, `softmax_unit`), which `softmax_rows_bwd`'s hypotheses
+  ask of the saved outputs and `cross_entropy_bwd`'s of the saved probabilities. `CrossEntropyElement` gains
+  `CrossEntropyClose`: for a probability in [0, 1], every element `cross_entropy_bwd` writes is finite and within 2^-22
+  of the size of dout / n (p - t) plus 2^-148, in every case, a zero difference (the element is then a signed 0, which
+  the clause states too) and a quotient below the normal range included (`proofs/CrossEntropyClose.antt` and
+  `CrossEntropyBwd.antt`, `ce_close`; `ce_bwd_close_res` is the residual on it).
+
 ## What is not proved yet, and how it is covered instead
 
 - **The ranges.** `powf`'s derivative is within a part in `2^22` of the derivative only where its

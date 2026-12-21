@@ -1,0 +1,163 @@
+-- The perturbation data (`PerturbSem` of `Perturb.antt`) of the causal softmax, on the constructor itself (here, below
+-- NodesCausal, where `softmax_causal_sem` unfolds): the plain softmax's (`PerturbRows.softmax_perturb_of`) on the prefix
+-- each row sees, and 0 on the masked entries, which no input moves. Range: 0 < cols and every input coordinate at most
+-- B in size (`softmax_range`, neither B nor the margin enters); FB = 1, LF = 6 |s|, JB = 2 |s|, LJ = 24 s^2, the plain
+-- softmax's constants: an unmasked entry is the softmax of its prefix (`cprob`), and its local gradient is the prefix's
+-- (`cgrad`, through `crow-dot`), so the prefix's bounds hold there; a masked entry and its gradient are 0.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use div-add-mod', lt_of_lt_of_le
+from native.Bool use ltb, ltb-eq-true_iff
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use reals.Solver.Order as Ord
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg, ≤_trans
+from reals.Field.Size use whole_nonneg
+from reals.Field.Sum use sum
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, PerturbSem, Within
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use cgrad, cprob, crow-dot, prefix-le, psoft, softmax_causal_sem, zero-lt-suc
+from Rattle.rt_tensor.specs.Calculus.PerturbRows
+    use abs_le, abs_nonneg, row_near, row_within, sm_lip, sm_vjp_abs, sm_vjp_lip, softmax_range, within_lift
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use cprob_le1
+
+-- ---- 1. the masked output and its gradient, by the mask
+
+-- the mask at flat index k: whether column k % cols is in the prefix of row k / cols
+abbrev pub shown : ℕ → ℕ → Bool
+shown cols k = ltb (k %ℕ cols) (suc ((k /ℕ cols) %ℕ cols))
+
+-- an unmasked gradient is the prefix's softmax gradient
+pub cgrad_on : (s : ℝ) (X dout : RT) (cols k : ℕ) → zero <ℕ cols → shown cols k ≡ true
+    → cgrad s X dout cols k
+      ≡ s * psoft s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)
+          * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * psoft s (λ i. X (k /ℕ cols *ℕ cols +ℕ i)) ((k /ℕ cols) %ℕ cols) j)
+                (suc ((k /ℕ cols) %ℕ cols)))
+cgrad_on s X dout cols k cp e =
+    ap₂ (λ u w. s * u * (dout k - w))
+      (ap (λ b. cond b (psoft s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)) 𝟘) e)
+      (crow-dot s X dout cols (k /ℕ cols) cp)
+
+-- a masked gradient is 0
+pub cgrad_off : (s : ℝ) (X dout : RT) (cols k : ℕ) → shown cols k ≡ false → cgrad s X dout cols k ≡ 𝟘
+cgrad_off s X dout cols k e =
+    let D = dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * cprob s X cols (k /ℕ cols *ℕ cols +ℕ j)) cols in
+    let z : s * 𝟘 * D ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    ap (λ u. s * u * D) (ap (λ b. cond b (psoft s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)) 𝟘) e) ∙ z
+
+-- ---- 2. the bounds of the instance
+
+-- a bound on a difference, its two terms rewritten
+pub diff_eq : (a a' b b' c : ℝ) → a ≡ b → a' ≡ b' → abs (b - b') ≤ c → abs (a - a') ≤ c
+diff_eq a a' b b' c ea eb w = subst (λ z. abs (z - a') ≤ c) (sym ea) (subst (λ z. abs (b - z) ≤ c) (sym eb) w)
+
+-- the output moves by at most 6 |s| d
+pub cprob_lip : (s : ℝ) (rows cols k : ℕ) (X X' : RT) (d : ℝ) → zero <ℕ cols → k <ℕ rows *ℕ cols → 𝟘 ≤ d
+    → Near X X' (rows *ℕ cols) d → abs (cprob s X cols k - cprob s X' cols k) ≤ whole 6 * abs s * d
+cprob_lip s rows cols k X X' d cp kn d0 nx = go (shown cols k) refl
+  where
+    go : (b : Bool) → shown cols k ≡ b → abs (cprob s X cols k - cprob s X' cols k) ≤ whole 6 * abs s * d
+    go true e =
+        let w : abs (psoft s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)
+                     - psoft s (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)) ≤ whole 6 * abs s * d =
+          ≤_trans _ _ _
+            (sm_lip s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (λ j. X' (k /ℕ cols *ℕ cols +ℕ j)) (suc ((k /ℕ cols) %ℕ cols)) (k %ℕ cols)
+              (zero-lt-suc _) (zero-lt-suc _) d ((ltb-eq-true_iff _ _).0 e) d0
+              (λ j lj. row_near rows cols k X X' d kn nx j (lt_of_lt_of_le lj (prefix-le cols (k /ℕ cols) cp))))
+            (lin tt (reify atom) unfold follows in tt) in
+        rw e w
+    go false e =
+        let z0 : 𝟘 ≤ whole 6 * abs s * d = mul_nonneg _ _ (mul_nonneg _ _ (whole_nonneg ℝ 6) (abs_nonneg s)) d0 in
+        let w : abs (𝟘 - 𝟘) ≤ whole 6 * abs s * d =
+          abs_le (𝟘 - 𝟘) (whole 6 * abs s * d) (lin z0 (reify atom) unfold follows in tt) (lin z0 (reify atom) unfold follows in tt) in
+        rw e w
+
+-- the local gradient is at most 2 |s| g for an upstream gradient at most g
+pub cgrad_bound : (s : ℝ) (rows cols k : ℕ) (X dout : RT) (g : ℝ) → zero <ℕ cols → k <ℕ rows *ℕ cols
+    → Within dout (rows *ℕ cols) g → abs (cgrad s X dout cols k) ≤ whole 2 * abs s * g
+cgrad_bound s rows cols k X dout g cp kn wd = go (shown cols k) refl
+  where
+    go : (b : Bool) → shown cols k ≡ b → abs (cgrad s X dout cols k) ≤ whole 2 * abs s * g
+    go true e =
+        let m = (k /ℕ cols) %ℕ cols in
+        let y = λ (j : ℕ). X (k /ℕ cols *ℕ cols +ℕ j) in
+        let b0 = sm_vjp_abs s y (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) (suc m) (k %ℕ cols) (zero-lt-suc m) g
+          ((ltb-eq-true_iff _ _).0 e)
+          (λ j lj. row_within rows cols k dout g kn wd j (lt_of_lt_of_le lj (prefix-le cols (k /ℕ cols) cp))) in
+        let b1 : abs (s * psoft s y m (k %ℕ cols) * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * psoft s y m j) (suc m)))
+              ≤ whole 2 * abs s * g =
+          subst (λ z. abs (s * psoft s y m (k %ℕ cols) * (dout z - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * psoft s y m j) (suc m)))
+                        ≤ whole 2 * abs s * g)
+            (div-add-mod' k cols) b0 in
+        subst (λ z. abs z ≤ whole 2 * abs s * g) (sym (cgrad_on s X dout cols k cp e)) b1
+    go false e =
+        let g0 : 𝟘 ≤ g = lin (abs_nonneg (dout k) & wd k kn) (reify atom) unfold follows in tt in
+        let z0 : 𝟘 ≤ whole 2 * abs s * g = mul_nonneg _ _ (mul_nonneg _ _ (whole_nonneg ℝ 2) (abs_nonneg s)) g0 in
+        let w : abs 𝟘 ≤ whole 2 * abs s * g = abs_le 𝟘 (whole 2 * abs s * g) z0 (lin z0 (reify atom) unfold follows in tt) in
+        subst (λ z. abs z ≤ whole 2 * abs s * g) (sym (cgrad_off s X dout cols k e)) w
+
+-- the local gradient moves by at most 24 s^2 g d + 2 |s| e
+pub cgrad_lip : (s : ℝ) (rows cols k : ℕ) (X X' dout dout' : RT) (d g e : ℝ) → zero <ℕ cols → k <ℕ rows *ℕ cols → 𝟘 ≤ d
+    → Near X X' (rows *ℕ cols) d → Within dout (rows *ℕ cols) g → Near dout dout' (rows *ℕ cols) e
+    → abs (cgrad s X dout cols k - cgrad s X' dout' cols k) ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e
+cgrad_lip s rows cols k X X' dout dout' d g e cp kn d0 nx wd nd = go (shown cols k) refl
+  where
+    go : (b : Bool) → shown cols k ≡ b
+        → abs (cgrad s X dout cols k - cgrad s X' dout' cols k) ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e
+    go true h =
+        let m = (k /ℕ cols) %ℕ cols in
+        let y = λ (j : ℕ). X (k /ℕ cols *ℕ cols +ℕ j) in
+        let y' = λ (j : ℕ). X' (k /ℕ cols *ℕ cols +ℕ j) in
+        let inrow : (j : ℕ) → j <ℕ suc m → j <ℕ cols = λ j lj. lt_of_lt_of_le lj (prefix-le cols (k /ℕ cols) cp) in
+        let b0 = sm_vjp_lip s y y' (λ j. dout (k /ℕ cols *ℕ cols +ℕ j)) (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j)) (suc m) (k %ℕ cols)
+          (zero-lt-suc m) (zero-lt-suc m) d g e ((ltb-eq-true_iff _ _).0 h) d0
+          (λ j lj. row_near rows cols k X X' d kn nx j (inrow j lj))
+          (λ j lj. row_within rows cols k dout g kn wd j (inrow j lj))
+          (λ j lj. row_near rows cols k dout dout' e kn nd j (inrow j lj)) in
+        let b1 : abs (s * psoft s y m (k %ℕ cols) * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * psoft s y m j) (suc m))
+                      - s * psoft s y' m (k %ℕ cols) * (dout' k - sum (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j) * psoft s y' m j) (suc m)))
+              ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e =
+          subst (λ z. abs (s * psoft s y m (k %ℕ cols) * (dout z - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * psoft s y m j) (suc m))
+                           - s * psoft s y' m (k %ℕ cols) * (dout' z - sum (λ j. dout' (k /ℕ cols *ℕ cols +ℕ j) * psoft s y' m j) (suc m)))
+                        ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e)
+            (div-add-mod' k cols) b0 in
+        diff_eq _ _ _ _ _ (cgrad_on s X dout cols k cp h) (cgrad_on s X' dout' cols k cp h) b1
+    go false h =
+        let g0 : 𝟘 ≤ g = lin (abs_nonneg (dout k) & wd k kn) (reify atom) unfold follows in tt in
+        let e0 : 𝟘 ≤ e = lin (abs_nonneg (dout k - dout' k) & nd k kn) (reify atom) unfold follows in tt in
+        let sq : 𝟘 ≤ s * s = subst (λ z. 𝟘 ≤ z) (Ord.abs-square ℝ_algebra s) (mul_nonneg _ _ (abs_nonneg s) (abs_nonneg s)) in
+        let p1 : 𝟘 ≤ whole 24 * (s * s) * g * d =
+          mul_nonneg _ _ (mul_nonneg _ _ (mul_nonneg _ _ (whole_nonneg ℝ 24) sq) g0) d0 in
+        let p2 : 𝟘 ≤ whole 2 * abs s * e = mul_nonneg _ _ (mul_nonneg _ _ (whole_nonneg ℝ 2) (abs_nonneg s)) e0 in
+        let w : abs (𝟘 - 𝟘) ≤ whole 24 * (s * s) * g * d + whole 2 * abs s * e =
+          abs_le (𝟘 - 𝟘) _ (lin (p1 & p2) (reify atom) unfold follows in tt) (lin (p1 & p2) (reify atom) unfold follows in tt) in
+        diff_eq _ _ _ _ _ (cgrad_off s X dout cols k h) (cgrad_off s X' dout' cols k h) w
+
+-- ---- 3. the instance
+
+-- FB = 1, LF = 6 |s|, JB = 2 |s|, LJ = 24 s^2
+pub softmax_causal_perturb : (x rows cols : ℕ) (s : ℝ) → PerturbSem (softmax_causal_sem x rows cols s)
+unfolding softmax_causal_sem
+softmax_causal_perturb x rows cols s = record {
+  Range = softmax_range rows cols;
+  dom = λ B m ins pm r. (r.0, tt);
+  sm = λ B m ins pm r. tt;
+  range_near = λ B m d ins ins' r d0 dm h. (r.0, within_lift (ins 0) (ins' 0) (rows *ℕ cols) B d r.1 (h 0 (omega)), tt);
+  FB = λ B m. 𝟙;
+  LF = λ B m. whole 6 * abs s;
+  JB = λ B m. whole 2 * abs s;
+  LJ = λ B m. whole 24 * (s * s);
+  fwd_bound = λ B m ins pm r. cprob_le1 s (ins 0) rows cols;
+  fwd_lip = λ B m d ins ins' pm r d' d0 dm h k kn. cprob_lip s rows cols k (ins 0) (ins' 0) d r.0 kn d0 (h 0 (omega));
+  vjp_bound = λ B m g ins pm r dout wd p pl k kn. cgrad_bound s rows cols k (ins 0) dout g r.0 kn wd;
+  vjp_lip = λ B m d g e ins ins' pm r d' s' dout dout' d0 dm h wd nd p pl k kn.
+    cgrad_lip s rows cols k (ins 0) (ins' 0) dout dout' d g e r.0 kn d0 (h 0 (omega)) wd nd; }
+
+-- what a point in range of the instance is, for the modules that cannot unfold it: 0 < cols and the inputs at most B
+pub softmax_causal_perturb-range : (x rows cols : ℕ) (s : ℝ) (B m : ℝ) (ins : ℕ → RT)
+    → (softmax_causal_perturb x rows cols s).Range B m ins → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+unfolding softmax_causal_perturb
+softmax_causal_perturb-range x rows cols s B m ins r = (r.0, r.1)

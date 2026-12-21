@@ -12,7 +12,7 @@ from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, MaxV, SoftmaxFwdEleme
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
 from Rattle.rt_tensor.specs use index2-lt, mul-suc-le
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMax use max_keep, max_take
-from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core, softmax_exact
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdMath use prod_facts, softmax_core, softmax_exact, softmax_unit
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use bigB, diff_facts, exp_term, fits_of_RW
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
 from Rattle.rt_tensor.crate.proofs.AttentionSums use fsum_ext
@@ -275,7 +275,10 @@ cpu-softmax_row-returns known Z hyp c r r_is cl =
       lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE,
       λ s1. softmax_exact (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
         hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
-        lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE xf s1)
+        lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE xf s1,
+      softmax_unit (entry row) s n Z m k (entry orow2) (of_bits binary32 1065353216) inv r c cl
+        hyp.0 hyp.1 hyp.2 hyp.3 (λ j l. row_x row s Z hyp j l) kn mk all exps' (fits_of_RW binary32 52 _ _ (exps' c cl))
+        lit1_fin lit1_fits lit1_val invE known.div-inv.range.0 yE)
 
 -- ---- the rows: the call on row r writes the slice r * cols .. r * cols + cols of out and leaves the rest;
 -- the row of x it reads is `row_of`

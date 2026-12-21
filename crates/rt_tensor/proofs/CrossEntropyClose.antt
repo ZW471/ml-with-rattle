@@ -1,0 +1,52 @@
+-- The error algebra of `cross_entropy_bwd`'s elements in every case (`CrossEntropyClose` of `specs/Calculus.antt`), over
+-- the reals: the quotient f = fl (a) within u |a| + η of a (with the underflow part, so a may be subnormal or 0), the
+-- difference d within u |b| of b with |b| ≤ 1 (b may be 0), and the product rounded once: f d rounds within
+-- 2^-22 |a b| + 2^-148 of a b, since (1 + u) (2 u + u^2) + u ≤ 4 u and (1 + u)^2 + 1 ≤ 4.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use binary32
+from RattleFloats.Proofs.Real use rat-mul, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, ring, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use fl, underflow_error, unit_error
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.crate.proofs.Glue use err_fl, err_mul, fl_close
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use to_real
+
+-- a value within t of y is at most |y| + t in size
+pub abs_le_tri : (x y t : ℝ) → abs (x - y) ≤ t → abs x ≤ abs y + t
+abs_le_tri x y t h =
+    let e : (x - y) + y ≡ x = ring (reify atom) unfold alike in tt in
+    let s0 : abs x ≤ abs (x - y) + abs y = subst (λ w. abs w ≤ abs (x - y) + abs y) e (Ord.abs-add ℝ_algebra (x - y) y) in
+    lin (s0 & h) (reify atom) unfold follows in tt
+
+-- the rounded product of fl (a) with D, D within a part u of b and |b| ≤ 1, against a b
+pub ce_close_err : (a b D : ℚ)
+    → Q.◌≤◌ (Q.abs (Q.◌-◌ D b)) (Q.◌*◌ (unit_error binary32) (Q.abs b)) → Q.◌≤◌ (Q.abs b) Q.𝟙
+    → abs (rat (fl binary32 (Q.◌*◌ (fl binary32 a) D)) - rat a * rat b) ≤ rat (bit 22) * abs (rat {R = ℝ} a * rat b) + rat (bit 148)
+ce_close_err a b D nb b1 =
+    let u = rat {R = ℝ} (unit_error binary32) in
+    let η = rat {R = ℝ} (underflow_error binary32) in
+    let A = abs (rat {R = ℝ} a) in
+    let Bv = abs (rat {R = ℝ} b) in
+    let ea : abs (rat (fl binary32 a) - rat a) ≤ u * A + η = fl_close binary32 a in
+    let eu : rat {R = ℝ} (Q.◌*◌ (unit_error binary32) (Q.abs b)) ≡ u * Bv = rat-mul _ _ ∙ ap (λ z. u * z) (rat-abs ℝ_algebra b) in
+    let eb : abs (rat D - rat b) ≤ u * Bv = subst (λ z. abs (rat D - rat b) ≤ z) eu (to_real D b _ nb) in
+    let b1r : Bv ≤ 𝟙 =
+      lin (rat_mono _ _ b1 & of_≡ (rat-abs ℝ_algebra b)) (reify atom) unfold follows in tt in
+    let T = (u * A + η) * Bv + A * (u * Bv) + (u * A + η) * (u * Bv) in
+    let em : abs (rat (Q.◌*◌ (fl binary32 a) D) - rat a * rat b) ≤ T = err_mul (rat a) (rat b) (fl binary32 a) D (u * A + η) (u * Bv) ea eb in
+    let ef = err_fl binary32 (rat a * rat b) (Q.◌*◌ (fl binary32 a) D) T em in
+    let W : abs (rat {R = ℝ} a * rat b) ≡ A * Bv = Ord.abs-mul ℝ_algebra (rat a) (rat b) in
+    let Z : abs (rat {R = ℝ} (Q.◌*◌ (fl binary32 a) D)) ≤ abs (rat {R = ℝ} a * rat b) + T =
+      abs_le_tri (rat (Q.◌*◌ (fl binary32 a) D)) (rat a * rat b) T em in
+    let A0 : 𝟘 ≤ A = Ord.abs_nonneg ℝ_algebra _ in
+    let B0 : 𝟘 ≤ Bv = Ord.abs_nonneg ℝ_algebra _ in
+    lin (ef & Z & of_≡ W & b1r & A0 ✕ B0) (reify atom) unfold follows in tt

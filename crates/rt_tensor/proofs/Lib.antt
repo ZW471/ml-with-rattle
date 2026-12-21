@@ -45,6 +45,7 @@ pub mod PowDerivative
 pub from Rattle.rt_tensor.crate.proofs.PowDerivative use cpu-un_deriv-returns-in-Pow
 pub mod CrossEntropyBwd
 pub from Rattle.rt_tensor.crate.proofs.CrossEntropyBwd use cpu-cross_entropy_bwd-loop-c-preserved
+pub mod CrossEntropyClose
 pub mod Sums
 pub mod LayerNormErr
 pub mod LayerNormRow

@@ -1,0 +1,215 @@
+-- The forward residuals of the row operations at the op level (`FwdOp` of `FloatIface.antt`): from the clause the
+-- forward method proved (`OpRel`), the node's facts (`NodeFacts`) and the inputs in range (the Range of the node's
+-- perturbation data, `perturb_of`), the output list is within an explicit constant of the node's real formula, under a
+-- Type-0 condition per operation on its sizes, its parameters and the bound B of the range (`ResidualRows.antt`):
+--   Op.Softmax, plain (`softmax_rows`) and causal (`softmax_causal`): `FwdCond_softmax`: at most 2^20 columns, a finite
+--     scale s with B |s| ≤ 2^20; `kappa_softmax` = (5 cols + 16 + 3 B |s|) 2^-24 (the masked entries exactly).
+--   Op.CrossEntropy (its one output, the loss): `FwdCond_ce`: at most 2^20 rows and columns of logits, every row's
+--     label a natural number, B ≤ 2^20; `kappa_ce` = (5 cols + 80 + 4 B) 2^-24 + (2 rows + 2) 2^-24 (2 B + 23).
+--   Op.LayerNorm (`layernorm_rows`): `FwdCond_layernorm`: at most 2^20 columns, eps finite, at most 2^20 and at least
+--     2^-126 (`EpsHyp`), B ≤ 2^20; `kappa_layernorm` = (3 cols + 32) 2^-23 (2 B) (K + B² K³) + 2^-96 (1 + 2 B)
+--     (1 + K + K³), K = 1 / sqrt eps (`ln_kappa`).
+-- Each lemma reads the node's clause at its own sizes first (`softmax_clause_of`, `causal_clause_of`, `ce_clause_of`,
+-- `ln_clause_of`: the lists, their lengths, the clause with the input's shape read as the node's `Dims`), which
+-- `FloatBwdRows.antt` reads again for the tensors the forward kernels saved. The causal softmax's range is that of its
+-- own perturbation data (`NodesCausal/Perturb.antt`), the plain softmax's on each row's prefix.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from RattleGenerated.Prelude use List, None, Option, Some, true, false
+from native.List use get_elem?, get_or, length
+from native.Rat use <_irrefl, <_of_<_of_≤
+from RattleIeee.Float use Float
+from RattleFloats.Ieee use fin
+from RattleFloats.Rounds use real
+from RattleFloats.Value use IsFinite, val
+use RattleFloats.Solve.Rat as SR
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌≤◌
+from reals.Field.FieldLaws use rat-pos
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Indices, Storage, Cpu, Cuda, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs.Chain use Dims, dims_of, index_of
+from Rattle.rt_nn.specs.FloatIface use FwdOp, NodeFacts, ln_perturb_pick, perturb_of
+from Rattle.rt_nn.specs.FloatRun use cpu_of_on, list_of
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use CrossEntropyMean, SoftmaxCausalFwd, SoftmaxRowsFwd
+from Rattle.rt_tensor.specs.Calculus.NodesCausal.Perturb use softmax_causal_perturb-range
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use EpsHyp, MeanClose, OutClose, RstdClose
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
+from reals.Rational.RatLaws use ≤_dec
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use cross_entropy_perturb-range, layernorm_perturb-range, softmax_perturb-range
+from Rattle.rt_tensor.specs.Calculus.ResidualRows use ce_kappa, cross_entropy_res, layernorm_res, ln_kappa, read_some, softmax_causal_res, softmax_kappa, softmax_res
+
+-- ---- 0. reading a node's facts
+
+-- a list read off a storage is on the CPU
+pub on_of_cpu : (s : Storage) (l : List Float) → cpu_values s ≡ Some l → on_cpu s ≡ true
+on_of_cpu (Cpu v) l e = refl
+on_of_cpu (Cuda dv) l e = absurd (grind_qf only (e))
+
+-- a tensor on the CPU as another one is has a list
+pub cpu_with : (s s' : Storage) (l : List Float) → on_cpu s ≡ on_cpu s' → cpu_values s' ≡ Some l
+    → cpu_values s ≡ Some (list_of (cpu_values s))
+cpu_with s s' l e c = cpu_of_on s (e ∙ on_of_cpu s' l c)
+
+-- the sizes of a node of one input with the input's shape (softmax, LayerNorm): its own sizes d are the input's, and
+-- both lists have rows * cols elements
+pub one_in_sizes : (d e : Dims) (t x : Tensor) (ls0 ts : List Float)
+    → d.rows *ℕ d.cols ≡ d.numel → d.rows *ℕ d.cols ≡ e.numel → t.shape ≡ x.shape → d ≡ dims_of t.shape → e ≡ dims_of x.shape
+    → length ts ≡ t.shape.numel → length ls0 ≡ x.shape.numel
+    → (dims_of x.shape ≡ d) × (length ls0 ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols)
+one_in_sizes d e t x ls0 ts r0 r1 tsh ed ee lt lx =
+    (sym (ed ∙ ap dims_of tsh),
+     lx ∙ ap (λ (s : Dims). s.numel) (sym ee) ∙ sym r1,
+     lt ∙ ap (λ (s : Dims). s.numel) (sym ed) ∙ sym r0)
+
+-- ---- 1. Op.Softmax, plain
+
+-- at most 2^20 columns, a finite scale, and B |scale| ≤ 2^20
+abbrev pub FwdCond_softmax : Float → Dims → ℝ → Type 0
+FwdCond_softmax scale d B = (d.cols ≤ℕ 2 ^ 20) × IsFinite scale × (B * abs (real scale) ≤ rat (Q.nat (2 ^ 20)))
+
+-- (5 cols + 16 + 3 B |scale|) 2^-24
+abbrev pub kappa_softmax : Float → Dims → ℝ → ℝ
+kappa_softmax scale d B = softmax_kappa d.cols B (real scale)
+
+-- the clause of `softmax_rows` on the node's lists, at its own sizes
+pub softmax_clause_of : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.Softmax v scale false) d at t x y ls ts
+    → SoftmaxRowsFwd d.rows d.cols (ls 0) scale ts × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols)
+softmax_clause_of A0 v scale d at t x y ls ts nf =
+    let (tsh, _, cl) = nf.0 in
+    let (dx, lx, lt) = one_in_sizes d (at v.field-0) t x (ls 0) ts nf.1.0 nf.1.1 tsh nf.11 nf.12 nf.8 nf.9 in
+    let sm = (cl (ls 0) ts nf.3 nf.2).1 in
+    (subst (λ (e : Dims). SoftmaxRowsFwd e.rows e.cols (ls 0) scale ts) dx sm, lx, lt)
+
+pub fwd_softmax : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_softmax scale d B → FwdOp A0 (Op.Softmax v scale false) d at t x y B M (kappa_softmax scale d B)
+fwd_softmax A0 v scale d at t x y B M cnd ls ts nf rng =
+    let (sm, lx, lt) = softmax_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_perturb-range v.field-0 d.rows d.cols (real scale) B M (ins_of ls) rng in
+    softmax_res v.field-0 d.rows d.cols scale ls ts sm lx lt cnd.0 cnd.1 nf.6 B rg.1 cnd.2
+
+-- ---- 2. Op.Softmax, causal: the same condition and constant
+
+-- the clause of `softmax_causal` on the node's lists, at its own sizes
+pub causal_clause_of : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.Softmax v scale true) d at t x y ls ts
+    → SoftmaxCausalFwd d.rows d.cols (ls 0) scale ts × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols)
+causal_clause_of A0 v scale d at t x y ls ts nf =
+    let (tsh, _, cl) = nf.0 in
+    let (dx, lx, lt) = one_in_sizes d (at v.field-0) t x (ls 0) ts nf.1.0 nf.1.1 tsh nf.11 nf.12 nf.8 nf.9 in
+    let sm = (cl (ls 0) ts nf.3 nf.2).1 in
+    (subst (λ (e : Dims). SoftmaxCausalFwd e.rows e.cols (ls 0) scale ts) dx sm, lx, lt)
+
+pub fwd_softmax_causal : (A0 : ℕ) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_softmax scale d B → FwdOp A0 (Op.Softmax v scale true) d at t x y B M (kappa_softmax scale d B)
+fwd_softmax_causal A0 v scale d at t x y B M cnd ls ts nf rng =
+    let (sm, lx, lt) = causal_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_causal_perturb-range v.field-0 d.rows d.cols (real scale) B M (ins_of ls) rng in
+    softmax_causal_res v.field-0 d.rows d.cols scale ls ts sm lx lt cnd.0 cnd.1 nf.6 B rg.1 cnd.2
+
+-- ---- 3. Op.CrossEntropy: the loss
+
+-- at most 2^20 rows and columns of logits (e, the logits' sizes), every row's label a natural number, B ≤ 2^20
+abbrev pub FwdCond_ce : Indices → Dims → ℝ → Type 0
+FwdCond_ce labels e B =
+    (e.rows ≤ℕ 2 ^ 20) × (e.cols ≤ℕ 2 ^ 20)
+    × ((q : ℕ) → q <ℕ e.rows → get_elem? labels.values q ≡ Some (pos (index_of labels q))) × (B ≤ rat (Q.nat (2 ^ 20)))
+
+-- (5 cols + 80 + 4 B) 2^-24 + (2 rows + 2) 2^-24 (2 B + 23)
+abbrev pub kappa_ce : Dims → ℝ → ℝ
+kappa_ce e B = ce_kappa e.rows e.cols B
+
+-- the clause of `cross_entropy` on the node's lists, at the logits' sizes: the probabilities' list, the loss's clause
+pub ce_clause_of : (A0 : ℕ) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.CrossEntropy lg labels probs) d at t x y ls ts
+    → (ps : List Float) × (cpu_values probs.storage ≡ Some ps) × (probs.shape ≡ x.shape) × (dims_of x.shape ≡ at lg.field-0)
+      × (length (ls 0) ≡ (at lg.field-0).rows *ℕ (at lg.field-0).cols) × (length ts ≡ 1)
+      × (length ps ≡ (at lg.field-0).rows *ℕ (at lg.field-0).cols)
+      × SoftmaxRowsFwd (at lg.field-0).rows (at lg.field-0).cols (ls 0) (fin false 1 (pos 0)) ps
+      × ((v : Float) → get_elem? ts 0 ≡ Some v → CrossEntropyMean (at lg.field-0).rows (at lg.field-0).cols (ls 0) labels.values v)
+ce_clause_of A0 lg labels probs d at t x y ls ts nf =
+    let (_, _, _, psh, _, pcpu, cl) = nf.0 in
+    let ps = list_of (cpu_values probs.storage) in
+    let pc : cpu_values probs.storage ≡ Some ps = cpu_with probs.storage x.storage (ls 0) pcpu nf.3 in
+    let (l1, lp, sm, mean) = cl (ls 0) ts ps nf.3 nf.2 pc in
+    let ex : dims_of x.shape ≡ at lg.field-0 = sym nf.12 in
+    let lx : length (ls 0) ≡ (at lg.field-0).rows *ℕ (at lg.field-0).cols =
+      nf.9 ∙ ap (λ (s : Dims). s.numel) ex ∙ sym nf.1.1 in
+    (ps, pc, psh, ex, lx, l1, lp ∙ lx,
+     subst (λ (e : Dims). SoftmaxRowsFwd e.rows e.cols (ls 0) (fin false 1 (pos 0)) ps) ex sm,
+     λ v gv. subst (λ (e : Dims). CrossEntropyMean e.rows e.cols (ls 0) labels.values v) ex (mean v gv))
+
+pub fwd_ce : (A0 : ℕ) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_ce labels (at lg.field-0) B → FwdOp A0 (Op.CrossEntropy lg labels probs) d at t x y B M (kappa_ce (at lg.field-0) B)
+fwd_ce A0 lg labels probs d at t x y B M cnd ls ts nf rng =
+    let (ps, pc, psh, ex, lx, l1, lp, sm, mean) = ce_clause_of A0 lg labels probs d at t x y ls ts nf in
+    let L = get_or ts 0 (fin false 0 (pos 0)) in
+    let gl : get_elem? ts 0 ≡ Some L = read_some ts 0 (subst (λ m. 0 <ℕ m) (sym l1) (omega)) in
+    let rg = cross_entropy_perturb-range lg.field-0 (at lg.field-0).rows (at lg.field-0).cols (index_of labels) B M (ins_of ls) rng in
+    cross_entropy_res lg.field-0 (at lg.field-0).rows (at lg.field-0).cols (index_of labels) labels.values ls ts L
+      (mean L gl) gl lx cnd.0 cnd.1 cnd.2 nf.6 B rg.3 cnd.3
+
+-- ---- 4. Op.LayerNorm
+
+-- at most 2^20 columns, eps in its range (`EpsHyp`: finite, at most 2^20, at least 2^-126), B ≤ 2^20
+abbrev pub FwdCond_layernorm : Float → Dims → ℝ → Type 0
+FwdCond_layernorm eps d B = (d.cols ≤ℕ 2 ^ 20) × EpsHyp eps × (B ≤ rat (Q.nat (2 ^ 20)))
+
+-- (3 cols + 32) 2^-23 (2 B) (K + B² K³) + 2^-96 (1 + 2 B) (1 + K + K³), K = 1 / sqrt eps
+abbrev pub kappa_layernorm : Float → Dims → ℝ → ℝ
+kappa_layernorm eps d B = ln_kappa d.cols B (val eps)
+
+-- eps of positive value
+pub eps_pos : (eps : Float) → EpsHyp eps → Q.◌<◌ Q.𝟘 (val eps)
+eps_pos eps he = SR.lin he.1 (reify SR.atom) unfold SR.follows in tt
+
+-- the Range of a LayerNorm's data, for a positive eps: 0 < cols and the inputs at most B
+pub ln_pick_range : (xi rows cols : ℕ) (q : Q.ℚ) (dec : (Q.◌≤◌ q Q.𝟘) ⊎ (Q.◌<◌ Q.𝟘 q)) → Q.◌<◌ Q.𝟘 q
+    → (B M : ℝ) (ins : ℕ → RT) → (ln_perturb_pick xi rows cols q dec).Range B M ins
+    → (zero <ℕ cols) × Within (ins 0) (rows *ℕ cols) B
+ln_pick_range xi rows cols q (inl le) qp B M ins r = absurd (<_irrefl Q.𝟘 (<_of_<_of_≤ Q.𝟘 q Q.𝟘 qp le))
+ln_pick_range xi rows cols q (inr lt) qp B M ins r = layernorm_perturb-range xi rows cols (rat q) (rat-pos ℝ q lt) B M ins r
+
+-- the clause of `layernorm_rows` on the node's lists, at its own sizes: the saved means' and reciprocal deviations' lists
+-- and their clauses, and the outputs' clause
+pub ln_clause_of : (A0 : ℕ) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (ls : ℕ → List Float) (ts : List Float) → NodeFacts A0 (Op.LayerNorm v mean rstd eps) d at t x y ls ts
+    → (ms : List Float) × (rss : List Float) × (cpu_values mean.storage ≡ Some ms) × (cpu_values rstd.storage ≡ Some rss)
+      × (length (ls 0) ≡ d.rows *ℕ d.cols) × (length ts ≡ d.rows *ℕ d.cols) × (length ms ≡ d.rows) × (length rss ≡ d.rows)
+      × ((r : ℕ) (mu : Float) → get_elem? ms r ≡ Some mu
+          → MeanClose (row_of d.cols (ls 0) r) d.cols mu)
+      × ((r : ℕ) (rs : Float) → get_elem? rss r ≡ Some rs
+          → RstdClose (row_of d.cols (ls 0) r) d.cols eps rs)
+      × ((r c : ℕ) (w : Float) → c <ℕ d.cols → get_elem? ts (r *ℕ d.cols +ℕ c) ≡ Some w
+          → OutClose (row_of d.cols (ls 0) r) d.cols eps c w)
+ln_clause_of A0 v mean rstd eps d at t x y ls ts nf =
+    let (tsh, _, _, _, _, _, _, _, mcpu, rcpu, cl) = nf.0 in
+    let ms = list_of (cpu_values mean.storage) in
+    let rss = list_of (cpu_values rstd.storage) in
+    let mc : cpu_values mean.storage ≡ Some ms = cpu_with mean.storage x.storage (ls 0) mcpu nf.3 in
+    let rc : cpu_values rstd.storage ≡ Some rss = cpu_with rstd.storage x.storage (ls 0) rcpu nf.3 in
+    let (dx, lx, lt) = one_in_sizes d (at v.field-0) t x (ls 0) ts nf.1.0 nf.1.1 tsh nf.11 nf.12 nf.8 nf.9 in
+    let (lo, lm, lr, mclose, rclose, oclose) = cl (ls 0) ts ms rss nf.3 nf.2 mc rc in
+    (ms, rss, mc, rc, lx, lt,
+     lm ∙ ap (λ (e : Dims). e.rows) dx,
+     lr ∙ ap (λ (e : Dims). e.rows) dx,
+     subst (λ (e : Dims). (r : ℕ) (mu : Float) → get_elem? ms r ≡ Some mu → MeanClose (row_of e.cols (ls 0) r) e.cols mu) dx mclose,
+     subst (λ (e : Dims). (r : ℕ) (rs : Float) → get_elem? rss r ≡ Some rs → RstdClose (row_of e.cols (ls 0) r) e.cols eps rs) dx rclose,
+     subst (λ (e : Dims). (r c : ℕ) (w : Float) → c <ℕ e.cols → get_elem? ts (r *ℕ e.cols +ℕ c) ≡ Some w
+                  → OutClose (row_of e.cols (ls 0) r) e.cols eps c w) dx oclose)
+
+pub fwd_layernorm : (A0 : ℕ) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M : ℝ)
+    → FwdCond_layernorm eps d B → FwdOp A0 (Op.LayerNorm v mean rstd eps) d at t x y B M (kappa_layernorm eps d B)
+fwd_layernorm A0 v mean rstd eps d at t x y B M cnd ls ts nf rng =
+    let (ms, rss, mc, rc, lx, lt, lm, lr, mclose, rclose, oclose) = ln_clause_of A0 v mean rstd eps d at t x y ls ts nf in
+    let rg = ln_pick_range v.field-0 d.rows d.cols (val eps) (≤_dec (val eps) Q.𝟘) (eps_pos eps cnd.1) B M (ins_of ls) rng in
+    layernorm_res v.field-0 d.rows d.cols eps ls ts oclose lx lt cnd.0 cnd.1 nf.6 B rg.1 cnd.2

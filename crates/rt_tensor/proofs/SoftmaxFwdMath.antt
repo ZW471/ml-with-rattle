@@ -42,6 +42,21 @@ from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use abs_tri, bigB, exp_term
 from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use eS, gam, sum_chain, sum_ge_term
 from Rattle.rt_tensor.specs.Calculus.Rows use pos_of, softmax, sum_exp, sum_exp-pos
 from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use sm_eps
+from RattleFloats.Ieee use Format, fin, of_bits
+from RattleFloats.Proofs.FloatOps use Made, add_made, round_gives, val-zero
+from RattleFloats.Proofs.Rounding use fl_mono, fl-fl, fl_error_in_binade, reach
+from RattleFloats.Proofs.RoundRat use round_rat_near, val-round_rat
+from RattleFloats.Rounds use Within, round_rat
+from RattleFloats.Value use signed, step
+from RattleIntegers.Integer use pos
+from reals.Analysis.Exp use exp-≤-one, exp-zero
+from native.Decide use dec_lt
+from std.Bool use false
+from std.Logic use inl
+from Rattle.rt_tensor.crate.proofs.Sums use fsum-suc, fsum-zero
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdSum use fsum_small
+from Rattle.rt_tensor.crate.proofs.SoftmaxFwdTerm use diff_facts, fits_of_RW
+from Rattle.rt_tensor.crate.proofs.Numerics use fl_zero
 
 -- the rounded product of a finite input with a finite scale, when the exact product is at most Z ≤ 2 ^ 20
 pub prod_facts : (a s : Float) (Z : ℚ) → IsFinite a → IsFinite s
@@ -316,3 +331,213 @@ softmax_exact x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1
     let N = rat {R = ℝ} (Q.nat n) in
     let N0 : 𝟘 ≤ N = rat_mono _ _ (nat_mono 0 n omega) in
     (YF, lin (b & of_≡ (sm_eps_real n Q.𝟘) & of_≡ (eS_real n) & N0) (reify atom) unfold follows in tt)
+
+-- ---- Every output lies in [0, 1]: each exponential is in [0, 1] (its exponent is at most 0) and the largest is 1, the fold
+-- is at least each of its terms (so at least 1), 1 / S rounds up by at most 2^-25 (it lies in (0, 1]), so E c times it is
+-- at most 1 + 2^-25, which rounds to at most 1.
+
+-- the float 1.0
+one_bits_val : val (of_bits binary32 1065353216) ≡ Q.𝟙
+unfolding val
+one_bits_val = refl
+
+one_bits_fits : T (fits binary32 (of_bits binary32 1065353216))
+unfolding fits
+one_bits_fits = tt
+
+-- every rational within a part in 2 ^ 25 of 1 rounds to 1
+pub fl_near_one : (q : ℚ) → Q.◌≤◌ (Q.◌-◌ Q.𝟙 (bit 25)) q → Q.◌≤◌ q (Q.◌+◌ Q.𝟙 (bit 25)) → fl binary32 q ≡ Q.𝟙
+fl_near_one q lo hi =
+    let o = of_bits binary32 1065353216 in
+    let opos : Q.◌<◌ Q.𝟘 (val o) = SR.lin one_bits_val (reify SR.atom) unfold SR.follows in tt in
+    let lo' : Q.◌≤◌ (Q.◌*◌ (val o) (Q.◌-◌ Q.𝟙 (bit 25))) q =
+      subst (λ w. Q.◌≤◌ (Q.◌*◌ w (Q.◌-◌ Q.𝟙 (bit 25))) q) (sym one_bits_val) (SR.lin lo (reify SR.atom) unfold SR.follows in tt) in
+    let hi' : Q.◌≤◌ q (Q.◌*◌ (val o) (Q.◌+◌ Q.𝟙 (bit 25))) =
+      subst (λ w. Q.◌≤◌ q (Q.◌*◌ w (Q.◌+◌ Q.𝟙 (bit 25)))) (sym one_bits_val) (SR.lin hi (reify SR.atom) unfold SR.follows in tt) in
+    let r1 : round_rat binary32 q ≡ o = round_rat_near binary32 o one_bits_fits opos q lo' hi' in
+    sym (val-round_rat binary32 q (subst IsFinite (sym r1) tt)) ∙ ap val r1 ∙ one_bits_val
+
+-- what is at most 1 + 2 ^ -25 rounds to at most 1, and what is at least 1 - 2 ^ -25 to at least 1
+pub fl_le_one : (q : ℚ) → Q.◌≤◌ q (Q.◌+◌ Q.𝟙 (bit 25)) → Q.◌≤◌ (fl binary32 q) Q.𝟙
+fl_le_one q h =
+    let m = fl_mono binary32 q (Q.◌+◌ Q.𝟙 (bit 25)) h in
+    let e = fl_near_one (Q.◌+◌ Q.𝟙 (bit 25)) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    subst (λ w. Q.◌≤◌ (fl binary32 q) w) e m
+
+pub fl_ge_one : (q : ℚ) → Q.◌≤◌ (Q.◌-◌ Q.𝟙 (bit 25)) q → Q.◌≤◌ Q.𝟙 (fl binary32 q)
+fl_ge_one q h =
+    let m = fl_mono binary32 (Q.◌-◌ Q.𝟙 (bit 25)) q h in
+    let e = fl_near_one (Q.◌-◌ Q.𝟙 (bit 25)) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    subst (λ w. Q.◌≤◌ w (fl binary32 q)) e m
+
+-- a finite float that rounds a rational within a part in 2 ^ 52 of a real at most 1 in size is at most 1
+pub le_one_of_RW52 : (y : ℝ) (r : Float) → RoundsWithin binary32 52 y r → IsFinite r → abs y ≤ 𝟙 → Q.◌≤◌ (val r) Q.𝟙
+unfolding RoundsWithin Within
+le_one_of_RW52 y r h R Y = QL.stable _ _ λ k. h λ (q, w, is).
+    let (_, upper) = of_abs_le _ _ w in
+    let qr : rat {R = ℝ} q ≤ rat (Q.◌+◌ Q.𝟙 (bit 25)) =
+      lin (upper & Ord.≤-abs ℝ_algebra y & Y) (reify atom) unfold follows in tt in
+    let v : val r ≡ fl binary32 q = ap val (sym is) ∙ val-round_rat binary32 q (subst IsFinite (sym is) R) in
+    k (subst (λ z. Q.◌≤◌ z Q.𝟙) (sym v) (fl_le_one q (rat_reflects _ _ qr)))
+
+-- a finite float that rounds a rational within a part in 2 ^ 52 of 1 is at least 1
+pub ge_one_of_RW52 : (r : Float) → RoundsWithin binary32 52 𝟙 r → IsFinite r → Q.◌≤◌ Q.𝟙 (val r)
+unfolding RoundsWithin Within
+ge_one_of_RW52 r h R = QL.stable _ _ λ k. h λ (q, w, is).
+    let (lower, _) = of_abs_le _ _ w in
+    let a1 : abs 𝟙 ≡ 𝟙 {R = ℝ} = Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let qr : rat (Q.◌-◌ Q.𝟙 (bit 25)) ≤ rat {R = ℝ} q = lin (lower & of_≡ a1) (reify atom) unfold follows in tt in
+    let v : val r ≡ fl binary32 q = ap val (sym is) ∙ val-round_rat binary32 q (subst IsFinite (sym is) R) in
+    k (subst (λ z. Q.◌≤◌ Q.𝟙 z) (sym v) (fl_ge_one q (rat_reflects _ _ qr)))
+
+-- a rational in [0, 1] rounds up by at most 2 ^ -25: below 1 it lies in a binade of step 2 ^ -24 at most
+pub fl_unit_up : (x : ℚ) → Q.◌≤◌ Q.𝟘 x → Q.◌≤◌ x Q.𝟙 → Q.◌≤◌ (fl binary32 x) (Q.◌+◌ x (bit 25))
+fl_unit_up x x0 x1 = elim (QL.≤_dec Q.𝟙 x) [
+  | inl one ↦
+      let m = fl_mono binary32 x Q.𝟙 x1 in
+      let f1 = fl_near_one Q.𝟙 (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+      SR.lin (m & f1 & one) (reify SR.atom) unfold SR.follows in tt
+  | inr below ↦
+      let r1 : reach binary32 125 ≡ Q.𝟙 = SR.ring (reify SR.atom) unfold SR.alike in tt in
+      let ax : Q.abs x ≡ x = Ord.abs_of_nonneg ℚ_algebra x x0 in
+      let lt : Q.◌<◌ (Q.abs x) (reach binary32 125) = SR.lin (below & ax & r1) (reify SR.atom) unfold SR.follows in tt in
+      let (up, _) = fl_error_in_binade binary32 125 x lt in
+      let half : Q.◌*◌ (1 Q.// 2) (step binary32 125) ≡ bit 25 = SR.ring (reify SR.atom) unfold SR.alike in tt in
+      SR.lin (up & half) (reify SR.atom) unfold SR.follows in tt
+  ]
+
+-- the value of an operation's finite result, from what it hands to `round`
+pub made_val : (f : Format) (r : Float) (q : ℚ) → Made f r q → IsFinite r → HasVal r (fl f q)
+made_val f r q mk rf =
+    let (sg, a, cc, pp, re, qe) = mk in
+    let g = round_gives f sg a cc pp (inr (subst IsFinite re rf)) in
+    subst (λ w. HasVal r (fl f w)) (sym qe) (subst (λ z. HasVal z (fl f (signed sg (a Q.// cc)))) (sym re) g)
+
+-- the fold from +0 of at most 2 ^ 20 finite terms in [0, 2]: its prefixes are their own roundings, not negative, and at
+-- least each of their terms
+pub fold_inv : (E : ℕ → Float) (n : ℕ) → n ≤ℕ 2 ^ 20
+    → ((k : ℕ) → k <ℕ n → IsFinite (E k) × Q.◌≤◌ Q.𝟘 (val (E k)) × Q.◌≤◌ (val (E k)) (Q.nat 2) × T (fits binary32 (E k)))
+    → (c : ℕ) → c ≤ℕ n
+    → (fl binary32 (val (fsum E c)) ≡ val (fsum E c)) × Q.◌≤◌ Q.𝟘 (val (fsum E c))
+      × ((j : ℕ) → j <ℕ c → Q.◌≤◌ (val (E j)) (val (fsum E c)))
+fold_inv E n small h zero cn =
+    let z : val (fsum E 0) ≡ Q.𝟘 = ap val (fsum-zero E) ∙ val-zero false (pos 0) in
+    (ap (fl binary32) z ∙ fl_zero ∙ sym z,
+     subst (λ w. Q.◌≤◌ Q.𝟘 w) (sym z) (SR.lin tt (reify SR.atom) unfold SR.follows in tt),
+     λ j lj. absurd (omega only (lj)))
+fold_inv E n small h (suc c) cn =
+    let (fe, nn, ge) = fold_inv E n small h c (omega only (cn)) in
+    let (EF, E0, E2, Efit) = h c (omega only (cn)) in
+    let three : (k : ℕ) → k <ℕ suc c → IsFinite (E k) × Q.◌≤◌ Q.𝟘 (val (E k)) × Q.◌≤◌ (val (E k)) (Q.nat 2) =
+      λ k l. let (a, b, d, _) = h k (omega only (l, cn)) in (a, b, d) in
+    let SF : IsFinite (fsum E c) = fsum_small E c (omega only (cn, small)) (λ k l. three k (omega only (l))) in
+    let SF' : IsFinite (fsum E (suc c)) = fsum_small E (suc c) (omega only (cn, small)) three in
+    let add : fsum E (suc c) ≡ F.add binary32 (fsum E c) (E c) = fsum-suc E c in
+    let hv = made_val binary32 (F.add binary32 (fsum E c) (E c)) (Q.◌+◌ (val (fsum E c)) (val (E c)))
+      (add_made binary32 (fsum E c) (E c) SF EF) (subst IsFinite add SF') in
+    let v : val (fsum E (suc c)) ≡ fl binary32 (Q.◌+◌ (val (fsum E c)) (val (E c))) = ap val add ∙ hv.1 in
+    let m1 = fl_mono binary32 (val (fsum E c)) (Q.◌+◌ (val (fsum E c)) (val (E c))) (SR.lin E0 (reify SR.atom) unfold SR.follows in tt) in
+    let m2 = fl_mono binary32 (val (E c)) (Q.◌+◌ (val (fsum E c)) (val (E c))) (SR.lin nn (reify SR.atom) unfold SR.follows in tt) in
+    let ev : fl binary32 (val (E c)) ≡ val (E c) = fl-val binary32 (E c) Efit EF in
+    let g1 : Q.◌≤◌ (val (fsum E c)) (val (fsum E (suc c))) = SR.lin (m1 & fe & v) (reify SR.atom) unfold SR.follows in tt in
+    let g2 : Q.◌≤◌ (val (E c)) (val (fsum E (suc c))) = SR.lin (m2 & ev & v) (reify SR.atom) unfold SR.follows in tt in
+    (ap (fl binary32) v ∙ fl-fl binary32 _ ∙ sym v,
+     SR.lin (nn & g1) (reify SR.atom) unfold SR.follows in tt,
+     λ j lj. elim (dec_lt j c) [
+       | yes before ↦ SR.lin (ge j before & g1) (reify SR.atom) unfold SR.follows in tt
+       | no last ↦
+           let jc : c ≡ j = omega only (last, lj) in
+           subst (λ i. Q.◌≤◌ (val (E i)) (val (fsum E (suc c)))) jc g2
+     ])
+
+-- with the hypotheses of `softmax_core_D`, the element lies in [0, 1]
+pub softmax_unit : (x : ℕ → Float) (s : Float) (n : ℕ) (Z : ℚ) (m : Float) (ks : ℕ) (E : ℕ → Float)
+    (one' inv y : Float) (c : ℕ) (cl : c <ℕ n)
+    → n ≤ℕ 2 ^ 20 → IsFinite s → Q.◌≤◌ Q.𝟘 Z → Q.◌≤◌ Z (Q.nat (2 ^ 20))
+    → ((k : ℕ) → k <ℕ n → IsFinite (x k) × Q.◌≤◌ (Q.abs (Q.◌*◌ (val (x k)) (val s))) Z)
+    → ks <ℕ n → m ≡ F.mul binary32 (x ks) s
+    → ((j : ℕ) → j <ℕ n → Q.◌≤◌ (val (F.mul binary32 (x j) s)) (val m))
+    → ((k : ℕ) → k <ℕ n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (F.mul binary32 (x k) s) m))) (E k))
+    → T (fits binary32 (E c))
+    → IsFinite one' → T (fits binary32 one') → val one' ≡ Q.𝟙
+    → canonicalize inv ≡ F.div binary32 (rounded binary32 one') (fsum E n) → T (fits binary32 inv)
+    → canonicalize y ≡ F.mul binary32 (rounded binary32 (E c)) (rounded binary32 inv)
+    → Q.◌≤◌ Q.𝟘 (val y) × Q.◌≤◌ (val y) Q.𝟙
+softmax_unit x s n Z m ks E one' inv y c cl small S0 Z0 Zb X kl mis mx EX Ef O1 O1f O1v invE invf yE =
+    let P = λ (k : ℕ). F.mul binary32 (x k) s in
+    let PF = λ (k : ℕ) (l : k <ℕ n). prod_facts (x k) s Z (X k l).0 S0 (X k l).1 Zb in
+    let MF : IsFinite m = subst IsFinite (sym mis) (PF ks kl).0.0 in
+    let MB : Q.◌≤◌ (Q.abs (val m)) bigB = subst (λ w. Q.◌≤◌ (Q.abs (val w)) bigB) (sym mis) (PF ks kl).1 in
+    let BB : Q.◌≤◌ bigB bigB = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let T4 = λ (k : ℕ) (l : k <ℕ n). exp_term (P k) m (E k) bigB (PF k l).0.0 MF (PF k l).1 MB BB (mx k l) (EX k l) in
+    -- every exponential at most 1 (its exponent is at most 0), the largest at least 1 (its exponent is 0)
+    let Ele1 : (k : ℕ) → k <ℕ n → Q.◌≤◌ (val (E k)) Q.𝟙 = λ k l.
+      let (_, d0, _) = diff_facts (P k) m bigB (PF k l).0.0 MF (PF k l).1 MB BB (mx k l) in
+      let X0 = exp_nonneg (real (F.sub binary32 (P k) m)) in
+      let X1 = exp-≤-one (real (F.sub binary32 (P k) m)) d0 in
+      le_one_of_RW52 _ (E k) (EX k l) (T4 k l).0 (abs_le _ 𝟙 (lin X0 (reify atom) unfold follows in tt) X1) in
+    let (hks, _, _) = diff_facts (P ks) m bigB (PF ks kl).0.0 MF (PF ks kl).1 MB BB (mx ks kl) in
+    let z0 : Q.◌-◌ (val (P ks)) (val m) ≡ Q.𝟘 =
+      ap (λ w. Q.◌-◌ (val w) (val m)) (sym mis) ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let t0 : real (F.sub binary32 (P ks) m) ≡ 𝟘 =
+      ap rat (hks.1 ∙ ap (fl binary32) z0 ∙ fl_zero) ∙ to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let e1 : exp (real (F.sub binary32 (P ks) m)) ≡ 𝟙 = ap exp t0 ∙ exp-zero in
+    let Eks1 : Q.◌≤◌ Q.𝟙 (val (E ks)) =
+      ge_one_of_RW52 (E ks) (subst (λ w. RoundsWithin binary32 52 w (E ks)) e1 (EX ks kl)) (T4 ks kl).0 in
+    -- the fold is at least each term, so at least 1
+    let H4 : (k : ℕ) → k <ℕ n → IsFinite (E k) × Q.◌≤◌ Q.𝟘 (val (E k)) × Q.◌≤◌ (val (E k)) (Q.nat 2) × T (fits binary32 (E k)) =
+      λ k l. ((T4 k l).0, (T4 k l).1, (T4 k l).2, fits_of_RW binary32 52 _ _ (EX k l)) in
+    let (_, _, geS) = fold_inv E n small H4 n (omega) in
+    let S = fsum E n in
+    let ES : Q.◌≤◌ (val (E c)) (val S) = geS c cl in
+    let S1 : Q.◌≤◌ Q.𝟙 (val S) = SR.lin (Eks1 & geS ks kl) (reify SR.atom) unfold SR.follows in tt in
+    let SF : IsFinite S = fsum_small E n small (λ k l. ((T4 k l).0, (T4 k l).1, (T4 k l).2)) in
+    let Sq : Q.◌≤◌ (1 Q.// 2) (val S) = SR.lin S1 (reify SR.atom) unfold SR.follows in tt in
+    -- inv = fl (1 / S), with 1 / S in (0, 1]
+    let o1 : rounded binary32 one' ≡ one' = operand_of one' O1f O1 in
+    let o0 : Q.◌≤◌ Q.𝟘 (val one') = SR.lin O1v (reify SR.atom) unfold SR.follows in tt in
+    let o1b : Q.◌≤◌ (val one') Q.𝟙 = SR.lin O1v (reify SR.atom) unfold SR.follows in tt in
+    let p1 : IsFinite one' × Q.◌≤◌ (Q.abs (val one')) Q.𝟙 =
+      (O1, subst (λ w. Q.◌≤◌ w Q.𝟙) (sym (Ord.abs_of_nonneg ℚ_algebra (val one') o0)) o1b) in
+    let unit : Q.◌*◌ (1 Q.// 2) (2 Q.// 1) ≡ Q.𝟙 = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let hd = div_has {d = 2 Q.// 1} p1 SF Sq (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+        unit (SR.lin tt (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let inv_is : inv ≡ F.div binary32 one' S =
+      result_of inv _ (invE ∙ ap (λ w. F.div binary32 w S) o1) hd.0 in
+    let IF : IsFinite inv = subst IsFinite (sym inv_is) hd.0 in
+    let qi = Q.◌/◌ (val one') (val S) in
+    let iv : val inv ≡ fl binary32 qi = ap val inv_is ∙ hd.1 in
+    let Spos : Q.◌<◌ Q.𝟘 (val S) = SR.lin Sq (reify SR.atom) unfold SR.follows in tt in
+    let rr1 : Q.◌*◌ (Q.◌*◌ (val one') (Q.inv (val S))) (val S) ≡ Q.◌*◌ (val one') (Q.◌*◌ (val S) (Q.inv (val S))) =
+      SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let rr2 : Q.◌*◌ (val one') Q.𝟙 ≡ val one' = SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let WSq : Q.◌*◌ qi (val S) ≡ Q.𝟙 = rr1 ∙ ap (Q.◌*◌ (val one')) (mul-inv_of_pos (val S) Spos) ∙ rr2 ∙ O1v in
+    let qe : qi ≡ Q.inv (val S) = ap (λ w. Q.◌*◌ w (Q.inv (val S))) O1v ∙ one_mul (Q.inv (val S)) in
+    let qi0 : Q.◌≤◌ Q.𝟘 qi = subst (λ w. Q.◌≤◌ Q.𝟘 w) (sym qe) (QL.total _ _ (inv-pos (val S) Spos)) in
+    let qi1 : Q.◌≤◌ qi Q.𝟙 = SR.lin (WSq & S1 ✕ qi0) (reify SR.atom) unfold SR.follows in tt in
+    let qi2 : Q.◌≤◌ qi (2 Q.// 1) = SR.lin qi1 (reify SR.atom) unfold SR.follows in tt in
+    let iu : Q.◌≤◌ (val inv) (Q.◌+◌ qi (bit 25)) = subst (λ w. Q.◌≤◌ w (Q.◌+◌ qi (bit 25))) (sym iv) (fl_unit_up qi qi0 qi1) in
+    let I0 : Q.◌≤◌ Q.𝟘 (val inv) = subst (λ w. Q.◌≤◌ Q.𝟘 w) (sym iv) (fl_nonneg binary32 qi qi0) in
+    -- y = fl (E c inv)
+    let (EcF, Ec0, Ec2, _) = T4 c cl in
+    let oE : rounded binary32 (E c) ≡ E c = operand_of (E c) Ef EcF in
+    let oI : rounded binary32 inv ≡ inv = operand_of inv invf IF in
+    let (fe1, fe2) = fl_error binary32 qi in
+    let Ib : Q.◌≤◌ (Q.abs (val inv)) (Q.nat 3) =
+      Ord.abs-≤ ℚ_algebra _ _
+        (SR.lin (iv & fe1 & fe2 & qi0 & qi2 & Ord.abs_of_nonneg ℚ_algebra qi qi0) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (iv & fe1 & fe2 & qi0 & qi2 & Ord.abs_of_nonneg ℚ_algebra qi qi0) (reify SR.atom) unfold SR.follows in tt) in
+    let Eb : Q.◌≤◌ (Q.abs (val (E c))) (Q.nat 2) =
+      subst (λ w. Q.◌≤◌ w (Q.nat 2)) (sym (Ord.abs_of_nonneg ℚ_algebra _ Ec0)) Ec2 in
+    let pz = product_size (E c) inv Eb Ib in
+    let yr : InRange binary32 (Q.◌*◌ (val (E c)) (val inv)) =
+      in_range _ (Q.nat 6) (SR.lin pz (reify SR.atom) unfold SR.follows in tt) (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let hy = mul_val binary32 (E c) inv EcF IF yr in
+    let y_is : y ≡ F.mul binary32 (E c) inv = result_of y _ (yE ∙ ap₂ (F.mul binary32) oE oI) hy.0 in
+    let qy = Q.◌*◌ (val (E c)) (val inv) in
+    let yv : val y ≡ fl binary32 qy = ap val y_is ∙ hy.1 in
+    -- E c inv ≤ E c (1 / S + 2^-25) ≤ 1 + 2^-25
+    let qy0 : Q.◌≤◌ Q.𝟘 qy = SR.lin (Ec0 ✕ I0) (reify SR.atom) unfold SR.follows in tt in
+    let qy1 : Q.◌≤◌ qy (Q.◌+◌ Q.𝟙 (bit 25)) =
+      SR.lin (Ec0 ✕ iu & ES ✕ qi0 & WSq & Ele1 c cl) (reify SR.atom) unfold SR.follows in tt in
+    (subst (λ w. Q.◌≤◌ Q.𝟘 w) (sym yv) (fl_nonneg binary32 qy qy0), subst (λ w. Q.◌≤◌ w Q.𝟙) (sym yv) (fl_le_one qy qy1))

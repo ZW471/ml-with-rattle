@@ -1,0 +1,392 @@
+-- The backward residuals of the row operations at the op level (`BwdOp` of `FloatIface.antt`): from the clause of the
+-- gradient `local_gradients` hands the input (`GradRel`), the node's facts and the inputs in range, the gradient is a
+-- finite CPU list of the input's size within an explicit constant of the node's local gradient, for an upstream
+-- gradient at most G, under a Type-0 condition per operation on its sizes, its parameters and the bounds B and G
+-- (`ResidualBwdRows.antt`, `ResidualBwdRowsLn.antt`); each kernel reads a tensor the forward kernel saved, whose forward
+-- residual (`FloatFwdRows.antt`, `ResidualRows.antt`) enters the constant:
+--   Op.Softmax, plain and causal (`softmax_rows_bwd` on the node's own output): `BwdCond_softmax`: the forward condition
+--     (at most 2^20 columns, a finite scale s, B |s| ≤ 2^20), |s| ≤ 2^50 and G ≤ 2^50; `kappa'_softmax` = (n + 4) 2^-23
+--     |s| (n + 1) G + 2^-149 (1 + (2 n + 2) |s| + (n + 1) G) + |s| (2 n + 1) G δ, n = cols, δ = (5 n + 16 + 3 B |s|) 2^-24
+--     the forward residual; the saved outputs lie in [0, 1] by the forward clause (`SoftmaxFwdElement`).
+--   Op.CrossEntropy (`cross_entropy_bwd` on the saved probabilities and the scalar upstream gradient): `BwdCond_ce`, the
+--     forward condition (at most 2^20 rows and columns, natural labels, B ≤ 2^20) and nothing more; `kappa'_ce` =
+--     2^-22 G + 2^-148 + G δ, δ = (5 cols + 16) 2^-24 the probabilities' forward residual. The clause's form that holds in
+--     every case (`CrossEntropyClose`: a 0 difference, a subnormal or 0 quotient) needs only the saved probabilities in
+--     [0, 1], which the forward clause gives.
+--   Op.LayerNorm (`layernorm_rows_bwd` on the saved means and reciprocal deviations): `BwdCond_layernorm`: fewer than
+--     2^20 columns, eps in its range, B, G ≤ 2^20, and the saved statistics' caps B + dm ≤ 2^20 and K + dr ≤ 2^20 (dm, dr
+--     their residuals, K = 1 / sqrt eps; `RowFine` asks every statistic at most 2^20); `kappa'_layernorm` =
+--     ln_err cols G (K + dr) X + ln_lip G (K + dr) X dX dr, X = (2 B + dm) (K + dr), dX = (2 B + dm) dr + (K + dr) dm.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from RattleGenerated.Prelude use List, None, Option, Some, true, false
+from native.Nat use div-add-mod', mod-lt
+from native.Decide use dec_lt
+from native.List use get_elem?, get_or, length
+from RattleIeee.Float use Float
+from RattleFloats.Ieee use fin
+from RattleFloats.Rounds use real
+from RattleFloats.Value use IsFinite, val
+from RattleFloats.Proofs.Real use rat_reflects
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleIntegers.Integer use pos, ℤ
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ≤_dec
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from reals.Field.FieldLaws use rat-pos
+from reals.Analysis.Sqrt use inv_sqrt, sqrt
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_nn.types use graph-Op as Op, graph-Var as Var
+from Rattle.rt_tensor.types use Device, Tensor
+from Rattle.rt_tensor.specs use AllFinite, cpu_values, on_cpu
+from Rattle.rt_nn.specs.Chain use Dims, dims_of
+from Rattle.rt_nn.specs.FloatIface use BwdOp, NodeFacts
+from Rattle.rt_nn.specs.FloatRun use cpu_of_on, list_of
+from Rattle.rt_nn.specs.FloatFwdRows
+    use FwdCond_ce, FwdCond_softmax, causal_clause_of, ce_clause_of, eps_pos, fwd_softmax, fwd_softmax_causal, ln_clause_of, ln_pick_range,
+        on_of_cpu, softmax_clause_of
+from Rattle.rt_nn.specs.Chain use index_of
+from Rattle.rt_tensor.types use Indices
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use cross_entropy_perturb-range
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cross_entropy_sem, cross_entropy_sem-ar, cross_entropy_sem-n, cross_entropy_sem-nin
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use ce_bwd_close_res, ce_close_err, ce_elem_close
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use sm_eps
+from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp, row_of
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxCausalFwd, SoftmaxRowsFwd
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use softmax_causal_sem, softmax_causal_sem-ar, softmax_causal_sem-n, softmax_causal_sem-nin
+from Rattle.rt_tensor.specs.Calculus.NodesCausal.Glue use softmax_causal_bwd_res
+from Rattle.rt_tensor.specs.Calculus.NodesCausal.Perturb use softmax_causal_perturb-range
+from Rattle.rt_tensor.specs.Calculus.PerturbRowsInst use softmax_perturb-range
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use sm_err, sm_lipc, softmax_bwd_res
+from RattleFloats.Proofs.FloatOps use val-zero
+from native.List use length-take_of_le, take
+use reals.Solver.Order as Ord
+from reals.Rational.RatLaws use ℚ_algebra
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use EpsHyp
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, LayerNormBwdElement, RowFine
+from Rattle.rt_tensor.specs.Calculus.Curves use ln_mean, ln_rs, ln_var
+from Rattle.rt_tensor.specs.Calculus.NodesRows use softmax_sem, softmax_sem-ar, softmax_sem-n, softmax_sem-nin, cols-pos, flat-lt, ln_c, layernorm_sem, layernorm_sem-ar, layernorm_sem-n, layernorm_sem-nin, row-lt
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, ln_c0, ln_cn, ln_pos, mean_abs, rs_abs
+from Rattle.rt_tensor.specs.Calculus.ResidualRows
+    use fin_of_elems, inv_sqrt_nonneg, isqrt_facts, layernorm_mean_res, layernorm_rstd_res, ln_mean_kappa, ln_row_hyp, ln_rstd_kappa,
+        read_some, row_entry, elem_bound, row_length, row_read, softmax_hyp, softmax_kappa, zscale, cross_entropy_probs, softmax_fin
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsLn use ln_bwd_res, ln_dX, ln_err, ln_lip, ln_X
+
+-- ---- 0. reading values
+
+-- a finite value of a list whose values are at most b ≤ 2^20 is `Fine`
+pub fine_at : (xs : List Float) (n : ℕ) (b : ℝ) → length xs ≡ n → AllFinite xs → Within (vals xs) n b
+    → b ≤ rat (Q.nat (2 ^ 20)) → (i : ℕ) → i <ℕ n → Fine (get_or xs i zf)
+fine_at xs n b lx fx w bb i li =
+    let il : i <ℕ length xs = subst (λ m. i <ℕ m) (sym lx) li in
+    let fi : IsFinite (get_or xs i zf) = fx i (get_or xs i zf) il (read_some xs i il) in
+    let e : rat {R = ℝ} (Q.abs (val (get_or xs i zf))) ≡ abs (real (get_or xs i zf)) = rat-abs ℝ_algebra (val (get_or xs i zf)) in
+    (fi, rat_reflects _ _ (lin (of_≡ e & w i li & bb) (reify atom) unfold follows in tt))
+
+-- a real at most a ≤ 2^20 from a float's value within d of a real at most b, with b + d ≤ 2^20
+pub fine_near : (v : Float) (y b d : ℝ) → IsFinite v → abs (real v - y) ≤ d → abs y ≤ b → b + d ≤ rat (Q.nat (2 ^ 20)) → Fine v
+fine_near v y b d fv hd hy hb =
+    let e : rat {R = ℝ} (Q.abs (val v)) ≡ abs (real v) = rat-abs ℝ_algebra (val v) in
+    let (u1, u2) = abs_ge (real v - y) in
+    let (y1, y2) = abs_ge y in
+    let top : abs (real v) ≤ b + d =
+      abs_le _ _ (lin (u1 & hd & y1 & hy) (reify atom) unfold follows in tt) (lin (u2 & hd & y2 & hy) (reify atom) unfold follows in tt) in
+    (fv, rat_reflects _ _ (lin (of_≡ e & top & hb) (reify atom) unfold follows in tt))
+
+-- 1 / sqrt eps against sqrt eps, for a positive eps
+pub inv_sqrt_one : (q : Q.ℚ) → Q.◌<◌ Q.𝟘 q → 𝟙 ≤ sqrt (rat q) * inv_sqrt q
+inv_sqrt_one q h = lin (of_≡ (isqrt_facts q h).0) (reify atom) unfold follows in tt
+
+-- ---- 1. Op.LayerNorm
+
+-- the constant of the backward residual for statistics within dm and dr, with K ≥ 1 / sqrt eps
+abbrev pub ln_bwd_kappa : ℕ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+ln_bwd_kappa n G B K dm dr = ln_err n G (K + dr) (ln_X B K dm dr) + ln_lip G (K + dr) (ln_X B K dm dr) (ln_dX B K dm dr) dr
+
+-- fewer than 2^20 columns, eps in its range, B and G at most 2^20, and the saved statistics' caps
+abbrev pub BwdCond_layernorm : Float → Dims → ℝ → ℝ → Type 0
+BwdCond_layernorm eps d B G =
+    (d.cols <ℕ 2 ^ 20) × EpsHyp eps × (B ≤ rat (Q.nat (2 ^ 20))) × (G ≤ rat (Q.nat (2 ^ 20)))
+    × (B + ln_mean_kappa d.cols B ≤ rat (Q.nat (2 ^ 20)))
+    × (inv_sqrt (val eps) + ln_rstd_kappa d.cols B (val eps) ≤ rat (Q.nat (2 ^ 20)))
+
+abbrev pub kappa'_layernorm : Float → Dims → ℝ → ℝ → ℝ
+kappa'_layernorm eps d B G = ln_bwd_kappa d.cols G B (inv_sqrt (val eps)) (ln_mean_kappa d.cols B) (ln_rstd_kappa d.cols B (val eps))
+
+pub bwd_layernorm : (A0 : ℕ) (dev : Device) (v : Var) (mean rstd : Tensor) (eps : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (B M G : ℝ) → BwdCond_layernorm eps d B G
+    → BwdOp A0 dev (Op.LayerNorm v mean rstd eps) d at t x y B M G (kappa'_layernorm eps d B G)
+bwd_layernorm A0 dev v mean rstd eps d at t x y B M G cnd ls ts nf rng g gs gsh gc gf gl gw dv p pl c rel =
+    let (cn, he, bB, gG, mB, rB) = cnd in
+    let rows = d.rows in
+    let cols = d.cols in
+    let cn' : cols ≤ℕ 2 ^ 20 = omega only (cn) in
+    let (ms, rss, mc, rc, lx, lt, lm, lr, mclose, rclose, oclose) = ln_clause_of A0 v mean rstd eps d at t x y ls ts nf in
+    let ep : Q.◌<◌ Q.𝟘 (val eps) = eps_pos eps he in
+    let rg = ln_pick_range v.field-0 rows cols (val eps) (≤_dec (val eps) Q.𝟘) ep B M (ins_of ls) rng in
+    let pc : zero <ℕ cols = rg.0 in
+    let w : Within (vals (ls 0)) (rows *ℕ cols) B = rg.1 in
+    let dx : dims_of x.shape ≡ d = sym (nf.11 ∙ ap dims_of nf.0.0) in
+    -- the gradient's list and its clause, at the node's sizes
+    let (csh, ccpu, xcpu, mcpu, rcpu, gcl) = rel in
+    let cs = list_of (cpu_values c.storage) in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (ccpu ∙ on_of_cpu g.storage gs gc) in
+    let (lcs, lxs, lms, lrss, el0) = gcl gs (ls 0) ms rss cs gc nf.3 mc rc cc in
+    let el : (r k : ℕ) (mu rs u : Float) → k <ℕ cols → get_elem? ms r ≡ Some mu → get_elem? rss r ≡ Some rs
+          → get_elem? cs (r *ℕ cols +ℕ k) ≡ Some u → LayerNormBwdElement (row_of cols gs r) (row_of cols (ls 0) r) mu rs cols k u =
+      subst (λ (e : Dims). (r k : ℕ) (mu rs u : Float) → k <ℕ e.cols → get_elem? ms r ≡ Some mu → get_elem? rss r ≡ Some rs
+          → get_elem? cs (r *ℕ e.cols +ℕ k) ≡ Some u → LayerNormBwdElement (row_of e.cols gs r) (row_of e.cols (ls 0) r) mu rs e.cols k u) dx el0 in
+    let lg : length gs ≡ rows *ℕ cols = gl ∙ ap (λ (e : Dims). e.numel) (sym nf.11) ∙ sym nf.1.0 in
+    let lc : length cs ≡ rows *ℕ cols = lcs ∙ lg in
+    let gw' : Within (vals gs) (rows *ℕ cols) G = subst (λ m. Within (vals gs) m G) (layernorm_sem-n v.field-0 rows cols (real eps)) gw in
+    -- the saved statistics within dm and dr of the exact ones, and at most 2^20
+    let dm = ln_mean_kappa cols B in
+    let dr = ln_rstd_kappa cols B (val eps) in
+    let K = inv_sqrt (val eps) in
+    let K0 : 𝟘 ≤ K = inv_sqrt_nonneg (val eps) in
+    let hK : 𝟙 ≤ sqrt (real eps) * K = inv_sqrt_one (val eps) ep in
+    let epr : 𝟘 < real eps = rat-pos ℝ (val eps) ep in
+    let mres = layernorm_mean_res rows cols (ls 0) ms pc B mclose lx lm cn' nf.6 w bB in
+    let fres0 : (q : zero <ℕ cols) (r : ℕ) → r <ℕ rows
+          → (h : 𝟘 < ln_var (ln_c cols q)
+                  (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols + real eps)
+          → (abs (vals ms r - ln_mean (ln_c cols q)
+                  (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols) ≤ dm)
+            × (abs (vals rss r - ln_rs (ln_c cols q) (real eps)
+                  (λ j. ins_of ls 0 (r *ℕ cols +ℕ j)) cols h) ≤ dr) =
+      λ q r l h. (layernorm_mean_res rows cols (ls 0) ms q B mclose lx lm cn' nf.6 w bB r l,
+                  layernorm_rstd_res rows cols (ls 0) rss eps q B rclose lx lr cn' he nf.6 w bB r l h) in
+    let fine : (r : ℕ) → r <ℕ rows → RowFine (row_of cols gs r) (row_of cols (ls 0) r) (get_or ms r zf) (get_or rss r zf) cols = λ r l.
+      let y = λ (j : ℕ). vals (ls 0) (r *ℕ cols +ℕ j) in
+      let rh = ln_row_hyp rows cols r (ls 0) B lx l pc cn' nf.6 w bB in
+      let mu = get_or ms r zf in
+      let rs = get_or rss r zf in
+      let gm : get_elem? ms r ≡ Some mu = read_some ms r (subst (λ m. r <ℕ m) (sym lm) l) in
+      let gr : get_elem? rss r ≡ Some rs = read_some rss r (subst (λ m. r <ℕ m) (sym lr) l) in
+      let hr = ln_pos cols pc y (real eps) epr in
+      let mexact : abs (ln_mean (ln_c cols pc) y cols) ≤ B =
+        mean_abs (ln_c cols pc) y cols B (ln_c0 cols pc) (ln_cn cols pc) (λ j lj. w _ (flat-lt r j l lj)) in
+      let rexact = rs_abs (ln_c cols pc) (real eps) y cols K hr (ln_c0 cols pc) (ln_cn cols pc) K0 hK in
+      (cn,
+       fine_near mu _ B dm (mclose r mu gm rh).0 ((fres0 pc r l hr).0) mexact mB,
+       fine_near rs _ K dr (rclose r rs gr rh he).0 ((fres0 pc r l hr).1) rexact rB,
+       λ j lj.
+         let i : r *ℕ cols +ℕ j <ℕ rows *ℕ cols = flat-lt r j l lj in
+         (subst (λ z. Fine z) (sym (row_entry cols r j gs lj)) (fine_at gs (rows *ℕ cols) G lg gf gw' gG _ i),
+          subst (λ z. Fine z) (sym (row_entry cols r j (ls 0) lj)) (fine_at (ls 0) (rows *ℕ cols) B lx nf.6 w bB _ i))) in
+    let res = ln_bwd_res v.field-0 rows cols (real eps) ls ms rss gs cs G B K dm dr lx lg lc lm lr el fine fres0 w gw' K0 hK in
+    let p0 : p ≡ 0 = omega only (pl, layernorm_sem-ar v.field-0 rows cols (real eps)) in
+    let fin : AllFinite cs = fin_of_elems cs (rows *ℕ cols) lc (λ k kn.
+      let r = k /ℕ cols in
+      let j = k %ℕ cols in
+      let l : r <ℕ rows = row-lt k kn in
+      let lj : j <ℕ cols = mod-lt k pc in
+      let gk : get_elem? cs (r *ℕ cols +ℕ j) ≡ Some (get_or cs k zf) =
+        subst (λ m. get_elem? cs m ≡ Some (get_or cs k zf)) (sym (div-add-mod' k cols)) (read_some cs k (subst (λ m. k <ℕ m) (sym lc) kn)) in
+      (el r j (get_or ms r zf) (get_or rss r zf) (get_or cs k zf) lj (read_some ms r (subst (λ m. r <ℕ m) (sym lm) l))
+         (read_some rss r (subst (λ m. r <ℕ m) (sym lr) l)) gk (fine r l) lj).0) in
+    (cs, cc, fin, lc ∙ sym (layernorm_sem-nin v.field-0 rows cols (real eps) p), subst (λ q. BwdRes (layernorm_sem v.field-0 rows cols (real eps)) ls gs q cs (kappa'_layernorm eps d B G)) (sym p0) res)
+
+-- ---- 2. Op.Softmax: the saved outputs in [0, 1], the kernel's hypotheses
+
+-- the elements of a softmax output list lie in [0, 1], for inputs in range
+pub softmax_out_unit : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ) → SoftmaxRowsFwd rows cols xs s os
+    → length xs ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → (r j : ℕ) (u : Float) → r <ℕ rows → j <ℕ cols → get_elem? os (r *ℕ cols +ℕ j) ≡ Some u → Q.◌≤◌ Q.𝟘 (val u) × Q.◌≤◌ (val u) Q.𝟙
+softmax_out_unit rows cols xs os s B cl lx cn fs fx w bz r j u lr lj got =
+    let i = r *ℕ cols +ℕ j in
+    let b0 : 𝟘 ≤ B = lin (abs_nonneg (vals xs i) & w i (flat-lt r j lr lj)) (reify atom) unfold follows in tt in
+    let el = cl (zscale xs s) (softmax_hyp rows cols xs s B lx cn fs fx w b0 bz) r j u lr lj got in
+    (el (subst (λ m. j <ℕ m) (sym (row_length rows cols r xs lx lr)) lj)).2
+
+-- the same for a causal softmax output list: the masked elements are +0
+pub causal_out_unit : (rows cols : ℕ) (xs os : List Float) (s : Float) (B : ℝ) → SoftmaxCausalFwd rows cols xs s os
+    → length xs ≡ rows *ℕ cols → cols ≤ℕ 2 ^ 20 → IsFinite s → AllFinite xs
+    → Within (vals xs) (rows *ℕ cols) B → B * abs (real s) ≤ rat (Q.nat (2 ^ 20))
+    → (r j : ℕ) (u : Float) → r <ℕ rows → j <ℕ cols → get_elem? os (r *ℕ cols +ℕ j) ≡ Some u → Q.◌≤◌ Q.𝟘 (val u) × Q.◌≤◌ (val u) Q.𝟙
+causal_out_unit rows cols xs os s B cl lx cn fs fx w bz r j u lr lj got =
+    let i = r *ℕ cols +ℕ j in
+    let b0 : 𝟘 ≤ B = lin (abs_nonneg (vals xs i) & w i (flat-lt r j lr lj)) (reify atom) unfold follows in tt in
+    let m = r %ℕ cols in
+    elim (dec_lt m j) [
+    | yes masked ↦
+        let z : val u ≡ Q.𝟘 = ap val (cl.0 r j u lr lj masked got) ∙ val-zero false (pos 0) in
+        (subst (λ q. Q.◌≤◌ Q.𝟘 q) (sym z) (SR.lin tt (reify SR.atom) unfold SR.follows in tt),
+         subst (λ q. Q.◌≤◌ q Q.𝟙) (sym z) (SR.lin tt (reify SR.atom) unfold SR.follows in tt))
+    | no shown ↦
+        let el = cl.1 (zscale xs s) (softmax_hyp rows cols xs s B lx cn fs fx w b0 bz) r j u lr (omega only (shown)) got in
+        let lrow : length (row_of cols xs r) ≡ cols = row_length rows cols r xs lx lr in
+        let lm : m <ℕ cols = mod-lt r (omega only (lj)) in
+        let ltk : length (take (m +ℕ 1) (row_of cols xs r)) ≡ suc m =
+          length-take_of_le (m +ℕ 1) (row_of cols xs r) (omega only (lrow, lm)) ∙ omega in
+        (el (subst (λ q. j <ℕ q) (sym ltk) (omega only (shown)))).2
+    ]
+
+-- the hypotheses of `softmax_rows_bwd`'s clause: rows of at most 2^20, finite gradients and scale at most 2^50, and
+-- finite saved outputs in [0, 1]
+pub sm_rows_hyp : (rows cols : ℕ) (gs ys : List Float) (s : Float) (G : ℝ) → length gs ≡ rows *ℕ cols → length ys ≡ rows *ℕ cols
+    → cols ≤ℕ 2 ^ 20 → AllFinite gs → Within (vals gs) (rows *ℕ cols) G → G ≤ rat (Q.nat (2 ^ 50)) → AllFinite ys
+    → ((r j : ℕ) (u : Float) → r <ℕ rows → j <ℕ cols → get_elem? ys (r *ℕ cols +ℕ j) ≡ Some u → Q.◌≤◌ Q.𝟘 (val u) × Q.◌≤◌ (val u) Q.𝟙)
+    → IsFinite s → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 50))
+    → SoftmaxRowsHyp rows cols gs ys s
+sm_rows_hyp rows cols gs ys s G lg ly cn fg wg g50 fy uy fs s50 r lr =
+    (subst (λ m. m ≤ℕ 2 ^ 20) (sym (row_length rows cols r gs lg lr)) cn,
+     λ j u e.
+       let (jc, ex) = row_read rows cols r j gs u lg lr e in
+       let inside : r *ℕ cols +ℕ j <ℕ length gs = subst (λ m. r *ℕ cols +ℕ j <ℕ m) (sym lg) (flat-lt r j lr jc) in
+       let ea : rat {R = ℝ} (Q.abs (val u)) ≡ abs (real u) = rat-abs ℝ_algebra (val u) in
+       (fg _ u inside ex,
+        rat_reflects _ _ (lin (of_≡ ea & elem_bound gs (rows *ℕ cols) G lg wg _ u ex & g50) (reify atom) unfold follows in tt)),
+     λ j u e.
+       let (jc, ex) = row_read rows cols r j ys u ly lr e in
+       let inside : r *ℕ cols +ℕ j <ℕ length ys = subst (λ m. r *ℕ cols +ℕ j <ℕ m) (sym ly) (flat-lt r j lr jc) in
+       let (u0, u1) = uy r j u lr jc ex in
+       (fy _ u inside ex, subst (λ q. Q.◌≤◌ q Q.𝟙) (sym (Ord.abs_of_nonneg ℚ_algebra (val u) u0)) u1),
+     fs, s50)
+
+-- the gradient list is finite, by the clause
+pub sm_grad_fin : (rows cols : ℕ) (gs ys cs : List Float) (s : Float) → length cs ≡ rows *ℕ cols
+    → SoftmaxRowsGrad rows cols gs ys s cs → AllFinite cs
+sm_grad_fin rows cols gs ys cs s lc cl =
+    fin_of_elems cs (rows *ℕ cols) lc (λ k kn.
+      let pc : zero <ℕ cols = cols-pos k kn in
+      let gk : get_elem? cs (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or cs k zf) =
+        subst (λ m. get_elem? cs m ≡ Some (get_or cs k zf)) (sym (div-add-mod' k cols)) (read_some cs k (subst (λ m. k <ℕ m) (sym lc) kn)) in
+      (cl (k /ℕ cols) (k %ℕ cols) (get_or cs k zf) (row-lt k kn) (mod-lt k pc) gk).0)
+
+-- ---- 3. Op.Softmax, plain and causal
+
+-- the forward condition, |scale| ≤ 2^50 and G ≤ 2^50
+abbrev pub BwdCond_softmax : Float → Dims → ℝ → ℝ → Type 0
+BwdCond_softmax scale d B G = FwdCond_softmax scale d B × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 50)) × (G ≤ rat (Q.nat (2 ^ 50)))
+
+-- sm_err + sm_lipc at the forward residual δ = (5 cols + 16 + 3 B |scale|) 2^-24
+abbrev pub kappa'_softmax : Float → Dims → ℝ → ℝ → ℝ
+kappa'_softmax scale d B G = sm_err d.cols (real scale) G + sm_lipc d.cols (real scale) G (softmax_kappa d.cols B (real scale))
+
+pub bwd_softmax : (A0 : ℕ) (dev : Device) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_softmax scale d B G → BwdOp A0 dev (Op.Softmax v scale false) d at t x y B M G (kappa'_softmax scale d B G)
+bwd_softmax A0 dev v scale d at t x y B M G cnd ls ts nf rng g gs gsh gc gf gl gw dv p pl c rel =
+    let (fc, s50, g50) = cnd in
+    let rows = d.rows in
+    let cols = d.cols in
+    let (sm, lx, lt) = softmax_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_perturb-range v.field-0 rows cols (real scale) B M (ins_of ls) rng in
+    let fres = fwd_softmax A0 v scale d at t x y B M fc ls ts nf rng in
+    let (csh, ccpu, tcpu, gcl) = rel in
+    let cs = list_of (cpu_values c.storage) in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (ccpu ∙ on_of_cpu g.storage gs gc) in
+    let (lcs, lts, cl0) = gcl gs ts cs gc nf.2 cc in
+    let cl : SoftmaxRowsHyp rows cols gs ts scale → SoftmaxRowsGrad rows cols gs ts scale cs =
+      subst (λ (e : Dims). SoftmaxRowsHyp e.rows e.cols gs ts scale → SoftmaxRowsGrad e.rows e.cols gs ts scale cs) (sym nf.11) cl0 in
+    let lg : length gs ≡ rows *ℕ cols = gl ∙ ap (λ (e : Dims). e.numel) (sym nf.11) ∙ sym nf.1.0 in
+    let lc : length cs ≡ rows *ℕ cols = lcs ∙ lg in
+    let gw' : Within (vals gs) (rows *ℕ cols) G = subst (λ m. Within (vals gs) m G) (softmax_sem-n v.field-0 rows cols (real scale)) gw in
+    let hyp : SoftmaxRowsHyp rows cols gs ts scale =
+      sm_rows_hyp rows cols gs ts scale G lg lt fc.0 gf gw' g50 nf.5
+        (softmax_out_unit rows cols (ls 0) ts scale B sm lx fc.0 fc.1 nf.6 rg.1 fc.2) fc.1 s50 in
+    let res = softmax_bwd_res v.field-0 rows cols scale ls ts gs cs G (softmax_kappa cols B (real scale)) lt lg lc cl hyp fres gw' in
+    let p0 : p ≡ 0 = omega only (pl, softmax_sem-ar v.field-0 rows cols (real scale)) in
+    (cs, cc, sm_grad_fin rows cols gs ts cs scale lc (cl hyp), lc ∙ sym (softmax_sem-nin v.field-0 rows cols (real scale) p),
+     subst (λ q. BwdRes (softmax_sem v.field-0 rows cols (real scale)) ls gs q cs (kappa'_softmax scale d B G)) (sym p0) res)
+
+pub bwd_softmax_causal : (A0 : ℕ) (dev : Device) (v : Var) (scale : Float) (d : Dims) (at : ℕ → Dims) (t x y : Tensor) (B M G : ℝ)
+    → BwdCond_softmax scale d B G → BwdOp A0 dev (Op.Softmax v scale true) d at t x y B M G (kappa'_softmax scale d B G)
+bwd_softmax_causal A0 dev v scale d at t x y B M G cnd ls ts nf rng g gs gsh gc gf gl gw dv p pl c rel =
+    let (fc, s50, g50) = cnd in
+    let rows = d.rows in
+    let cols = d.cols in
+    let (sm, lx, lt) = causal_clause_of A0 v scale d at t x y ls ts nf in
+    let rg = softmax_causal_perturb-range v.field-0 rows cols (real scale) B M (ins_of ls) rng in
+    let fres = fwd_softmax_causal A0 v scale d at t x y B M fc ls ts nf rng in
+    let (csh, ccpu, tcpu, gcl) = rel in
+    let cs = list_of (cpu_values c.storage) in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (ccpu ∙ on_of_cpu g.storage gs gc) in
+    let (lcs, lts, cl0) = gcl gs ts cs gc nf.2 cc in
+    let cl : SoftmaxRowsHyp rows cols gs ts scale → SoftmaxRowsGrad rows cols gs ts scale cs =
+      subst (λ (e : Dims). SoftmaxRowsHyp e.rows e.cols gs ts scale → SoftmaxRowsGrad e.rows e.cols gs ts scale cs) (sym nf.11) cl0 in
+    let lg : length gs ≡ rows *ℕ cols = gl ∙ ap (λ (e : Dims). e.numel) (sym nf.11) ∙ sym nf.1.0 in
+    let lc : length cs ≡ rows *ℕ cols = lcs ∙ lg in
+    let gw' : Within (vals gs) (rows *ℕ cols) G =
+      subst (λ m. Within (vals gs) m G) (softmax_causal_sem-n v.field-0 rows cols (real scale)) gw in
+    let hyp : SoftmaxRowsHyp rows cols gs ts scale =
+      sm_rows_hyp rows cols gs ts scale G lg lt fc.0 gf gw' g50 nf.5
+        (causal_out_unit rows cols (ls 0) ts scale B sm lx fc.0 fc.1 nf.6 rg.1 fc.2) fc.1 s50 in
+    let res = softmax_causal_bwd_res v.field-0 rows cols scale ls ts gs cs G (softmax_kappa cols B (real scale)) lt lg lc cl hyp fres gw' in
+    let p0 : p ≡ 0 = omega only (pl, softmax_causal_sem-ar v.field-0 rows cols (real scale)) in
+    (cs, cc, sm_grad_fin rows cols gs ts cs scale lc (cl hyp), lc ∙ sym (softmax_causal_sem-nin v.field-0 rows cols (real scale) p),
+     subst (λ q. BwdRes (softmax_causal_sem v.field-0 rows cols (real scale)) ls gs q cs (kappa'_softmax scale d B G)) (sym p0) res)
+
+-- ---- 4. Op.CrossEntropy
+
+-- the float 1.0 that `cross_entropy` passes as the scale
+pub one_val : val (fin false 1 (pos 0)) ≡ Q.𝟙
+unfolding val
+one_val = refl
+
+-- the forward condition: nothing more
+abbrev pub BwdCond_ce : Indices → Dims → ℝ → ℝ → Type 0
+BwdCond_ce labels e B G = FwdCond_ce labels e B
+
+-- 2^-22 G + 2^-148 + G (5 cols + 16) 2^-24
+abbrev pub kappa'_ce : Dims → ℝ → ℝ
+kappa'_ce e G = ce_close_err G + G * rat (sm_eps e.cols Q.𝟘)
+
+pub bwd_ce : (A0 : ℕ) (dev : Device) (lg : Var) (labels : Indices) (probs : Tensor) (d : Dims) (at : ℕ → Dims) (t x y : Tensor)
+    (B M G : ℝ) → BwdCond_ce labels (at lg.field-0) B G
+    → BwdOp A0 dev (Op.CrossEntropy lg labels probs) d at t x y B M G (kappa'_ce (at lg.field-0) G)
+bwd_ce A0 dev lg labels probs d at t x y B M G cnd ls ts nf rng g gs gsh gc gf gl gw dv p pl c rel =
+    let (rn, cn, hl, bB) = cnd in
+    let rows = (at lg.field-0).rows in
+    let cols = (at lg.field-0).cols in
+    let (ps, pc, psh, ex, lx, l1, lp, sm, mean) = ce_clause_of A0 lg labels probs d at t x y ls ts nf in
+    let rg = cross_entropy_perturb-range lg.field-0 rows cols (index_of labels) B M (ins_of ls) rng in
+    let w : Within (vals (ls 0)) (rows *ℕ cols) B = rg.3 in
+    -- the gradient's list and its clause, at the logits' sizes
+    let (csh, ccpu, pcpu, gcl) = rel in
+    let cs = list_of (cpu_values c.storage) in
+    let cc : cpu_values c.storage ≡ Some cs = cpu_of_on c.storage (ccpu ∙ on_of_cpu g.storage gs gc) in
+    let (lds, lcs, el0) = gcl gs ps cs gc pc cc in
+    let d0 = get_or gs 0 zf in
+    let g0 : get_elem? gs 0 ≡ Some d0 = read_some gs 0 (subst (λ m. 0 <ℕ m) (sym lds) (omega)) in
+    let pe : dims_of probs.shape ≡ at lg.field-0 = ap dims_of psh ∙ ex in
+    let el : (r k : ℕ) (l : ℤ) (pp gg : Float) → r <ℕ rows → k <ℕ cols → get_elem? labels.values r ≡ Some l
+          → get_elem? ps (r *ℕ cols +ℕ k) ≡ Some pp → get_elem? cs (r *ℕ cols +ℕ k) ≡ Some gg → CrossEntropyElement d0 rows l k pp gg =
+      subst (λ (e : Dims). (r k : ℕ) (l : ℤ) (pp gg : Float) → r <ℕ e.rows → k <ℕ e.cols → get_elem? labels.values r ≡ Some l
+          → get_elem? ps (r *ℕ e.cols +ℕ k) ≡ Some pp → get_elem? cs (r *ℕ e.cols +ℕ k) ≡ Some gg → CrossEntropyElement d0 e.rows l k pp gg)
+        pe (el0 d0 g0) in
+    let lc : length cs ≡ rows *ℕ cols = lcs ∙ lp in
+    let hd : IsFinite d0 = gf 0 d0 (subst (λ m. 0 <ℕ m) (sym lds) (omega)) g0 in
+    let gw' : Within (vals gs) 1 G = subst (λ m. Within (vals gs) m G) (cross_entropy_sem-n lg.field-0 rows cols (index_of labels)) gw in
+    -- the saved probabilities: finite, in [0, 1], within δ of the exact ones
+    let r1 : real (fin false 1 (pos 0)) ≡ 𝟙 = ap rat one_val ∙ to_≡ (lin tt (reify atom) unfold follows in tt) in
+    let a1 : abs (real (fin false 1 (pos 0))) ≡ 𝟙 = ap abs r1 ∙ Ord.abs_of_nonneg ℝ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    let bz : B * abs (real (fin false 1 (pos 0))) ≤ rat (Q.nat (2 ^ 20)) = lin (multiple B (of_≡ a1) & bB) (reify atom) unfold follows in tt in
+    let pfin : AllFinite ps = softmax_fin rows cols (ls 0) ps (fin false 1 (pos 0)) B sm lx lp cn tt nf.6 w bz in
+    let unit = softmax_out_unit rows cols (ls 0) ps (fin false 1 (pos 0)) B sm lx cn tt nf.6 w bz in
+    let hp : (k : ℕ) → k <ℕ rows *ℕ cols
+          → IsFinite (get_or ps k zf) × Q.◌≤◌ Q.𝟘 (val (get_or ps k zf)) × Q.◌≤◌ (val (get_or ps k zf)) Q.𝟙 = λ k kn.
+      let pcol : zero <ℕ cols = cols-pos k kn in
+      let kl : k <ℕ length ps = subst (λ m. k <ℕ m) (sym lp) kn in
+      let gk : get_elem? ps (k /ℕ cols *ℕ cols +ℕ k %ℕ cols) ≡ Some (get_or ps k zf) =
+        subst (λ m. get_elem? ps m ≡ Some (get_or ps k zf)) (sym (div-add-mod' k cols)) (read_some ps k kl) in
+      let (u0, u1) = unit (k /ℕ cols) (k %ℕ cols) (get_or ps k zf) (row-lt k kn) (mod-lt k pcol) gk in
+      (pfin k (get_or ps k zf) kl (read_some ps k kl), u0, u1) in
+    let fres = λ (pcol : zero <ℕ cols). cross_entropy_probs rows cols (ls 0) ps (fin false 1 (pos 0)) B pcol sm one_val lx lp cn tt nf.6 w bB in
+    let h24 : rows ≤ℕ 2 ^ 24 = omega only (rn) in
+    let res = ce_bwd_close_res lg.field-0 rows cols (index_of labels) ls ps gs cs labels.values d0 G (rat (sm_eps cols Q.𝟘))
+      lp lc lds g0 hl el h24 hd hp fres gw' in
+    let hg : abs (real d0) ≤ G = gw' 0 (omega) in
+    let fin : AllFinite cs = fin_of_elems cs (rows *ℕ cols) lc (λ k kn.
+      (ce_elem_close rows cols (index_of labels) ps cs labels.values d0 G lp lc hl el h24 hd hp hg k kn).0) in
+    let p0 : p ≡ 0 = omega only (pl, cross_entropy_sem-ar lg.field-0 rows cols (index_of labels)) in
+    (cs, cc, fin, lc ∙ sym (cross_entropy_sem-nin lg.field-0 rows cols (index_of labels) p),
+     subst (λ q. BwdRes (cross_entropy_sem lg.field-0 rows cols (index_of labels)) ls gs q cs (kappa'_ce (at lg.field-0) G)) (sym p0) res)
