@@ -1,0 +1,59 @@
+-- Perturbation data of a node's semantics, for the composed float bound along `backward`: on inputs in a
+-- stated range (magnitudes at most B, and at least a margin m away from the kinks and the edges of the
+-- domain), the forward formula is bounded and Lipschitz in the sup norm, and the local gradient is
+-- bounded by the upstream gradient and Lipschitz in both the inputs and the upstream gradient. The
+-- constants are functions of B and m; the node's sizes are fixed in its semantics. The hypotheses hold at
+-- the exact point `ins`; the perturbed point `ins'` is only near it, so the record also says that a point
+-- near one in range is in range, with the bound raised and the margin lowered by the distance.
+from Prim.Native.Nat use ℕ, ◌<◌ as ◌<ℕ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+
+-- every coordinate below n is at most b in magnitude
+abbrev pub Within : RT → ℕ → ℝ → Type 0
+Within x n b = (c : ℕ) → c <ℕ n → abs (x c) ≤ b
+
+-- the coordinates below n of x and y differ by at most d
+abbrev pub Near : RT → RT → ℕ → ℝ → Type 0
+Near x y n d = (c : ℕ) → c <ℕ n → abs (x c - y c) ≤ d
+
+-- the inputs of a node, position by position, differ by at most d
+abbrev pub NearIns : (S : NodeSem) → (ℕ → RT) → (ℕ → RT) → ℝ → Type 0
+NearIns S ins ins' d = (p : ℕ) → p <ℕ S.ar → Near (ins p) (ins' p) (S.nin p) d
+
+pub record PerturbSem (S : NodeSem) : Type 2 where
+  -- the inputs are in range: magnitudes at most B, and at least m away from the kinks and from the edges of the domain
+  pub Range : ℝ → ℝ → (ℕ → RT) → Type 1
+  -- a point in range, for a positive margin, is in the domain and off the kinks
+  pub dom : (B m : ℝ) (ins : ℕ → RT) → 𝟘 < m → Range B m ins → S.Dom ins
+  pub sm : (B m : ℝ) (ins : ℕ → RT) → 𝟘 < m → Range B m ins → S.Sm ins
+  -- a point within d of one in range is in range, with the bound raised and the margin lowered by d
+  pub range_near : (B m d : ℝ) (ins ins' : ℕ → RT) → Range B m ins → 𝟘 ≤ d → d < m → NearIns S ins ins' d
+      → Range (B + d) (m - d) ins'
+  -- the constants: a bound on the output; the Lipschitz constant of the forward formula; a bound on the local
+  -- gradient per unit of upstream gradient; the Lipschitz constant of the local gradient in the inputs, per unit
+  -- of upstream gradient
+  pub FB : ℝ → ℝ → ℝ
+  pub LF : ℝ → ℝ → ℝ
+  pub JB : ℝ → ℝ → ℝ
+  pub LJ : ℝ → ℝ → ℝ
+  -- the output at a point in range is bounded
+  pub fwd_bound : (B m : ℝ) (ins : ℕ → RT) (pm : 𝟘 < m) (r : Range B m ins)
+      → Within (S.fwd ins (dom B m ins pm r)) S.n (FB B m)
+  -- the forward formula moves at most LF times as much as the inputs, for inputs within d ≤ m / 2 of a point in range
+  pub fwd_lip : (B m d : ℝ) (ins ins' : ℕ → RT) (pm : 𝟘 < m) (r : Range B m ins) (d' : S.Dom ins')
+      → 𝟘 ≤ d → d + d ≤ m → NearIns S ins ins' d
+      → Near (S.fwd ins (dom B m ins pm r)) (S.fwd ins' d') S.n (LF B m * d)
+  -- the local gradient to every input is at most JB times the upstream gradient
+  pub vjp_bound : (B m g : ℝ) (ins : ℕ → RT) (pm : 𝟘 < m) (r : Range B m ins) (dout : RT)
+      → Within dout S.n g
+      → (p : ℕ) → p <ℕ S.ar → Within (S.vjp ins (dom B m ins pm r) (sm B m ins pm r) dout p) (S.nin p) (JB B m * g)
+  -- and it moves at most LJ g d when the inputs move by d, plus JB e when the upstream gradient moves by e
+  pub vjp_lip : (B m d g e : ℝ) (ins ins' : ℕ → RT) (pm : 𝟘 < m) (r : Range B m ins) (d' : S.Dom ins') (s' : S.Sm ins')
+      (dout dout' : RT)
+      → 𝟘 ≤ d → d + d ≤ m → NearIns S ins ins' d → Within dout S.n g → Near dout dout' S.n e
+      → (p : ℕ) → p <ℕ S.ar
+      → Near (S.vjp ins (dom B m ins pm r) (sm B m ins pm r) dout p) (S.vjp ins' d' s' dout' p) (S.nin p)
+          (LJ B m * g * d + JB B m * e)
