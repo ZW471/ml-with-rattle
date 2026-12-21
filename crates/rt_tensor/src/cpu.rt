@@ -6,9 +6,11 @@
 //! The contracts say what each kernel needs of its slices; with them, the kernels marked
 //! `#[never_panics]` are proved never to index out of bounds or overflow (in this dialect every such
 //! fault would panic, so the proof is that no check can ever fire). Float values carry no claims beyond
-//! the two numeric clauses of `adam_step` and `row_loss` and the clauses of the unary and backward kernels
+//! the two numeric clauses of `adam_step` and `row_loss`, the clauses of the unary and backward kernels
 //! (`un_scalar`, `un_deriv`, `unary_bwd`, `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`,
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers), which `docs/PROVING.md` describes.
+//! `layernorm_rows_bwd`, `attention_bwd` and their helpers) and those of the forward softmax and
+//! cross-entropy (`softmax_rows`, `softmax_causal`, `cross_entropy`, `row_loss` and their helpers), which
+//! `docs/PROVING.md` describes.
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;
