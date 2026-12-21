@@ -8,12 +8,12 @@
 use Prim.Native.Nat as N
 from Prim.Native.Nat use ℕ, ◌^◌
 from RattleGenerated.Prelude use List, Some, ℤ
-from native.List use get_elem?, length, take
+from native.List use get_elem?, get_or, length, take
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, binary32, fin
 from RattleFloats.Rounds use RoundsWithin, bit, real
 from RattleFloats.Value use IsFinite, val
-from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use pos, positive_part
 from reals.Analysis.Exp use exp
 from reals.Analysis.Log use log
 from reals.Dedekind use ℝ
@@ -26,6 +26,7 @@ from std.Bool use false
 from std.Path use ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry, row_of
 from Rattle.rt_tensor.specs.Calculus.Rows use lse-pos, pos_of, softmax
+from Rattle.rt_tensor.specs.Calculus.NodesRows use ce_loss
 
 -- the real values of a row's floats
 abbrev pub reals_of : List Float → ℕ → ℝ
@@ -118,3 +119,27 @@ RowLossValue x l L =
     (X : ℚ) (k : ℕ) → LossHyp x X → l ≡ pos k → (lt : N.◌<◌ k (length x))
     → NearlyF (ce_eps (length x) X) Q.𝟘 𝟙
         (log (sum (λ j. exp (reals_of x j)) (length x)) (lse-pos (reals_of x) (length x) (pos_of lt)) - reals_of x k) L
+
+-- ---- 4. the mean of the rows' losses that `cross_entropy` returns
+
+-- the label of row q, as a position
+abbrev pub lab_of : List ℤ → ℕ → ℕ
+lab_of labels q = positive_part (get_or labels q (pos 0))
+
+-- at most 2 ^ 20 rows, every row in range, and every label a position inside its row
+abbrev pub MeanHyp : ℕ → ℕ → List Float → List ℤ → ℚ → Type 0
+MeanHyp rows cols x labels X =
+    N.◌≤◌ rows (2 ^ 20) × ((q : ℕ) → N.◌<◌ q rows → LossHyp (row_of cols x q) X)
+    × ((q : ℕ) → N.◌<◌ q rows → (get_elem? labels q ≡ Some (pos (lab_of labels q))) × N.◌<◌ (lab_of labels q) cols)
+
+-- the error of the mean: a row's, (5 cols + 80 + 4 X) 2 ^ -24, plus (2 rows + 2) 2 ^ -24 of 2 X + 23, which
+-- bounds the size of each row's loss
+abbrev pub mean_eps : ℕ → ℕ → ℚ → ℚ
+mean_eps rows cols X =
+    Q.◌+◌ (ce_eps cols X) (Q.◌*◌ (Q.◌*◌ (Q.nat (N.◌+◌ (N.◌*◌ 2 rows) 2)) (bit 24)) (Q.◌+◌ (Q.◌*◌ (Q.nat 2) X) (Q.nat 23)))
+
+-- the loss `cross_entropy` returns against the mean of the rows' cross-entropies (`NodesRows.ce_loss`)
+abbrev pub CrossEntropyMean : ℕ → ℕ → List Float → List ℤ → Float → Type 0
+CrossEntropyMean rows cols x labels L =
+    (X : ℚ) (pr : N.◌<◌ 0 rows) (pc : N.◌<◌ 0 cols) → MeanHyp rows cols x labels X
+    → NearlyF (mean_eps rows cols X) Q.𝟘 𝟙 (ce_loss (reals_of x) rows cols (lab_of labels) pr pc) L

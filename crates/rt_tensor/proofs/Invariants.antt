@@ -4,9 +4,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
 from RattleIeee.Float use Float
 
-from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV, SoftmaxFwdElement, SoftmaxFwdHyp, prod_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV, MeanHyp, RowLossValue, SoftmaxFwdElement, SoftmaxFwdHyp, lab_of, prod_at
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
-from Rattle.rt_tensor.crate.given use cpu-softmax_row-given, cpu-softmax_rows-given, cpu-softmax_causal-given
+from Rattle.rt_tensor.crate.given use cpu-softmax_row-given, cpu-softmax_rows-given, cpu-softmax_causal-given, cpu-cross_entropy-given
 from RattleIeee.Float use fin
 from RattleFloats.Ieee use canonicalize
 from Prim.Native.Nat use ◌%◌
@@ -300,4 +300,14 @@ cpu-softmax_causal = record {
         → (q c : ℕ) (v : Float) → q < now.r → c ≤ (q % now.cols)
         → get_elem? now.out.old (q * now.cols + c) ≡ Some v
         → SoftmaxFwdElement (take ((q % now.cols) + 1) (row_of now.cols now.x.now q)) now.scale Z c v);
+}
+
+-- cross_entropy sums the rows' losses: with the rows in range, the total is the fold of the losses of the
+-- rows before r, each with `row_loss`'s value clause (they are not kept, so the invariant names them).
+abbrev pub cpu-cross_entropy {𝓁} : cpu-cross_entropy-given {𝓁, _}
+cpu-cross_entropy = record {
+  loop-r = λ now. (X : ℚ) → MeanHyp now.args.rows now.args.cols now.args.logits.now now.args.labels.now X
+      → (Lf : ℕ → Float)
+        × ((q : ℕ) → q < now.r → RowLossValue (row_of now.args.cols now.args.logits.now q) (pos (lab_of now.args.labels.now q)) (Lf q))
+        × (rounded binary32 now.total ≡ fsum Lf now.r);
 }

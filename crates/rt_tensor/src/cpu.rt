@@ -27,7 +27,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
-ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxRowFwd, SoftmaxRowsFwd, SoftmaxCausalRowFwd, SoftmaxCausalFwd, RowLossValue };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxRowFwd, SoftmaxRowsFwd, SoftmaxCausalRowFwd, SoftmaxCausalFwd, RowLossValue, CrossEntropyMean };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -1127,11 +1127,13 @@ fn row_loss(row: &[f32], label: i32) -> f32
 
 /// The mean cross-entropy of logits [rows, cols] against integer labels; `probs` receives the softmax
 /// of every row for the backward pass. The clause: `probs` is `softmax_rows`'s result at scale 1.0
-/// (`SoftmaxRowsFwd`); each row's loss carries `row_loss`'s clause.
+/// (`SoftmaxRowsFwd`), and with every row in `row_loss`'s range and every label inside its row, the mean
+/// is finite and within (5 cols + 80 + 4 X + (2 rows + 2)(2 X + 23)) 2^-24 of the mean of the rows'
+/// cross-entropies over the reals (`CrossEntropyMean`, `NodesRows.ce_loss`).
 #[never_panics]
 pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: usize, cols: usize) -> f32
     requires { (length logits.now ≡ rows * cols) × (length probs.old ≡ rows * cols) × (length labels.now ≡ rows) }
-    ensures { SoftmaxRowsFwd rows cols logits.now one probs.new }
+    ensures { SoftmaxRowsFwd rows cols logits.now one probs.new × CrossEntropyMean rows cols logits.now labels.now result }
 {
     softmax_rows(probs, logits, rows, cols, 1.0);
     let mut total = 0.0f32;

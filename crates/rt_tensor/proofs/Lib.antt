@@ -84,6 +84,10 @@ pub mod SoftmaxFwdSum
 pub mod SoftmaxFwdMath
 pub mod CrossEntropyFwdMath
 pub mod SoftmaxFwdMax
+pub mod CrossEntropyMeanMath
+pub mod CrossEntropyFwd
+pub from Rattle.rt_tensor.crate.proofs.CrossEntropyFwd use
+    cpu-cross_entropy-loop-r-init, cpu-cross_entropy-loop-r-preserved, cpu-cross_entropy-returns
 pub mod SoftmaxFwd
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxFwd use
     cpu-softmax_row-loop-c-preserved, cpu-softmax_row-loop-c-2-init, cpu-softmax_row-loop-c-2-preserved,
