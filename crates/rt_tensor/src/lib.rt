@@ -90,6 +90,7 @@ ghost { from native.List use get_elem? as item_at };
 ghost { from native.List use replicate };
 ghost { from RattleIeee.Float use Float };
 ghost { from Rattle.rt_tensor.types use Device as DeviceT };
+ghost { from Rattle.rt_tensor.specs.Calculus.Modulate use cpu_shift };
 
 /// A row-major f32 tensor on one device. On the CPU the storage holds exactly `shape.numel()` values;
 /// the invariant says so, and every constructor and reshape is proved to keep it.
@@ -320,9 +321,12 @@ impl Tensor {
     }
 }
 
-/// The shift window of a modulation: `None` for a negative `shift_at`.
+/// The shift window of a modulation: `None` for a negative `shift_at`. The clause: the window `cpu_shift` names
+/// (`specs/Calculus/Modulate.antt`), the offset as a `usize`.
 #[never_panics]
-pub(crate) fn shift_window(shift_at: i64) -> Option<usize> {
+pub(crate) fn shift_window(shift_at: i64) -> Option<usize>
+    ensures { result ≡ cpu_shift (2 ^ usize_bits) shift_at }
+{
     if shift_at < 0 { None } else { Some(shift_at as usize) }
 }
 

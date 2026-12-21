@@ -956,6 +956,24 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `dout` and `x` with the row's saved mean and reciprocal deviation (`LayerNormBwdElement`). The default tactic proves
   six of the clauses alone; `cross_entropy` stores its loss with `l[0] = ...`, so its answer (`proofs/OpsRows.antt`)
   reads element 0 of the stored list (`set_at`) and lets the tactic finish. The code of the operations is unchanged.
+- **The op layer, the flow operations.** `attention_fwd`, `attention_bwd`, `modulate` and `modulate_bwd_cond`
+  (`crates/rt_tensor/src/ops.rt`) state their results' shapes, that the results are on their inputs' device, and, on
+  the CPU values, the lengths and the kernel's own clause, with the kernel's sizes read off the input shapes (b, t and
+  d from `qkv` [b, t, 3 d] or `x` [b, t, d], c the columns of `cond`). `attention_fwd`: the output [b, t, d] and the
+  saved weights [b heads, t, t] (their `ndim`, `numel` and `rows`, all that `Shape::d3` states) satisfy `AttnFwdOut`
+  under `AttnFwdHyp`, the row clause of `attention_row` on the tokens each query row sees, causal or not.
+  `attention_bwd`: the gradient has qkv's shape and satisfies `AttnGradFull` under `AttnHyp`, every query, key and
+  value gradient the fold of the kernel's rounded terms, a query's or key's within (6 t + 3 dh + 15) 2^-24 and a
+  value's within (2 t + 2) 2^-24 of the size of its terms, plus an underflow part, of the exact formula. `modulate`:
+  every element is `ModOut`, the IEEE result of x (base + scale) + shift, and for finite inputs of magnitude at most
+  2^20 within 2^-22 of the size of its terms plus 2^-148 (1 + |x|) of the exact value, with the shift window that
+  `cpu_shift` (`specs/Calculus/Modulate.antt`) gives for `shift_at`: none for a negative offset, so x's gradient,
+  which `local_gradients` takes with `shift_at = -1`, is `ModOut` without a shift, else the offset as a `usize` (it
+  wraps only from 2^32 on, on a 32-bit target; `cpu_shift-pos`). `modulate_bwd_cond`: a position of the scale window
+  holds `ScaleGrad`, one of the shift window `ShiftGrad` (the folds of g x and of g over the tokens, within (t + 1)
+  2^-23 and t 2^-23 of the sum of their terms' magnitudes, plus t 2^-148 and t 2^-149), any other +0. The default
+  tactic proves the four clauses alone; `shift_window`'s new clause (the window `cpu_shift (2 ^ usize_bits) shift_at`)
+  is answered in `proofs/OpsFlow.antt`, its cast being `modulo` by the address space. The code is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 
