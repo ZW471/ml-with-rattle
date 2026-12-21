@@ -568,3 +568,85 @@ bcast_mid_div_sem-ar a b O M I = refl
 pub bcast_mid_div_sem-inp : (a b O M I : ℕ) (q : ℕ) → (bcast_mid_div_sem a b O M I).inp q ≡ at2 a b q
 unfolding bcast_mid_div_sem bdiv_sem
 bcast_mid_div_sem-inp a b O M I q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub add_sem-n : (a b n : ℕ) → (add_sem a b n).n ≡ n
+unfolding add_sem binary_sem
+add_sem-n a b n = refl
+
+pub add_sem-nin : (a b n : ℕ) (q : ℕ) → (add_sem a b n).nin q ≡ n
+unfolding add_sem binary_sem
+add_sem-nin a b n q = refl
+
+pub sub_sem-n : (a b n : ℕ) → (sub_sem a b n).n ≡ n
+unfolding sub_sem binary_sem
+sub_sem-n a b n = refl
+
+pub sub_sem-nin : (a b n : ℕ) (q : ℕ) → (sub_sem a b n).nin q ≡ n
+unfolding sub_sem binary_sem
+sub_sem-nin a b n q = refl
+
+pub mul_sem-n : (a b n : ℕ) → (mul_sem a b n).n ≡ n
+unfolding mul_sem binary_sem
+mul_sem-n a b n = refl
+
+pub mul_sem-nin : (a b n : ℕ) (q : ℕ) → (mul_sem a b n).nin q ≡ n
+unfolding mul_sem binary_sem
+mul_sem-nin a b n q = refl
+
+pub div_sem-n : (a b n : ℕ) → (div_sem a b n).n ≡ n
+unfolding div_sem bdiv_sem
+div_sem-n a b n = refl
+
+pub div_sem-nin : (a b n : ℕ) (q : ℕ) → (div_sem a b n).nin q ≡ at2 n n q
+unfolding div_sem bdiv_sem
+div_sem-nin a b n q = refl
+
+pub bcast_row_sem-n : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_row_sem a b rows cols g g1 g2 dg).n ≡ rows *ℕ cols
+unfolding bcast_row_sem bcast_sem
+bcast_row_sem-n a b rows cols g g1 g2 dg = refl
+
+pub bcast_row_sem-nin : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_row_sem a b rows cols g g1 g2 dg).nin q ≡ at2 (rows *ℕ cols) cols q
+unfolding bcast_row_sem bcast_sem
+bcast_row_sem-nin a b rows cols g g1 g2 dg q = refl
+
+pub bcast_col_sem-n : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_col_sem a b rows cols g g1 g2 dg).n ≡ rows *ℕ cols
+unfolding bcast_col_sem bcast_sem
+bcast_col_sem-n a b rows cols g g1 g2 dg = refl
+
+pub bcast_col_sem-nin : (a b rows cols : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_col_sem a b rows cols g g1 g2 dg).nin q ≡ at2 (rows *ℕ cols) rows q
+unfolding bcast_col_sem bcast_sem
+bcast_col_sem-nin a b rows cols g g1 g2 dg q = refl
+
+pub bcast_mid_sem-n : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) → (bcast_mid_sem a b O M I g g1 g2 dg).n ≡ O *ℕ (M *ℕ I)
+unfolding bcast_mid_sem bcast_sem
+bcast_mid_sem-n a b O M I g g1 g2 dg = refl
+
+pub bcast_mid_sem-nin : (a b O M I : ℕ) (g g1 g2 : ℝ → ℝ → ℝ) (dg : (u v : ℝ → ℝ) (t0 vu vv : ℝ) → DerivAt (λ t (k : Unit {0}). u t) t0 tt vu → DerivAt (λ t (k : Unit {0}). v t) t0 tt vv → DerivAt (λ t (k : Unit {0}). g (u t) (v t)) t0 tt (g1 (u t0) (v t0) * vu + g2 (u t0) (v t0) * vv)) (q : ℕ) → (bcast_mid_sem a b O M I g g1 g2 dg).nin q ≡ at2 (O *ℕ (M *ℕ I)) (O *ℕ I) q
+unfolding bcast_mid_sem bcast_sem
+bcast_mid_sem-nin a b O M I g g1 g2 dg q = refl
+
+pub bcast_row_div_sem-n : (a b rows cols : ℕ) → (bcast_row_div_sem a b rows cols).n ≡ rows *ℕ cols
+unfolding bcast_row_div_sem bdiv_sem
+bcast_row_div_sem-n a b rows cols = refl
+
+pub bcast_row_div_sem-nin : (a b rows cols : ℕ) (q : ℕ) → (bcast_row_div_sem a b rows cols).nin q ≡ at2 (rows *ℕ cols) cols q
+unfolding bcast_row_div_sem bdiv_sem
+bcast_row_div_sem-nin a b rows cols q = refl
+
+pub bcast_col_div_sem-n : (a b rows cols : ℕ) → (bcast_col_div_sem a b rows cols).n ≡ rows *ℕ cols
+unfolding bcast_col_div_sem bdiv_sem
+bcast_col_div_sem-n a b rows cols = refl
+
+pub bcast_col_div_sem-nin : (a b rows cols : ℕ) (q : ℕ) → (bcast_col_div_sem a b rows cols).nin q ≡ at2 (rows *ℕ cols) rows q
+unfolding bcast_col_div_sem bdiv_sem
+bcast_col_div_sem-nin a b rows cols q = refl
+
+pub bcast_mid_div_sem-n : (a b O M I : ℕ) → (bcast_mid_div_sem a b O M I).n ≡ O *ℕ (M *ℕ I)
+unfolding bcast_mid_div_sem bdiv_sem
+bcast_mid_div_sem-n a b O M I = refl
+
+pub bcast_mid_div_sem-nin : (a b O M I : ℕ) (q : ℕ) → (bcast_mid_div_sem a b O M I).nin q ≡ at2 (O *ℕ (M *ℕ I)) (O *ℕ I) q
+unfolding bcast_mid_div_sem bdiv_sem
+bcast_mid_div_sem-nin a b O M I q = refl

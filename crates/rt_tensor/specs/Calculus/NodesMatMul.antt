@@ -371,3 +371,21 @@ matmul_batched_sem-ar a b ta tb B M K N shared = refl
 pub matmul_batched_sem-inp : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (q : ℕ) → (matmul_batched_sem a b ta tb B M K N shared).inp q ≡ pos2 q a b
 unfolding matmul_batched_sem
 matmul_batched_sem-inp a b ta tb B M K N shared q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub matmul_sem-n : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) → (matmul_sem a b ta tb M K N).n ≡ M *ℕ N
+unfolding matmul_sem
+matmul_sem-n a b ta tb M K N = refl
+
+pub matmul_sem-nin : (a b : ℕ) (ta tb : Bool) (M K N : ℕ) (q : ℕ) → (matmul_sem a b ta tb M K N).nin q ≡ pos2 q (M *ℕ K) (K *ℕ N)
+unfolding matmul_sem
+matmul_sem-nin a b ta tb M K N q = refl
+
+pub matmul_batched_sem-n : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) → (matmul_batched_sem a b ta tb B M K N shared).n ≡ B *ℕ (M *ℕ N)
+unfolding matmul_batched_sem
+matmul_batched_sem-n a b ta tb B M K N shared = refl
+
+pub matmul_batched_sem-nin : (a b : ℕ) (ta tb : Bool) (B M K N : ℕ) (shared : Bool) (q : ℕ) → (matmul_batched_sem a b ta tb B M K N shared).nin q ≡ pos2 q (B *ℕ (M *ℕ K)) (bcount shared B (K *ℕ N))
+unfolding matmul_batched_sem
+matmul_batched_sem-nin a b ta tb B M K N shared q = refl

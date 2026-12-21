@@ -43,6 +43,8 @@ pub(crate) enum Op {
 
 pub(crate) struct Node {
     value: Tensor,
+    /// The value's shape when the node was made; it stays when `backward` frees the value.
+    shape: Shape,
     grad: Option<Tensor>,
     op: Op,
     needs_grad: bool,
@@ -50,20 +52,23 @@ pub(crate) struct Node {
     freed: bool,
 }
 
-ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at, flags_ok, needs_from, needs_at, needs_below };
+ghost { from Rattle.rt_nn.specs use ordered, inputs_below, unfreed_below, freed_at, flags_ok, needs_from, needs_at, needs_below, leaves_below, op_at };
+ghost { from Rattle.rt_nn.specs.Chain use sizes_ok, size_rule, dims_of, dims_at };
 
 /// The nodes of a graph are an arena: the parameters are a prefix of `persistent` nodes that `backward`
 /// never frees, every node's inputs are earlier nodes (so `backward`, walking down, has a node's
-/// whole gradient before it propagates it), every parameter needs a gradient, and every operation's
-/// `needs_grad` flag is the or of its inputs' (so a node without one depends on no parameter). The
-/// invariant says so, and every method is proved to keep it.
+/// whole gradient before it propagates it), every parameter needs a gradient and is a leaf, every
+/// operation's `needs_grad` flag is the or of its inputs' (so a node without one depends on no
+/// parameter), and every node's recorded shape agrees with its operation and its inputs' shapes (so
+/// the chain rule's coordinate counts agree). The invariant says so, and every method is proved to
+/// keep it.
 pub struct Graph {
     nodes: Vec<Node>,
     persistent: usize,
     /// The name of each parameter, in creation order: what checkpoints record and load by.
     names: Vec<String>,
     pub device: Device,
-    ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes × flags_ok nodes × needs_below persistent nodes },
+    ghost arena: { (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes × flags_ok nodes × needs_below persistent nodes × leaves_below persistent nodes × sizes_ok nodes },
 }
 
 impl Graph {
@@ -77,11 +82,209 @@ impl Graph {
     /// what the operation's inputs give (any flag for a leaf).
     fn push(&mut self, value: Tensor, op: Op, needs_grad: bool) -> Var
         requires { inputs_below op (length self.old.nodes) × needs_from (needs_at self.old.nodes) op needs_grad }
-        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) × (needs_at self.new.nodes (length self.old.nodes) ≡ needs_grad) }
+        ensures { (result.field-0 ≡ length self.old.nodes) × (length self.new.nodes ≡ length self.old.nodes + 1) × (self.new.persistent ≡ self.old.persistent) × (freed_at self.new.nodes (length self.old.nodes) ≡ false) × (needs_at self.new.nodes (length self.old.nodes) ≡ needs_grad) × (op_at self.new.nodes (length self.old.nodes) ≡ op) }
     {
         assert!(value.device() == self.device, "the graph's tensors must all be on {:?}", self.device);
-        self.nodes.push(Node { value, grad: None, op, needs_grad, freed: false });
+        let shape = value.shape;
+        self.check_sizes(&op, shape);
+        self.nodes.push(Node { value, shape, grad: None, op, needs_grad, freed: false });
         Var(self.nodes.len() - 1)
+    }
+
+    /// Checks that a new node's sizes agree with its operation and with its inputs' recorded shapes, as
+    /// the chain rule's semantics counts them (`size_rule` in `specs/Chain.antt`). The ops of `ops.rs`
+    /// have checked the same while computing the value, so this fails only for an input whose value
+    /// `backward` has freed.
+    fn check_sizes(&self, op: &Op, s: Shape)
+        ensures { size_rule op.now (dims_of s) (dims_at self.now.nodes) }
+    {
+        match op {
+            Op::Leaf => {
+                return;
+            }
+            Op::Binary { op: _, a, b } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.numel() == sa.numel(), "binary: sizes");
+                assert!(s.numel() == sb.numel(), "binary: sizes");
+                return;
+            }
+            Op::BcastRow { op: _, a, b } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.rows() * s.cols() == s.numel(), "bcast_row: sizes");
+                assert!(s.rows() * s.cols() == sa.numel(), "bcast_row: sizes");
+                assert!(s.cols() == sb.numel(), "bcast_row: sizes");
+                return;
+            }
+            Op::BcastCol { op: _, a, b } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.rows() * s.cols() == s.numel(), "bcast_col: sizes");
+                assert!(s.rows() * s.cols() == sa.numel(), "bcast_col: sizes");
+                assert!(s.rows() == sb.numel(), "bcast_col: sizes");
+                return;
+            }
+            Op::BcastMid { op: _, a, b } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == s.numel(), "bcast_mid: sizes");
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == sa.numel(), "bcast_mid: sizes");
+                assert!(s.dim(0) * s.dim(2) == sb.numel(), "bcast_mid: sizes");
+                return;
+            }
+            Op::Unary { op: _, x, p0: _, p1: _ } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(s.numel() == sx.numel(), "unary: sizes");
+                return;
+            }
+            Op::Glu { x } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(s.rows() * s.cols() == s.numel(), "glu: sizes");
+                assert!(s.rows() * (s.cols() + s.cols()) == sx.numel(), "glu: sizes");
+                return;
+            }
+            Op::MatMul { a, b, ta, tb: _ } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.dim(0) * s.dim(1) == s.numel(), "matmul: sizes");
+                if *ta {
+                    assert!(s.dim(0) * sa.dim(0) == sa.numel(), "matmul: sizes");
+                    assert!(sa.dim(0) * s.dim(1) == sb.numel(), "matmul: sizes");
+                    return;
+                }
+                assert!(s.dim(0) * sa.dim(1) == sa.numel(), "matmul: sizes");
+                assert!(sa.dim(1) * s.dim(1) == sb.numel(), "matmul: sizes");
+                return;
+            }
+            Op::MatMulBatched { a, b, ta, tb: _ } => {
+                let sa = self.nodes[a.0].shape;
+                let sb = self.nodes[b.0].shape;
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == s.numel(), "matmul_batched: sizes");
+                if *ta {
+                    assert!(s.dim(0) * (s.dim(1) * sa.dim(1)) == sa.numel(), "matmul_batched: sizes");
+                    if sb.ndim() == 2 {
+                        assert!(sa.dim(1) * s.dim(2) == sb.numel(), "matmul_batched: sizes");
+                        return;
+                    }
+                    assert!(s.dim(0) * (sa.dim(1) * s.dim(2)) == sb.numel(), "matmul_batched: sizes");
+                    return;
+                }
+                assert!(s.dim(0) * (s.dim(1) * sa.dim(2)) == sa.numel(), "matmul_batched: sizes");
+                if sb.ndim() == 2 {
+                    assert!(sa.dim(2) * s.dim(2) == sb.numel(), "matmul_batched: sizes");
+                    return;
+                }
+                assert!(s.dim(0) * (sa.dim(2) * s.dim(2)) == sb.numel(), "matmul_batched: sizes");
+                return;
+            }
+            Op::SumAll { x: _ } => {
+                assert!(1 == s.numel(), "sum_all: sizes");
+                return;
+            }
+            Op::MeanAll { x: _ } => {
+                assert!(1 == s.numel(), "mean_all: sizes");
+                return;
+            }
+            Op::SumRows { x } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(sx.rows() == s.numel(), "sum_rows: sizes");
+                assert!(sx.rows() * sx.cols() == sx.numel(), "sum_rows: sizes");
+                return;
+            }
+            Op::SumCols { x } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(sx.cols() == s.numel(), "sum_cols: sizes");
+                assert!(sx.rows() * sx.cols() == sx.numel(), "sum_cols: sizes");
+                return;
+            }
+            Op::SumMid { x } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(sx.dim(0) * sx.dim(2) == s.numel(), "sum_mid: sizes");
+                assert!(sx.dim(0) * (sx.dim(1) * sx.dim(2)) == sx.numel(), "sum_mid: sizes");
+                return;
+            }
+            Op::Softmax { x, scale: _, causal: _ } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(s.rows() * s.cols() == s.numel(), "softmax: sizes");
+                assert!(s.rows() * s.cols() == sx.numel(), "softmax: sizes");
+                return;
+            }
+            Op::CrossEntropy { logits, labels: _, probs: _ } => {
+                let sl = self.nodes[logits.0].shape;
+                assert!(1 == s.numel(), "cross_entropy: sizes");
+                assert!(sl.rows() * sl.cols() == sl.numel(), "cross_entropy: sizes");
+                return;
+            }
+            Op::Attention { qkv, heads: _, scale: _, weights: _, causal: _ } => {
+                let sq = self.nodes[qkv.0].shape;
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == s.numel(), "attention: sizes");
+                assert!(s.dim(0) * (s.dim(1) * (3 * s.dim(2))) == sq.numel(), "attention: sizes");
+                return;
+            }
+            Op::Modulate { x, cond, scale_at: _, shift_at: _, base: _ } => {
+                let sx = self.nodes[x.0].shape;
+                let sc = self.nodes[cond.0].shape;
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == s.numel(), "modulate: sizes");
+                assert!(s.dim(0) * (s.dim(1) * s.dim(2)) == sx.numel(), "modulate: sizes");
+                assert!(s.dim(0) * sc.dim(1) == sc.numel(), "modulate: sizes");
+                return;
+            }
+            Op::LayerNorm { x, mean: _, rstd: _, eps: _ } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(s.rows() * s.cols() == s.numel(), "layernorm: sizes");
+                assert!(s.rows() * s.cols() == sx.numel(), "layernorm: sizes");
+                return;
+            }
+            Op::Transpose { x } => {
+                let sx = self.nodes[x.0].shape;
+                if sx.ndim() == 2 {
+                    assert!(1 * (sx.dim(1) * sx.dim(0)) == s.numel(), "transpose: sizes");
+                    assert!(1 * (sx.dim(0) * sx.dim(1)) == sx.numel(), "transpose: sizes");
+                    return;
+                }
+                assert!(sx.dim(0) * (sx.dim(2) * sx.dim(1)) == s.numel(), "transpose: sizes");
+                assert!(sx.dim(0) * (sx.dim(1) * sx.dim(2)) == sx.numel(), "transpose: sizes");
+                return;
+            }
+            Op::Permute4 { x, perm } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(sx.dim(perm[0]) * sx.dim(perm[1]) * sx.dim(perm[2]) * sx.dim(perm[3]) == s.numel(), "permute4: sizes");
+                assert!(sx.dim(0) * sx.dim(1) * sx.dim(2) * sx.dim(3) == sx.numel(), "permute4: sizes");
+                return;
+            }
+            Op::Reshape { x } => {
+                let sx = self.nodes[x.0].shape;
+                assert!(s.numel() == sx.numel(), "reshape: sizes");
+                return;
+            }
+            Op::Gather { table, idx } => {
+                let st = self.nodes[table.0].shape;
+                assert!(idx.len() * st.cols() == s.numel(), "gather: sizes");
+                assert!(st.rows() * st.cols() == st.numel(), "gather: sizes");
+                return;
+            }
+            Op::ScatterAdd { src, idx } => {
+                let ss = self.nodes[src.0].shape;
+                assert!(s.rows() * ss.cols() == s.numel(), "scatter_add: sizes");
+                assert!(idx.len() * ss.cols() == ss.numel(), "scatter_add: sizes");
+                return;
+            }
+            Op::Patchify { x, p } => {
+                let sx = self.nodes[x.0].shape;
+                let p = *p;
+                assert!(sx.dim(0) * (sx.dim(2) / p * (sx.dim(3) / p * (sx.dim(1) * (p * p)))) == s.numel(), "patchify: sizes");
+                assert!(sx.dim(0) * (sx.dim(2) / p * (sx.dim(3) / p * (sx.dim(1) * (p * p)))) == sx.numel(), "patchify: sizes");
+                return;
+            }
+            Op::Unpatchify { x, p } => {
+                let sx = self.nodes[x.0].shape;
+                let p = *p;
+                assert!(s.dim(0) * (s.dim(2) / p * (s.dim(3) / p * (s.dim(1) * (p * p)))) == s.numel(), "unpatchify: sizes");
+                assert!(s.dim(0) * (s.dim(2) / p * (s.dim(3) / p * (s.dim(1) * (p * p)))) == sx.numel(), "unpatchify: sizes");
+                return;
+            }
+        }
     }
 
     /// A trainable parameter with a unique name, such as `first.weight` (layers name theirs the way

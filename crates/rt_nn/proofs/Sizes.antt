@@ -1,0 +1,18 @@
+-- The goal of `Graph::check_sizes` that the default tactic leaves open: in the `permute4` arm, the size
+-- rule reads the permutation's entries with `get_or`, the code with an index; `get_or-some` ties them.
+from RattleGenerated.Prelude use ThisTarget
+mod Sizes ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_nn.crate.needs use graph-impl-Graph-check_sizes-returns-in-Permute4-goal
+from Rattle.rt_nn.crate.proofs use default_tactic
+from Rattle.rt_nn.specs use get_or-some
+from native.List use get_or
+from std.Path use ◌≡◌
+
+pub graph-impl-Graph-check_sizes-returns-in-Permute4 {𝓁} : graph-impl-Graph-check_sizes-returns-in-Permute4-goal {𝓁}
+graph-impl-Graph-check_sizes-returns-in-Permute4 known =
+    let e0 : get_or known.in-Permute4.perm 0 0 ≡ known.element-perm.value = get_or-some known.in-Permute4.perm 0 known.element-perm.value 0 known.element-perm.is in
+    let e1 : get_or known.in-Permute4.perm 1 0 ≡ known.element-perm-2.value = get_or-some known.in-Permute4.perm 1 known.element-perm-2.value 0 known.element-perm-2.is in
+    let e2 : get_or known.in-Permute4.perm 2 0 ≡ known.element-perm-3.value = get_or-some known.in-Permute4.perm 2 known.element-perm-3.value 0 known.element-perm-3.is in
+    let e3 : get_or known.in-Permute4.perm 3 0 ≡ known.element-perm-4.value = get_or-some known.in-Permute4.perm 3 known.element-perm-4.value 0 known.element-perm-4.is in
+    grind default_tactic

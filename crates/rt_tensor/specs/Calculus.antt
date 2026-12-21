@@ -51,6 +51,8 @@ pub mod NodesRows
 pub mod NodesFlow
 pub mod Attention
 pub mod AttentionBwd
+pub mod NodesCausal
+pub mod NodesPermute
 
 -- -1.0
 abbrev pub minus_one : Float

@@ -336,3 +336,33 @@ What we learned stating and proving that the backward kernels are derivatives (`
   cannot see the crate's `Op`, so the mathematics was done there over an abstract `NodeSem` and the
   dispatch on `Op` only in the Bazel dev loop; six scratch copies let six agents prove the operation
   families in parallel.
+- **Closing the chain rule's gaps, December 2026.** What covering the causal softmax and every
+  `permute4`, and making "every parameter is a leaf" an invariant, taught. A condition that does not
+  depend on the inputs' values (a permutation's entries are a permutation) can still be a domain
+  condition: `Dom = λ ins. PermOk p × Unit {1}`; a non-permutation then leaves no curve at all, as a zero
+  divisor does, and the theorem needs no coverage hypothesis. A prefix whose length depends on the flat
+  index (row `r` of a causal softmax sees `r % cols + 1` columns) is best written with the length as
+  `suc m` and the positivity proof a function of `m` (`psoft s y m j = softmax s y (suc m)
+  (zero-lt-suc m) j`), so that rewriting `m` keeps the term well typed; `rw (flat-div r c lc)` on a goal
+  that holds the abbrev `cgrad` unfolded it and left the masked `cprob` taken apart, while `ap (λ q. …)
+  (flat-div r c lc)` with an explicit motive (`cgrad-at`) rewrote just the row. A reindexing between two
+  index sets of different descriptions (`d0 d1 d2 d3` against `d (p 0) … d (p 3)`) is easier with the two
+  counts kept apart (`sum-perm2`) than with a proof that the two products are equal; the mixed-radix
+  bijection is four lemmas on `enc`/`dig` with digits as functions `ℕ → ℕ`, and the pigeonhole step
+  for four distinct values below 4 is one `omega` over nine disequalities. Turning a hypothesis into an
+  invariant was cheap where it mirrored one already there: `leaves_below` copies `needs_below` (grow,
+  snoc, `set` with the same operation, `take`), `push` gained the `ensures` `op_at self.new.nodes (length
+  self.old.nodes) ≡ op` (a moved, non-`Copy` argument may be named in an `ensures`), and with the four
+  lemmas and `op_at-snoc` in the ruleset the default tactic closed every method's invariant goal with no
+  hand proof. The sizes took more: `backward` frees a value by replacing it with an empty `[0]` tensor,
+  so the sizes are read from a shape each node records (`Node::shape`), and since `ops.rs` states
+  nothing about its outputs' shapes, `push` checks one rule per operation at run time (`check_sizes`, a
+  `match` with an explicit `return;` in every arm, so each arm is its own goal). Its asserts of
+  products of `Shape` accessors (`s.rows() * s.cols() == sa.numel()`) are what the rule states over
+  the recorded sizes, and the default tactic proved 25 of the 26 arms from them, reading `dims_at nodes
+  i` through the index read's `get_elem?` fact; the `permute4` arm reads `perm[j]` by index, so its
+  answer hands the tactic `get_or perm j 0 ≡ v` (`get_or-some`) for the four entries as `let`s before
+  `grind default_tactic`. The rule's semantics side needed `-n` and `-nin` lemmas next to every
+  constructor's `-ar` (one line each, `refl` under the same `unfolding`), and an extensionality lemma
+  per variant (`size_rule-ext`, a `rw` per input, like `needs_from-ext`) so that appending a node keeps
+  the earlier nodes' rules.

@@ -497,3 +497,37 @@ layernorm_sem-ar x rows cols eps = refl
 pub layernorm_sem-inp : (x rows cols : ℕ) (eps : ℝ) (q : ℕ) → (layernorm_sem x rows cols eps).inp q ≡ x
 unfolding layernorm_sem
 layernorm_sem-inp x rows cols eps q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub softmax_sem-n : (x rows cols : ℕ) (s : ℝ) → (softmax_sem x rows cols s).n ≡ rows *ℕ cols
+unfolding softmax_sem
+softmax_sem-n x rows cols s = refl
+
+pub softmax_sem-nin : (x rows cols : ℕ) (s : ℝ) (q : ℕ) → (softmax_sem x rows cols s).nin q ≡ rows *ℕ cols
+unfolding softmax_sem
+softmax_sem-nin x rows cols s q = refl
+
+pub cross_entropy_sem-n : (x rows cols : ℕ) (lab : ℕ → ℕ) → (cross_entropy_sem x rows cols lab).n ≡ 1
+unfolding cross_entropy_sem
+cross_entropy_sem-n x rows cols lab = refl
+
+pub cross_entropy_sem-nin : (x rows cols : ℕ) (lab : ℕ → ℕ) (q : ℕ) → (cross_entropy_sem x rows cols lab).nin q ≡ rows *ℕ cols
+unfolding cross_entropy_sem
+cross_entropy_sem-nin x rows cols lab q = refl
+
+pub glu_sem-n : (x rows cols : ℕ) → (glu_sem x rows cols).n ≡ rows *ℕ cols
+unfolding glu_sem
+glu_sem-n x rows cols = refl
+
+pub glu_sem-nin : (x rows cols : ℕ) (q : ℕ) → (glu_sem x rows cols).nin q ≡ rows *ℕ (cols +ℕ cols)
+unfolding glu_sem
+glu_sem-nin x rows cols q = refl
+
+pub layernorm_sem-n : (x rows cols : ℕ) (eps : ℝ) → (layernorm_sem x rows cols eps).n ≡ rows *ℕ cols
+unfolding layernorm_sem
+layernorm_sem-n x rows cols eps = refl
+
+pub layernorm_sem-nin : (x rows cols : ℕ) (eps : ℝ) (q : ℕ) → (layernorm_sem x rows cols eps).nin q ≡ rows *ℕ cols
+unfolding layernorm_sem
+layernorm_sem-nin x rows cols eps q = refl

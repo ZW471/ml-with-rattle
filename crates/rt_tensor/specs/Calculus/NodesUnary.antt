@@ -83,3 +83,13 @@ unary_sem-ar x n f f' df = refl
 pub unary_sem-inp : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) (q : ℕ) → (unary_sem x n f f' df).inp q ≡ x
 unfolding unary_sem
 unary_sem-inp x n f f' df q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub unary_sem-n : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) → (unary_sem x n f f' df).n ≡ n
+unfolding unary_sem
+unary_sem-n x n f f' df = refl
+
+pub unary_sem-nin : (x n : ℕ) (f f' : ℝ → ℝ) (df : (u : ℝ) → DerivAt (λ y (k : Unit {0}). f y) u tt (f' u)) (q : ℕ) → (unary_sem x n f f' df).nin q ≡ n
+unfolding unary_sem
+unary_sem-nin x n f f' df q = refl

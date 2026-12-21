@@ -2,8 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_nn.crate.given use graph-impl-Graph-reset-given, graph-impl-Graph-zero_grad-given, graph-impl-Graph-backward-given
-from Rattle.rt_nn.specs use ordered, unfreed_below, flags_ok, needs_below
-from Rattle.rt_nn.specs.Chain use ChainAt
+from Rattle.rt_nn.specs use ordered, unfreed_below, flags_ok, needs_below, leaves_below
+from Rattle.rt_nn.specs.Chain use ChainAt, sizes_ok
 from Rattle.rt_nn.types use graph-Node as Node
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from RattleGenerated.Prelude use List
@@ -12,12 +12,13 @@ from std.Path use ◌≡◌
 
 -- The arena's invariant as a loop carries it: the node count and the parameter count as on entry, and
 -- the parameters a prefix, the nodes ordered, no parameter freed, the flags as the forward methods
--- computed them, every parameter needing a gradient.
+-- computed them, every parameter needing a gradient and being a leaf, every node's sizes agreeing
+-- with its operation.
 abbrev pub arena_inv : List Node → ℕ → List Node → ℕ → Type 0
 arena_inv nodes persistent nodes0 persistent0 =
     (length nodes ≡ length nodes0) × (persistent ≡ persistent0)
     × (persistent ≤ length nodes) × ordered nodes × unfreed_below persistent nodes
-    × flags_ok nodes × needs_below persistent nodes
+    × flags_ok nodes × needs_below persistent nodes × leaves_below persistent nodes × sizes_ok nodes
 
 -- A loop that changes nodes one at a time keeps the arena's invariant.
 abbrev pub graph-impl-Graph-reset {𝓁} : graph-impl-Graph-reset-given {𝓁, _}

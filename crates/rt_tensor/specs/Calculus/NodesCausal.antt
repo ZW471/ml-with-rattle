@@ -1,0 +1,175 @@
+-- The causal softmax over the rows of a [rows, cols] tensor (`Graph::softmax_causal`; the kernels
+-- `softmax_causal` and `softmax_rows_bwd`): the rows are square blocks of `cols` rows each, and row r
+-- sees its columns j ≤ r % cols. Its output there is the softmax of the scaled scores of that prefix,
+-- and exactly 0 past it; its backward is the softmax backward of the row with those outputs, which is
+-- the softmax backward of the prefix and 0 on the masked columns. The chain-rule lemma is the
+-- prefix's curve lemma (`Curves.softmax_curve`) summed over the rows, the masked terms dropped with
+-- `sum-mask`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from native.Nat use lt_of_lt_of_le, mod-lt
+from native.Bool use ltb, ltb-eq-true_iff
+from reals.Analysis.Partial use DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Sum use sum
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.Curves use softmax_curve
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use mul-cond, sum-mask
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-div, flat-lt, flat-mod, row-lt, softmax-cong, zero_plus
+from Rattle.rt_tensor.specs.Calculus.Rows use DerivAt-fun, softmax
+from Rattle.rt_tensor.specs.Calculus.Sigmoid use DerivAt-sum
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt, sum-rect
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. the prefix a row sees, and the masked row
+
+pub zero-lt-suc : (m : ℕ) → zero <ℕ suc m
+zero-lt-suc m = omega
+
+-- the softmax of the first m + 1 of the values y, at column j
+abbrev pub psoft : (s : ℝ) (y : ℕ → ℝ) (m j : ℕ) → ℝ
+psoft s y m j = softmax s y (suc m) (zero-lt-suc m) j
+
+-- the output at flat index k (row k / cols, column k % cols): the softmax of the scaled prefix of
+-- (k / cols) % cols + 1 columns at the column, and 0 past the prefix
+abbrev pub cprob : (s : ℝ) (X : RT) (cols k : ℕ) → ℝ
+cprob s X cols k =
+    cond (ltb (k %ℕ cols) (suc ((k /ℕ cols) %ℕ cols))) (psoft s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) ((k /ℕ cols) %ℕ cols) (k %ℕ cols)) 𝟘
+
+-- the backward the kernel computes from the output: s y_k (dout_k - sum_j dout_j y_j) over the row
+abbrev pub cgrad : (s : ℝ) (X dout : RT) (cols k : ℕ) → ℝ
+cgrad s X dout cols k =
+    s * cprob s X cols k * (dout k - sum (λ j. dout (k /ℕ cols *ℕ cols +ℕ j) * cprob s X cols (k /ℕ cols *ℕ cols +ℕ j)) cols)
+
+-- the output at (r, j)
+pub cprob-at : (s : ℝ) (X : RT) (cols r j : ℕ) → j <ℕ cols
+    → cprob s X cols (r *ℕ cols +ℕ j) ≡ cond (ltb j (suc (r %ℕ cols))) (psoft s (λ i. X (r *ℕ cols +ℕ i)) (r %ℕ cols) j) 𝟘
+cprob-at s X cols r j lj = rw (flat-div r j lj, flat-mod r j lj) refl
+
+-- the prefix of row r lies in the row
+pub prefix-le : (cols r : ℕ) → zero <ℕ cols → suc (r %ℕ cols) ≤ℕ cols
+prefix-le cols r cp = mod-lt r cp
+
+-- the row's dot product of dout with its outputs is the prefix's
+pub crow-dot : (s : ℝ) (X dout : RT) (cols r : ℕ) → zero <ℕ cols
+    → sum (λ j. dout (r *ℕ cols +ℕ j) * cprob s X cols (r *ℕ cols +ℕ j)) cols
+      ≡ sum (λ j. dout (r *ℕ cols +ℕ j) * psoft s (λ i. X (r *ℕ cols +ℕ i)) (r %ℕ cols) j) (suc (r %ℕ cols))
+crow-dot s X dout cols r cp =
+    sum-ext-lt _ _ cols (λ j lj. ap (λ u. dout (r *ℕ cols +ℕ j) * u) (cprob-at s X cols r j lj) ∙ mul-cond _ _ _)
+      ∙ sym (sum-mask _ (suc (r %ℕ cols)) cols (prefix-le cols r cp))
+
+-- the weighted output of the node, as the rows' prefixes
+pub causal-rows : (s : ℝ) (rows cols : ℕ) (X dout : RT) → zero <ℕ cols
+    → sum (λ k. dout k * cprob s X cols k) (rows *ℕ cols)
+      ≡ sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * psoft s (λ i. X (r *ℕ cols +ℕ i)) (r %ℕ cols) j) (suc (r %ℕ cols))) rows
+causal-rows s rows cols X dout cp =
+    sum-rect (λ k. dout k * cprob s X cols k) rows cols
+      ∙ sum-ext-lt _ _ rows (λ r l. crow-dot s X dout cols r cp)
+
+-- ---- 2. the gradient, as the rows' prefixes
+
+-- one coordinate: a masked column contributes nothing, an unmasked one the prefix's term
+pub cmask-point : (b : Bool) (s P g Df D v : ℝ) → Df ≡ D
+    → v * (s * cond b P 𝟘 * (g - Df)) ≡ cond b (s * P * (g - D) * v) 𝟘
+cmask-point true s P g Df D v e = ap (λ u. v * (s * P * (g - u))) e ∙ swap s P g D v
+  where
+    swap : (s P g D v : ℝ) → v * (s * P * (g - D)) ≡ s * P * (g - D) * v
+    swap = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+cmask-point false s P g Df D v e = vanish v s g Df
+  where
+    vanish : (v s g Df : ℝ) → v * (s * 𝟘 * (g - Df)) ≡ 𝟘
+    vanish = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- the node's gradient at (r, c), with the row read back from the flat index
+pub cgrad-at : (s : ℝ) (X dout : RT) (cols r c : ℕ) → c <ℕ cols
+    → cgrad s X dout cols (r *ℕ cols +ℕ c)
+      ≡ s * cprob s X cols (r *ℕ cols +ℕ c) * (dout (r *ℕ cols +ℕ c) - sum (λ j. dout (r *ℕ cols +ℕ j) * cprob s X cols (r *ℕ cols +ℕ j)) cols)
+cgrad-at s X dout cols r c lc =
+    ap (λ q. s * cprob s X cols (r *ℕ cols +ℕ c) * (dout (r *ℕ cols +ℕ c) - sum (λ j. dout (q *ℕ cols +ℕ j) * cprob s X cols (q *ℕ cols +ℕ j)) cols))
+      (flat-div r c lc)
+
+-- the dot product of the velocities with the node's gradient, as the rows' prefixes
+pub causal-vjp-rows : (s : ℝ) (rows cols : ℕ) (X v dout : RT) → zero <ℕ cols
+    → sum (λ r. sum (λ i. s * psoft s (λ j. X (r *ℕ cols +ℕ j)) (r %ℕ cols) i
+                          * (dout (r *ℕ cols +ℕ i) - sum (λ j. dout (r *ℕ cols +ℕ j) * psoft s (λ j. X (r *ℕ cols +ℕ j)) (r %ℕ cols) j) (suc (r %ℕ cols)))
+                          * v (r *ℕ cols +ℕ i)) (suc (r %ℕ cols))) rows
+      ≡ 𝟘 + sum (λ k. v k * cgrad s X dout cols k) (rows *ℕ cols)
+causal-vjp-rows s rows cols X v dout cp =
+    sym (zero_plus _
+      ∙ sum-rect (λ k. v k * cgrad s X dout cols k) rows cols
+      ∙ sum-ext-lt _ _ rows (λ r l.
+          sum-ext-lt _ _ cols (λ c lc.
+            ap (λ u. v (r *ℕ cols +ℕ c) * u) (cgrad-at s X dout cols r c lc)
+              ∙ ap (λ u. v (r *ℕ cols +ℕ c) * (s * u * (dout (r *ℕ cols +ℕ c)
+                      - sum (λ j. dout (r *ℕ cols +ℕ j) * cprob s X cols (r *ℕ cols +ℕ j)) cols)))
+                  (cprob-at s X cols r c lc)
+              ∙ cmask-point _ s _ _ _ _ _ (crow-dot s X dout cols r cp))
+            ∙ sym (sum-mask _ (suc (r %ℕ cols)) cols (prefix-le cols r cp))))
+
+-- ---- 3. the forward formula reads only the input's coordinates
+
+pub cprob-cong : (s : ℝ) (X X' : RT) (rows cols k : ℕ) → k <ℕ rows *ℕ cols
+    → ((c : ℕ) → c <ℕ rows *ℕ cols → X c ≡ X' c) → cprob s X cols k ≡ cprob s X' cols k
+cprob-cong s X X' rows cols k kn h = go (ltb (k %ℕ cols) (suc ((k /ℕ cols) %ℕ cols))) refl
+  where
+    go : (b : Bool) → ltb (k %ℕ cols) (suc ((k /ℕ cols) %ℕ cols)) ≡ b → cprob s X cols k ≡ cprob s X' cols k
+    go true e =
+        rw e (softmax-cong s _ _ (suc ((k /ℕ cols) %ℕ cols)) (zero-lt-suc _) (zero-lt-suc _)
+          (λ j lj. h _ (flat-lt (k /ℕ cols) j (row-lt k kn) (lt_of_lt_of_le lj (prefix-le cols (k /ℕ cols) (cols-pos k kn)))))
+          (k %ℕ cols) ((ltb-eq-true_iff _ _).0 e))
+    go false e = rw e refl
+
+-- ---- 4. the node: x [rows, cols] (input 0, rows a whole number of square blocks) to the masked rows
+
+pub softmax_causal_sem : (x rows cols : ℕ) (s : ℝ) → NodeSem
+unfolding sum
+softmax_causal_sem x rows cols s = record {
+  ar = 1;
+  inp = λ p. x;
+  n = rows *ℕ cols;
+  nin = λ p. rows *ℕ cols;
+  Dom = λ ins. (zero <ℕ cols) × Unit {1};
+  Sm = λ ins. Unit {1};
+  fwd = λ ins d k. cprob s (ins 0) cols k;
+  vjp = λ ins d sm dout p k. cgrad s (ins 0) dout cols k;
+  fwd_cong = λ ins ins' d d' e k kn. cprob-cong s (ins 0) (ins' 0) rows cols k kn (λ c lc. e 0 c omega lc);
+  lemma = λ ins v t0 dom sm dv dout.
+    DerivAt-same _ t0 tt _ _ (causal-vjp-rows s rows cols (λ c. ins 0 c t0) (v 0) dout (dom t0).0)
+      (DerivAt-fun
+        (λ t. sum (λ k. dout k * cprob s (λ c. ins 0 c t) cols k) (rows *ℕ cols))
+        (λ t. sum (λ r. sum (λ j. dout (r *ℕ cols +ℕ j) * psoft s (λ i. ins 0 (r *ℕ cols +ℕ i) t) (r %ℕ cols) j) (suc (r %ℕ cols))) rows)
+        t0 _
+        (λ t. causal-rows s rows cols (λ c. ins 0 c t) dout (dom t).0)
+        (DerivAt-sum
+          (λ r t. sum (λ j. dout (r *ℕ cols +ℕ j) * psoft s (λ i. ins 0 (r *ℕ cols +ℕ i) t) (r %ℕ cols) j) (suc (r %ℕ cols)))
+          _ t0 rows
+          (λ r l. softmax_curve s (λ i t. ins 0 (r *ℕ cols +ℕ i) t) (λ j. dout (r *ℕ cols +ℕ j)) (λ i. v 0 (r *ℕ cols +ℕ i))
+            (suc (r %ℕ cols)) (zero-lt-suc (r %ℕ cols)) t0
+            (λ j lj. dv 0 (r *ℕ cols +ℕ j) omega
+              (flat-lt r j l (lt_of_lt_of_le lj (prefix-le cols r (dom t0).0))))))); }
+
+-- ---- the input positions, for the graph-level dispatch (`rt_nn`'s Chain)
+
+pub softmax_causal_sem-ar : (x rows cols : ℕ) (s : ℝ) → (softmax_causal_sem x rows cols s).ar ≡ 1
+unfolding softmax_causal_sem
+softmax_causal_sem-ar x rows cols s = refl
+
+pub softmax_causal_sem-inp : (x rows cols : ℕ) (s : ℝ) (q : ℕ) → (softmax_causal_sem x rows cols s).inp q ≡ x
+unfolding softmax_causal_sem
+softmax_causal_sem-inp x rows cols s q = refl
+
+-- ---- the coordinate counts of each constructor, for the graph-level size rules (`rt_nn`'s Chain)
+
+pub softmax_causal_sem-n : (x rows cols : ℕ) (s : ℝ) → (softmax_causal_sem x rows cols s).n ≡ rows *ℕ cols
+unfolding softmax_causal_sem
+softmax_causal_sem-n x rows cols s = refl
+
+pub softmax_causal_sem-nin : (x rows cols : ℕ) (s : ℝ) (q : ℕ) → (softmax_causal_sem x rows cols s).nin q ≡ rows *ℕ cols
+unfolding softmax_causal_sem
+softmax_causal_sem-nin x rows cols s q = refl
