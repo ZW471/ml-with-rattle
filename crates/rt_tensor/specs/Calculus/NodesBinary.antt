@@ -568,3 +568,12 @@ bcast_mid_div_sem-ar a b O M I = refl
 pub bcast_mid_div_sem-inp : (a b O M I : ℕ) (q : ℕ) → (bcast_mid_div_sem a b O M I).inp q ≡ at2 a b q
 unfolding bcast_mid_div_sem bdiv_sem
 bcast_mid_div_sem-inp a b O M I q = refl
+
+-- ---- opening the constructors to other modules
+
+-- to unfold this is to unfold every constructor above (the perturbation bounds of PerturbBinary.antt read
+-- the forward and backward formulas through it)
+unfoldable pub binary_open : Unit {0}
+unfolding binary_sem add_sem sub_sem mul_sem bcast_sem bcast_row_sem bcast_col_sem bcast_mid_sem bdiv_sem div_sem
+    bcast_row_div_sem bcast_col_div_sem bcast_mid_div_sem
+binary_open = tt

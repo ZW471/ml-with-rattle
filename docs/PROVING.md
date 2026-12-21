@@ -386,6 +386,19 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `0 * inf`, a NaN, where the function is constant; the theorem and the clause need `x > 0`.
 - **Run time.** Nothing changed: the clauses are contracts, the `return`s compile to the same code, and
   the CUDA path is untouched.
+- **Perturbation bounds of the binary operations.** `specs/Calculus/PerturbBinary.antt` (its scalar facts
+  in `PerturbBinaryLemmas.antt`) instantiates `PerturbSem` of `Perturb.antt` for all sixteen binary nodes
+  that `sem_of` builds: add, sub, mul and div, elementwise and broadcast along the rows, the columns and the
+  middle dimension. The range asks every input coordinate to be at most B in size (with B ≥ 0); a division
+  also asks every divisor coordinate b to be at least m in size with B (|b| - m) ≥ 1, that is |b| ≥ m + 1 / B,
+  so that B bounds 1 / b as well, since the constants must be total functions of B and m and B / m is not
+  one. Add and sub have FB = 2 B, LF = 2 (both inputs move by d, so the output moves by 2 d), JB = 1 and
+  LJ = 0. Mul has FB = B², LF = 2 B + m, JB = B + m and LJ = 1, the moved operand being at most B + m / 2.
+  Div has FB = B², LF = B + B³, JB = B + (B + m) B² and LJ = B² + 2 B⁴. A broadcast keeps FB and LF and
+  multiplies JB and LJ by the number of outputs that share a coordinate of the small operand (rows for a
+  row broadcast, cols for a column one, M for a middle one), since that operand's gradient sums their local
+  gradients. NodesBinary's constructors are opened to other modules by `binary_open`, and the instances by
+  `perturb_binary_open`.
 
 ## What is not proved yet, and how it is covered instead
 
