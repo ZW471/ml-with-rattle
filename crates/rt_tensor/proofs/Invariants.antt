@@ -4,6 +4,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rt_tensor.specs.Calculus use BackwardElement, GluElement, CrossEntropyElement
 from RattleIeee.Float use Float
 
+from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use ExpAt, LossHyp, MaxV, SoftmaxFwdElement, SoftmaxFwdHyp, prod_at
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use row_of
+from Rattle.rt_tensor.crate.given use cpu-softmax_row-given, cpu-softmax_rows-given, cpu-softmax_causal-given
+from RattleIeee.Float use fin
+from RattleFloats.Ieee use canonicalize
+from Prim.Native.Nat use ◌%◌
 from Rattle.rt_tensor.crate.given use shape-impl-Shape-new-given, shape-impl-Shape-same-given, cpu-modulate-given, cpu-binary-given, cpu-binary_scalar-given, cpu-unary-given, cpu-axpy-given, cpu-add_in_place-given, cpu-sum_all-given, cpu-rows_in_range-given, cpu-transpose2d-given, cpu-gemm_nn_serial-given, cpu-row_loss-given, cpu-unary_bwd-given, cpu-glu_bwd-given, cpu-cross_entropy_bwd-given, cpu-layernorm_row_bwd-given, cpu-layernorm_rows_bwd-given, cpu-softmax_row_bwd-given, cpu-softmax_rows_bwd-given, cpu-fill-given, cpu-row_dot-given, cpu-axpy_into-given, cpu-attention_row_bwd-given, cpu-attention_bwd-given
 from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use LayerNormBwdElement, Means, RowFine, at, dx_of, gx
 from Rattle.core.specs.Sequences.Slice use between
@@ -164,11 +170,18 @@ cpu-gemm_nn_serial = record {
 
 -- row_loss takes the maximum of a row, then sums the exponentials of the row less its maximum. With
 -- finite logits the maximum is -inf before the first one and finite after it, and the sum is never
--- negative (nor -0) while the picked logit stays finite.
+-- negative (nor -0) while the picked logit stays finite. The maximum is one of the logits so far and at
+-- least each of them; with the logits in range (`LossHyp`) the sum is the fold of exponentials that are
+-- each `ExpAt` (they are not kept, so the invariant names them), and the picked logit is the label's.
 abbrev pub cpu-row_loss {𝓁} : cpu-row_loss-given {𝓁, _}
 cpu-row_loss = record {
-  loop-c = λ now. AllFinite now.row.now → ((now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → IsFinite now.m));
-  loop-c-2 = λ now. AllFinite now.row.now → IsFinite now.m → Plus now.s × IsFinite now.picked;
+  loop-c = λ now. AllFinite now.row.now
+      → ((now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → IsFinite now.m) × (0 < now.c → MaxV (entry now.row.now) now.c now.m));
+  loop-c-2 = λ now. AllFinite now.row.now → IsFinite now.m
+      → Plus now.s × IsFinite now.picked
+        × ((X : ℚ) → LossHyp now.row.now X → MaxV (entry now.row.now) (length now.row.now) now.m
+            → ((E : ℕ → Float) × ((k : ℕ) → k < now.c → ExpAt (entry now.row.now) now.m k (E k)) × (rounded binary32 now.s ≡ fsum E now.c))
+              × ((k : ℕ) → now.args.label ≡ pos k → k < now.c → now.picked ≡ entry now.row.now k));
 }
 
 -- unary_bwd writes dx[i] = dout[i] * un_deriv(x[i]); the elements before i are the backward elements.
@@ -250,4 +263,41 @@ abbrev pub cpu-softmax_rows_bwd {𝓁} : cpu-softmax_rows_bwd-given {𝓁, _}
 cpu-softmax_rows_bwd = record {
   loop-r = λ now. SoftmaxRowsHyp now.rows now.cols now.dout.now now.y.now now.scale
       → SoftmaxRowsGrad now.r now.cols now.dout.now now.y.now now.scale now.dx.old;
+}
+
+-- softmax_row: the maximum loop keeps the largest product so far (-inf before the first); the
+-- exponential loop the fold of the exponentials written so far, each `ExpAt`; the scaling loop has
+-- multiplied the elements before c by inv and left the rest as the exponential loop wrote them.
+abbrev pub cpu-softmax_row {𝓁} : cpu-softmax_row-given {𝓁, _}
+cpu-softmax_row = record {
+  loop-c = λ now. (Z : ℚ) → SoftmaxFwdHyp now.row.now now.scale Z
+      → (now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → MaxV (prod_at now.row.now now.scale) now.c now.m);
+  loop-c-2 = λ now. (Z : ℚ) → SoftmaxFwdHyp now.row.now now.scale Z
+      → MaxV (prod_at now.row.now now.scale) (length now.row.now) now.m
+      → (rounded binary32 now.sum ≡ fsum (entry now.orow.old) now.c)
+        × ((k : ℕ) → k < now.c → ExpAt (prod_at now.row.now now.scale) now.m k (entry now.orow.old k));
+  loop-c-3 = λ now.
+      ((k : ℕ) → k < now.c
+        → canonicalize (entry now.orow.old k) ≡ F.mul binary32 (rounded binary32 (entry now.orow-initial.old k)) (rounded binary32 now.inv))
+      × ((k : ℕ) → now.c ≤ k → entry now.orow.old k ≡ entry now.orow-initial.old k);
+}
+
+-- softmax_rows hands each row to softmax_row; the rows before r hold its elements.
+abbrev pub cpu-softmax_rows {𝓁} : cpu-softmax_rows-given {𝓁, _}
+cpu-softmax_rows = record {
+  loop-r = λ now. (Z : ℚ) → ((q : ℕ) → q < now.args.rows → SoftmaxFwdHyp (row_of now.cols now.x.now q) now.scale Z)
+      → (q c : ℕ) (v : Float) → q < now.r → c < now.cols → get_elem? now.out.old (q * now.cols + c) ≡ Some v
+      → SoftmaxFwdElement (row_of now.cols now.x.now q) now.scale Z c v;
+}
+
+-- softmax_causal hands each row to softmax_causal_row; the rows before r are done.
+abbrev pub cpu-softmax_causal {𝓁} : cpu-softmax_causal-given {𝓁, _}
+cpu-softmax_causal = record {
+  loop-r = λ now.
+      ((q c : ℕ) (v : Float) → q < now.r → c < now.cols → (q % now.cols) < c
+        → get_elem? now.out.old (q * now.cols + c) ≡ Some v → v ≡ fin false 0 (pos 0))
+      × ((Z : ℚ) → ((q : ℕ) → q < now.args.rows → SoftmaxFwdHyp (row_of now.cols now.x.now q) now.scale Z)
+        → (q c : ℕ) (v : Float) → q < now.r → c ≤ (q % now.cols)
+        → get_elem? now.out.old (q * now.cols + c) ≡ Some v
+        → SoftmaxFwdElement (take ((q % now.cols) + 1) (row_of now.cols now.x.now q)) now.scale Z c v);
 }

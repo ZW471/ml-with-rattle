@@ -1,0 +1,64 @@
+-- scratch: real lemmas for the forward softmax and loss
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, ring, square, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Proofs.Real use ℝ_algebra
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp-pos, exp-≤-one, exp_lower, exp_mono, exp_nonneg, exp_upper
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+use reals.Rational.Rat as Q
+use reals.Solver.Order as Ord
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- t exp (-t) ≤ 1/2 for t ≥ 0: exp t = exp (t/2) ^ 2 ≥ (1 + t/2) ^ 2 ≥ 2 t
+pub t_exp_neg : (t : ℝ) → 𝟘 ≤ t → t * exp (neg t) ≤ rat (1 Q.// 2)
+t_exp_neg t h =
+    let hh = rat (1 Q.// 2) * t in
+    let split : t ≡ hh + hh = ring (reify atom) unfold alike in tt in
+    let e2 : exp t ≡ exp hh * exp hh = ap exp split ∙ exp-add hh hh in
+    let lo : 𝟙 + hh ≤ exp hh = exp_lower hh in
+    let H0 : 𝟘 ≤ 𝟙 + hh = lin h (reify atom) unfold follows in tt in
+    let E0 : 𝟘 ≤ exp hh = exp_nonneg hh in
+    let a1 : (𝟙 + hh) * (𝟙 + hh) ≤ exp hh * exp hh = lin (lo ✕ H0 & lo ✕ E0) (reify atom) unfold follows in tt in
+    let a2 : t + t ≤ exp t = lin (of_≡ e2 & a1 & square (𝟙 - hh)) (reify atom) unfold follows in tt in
+    let en : exp t * exp (neg t) ≡ 𝟙 = exp-neg t in
+    let N0 : 𝟘 ≤ exp (neg t) = exp_nonneg (neg t) in
+    lin (of_≡ en & a2 ✕ N0) (reify atom) unfold follows in tt
+
+-- exp δ ≤ 1 + (5/4) δ for 0 ≤ δ ≤ 1/4
+pub exp_small : (δ : ℝ) → 𝟘 ≤ δ → δ ≤ rat (1 Q.// 4) → exp δ ≤ 𝟙 + rat (5 Q.// 4) * δ
+exp_small δ h0 h1 =
+    let up : exp δ ≤ 𝟙 + δ + δ * δ =
+      exp_upper δ (lin h0 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt) in
+    lin (up & h0 ✕ h1) (reify atom) unfold follows in tt
+
+-- The exponential of a rounded shifted exponent: d is -t to within u t + e, with u t + e ≤ 1/4; then
+-- exp d is exp (-t) to within u + 2 e, since t exp (-t) ≤ 1/2.
+pub exp_shift : (t d u e : ℝ) → 𝟘 ≤ t → 𝟘 ≤ u → 𝟘 ≤ e → abs (d + t) ≤ u * t + e → u * t + e ≤ rat (1 Q.// 4)
+    → abs (exp d - exp (neg t)) ≤ u + rat (2 Q.// 1) * e
+exp_shift t d u e t0 u0 e0 close small =
+    let δ = u * t + e in
+    let G = exp (neg t) in
+    let a = exp d in
+    let D0 : 𝟘 ≤ δ = lin (t0 ✕ u0 & e0) (reify atom) unfold follows in tt in
+    let p1 : d + t ≤ δ = lin (close & Ord.≤-abs ℝ_algebra (d + t)) (reify atom) unfold follows in tt in
+    let p2 : neg (d + t) ≤ δ = lin (close & Ord.neg-≤-abs ℝ_algebra (d + t)) (reify atom) unfold follows in tt in
+    let X1 : exp (d + t) ≤ 𝟙 + rat (5 Q.// 4) * δ = lin (exp_mono _ _ p1 & exp_small δ D0 small) (reify atom) unfold follows in tt in
+    let X2 : exp (neg (d + t)) ≤ 𝟙 + rat (5 Q.// 4) * δ = lin (exp_mono _ _ p2 & exp_small δ D0 small) (reify atom) unfold follows in tt in
+    let s1 : a ≡ G * exp (d + t) = ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add (neg t) (d + t) in
+    let s2 : G ≡ a * exp (neg (d + t)) = ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add d (neg (d + t)) in
+    let G0 : 𝟘 ≤ G = exp_nonneg (neg t) in
+    let A0 : 𝟘 ≤ a = exp_nonneg d in
+    let up : a ≤ G * (𝟙 + rat (5 Q.// 4) * δ) = lin (of_≡ s1 & X1 ✕ G0) (reify atom) unfold follows in tt in
+    let dn : G ≤ a * (𝟙 + rat (5 Q.// 4) * δ) = lin (of_≡ s2 & X2 ✕ A0) (reify atom) unfold follows in tt in
+    let tG : t * G ≤ rat (1 Q.// 2) = t_exp_neg t t0 in
+    let G1 : G ≤ 𝟙 = exp-≤-one (neg t) (lin t0 (reify atom) unfold follows in tt) in
+    let Gd : G * δ ≤ rat (1 Q.// 2) * u + e = lin (tG ✕ u0 & G1 ✕ e0) (reify atom) unfold follows in tt in
+    let a2 : a ≤ G + rat (5 Q.// 4) * (G * δ) = lin up (reify atom) unfold follows in tt in
+    let a3 : a ≤ G * (rat (21 Q.// 16)) = lin (up & small ✕ G0) (reify atom) unfold follows in tt in
+    let b2 : G - a ≤ rat (5 Q.// 4) * (a * δ) = lin dn (reify atom) unfold follows in tt in
+    let ad : a * δ ≤ rat (21 Q.// 16) * (G * δ) = lin (a3 ✕ D0) (reify atom) unfold follows in tt in
+    let c1 : G - a ≤ rat (105 Q.// 64) * (G * δ) = lin (b2 & ad) (reify atom) unfold follows in tt in
+    let c2 : G - a ≤ rat (105 Q.// 128) * u + rat (105 Q.// 64) * e = lin (c1 & Gd) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (a2 & Gd & u0 & e0) (reify atom) unfold follows in tt)
+      (lin (c2 & u0 & e0) (reify atom) unfold follows in tt)

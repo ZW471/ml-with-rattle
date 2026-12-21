@@ -1,0 +1,140 @@
+-- scratch: float-level lemmas of the forward softmax and loss rows
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, fin
+from RattleFloats.Proofs.FloatOps use InRange, mul_val, sub_val, div_val
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use bit_le_one, val-round_rat
+from RattleFloats.Proofs.Rounding use fl_mono, fl_nonneg
+from RattleFloats.Proofs.Rounds use bounds_of_Within
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use RoundsWithin, Within, bit, real
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, ring, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from reals.Analysis.Exp use exp, exp-≤-one, exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from scratch.Glue use fl_close, value_close, finite_of_small
+from scratch.Numerics use fl_zero, in_range
+from scratch.SmReal use exp_shift
+
+-- (copy of Steps.nonneg_of_RoundsWithin)
+pub nonneg_of_RoundsWithin : (f : Format) (e : ℕ) (y : ℝ) (r : Float)
+    → RoundsWithin f e y r → IsFinite r → 𝟘 ≤ y → Q.◌≤◌ Q.𝟘 (val r)
+unfolding RoundsWithin Within
+nonneg_of_RoundsWithin f e y r h R Y = QL.stable _ _ λ k. h λ (q, w, is).
+    let (lower, _) = of_abs_le _ _ w in
+    let ay : abs y ≡ y = Ord.abs_of_nonneg ℝ_algebra y Y in
+    let B : rat {R = ℝ} (bit e) ≤ 𝟙 = rat_mono _ _ (bit_le_one e) in
+    let qn : rat {R = ℝ} Q.𝟘 ≤ rat q =
+      lin (lower & multiple (rat (bit e)) (of_≡ ay) & Y ✕ B) (reify atom) unfold follows in tt in
+    let v : val r ≡ fl f q = ap val (sym is) ∙ val-round_rat f q (subst IsFinite (sym is) R) in
+    k (subst (λ z. Q.◌≤◌ Q.𝟘 z) (sym v) (fl_nonneg f q (rat_reflects _ _ qn)))
+
+-- the triangle inequality on the goal's own terms
+pub abs_tri : (p q r : ℝ) → abs (p - r) ≤ abs (p - q) + abs (q - r)
+abs_tri p q r =
+    let turn : p - r ≡ (p - q) + (q - r) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ abs (p - q) + abs (q - r)) (sym turn) (Ord.abs-add ℝ_algebra (p - q) (q - r))
+
+-- the size bound of the shifted rows: 2 ^ 20 + 1
+abbrev pub bigB : ℚ
+bigB = Q.◌+◌ (Q.nat (2 ^ 20)) Q.𝟙
+
+-- The rounded difference of two finite floats a ≤ m of size at most B: its value, at most 0, and -(m - a)
+-- to within u (m - a) + η.
+pub diff_facts : (a m : Float) (B : ℚ) → IsFinite a → IsFinite m → Q.◌≤◌ (Q.abs (val a)) B → Q.◌≤◌ (Q.abs (val m)) B
+    → Q.◌≤◌ B bigB → Q.◌≤◌ (val a) (val m)
+    → HasVal (F.sub binary32 a m) (fl binary32 (Q.◌-◌ (val a) (val m)))
+      × (real (F.sub binary32 a m) ≤ 𝟘)
+      × (abs (real (F.sub binary32 a m) + (real m - real a))
+          ≤ rat (unit_error binary32) * (real m - real a) + rat (underflow_error binary32))
+diff_facts a m B A M aB mB Bb le =
+    let q = Q.◌-◌ (val a) (val m) in
+    let qs : Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 22)) =
+      Ord.abs-≤ ℚ_algebra _ _
+        (SR.lin (aB & mB & Bb & Ord.≤-abs ℚ_algebra (val a) & Ord.neg-≤-abs ℚ_algebra (val m)) (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin (aB & mB & Bb & Ord.neg-≤-abs ℚ_algebra (val a) & Ord.≤-abs ℚ_algebra (val m)) (reify SR.atom) unfold SR.follows in tt) in
+    let range : InRange binary32 q = in_range q (Q.nat (2 ^ 22)) qs (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let h = sub_val binary32 a m A M range in
+    let q0 : Q.◌≤◌ q Q.𝟘 = SR.lin le (reify SR.atom) unfold SR.follows in tt in
+    let f0 : Q.◌≤◌ (fl binary32 q) Q.𝟘 = subst (λ z. Q.◌≤◌ (fl binary32 q) z) fl_zero (fl_mono binary32 q Q.𝟘 q0) in
+    let v : real (F.sub binary32 a m) ≡ rat (fl binary32 q) = ap rat h.1 in
+    let d0 : real (F.sub binary32 a m) ≤ 𝟘 =
+      subst (λ z. z ≤ 𝟘) (sym v) (subst (λ z. rat (fl binary32 q) ≤ z) refl (rat_mono _ _ f0)) in
+    let eq : rat {R = ℝ} q ≡ real a - real m = rat-sub (val a) (val m) in
+    let aq : abs (rat {R = ℝ} q) ≡ real m - real a =
+      ap abs eq ∙ Ord.abs_of_nonpos ℝ_algebra _ (lin (of_≡ eq & rat_mono _ _ le) (reify atom) unfold follows in tt)
+      ∙ ring (reify atom) unfold alike in tt in
+    let c = fl_close binary32 q in
+    let turn : real (F.sub binary32 a m) + (real m - real a) ≡ rat (fl binary32 q) - rat q =
+      to_≡ (lin (of_≡ v & of_≡ eq) (reify atom) unfold follows in tt) in
+    (h, d0, subst (λ w. abs w ≤ rat (unit_error binary32) * (real m - real a) + rat (underflow_error binary32)) (sym turn)
+      (lin (c & multiple (rat (unit_error binary32)) (of_≡ aq)) (reify atom) unfold follows in tt))
+
+-- The exponential of a rounded shifted value, within a part in 2 ^ 52 before its rounding: finite, in
+-- [0, 2], and within 2 ^ -23 of exp (a - m) relatively plus 17/16 of the unit error absolutely.
+pub exp_term : (a m e : Float) (B : ℚ) → IsFinite a → IsFinite m → Q.◌≤◌ (Q.abs (val a)) B → Q.◌≤◌ (Q.abs (val m)) B
+    → Q.◌≤◌ B bigB → Q.◌≤◌ (val a) (val m)
+    → RoundsWithin binary32 52 (exp (real (F.sub binary32 a m))) e
+    → IsFinite e × Q.◌≤◌ Q.𝟘 (val e) × Q.◌≤◌ (val e) (Q.nat 2)
+      × (abs (real e - exp (real a - real m))
+          ≤ rat (bit 23) * exp (real a - real m) + rat (17 Q.// 16) * rat (unit_error binary32))
+exp_term a m e B A M aB mB Bb le h =
+    let (hv, d0, close) = diff_facts a m B A M aB mB Bb le in
+    let D = real (F.sub binary32 a m) in
+    let t = real m - real a in
+    let X = exp D in
+    let X0 : 𝟘 ≤ X = exp_nonneg D in
+    let X1 : X ≤ 𝟙 = exp-≤-one D d0 in
+    let aX : abs X ≡ X = Ord.abs_of_nonneg ℝ_algebra X X0 in
+    let lg : rat {R = ℝ} (Q.◌+◌ Q.𝟙 (bit 52)) ≤ rat (largest binary32) = rat_mono _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let lg2 : rat {R = ℝ} (Q.◌+◌ Q.𝟙 (bit 52)) ≡ 𝟙 + rat (bit 52) = rat-add _ _ in
+    let small : abs X + rat (bit 52) * abs X ≤ rat (largest binary32) =
+      lin (of_≡ aX & X1 & X0 & lg & of_≡ lg2) (reify atom) unfold follows in tt in
+    let E : IsFinite e = finite_of_small binary32 52 X e h small in
+    let vc = value_close binary32 52 X e h E in
+    let bq : Q.◌≤◌ (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32))) (bit 23) =
+      SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let bud = rat_mono _ _ bq in
+    let bud0 : 𝟘 ≤ rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32))) =
+      rat_mono _ _ (SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let e0 : Q.◌≤◌ Q.𝟘 (val e) = nonneg_of_RoundsWithin binary32 52 X e h E X0 in
+    let le' : real a ≤ real m = rat_mono _ _ le in
+    let t0 : 𝟘 ≤ t = lin le' (reify atom) unfold follows in tt in
+    let tq : Q.◌≤◌ (Q.◌-◌ (val m) (val a)) (Q.nat (N.◌+◌ (2 ^ 21) 2)) =
+      SR.lin (aB & mB & Bb & Ord.neg-≤-abs ℚ_algebra (val a) & Ord.≤-abs ℚ_algebra (val m)) (reify SR.atom) unfold SR.follows in tt in
+    let tB : t ≤ rat (Q.nat (N.◌+◌ (2 ^ 21) 2)) =
+      lin (rat_mono _ _ tq & of_≡ (rat-sub (val m) (val a))) (reify atom) unfold follows in tt in
+    let sm : rat (unit_error binary32) * t + rat (underflow_error binary32) ≤ rat (1 Q.// 4) =
+      lin tB (reify atom) unfold follows in tt in
+    let u0 : 𝟘 ≤ rat {R = ℝ} (unit_error binary32) = lin tt (reify atom) unfold follows in tt in
+    let η0 : 𝟘 ≤ rat {R = ℝ} (underflow_error binary32) = lin tt (reify atom) unfold follows in tt in
+    let sh = exp_shift t D (rat (unit_error binary32)) (rat (underflow_error binary32)) t0 u0 η0 close sm in
+    let nt : exp (neg t) ≡ exp (real a - real m) = ap exp (ring (reify atom) unfold alike in tt) in
+    let sh' : abs (X - exp (real a - real m)) ≤ rat (unit_error binary32) + rat (2 Q.// 1) * rat (underflow_error binary32) =
+      subst (λ w. abs (X - w) ≤ rat (unit_error binary32) + rat (2 Q.// 1) * rat (underflow_error binary32)) nt sh in
+    let G = exp (real a - real m) in
+    let G0 : 𝟘 ≤ G = exp_nonneg (real a - real m) in
+    let XG : X ≤ G + rat (unit_error binary32) + rat (2 Q.// 1) * rat (underflow_error binary32) =
+      lin (sh' & Ord.≤-abs ℝ_algebra (X - G)) (reify atom) unfold follows in tt in
+    let bX : rat {R = ℝ} (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32))) * X ≤ rat (bit 23) * X =
+      lin (bud ✕ X0) (reify atom) unfold follows in tt in
+    let err : abs (real e - G) ≤ rat (bit 23) * G + rat (17 Q.// 16) * rat (unit_error binary32) =
+      lin (abs_tri (real e) X G & vc & multiple (rat (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32)))) (of_≡ aX)
+          & bX & XG & sh' & G0)
+        (reify atom) unfold follows in tt in
+    let up : real e ≤ rat (Q.nat 2) =
+      lin (vc & Ord.≤-abs ℝ_algebra (real e - X) & multiple (rat (Q.◌+◌ (Q.◌+◌ (bit 52) (unit_error binary32)) (Q.◌*◌ (bit 52) (unit_error binary32)))) (of_≡ aX)
+          & bX & X1 & X0)
+        (reify atom) unfold follows in tt in
+    (E, e0, rat_reflects _ _ up, err)

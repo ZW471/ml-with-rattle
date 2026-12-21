@@ -25,6 +25,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use between };
 ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowHyp, SoftmaxRowGrad, SoftmaxRowsHyp, SoftmaxRowsGrad, entry };
 ghost { from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowOut, AttnHyp, AttnGradFull };
 ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
+ghost { from Rattle.rt_tensor.specs.Calculus.SoftmaxFwd use SoftmaxRowFwd, SoftmaxRowsFwd, SoftmaxCausalRowFwd, SoftmaxCausalFwd, RowLossValue };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
@@ -647,31 +648,46 @@ pub fn sum_all(x: &[f32]) -> f32 {
     total
 }
 
-/// out = softmax(x * scale) over each row
+/// out = softmax(x * scale) over each row. The clause: when every row satisfies the hypotheses of
+/// `softmax_row`, every element of `out` is that row's element (`SoftmaxRowsFwd` in
+/// `specs/Calculus/SoftmaxFwd.antt`).
 #[never_panics]
 pub fn softmax_rows(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale: f32)
     requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+    ensures { SoftmaxRowsFwd rows cols x.now scale out.new }
 {
     for r in 0..rows {
-        let row = &x[r * cols..(r + 1) * cols];
-        let orow = &mut out[r * cols..(r + 1) * cols];
-        let mut m = f32::NEG_INFINITY;
-        for &v in row {
-            let s = v * scale;
-            if s > m {
-                m = s;
-            }
+        let start = r * cols;
+        softmax_row(&mut out[start..start + cols], &x[start..start + cols], cols, scale);
+    }
+}
+
+/// One row of `softmax_rows`: the maximum m of row[c] * scale, then e = exp(row[c] * scale - m) into
+/// orow[c] and into the sum from 0.0 in column order, then every element times 1 / sum. The clause
+/// (`SoftmaxRowFwd` in `specs/Calculus/SoftmaxFwd.antt`): with at most 2^20 columns, a finite scale and
+/// finite inputs whose products with the scale are at most Z <= 2^20 in magnitude, every element is
+/// finite and within (5 cols + 16 + 3 Z) 2^-24 of exp(scale x_c) / sum_k exp(scale x_k) (`Rows.softmax`).
+#[never_panics]
+fn softmax_row(orow: &mut [f32], row: &[f32], cols: usize, scale: f32)
+    requires { (length row.now ≡ cols) × (length orow.old ≡ cols) }
+    ensures { SoftmaxRowFwd row.now scale orow.new }
+{
+    let mut m = f32::NEG_INFINITY;
+    for c in 0..cols {
+        let s = row[c] * scale;
+        if s > m {
+            m = s;
         }
-        let mut sum = 0.0f32;
-        for c in 0..cols {
-            let e = (row[c] * scale - m).exp();
-            orow[c] = e;
-            sum += e;
-        }
-        let inv = 1.0 / sum;
-        for c in 0..cols {
-            orow[c] *= inv;
-        }
+    }
+    let mut sum = 0.0f32;
+    for c in 0..cols {
+        let e = (row[c] * scale - m).exp();
+        orow[c] = e;
+        sum += e;
+    }
+    let inv = 1.0 / sum;
+    for c in 0..cols {
+        orow[c] *= inv;
     }
 }
 
@@ -1049,48 +1065,44 @@ fn unpatchify_plane(plane: &mut [f32], inb: &[f32], c: usize, channels: usize, h
 // parity test compares the two.
 
 /// softmax(x * scale) per row with the causal mask built in: x is [batch * cols, cols] and row i of
-/// each square block sees only columns 0..=i, the rest become 0.
+/// each square block sees only columns 0..=i, the rest become 0. The clause (`SoftmaxCausalFwd` in
+/// `specs/Calculus/SoftmaxFwd.antt`): the masked elements are +0, and when every row satisfies the
+/// hypotheses of `softmax_row`, every element of the unmasked prefix of a row is the element of
+/// `softmax_row`'s clause for that prefix.
 #[never_panics]
 pub fn softmax_causal(out: &mut [f32], x: &[f32], rows: usize, cols: usize, scale: f32)
     requires { (0 < cols) × (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) }
+    ensures { SoftmaxCausalFwd rows cols x.now scale out.new }
 {
     for r in 0..rows {
-        let limit = r % cols + 1;
-        let row = &x[r * cols..(r + 1) * cols];
-        let orow = &mut out[r * cols..(r + 1) * cols];
-        let mut m = f32::NEG_INFINITY;
-        for c in 0..limit {
-            let s = row[c] * scale;
-            if s > m {
-                m = s;
-            }
-        }
-        let mut sum = 0.0f32;
-        for c in 0..cols {
-            if c < limit {
-                let e = (row[c] * scale - m).exp();
-                orow[c] = e;
-                sum += e;
-            } else {
-                orow[c] = 0.0;
-            }
-        }
-        let inv = 1.0 / sum;
-        for c in 0..limit {
-            orow[c] *= inv;
-        }
+        let start = r * cols;
+        softmax_causal_row(&mut out[start..start + cols], &x[start..start + cols], cols, r % cols + 1, scale);
     }
+}
+
+/// One row of `softmax_causal`: the softmax of the first `limit` columns, as `softmax_row` computes it,
+/// then +0 in the rest. The kernel used to write the zeros while it summed the prefix; they are written
+/// after it here, and every float operation is the same, in the same order.
+#[never_panics]
+fn softmax_causal_row(orow: &mut [f32], row: &[f32], cols: usize, limit: usize, scale: f32)
+    requires { (0 < limit) × (limit ≤ cols) × (length row.now ≡ cols) × (length orow.old ≡ cols) }
+    ensures { SoftmaxCausalRowFwd limit row.now scale orow.new }
+{
+    softmax_row(&mut orow[0..limit], &row[0..limit], limit, scale);
+    fill(&mut orow[limit..cols], 0.0);
 }
 
 /// The loss of one row of logits against its label: the log-sum-exp of the row, whose maximum is
 /// subtracted before `exp` so that every exponent is at most 0, less the logit of the label. The
-/// clause: when the logits are finite and the row is not empty, the loss is not NaN. The maximum is
-/// then finite, every `exp` is a number or +inf that is not negative, so the sum is too, `ln` of such
-/// a sum is a number or an infinity, and adding the finite maximum and subtracting the finite picked
-/// logit keeps it one.
+/// clause has two parts. When the logits are finite and the row is not empty, the loss is not NaN: the
+/// maximum is then finite, every `exp` is a number or +inf that is not negative, so the sum is too, `ln`
+/// of such a sum is a number or an infinity, and adding the finite maximum and subtracting the finite
+/// picked logit keeps it one. And (`RowLossValue` in `specs/Calculus/SoftmaxFwd.antt`) with at most 2^20
+/// logits, all finite and at most X <= 2^20 in magnitude, and a label in range, the loss is finite and
+/// within (5 n + 80 + 4 X) 2^-24 of ln(sum_k exp(x_k)) - x_label over the reals.
 #[never_panics]
 fn row_loss(row: &[f32], label: i32) -> f32
-    ensures { AllFinite row.now → 0 < length row.now → NotNan result }
+    ensures { (AllFinite row.now → 0 < length row.now → NotNan result) × RowLossValue row.now label result }
 {
     let mut m = f32::NEG_INFINITY;
     for c in 0..row.len() {
@@ -1112,10 +1124,12 @@ fn row_loss(row: &[f32], label: i32) -> f32
 }
 
 /// The mean cross-entropy of logits [rows, cols] against integer labels; `probs` receives the softmax
-/// of every row for the backward pass.
+/// of every row for the backward pass. The clause: `probs` is `softmax_rows`'s result at scale 1.0
+/// (`SoftmaxRowsFwd`); each row's loss carries `row_loss`'s clause.
 #[never_panics]
 pub fn cross_entropy(probs: &mut [f32], logits: &[f32], labels: &[i32], rows: usize, cols: usize) -> f32
     requires { (length logits.now ≡ rows * cols) × (length probs.old ≡ rows * cols) × (length labels.now ≡ rows) }
+    ensures { SoftmaxRowsFwd rows cols logits.now one probs.new }
 {
     softmax_rows(probs, logits, rows, cols, 1.0);
     let mut total = 0.0f32;
