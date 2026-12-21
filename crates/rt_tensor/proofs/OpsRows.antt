@@ -13,7 +13,7 @@ from native.List use get_elem?, length, length-set, set
 from std.List use List
 from std.Option use Option, some, none
 from std.Logic use inl, inr
-from std.Path use ap, sym, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 -- `some` is injective
 some_inj : (a b : List Float) → some a ≡ some b → a ≡ b

@@ -509,17 +509,27 @@ pub fn layernorm_rows(x: &Tensor, eps: f32) -> (Tensor, Tensor, Tensor)
         (result.0.shape ≡ x.now.shape)
         × (result.1.shape.ndim ≡ 1) × (result.1.shape.numel ≡ x.now.shape.rows) × (result.1.shape.rows ≡ 1)
         × (result.2.shape.ndim ≡ 1) × (result.2.shape.numel ≡ x.now.shape.rows) × (result.2.shape.rows ≡ 1)
-        × (on_cpu result.0.storage ≡ on_cpu x.now.storage) × (on_cpu result.1.storage ≡ on_cpu x.now.storage) × (on_cpu result.2.storage ≡ on_cpu x.now.storage)
+        × (on_cpu result.0.storage ≡ on_cpu x.now.storage) × (on_cpu result.1.storage ≡ on_cpu x.now.storage)
+        × (on_cpu result.2.storage ≡ on_cpu x.now.storage)
         × ((xs os ms rss : List Float) → cpu_values x.now.storage ≡ Some xs → cpu_values result.0.storage ≡ Some os
            → cpu_values result.1.storage ≡ Some ms → cpu_values result.2.storage ≡ Some rss
            → (length os ≡ length xs) × (length ms ≡ x.now.shape.rows) × (length rss ≡ x.now.shape.rows)
              × ((r : ℕ) (mu : Float) → item_at ms r ≡ Some mu
-                → MeanClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) mu)
+                → MeanClose
+                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+                       (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) mu)
              × ((r : ℕ) (rs : Float) → item_at rss r ≡ Some rs
-                → RstdClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps rs)
+                → RstdClose
+                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+                       (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps rs)
              × ((r c : ℕ) (v : Float) → c < item_or x.now.shape.dims (x.now.shape.ndim - 1) 0
                 → item_at os (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + c) ≡ Some v
-                → OutClose (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)) (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps c v))
+                → OutClose
+                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+                       (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) eps c v))
     }
 {
     let rows = x.shape.rows();
@@ -548,10 +558,14 @@ pub fn layernorm_rows_bwd(dout: &Tensor, x: &Tensor, mean: &Tensor, rstd: &Tenso
         × ((gs xs ms rss os : List Float) → cpu_values dout.now.storage ≡ Some gs → cpu_values x.now.storage ≡ Some xs
            → cpu_values mean.now.storage ≡ Some ms → cpu_values rstd.now.storage ≡ Some rss → cpu_values result.storage ≡ Some os
            → (length os ≡ length gs) × (length xs ≡ length gs) × (length ms ≡ x.now.shape.rows) × (length rss ≡ x.now.shape.rows)
-             × ((r c : ℕ) (mu rs v : Float) → c < item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 → item_at ms r ≡ Some mu → item_at rss r ≡ Some rs
+             × ((r c : ℕ) (mu rs v : Float) → c < item_or x.now.shape.dims (x.now.shape.ndim - 1) 0
+                → item_at ms r ≡ Some mu → item_at rss r ≡ Some rs
                 → item_at os (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + c) ≡ Some v
-                → LayerNormBwdElement (between gs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
-                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                → LayerNormBwdElement
+                    (between gs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+                       (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
+                    (between xs (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0)
+                       (r * item_or x.now.shape.dims (x.now.shape.ndim - 1) 0 + item_or x.now.shape.dims (x.now.shape.ndim - 1) 0))
                     mu rs (item_or x.now.shape.dims (x.now.shape.ndim - 1) 0) c v))
     }
 {

@@ -885,6 +885,29 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and Permute4 are stated for any semantics with those local gradients (the `vjp` and `nin` equations, `refl` where the
   constructor unfolds), and Permute4's takes the copy in its index map's form (`pσ`): the kernel's `Permuted4` through
   `inverse_perm`'s list is not reindexed to it yet.
+- **The op layer, the row operations.** `ops.rt` gives `softmax_rows`, `softmax_causal`, `softmax_rows_bwd`,
+  `cross_entropy`, `cross_entropy_bwd`, `layernorm_rows` and `layernorm_rows_bwd` the clause of the first operations:
+  the results' shapes (one dimension for the loss, the means and the reciprocal deviations), that every result is on
+  its inputs' device, and, for any lists of values the tensors hold on the CPU, their lengths and the kernel's own
+  clause on those lists, with the shape's row count and last dimension for the kernel's `rows` and `cols`.
+  `softmax_rows`: for rows of at most `2^20` finite inputs with `|x s| ≤ Z ≤ 2^20` and a finite scale, every element
+  is finite and within `(5 n + 16 + 3 Z) 2^-24` of the softmax of its scaled row (`SoftmaxRowsFwd`). `softmax_causal`:
+  the masked elements are `+0` and each row's unmasked prefix is within that bound, for the prefix's length, of the
+  softmax of the prefix (`SoftmaxCausalFwd`). `softmax_rows_bwd`: for rows in `SoftmaxRowsHyp`'s range every element
+  is finite and within `(n + 4) 2^-23` of the size of its terms, plus an underflow part, of
+  `s y_c (g_c - Σ_j g_j y_j)` (`SoftmaxRowsGrad`). `cross_entropy`: the probabilities are `softmax_rows`'s at scale
+  `one`, and the loss tensor's one value is within `(5 cols + 80 + 4 X) 2^-24 + (2 rows + 2)(2 X + 23) 2^-24` of the
+  mean of the rows' cross-entropies, for logits at most `X ≤ 2^20` and labels inside their rows (`CrossEntropyMean`).
+  `cross_entropy_bwd`: with `dout` the one value of the `dout` tensor, every element is, under the kernel's
+  hypotheses, the rounding of a value within a part in `2^22` of `dout / rows (p - t)`, `t` being 1 in the label's
+  column and 0 elsewhere (`CrossEntropyElement`). `layernorm_rows`: for rows of at most `2^20` finite inputs at most
+  `2^20` in magnitude and a normal `eps` at most `2^20`, every mean, reciprocal deviation and output is within
+  `(n + 9)`, `(n + 12)` and `(3 n + 32)` `2^-23` of the size of its terms, plus a part near the subnormals, of its
+  row's exact one (`MeanClose`, `RstdClose`, `OutClose`). `layernorm_rows_bwd`: every element is finite and within
+  `(n + 10) 2^-23` of the size of its terms, plus a part near the subnormals, of the exact formula on its rows of
+  `dout` and `x` with the row's saved mean and reciprocal deviation (`LayerNormBwdElement`). The default tactic proves
+  six of the clauses alone; `cross_entropy` stores its loss with `l[0] = ...`, so its answer (`proofs/OpsRows.antt`)
+  reads element 0 of the stored list (`set_at`) and lets the tactic finish. The code of the operations is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 

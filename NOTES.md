@@ -44,3 +44,8 @@ layernorm_rows_bwd. Pattern: RECIPE.md (shape × device × quantified CPU values
   ...old`). Hand answer in proofs/OpsRows.antt (`pub mod OpsRows` appended to proofs/Lib.antt, no `pub from`):
   ls ≡ set old 0 R, `set_at` (ElementwiseLists) gives element 0, `float_same` (MoveLemmas) R ≡ v, then the tactic.
   A deliberate error in it is reported (so it is checked).
+- Reflowed the layernorm clauses (line breaks only) and dropped an unused import; re-checked.
+- Final: ./dev.sh (all of rt_tensor) passes; CRATE=rt_nn ./dev.sh passes (the graph's goals are not disturbed by the
+  new facts); ./hostbuild.sh exit=0, the proved build completes, 4 suites PASSED, 51 + 51 axioms.
+  PROVING.md bullet "The op layer, the row operations" appended at the end of the derivatives section.
+- Commit attribution: the harness's line (Claude Opus 5.5), as the pioneer did, not the task text's Fable line.
