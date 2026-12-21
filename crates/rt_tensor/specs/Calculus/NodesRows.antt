@@ -497,3 +497,8 @@ layernorm_sem-ar x rows cols eps = refl
 pub layernorm_sem-inp : (x rows cols : ℕ) (eps : ℝ) (q : ℕ) → (layernorm_sem x rows cols eps).inp q ≡ x
 unfolding layernorm_sem
 layernorm_sem-inp x rows cols eps q = refl
+
+-- to unfold this is to unfold every constructor of this module (`PerturbRowsInst` builds their perturbation data)
+unfoldable pub rows_open : Unit {0}
+unfolding softmax_sem cross_entropy_sem glu_sem layernorm_sem
+rows_open = tt

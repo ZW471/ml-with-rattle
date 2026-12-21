@@ -1,0 +1,38 @@
+-- The perturbation data of the row operations of `NodesRows` themselves: each spec record of `PerturbRows` is read
+-- off the constructor, field by field (`refl`), where the constructors unfold (`rows_open`). LayerNorm's needs eps > 0.
+from Prim.Native.Nat use ℕ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘, ◌<◌
+from Rattle.rt_tensor.specs.Calculus.NodesRows use cross_entropy_sem, glu_sem, layernorm_sem, rows_open, softmax_sem
+from Rattle.rt_tensor.specs.Calculus.Perturb use PerturbSem
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use ce_perturb_of, glu_perturb_of, layernorm_perturb_of, softmax_perturb_of
+from std.Path use refl
+
+-- FB = 1, LF = 6 |s|, JB = 2 |s|, LJ = 24 s^2
+pub softmax_perturb : (x rows cols : ℕ) (s : ℝ) → PerturbSem (softmax_sem x rows cols s)
+unfolding rows_open
+softmax_perturb x rows cols s = softmax_perturb_of (softmax_sem x rows cols s) rows cols s record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins p. (p, tt); pos = λ ins d. d.0; sm = λ ins. tt;
+  fwd = λ ins d k. refl; vjp = λ ins d h dout p k. refl; }
+
+-- FB = ln (cols + 1) + 2B, LF = 2, JB = 1, LJ = 6
+pub cross_entropy_perturb : (x rows cols : ℕ) (lab : ℕ → ℕ) → PerturbSem (cross_entropy_sem x rows cols lab)
+unfolding rows_open
+cross_entropy_perturb x rows cols lab = ce_perturb_of (cross_entropy_sem x rows cols lab) rows cols lab record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins a b c. (a, b, c, tt); prow = λ ins d. d.0; pcol = λ ins d. d.1;
+  sm = λ ins. tt; fwd = λ ins d c. refl; vjp = λ ins d h dout p k. refl; }
+
+-- FB = B, LF = B + 1, JB = B + m + 1, LJ = B + 1
+pub glu_perturb : (x rows cols : ℕ) → PerturbSem (glu_sem x rows cols)
+unfolding rows_open
+glu_perturb x rows cols = glu_perturb_of (glu_sem x rows cols) rows cols record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins. tt; sm = λ ins. tt;
+  fwd = λ ins d k. refl; vjp = λ ins d s dout p c. refl; }
+
+-- K = 1 / sqrt eps, O = (2B + m) K: FB = 2 B K, LF = JB = K (2 + O^2), LJ = 3 O K^2 (2 + O^2)
+pub layernorm_perturb : (x rows cols : ℕ) (eps : ℝ) → 𝟘 < eps → PerturbSem (layernorm_sem x rows cols eps)
+unfolding rows_open
+layernorm_perturb x rows cols eps pe = layernorm_perturb_of (layernorm_sem x rows cols eps) rows cols eps pe record {
+  ar = refl; n = refl; nin = λ p. refl; dom = λ ins p h. (p, h, tt); pos = λ ins d. d.0; rpos = λ ins d. d.1;
+  sm = λ ins. tt; fwd = λ ins d k. refl; vjp = λ ins d h dout p k. refl; }
