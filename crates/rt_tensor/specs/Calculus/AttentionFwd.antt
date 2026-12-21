@@ -1,0 +1,169 @@
+-- What `attention_fwd` computes, against the real formulas of attention's forward (`Attention`): for one query
+-- row of one head, the weights are the softmax of the real scaled scores (`Rows.softmax`) and the output is the
+-- weights applied to the values. The kernel computes each score as the fold of the rounded products times the
+-- scale (`scoreF`), subtracts the row's maximum, takes the library's exp, folds the exponentials into a sum,
+-- rounds its inverse once and multiplies (`wF`), and folds the rounded products of the weights and the values.
+-- The bounds are mixed: a relative part against the exact weight (or the weighted sizes of the values), a
+-- second-order part (ε_G (1 + M))² that covers the scores' rounding when it is large, and an underflow part. M
+-- is any bound on the sizes |scale| Σ_e |q_e k_je| of the row's scores; u is the unit error 2 ^ -24.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌^◌
+from RattleGenerated.Prelude use List, Some
+from native.List use drop, get_elem?, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, unit_error, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use Bool, cond
+from std.Path use ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Rows use softmax
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use Bounded, kv, qv, vv
+pub from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods, qs
+
+-- ---- 1. the floats the kernel computes
+
+-- the scaled score of the query q against the key k over dh columns: the fold of the rounded products, times
+-- the scale, rounded
+abbrev pub scoreF : (ℕ → Float) → (ℕ → Float) → ℕ → Float → Float
+scoreF q k dh scale = F.mul binary32 (fsum (prods q k) dh) scale
+
+-- the weight on token j: the exponential E j times the rounded inverse of the fold of the n exponentials
+abbrev pub wF : (ℕ → Float) → Float → ℕ → ℕ → Float
+wF E one n j = F.mul binary32 (E j) (F.div binary32 one (fsum E n))
+
+-- ---- 2. the exact formulas, on the query q, the keys kk j and the values vv j of one row of one head
+
+-- the score of the query against key j, over the reals
+abbrev pub score_r : (ℕ → Float) → (ℕ → ℕ → Float) → ℕ → ℕ → ℝ
+score_r q kk dh j = sum (λ e. real (q e) * real (kk j e)) dh
+
+-- the weight on token j: the softmax of the scaled scores of the n tokens the row sees
+abbrev pub weight_r : (ℕ → Float) → (ℕ → ℕ → Float) → ℕ → (n : ℕ) → N.◌<◌ 0 n → Float → ℕ → ℝ
+weight_r q kk dh n pos scale j = softmax (real scale) (score_r q kk dh) n pos j
+
+-- the output in column c: the weights applied to the values
+abbrev pub out_r : (ℕ → Float) → (ℕ → ℕ → Float) → (ℕ → ℕ → Float) → ℕ → (n : ℕ) → N.◌<◌ 0 n → Float → ℕ → ℝ
+out_r q kk vv dh n pos scale c = sum (λ j. weight_r q kk dh n pos scale j * real (vv j c)) n
+
+-- the size of the terms of the scaled score of key j: |scale| Σ_e |q_e kk_je|
+abbrev pub size_r : (ℕ → Float) → (ℕ → ℕ → Float) → ℕ → Float → ℕ → ℚ
+size_r q kk dh scale j = Q.◌*◌ (Q.abs (val scale)) (qs (λ e. Q.abs (Q.◌*◌ (val (q e)) (val (kk j e)))) dh)
+
+-- M bounds the sizes of the scores of the n tokens
+abbrev pub SizesBelow : (ℕ → Float) → (ℕ → ℕ → Float) → ℕ → ℕ → Float → ℚ → Type 0
+SizesBelow q kk dh n scale M = (k : ℕ) → N.◌<◌ k n → Q.◌≤◌ (size_r q kk dh scale k) M
+
+-- the error constants: ε_G = (2 dh + 7) u, the scores' error (and the rounding of s - m) per unit of size;
+-- ε_W = (24 dh + 7 n + 100) u for the weights and ε_O = (30 dh + 11 n + 128) u for the outputs
+abbrev pub epsG : ℕ → ℚ
+epsG dh = Q.◌*◌ (Q.◌+◌ (Q.◌*◌ (2 Q.// 1) (Q.nat dh)) (7 Q.// 1)) (unit_error binary32)
+
+abbrev pub epsW : ℕ → ℕ → ℚ
+epsW n dh = Q.◌*◌ (Q.◌+◌ (Q.◌+◌ (Q.◌*◌ (24 Q.// 1) (Q.nat dh)) (Q.◌*◌ (7 Q.// 1) (Q.nat n))) (100 Q.// 1)) (unit_error binary32)
+
+abbrev pub epsO : ℕ → ℕ → ℚ
+epsO n dh = Q.◌*◌ (Q.◌+◌ (Q.◌+◌ (Q.◌*◌ (30 Q.// 1) (Q.nat dh)) (Q.◌*◌ (11 Q.// 1) (Q.nat n))) (128 Q.// 1)) (unit_error binary32)
+
+-- the second-order part's root, ε_G (1 + M)
+abbrev pub gam : ℕ → ℚ → ℚ
+gam dh M = Q.◌*◌ (epsG dh) (Q.◌+◌ Q.𝟙 M)
+
+-- a weight w: finite, in [0, 1], and for every bound M on the scores' sizes within ε_W (1 + M) of the exact
+-- weight relatively, plus 2 ^ 10 (ε_G (1 + M))² and 2 ^ -125; and, in the uniform shape ε C + τ, within
+-- ε_W (1 + M) of the weight plus 2 ^ 6 ε_G (1 + M) and 2 ^ -125 (the second-order part bounded once more)
+abbrev pub WeightOK : (ℕ → Float) → (ℕ → ℕ → Float) → ℕ → (n : ℕ) → N.◌<◌ 0 n → Float → ℕ → Float → Type 0
+WeightOK q kk dh n pos scale j w =
+    IsFinite w × Q.◌≤◌ Q.𝟘 (val w) × Q.◌≤◌ (val w) Q.𝟙
+    × ((M : ℚ) → SizesBelow q kk dh n scale M
+        → (abs (real w - weight_r q kk dh n pos scale j)
+            ≤ rat (epsW n dh) * (weight_r q kk dh n pos scale j * (𝟙 + rat M))
+              + rat (Q.nat (2 ^ 10)) * (rat (gam dh M) * rat (gam dh M)) + rat (bit 125))
+          × (abs (real w - weight_r q kk dh n pos scale j)
+            ≤ rat (epsW n dh) * (weight_r q kk dh n pos scale j * (𝟙 + rat M)) + rat (Q.nat (2 ^ 6)) * rat (gam dh M) + rat (bit 125)))
+
+-- an output o in column c: finite, and for every bound M on the scores' sizes within ε_O (1 + M) of the
+-- weighted size Σ_j P_j |v_jc| of its terms, plus (2 ^ 11 (ε_G (1 + M))² + 2 ^ -124) Σ_j |v_jc| and 2 ^ -128; and,
+-- in the uniform shape, the same with 2 ^ 7 ε_G (1 + M) in place of 2 ^ 11 (ε_G (1 + M))²
+abbrev pub OutOK : (ℕ → Float) → (ℕ → ℕ → Float) → (ℕ → ℕ → Float) → ℕ → (n : ℕ) → N.◌<◌ 0 n → Float → ℕ → Float → Type 0
+OutOK q kk vv dh n pos scale c o =
+    IsFinite o
+    × ((M : ℚ) → SizesBelow q kk dh n scale M
+        → (abs (real o - out_r q kk vv dh n pos scale c)
+            ≤ rat (epsO n dh) * ((𝟙 + rat M) * sum (λ j. weight_r q kk dh n pos scale j * abs (real (vv j c))) n)
+              + rat (Q.nat (2 ^ 11)) * (rat (gam dh M) * rat (gam dh M)) * sum (λ j. abs (real (vv j c))) n
+              + rat (bit 124) * sum (λ j. abs (real (vv j c))) n + rat (bit 128))
+          × (abs (real o - out_r q kk vv dh n pos scale c)
+            ≤ rat (epsO n dh) * ((𝟙 + rat M) * sum (λ j. weight_r q kk dh n pos scale j * abs (real (vv j c))) n)
+              + rat (Q.nat (2 ^ 7)) * rat (gam dh M) * sum (λ j. abs (real (vv j c))) n
+              + rat (bit 124) * sum (λ j. abs (real (vv j c))) n + rat (bit 128)))
+
+-- ---- 3. one row of one head, on the row helper's lists: tok holds the t tokens of a batch item, the head
+-- covers the columns head .. head + dh of each third, row i sees the first n tokens
+
+-- the hypotheses: at most 2 ^ 20 tokens and head columns, every token value finite and at most 2 ^ 15 in
+-- magnitude, the scale finite and at most 2 ^ 10
+abbrev pub RowFwdHyp : ℕ → ℕ → List Float → Float → Type 0
+RowFwdHyp t dh tok scale =
+    N.◌≤◌ t (2 ^ 20) × N.◌≤◌ dh (2 ^ 20) × Bounded (Q.nat (2 ^ 15)) tok × IsFinite scale × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+-- the weight on token j: 0 past the tokens seen, near the exact weight below
+abbrev pub RowWeight : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float → ℕ → Float → Type 0
+RowWeight tok d head dh i n scale j w =
+    (N.◌≤◌ n j → HasVal w Q.𝟘)
+    × ((pos : N.◌<◌ 0 n) → N.◌<◌ j n → WeightOK (qv tok d head i) (kv tok d head) dh n pos scale j w)
+
+-- the output in column c
+abbrev pub RowOutput : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float → ℕ → Float → Type 0
+RowOutput tok d head dh i n scale c o = (pos : N.◌<◌ 0 n) → OutOK (qv tok d head i) (kv tok d head) (vv tok d head) dh n pos scale c o
+
+-- what the row helper leaves: every weight of the row and every output column of the head
+abbrev pub RowFwdOut : ℕ → ℕ → ℕ → ℕ → ℕ → List Float → Float → List Float → List Float → Type 0
+RowFwdOut d head dh i n tok scale wrow o =
+    ((j : ℕ) (w : Float) → get_elem? wrow j ≡ Some w → RowWeight tok d head dh i n scale j w)
+    × ((c : ℕ) (r : Float) → N.◌<◌ c dh → get_elem? o c ≡ Some r → RowOutput tok d head dh i n scale c r)
+
+-- ---- 4. the whole kernel: b batch items, h heads of width dh = d / h
+
+-- the tokens of batch item bi, as the kernel lends them to the row helper
+abbrev pub tokens_of : List Float → ℕ → ℕ → ℕ → List Float
+tokens_of qkv t d bi = drop (N.◌*◌ bi (N.◌*◌ t (N.◌*◌ 3 d))) (take (N.◌*◌ (N.◌+◌ bi 1) (N.◌*◌ t (N.◌*◌ 3 d))) qkv)
+
+-- the tokens row i sees: the first i + 1 when causal, else all t
+abbrev pub seen : Bool → ℕ → ℕ → ℕ
+seen causal t i = cond causal (N.◌+◌ i 1) t
+
+-- the kernel's hypotheses
+abbrev pub AttnFwdHyp : ℕ → ℕ → List Float → Float → Type 0
+AttnFwdHyp t d qkv scale =
+    N.◌≤◌ t (2 ^ 20) × N.◌≤◌ d (2 ^ 20) × Bounded (Q.nat (2 ^ 15)) qkv × IsFinite scale × Q.◌≤◌ (Q.abs (val scale)) (Q.nat (2 ^ 10))
+
+-- the kernel's clause: every saved weight of (batch item bi, head hi, row i) and every output column of the
+-- head in token i
+abbrev pub AttnFwdOut : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → List Float → Float → List Float → List Float → Type 0
+AttnFwdOut b t d h dh causal qkv scale weights out =
+    ((bi hi i j : ℕ) (w : Float) → N.◌<◌ bi b → N.◌<◌ hi h → N.◌<◌ i t → N.◌<◌ j t
+        → get_elem? weights (N.◌+◌ (N.◌+◌ (N.◌*◌ (N.◌+◌ (N.◌*◌ bi h) hi) (N.◌*◌ t t)) (N.◌*◌ i t)) j) ≡ Some w
+        → RowWeight (tokens_of qkv t d bi) d (N.◌*◌ hi dh) dh i (seen causal t i) scale j w)
+    × ((bi hi i c : ℕ) (o : Float) → N.◌<◌ bi b → N.◌<◌ hi h → N.◌<◌ i t → N.◌<◌ c dh
+        → get_elem? out (N.◌+◌ (N.◌+◌ (N.◌*◌ bi (N.◌*◌ t d)) (N.◌*◌ i d)) (N.◌+◌ (N.◌*◌ hi dh) c)) ≡ Some o
+        → RowOutput (tokens_of qkv t d bi) d (N.◌*◌ hi dh) dh i (seen causal t i) scale c o)
+
+-- ---- 5. the kernel's loops: the rows done so far
+
+-- the weights of row i of (batch item bi, head hi), in a list L where the row starts at o
+abbrev pub WRowDone : ℕ → ℕ → ℕ → Bool → List Float → Float → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+WRowDone t d dh causal qkv scale bi hi i o L =
+    (j : ℕ) (w : Float) → N.◌<◌ j t → get_elem? L (N.◌+◌ o j) ≡ Some w
+    → RowWeight (tokens_of qkv t d bi) d (N.◌*◌ hi dh) dh i (seen causal t i) scale j w
+
+-- the output columns of head hi in token i of batch item bi, in a list L where the token starts at o
+abbrev pub ORowDone : ℕ → ℕ → ℕ → Bool → List Float → Float → ℕ → ℕ → ℕ → ℕ → List Float → Type 0
+ORowDone t d dh causal qkv scale bi hi i o L =
+    (c : ℕ) (r : Float) → N.◌<◌ c dh → get_elem? L (N.◌+◌ o (N.◌+◌ (N.◌*◌ hi dh) c)) ≡ Some r
+    → RowOutput (tokens_of qkv t d bi) d (N.◌*◌ hi dh) dh i (seen causal t i) scale c r

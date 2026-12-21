@@ -1,0 +1,697 @@
+-- The goals of `cpu::attention_row`, one query row of one head of attention's forward. The first loop writes
+-- the scores (`row_dot` of the query and key windows, times the scale: the float `scoreF`) and keeps their
+-- maximum; the second writes the library's exp of each score less the maximum and folds them into the sum
+-- (`fsum`), and 0 past the limit; the third multiplies by the rounded inverse of the sum; the fourth folds the
+-- rounded products of the weights and the value windows into the output (`axpy_into`, from the zeros of
+-- `fill`). The returns goal reads the clause off the four loops through `AttnFwdOut`'s row lemmas.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, inl, inr
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods
+mod AttnFwdLoops ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-attention_row-loop-j-preserved-goal, cpu-attention_row-loop-j-2-init-goal, cpu-attention_row-loop-j-2-preserved-goal,
+    cpu-attention_row-loop-j-3-preserved-goal, cpu-attention_row-loop-j-4-init-goal, cpu-attention_row-loop-j-4-preserved-goal,
+    cpu-attention_row-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AxpyElement, AxpyHyp, Bounded, DotHyp, kv, qv, vv
+from Rattle.rt_tensor.specs.Calculus.AttentionFwd use OutOK, RowFwdHyp, WeightOK, scoreF, wF
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.crate.proofs.AttentionSums use axpy_fold, dot_gen, fsum_ext
+from Rattle.rt_tensor.crate.proofs.Sums use fsum-zero
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use mul_le
+from RattleFloats.Proofs.FloatOps use val-zero
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_at, bounded_between, entry_between, kv_index, qv_index, vv_index
+from Rattle.rt_tensor.crate.proofs.AttnFwdScore use score_ok
+from Rattle.rt_tensor.crate.proofs.AttnFwdExp use exp_step
+from Rattle.rt_tensor.crate.proofs.AttnFwdSoftmax use fold_fin
+from Rattle.rt_tensor.crate.proofs.AttnFwdRow use e_ok, inv_ok, w_ok
+from Rattle.rt_tensor.crate.proofs.AttnFwdOut use row_output, row_weight
+from Rattle.rt_tensor.crate.proofs.Steps use lit_one_val
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use lit_zero_finite, lit_zero_val
+from Rattle.rt_tensor.crate.proofs.Steps use exp_case
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from RattleFloats.Proofs.FloatOps use sub_val
+from RattleFloats.Rounds use RoundsWithin, bit, real
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Solver.Order as Ord
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use ◌&◌
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set-ne, get_or-set_same, length, length-drop,
+    length-take_of_le, set, take
+from native.Nat use add-mul, mod-eq_of_lt, one-mul
+from native.Rat use nat_mono
+from std.Bool use false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- lists
+
+abbrev zf : Float
+zf = fin false 0 (pos 0)
+
+pub some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+pub at_entry : (xs : List Float) (k : ℕ) → k < length xs → get_elem? xs k ≡ Some (entry xs k)
+at_entry xs k lt = get_elem?-eq-get_or xs zf lt
+
+pub entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ at_entry xs k inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs {n = k} (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the entry e of the window S .. E of token j of a list of tokens W wide
+pub win_entry : (tok : List Float) (W j S E e : ℕ) → S + e < E → E ≤ W
+    → entry (drop S (take E (drop (j * W) (take ((j + 1) * W) tok)))) e ≡ entry tok (j * W + (S + e))
+win_entry tok W j S E e lt le =
+    entry_between _ S E e lt
+    ∙ entry_between tok (j * W) ((j + 1) * W) (S + e) (omega only (lt, le, add-mul j 1 W, one-mul W))
+
+-- a window of a token of a bounded list is bounded
+pub win_bounded : (B : Q.ℚ) (tok : List Float) (W j S E : ℕ) → (j + 1) * W ≤ length tok → E ≤ W → Bounded B tok
+    → Bounded B (drop S (take E (drop (j * W) (take ((j + 1) * W) tok))))
+win_bounded B tok W j S E jl le bd =
+    let lT : length (drop (j * W) (take ((j + 1) * W) tok)) ≡ (j + 1) * W - j * W =
+      length-drop (j * W) (take ((j + 1) * W) tok) ∙ ap (λ m. m - j * W) (length-take_of_le ((j + 1) * W) tok jl) in
+    bounded_between B _ S E (omega only (lT, le, add-mul j 1 W, one-mul W)) (bounded_between B tok (j * W) ((j + 1) * W) jl bd)
+
+-- ---- the row's tokens, under the row's hypotheses
+
+pub q_ok : (tok : List Float) (t d head dh i : ℕ) → Bounded (Q.nat (2 ^ 15)) tok → length tok ≡ t * (3 * d) → i < t → head + dh ≤ d
+    → (e : ℕ) → e < dh → IsFinite (qv tok d head i e) × Q.◌≤◌ (Q.abs (val (qv tok d head i e))) (Q.nat (2 ^ 15))
+q_ok tok t d head dh i bd lt it hd e el = bounded_at _ tok bd _ (omega only (qv_index t d head dh i e it el hd, lt))
+
+pub k_ok : (tok : List Float) (t d head dh n : ℕ) → Bounded (Q.nat (2 ^ 15)) tok → length tok ≡ t * (3 * d) → n ≤ t → head + dh ≤ d
+    → (k e : ℕ) → k < n → e < dh → IsFinite (kv tok d head k e) × Q.◌≤◌ (Q.abs (val (kv tok d head k e))) (Q.nat (2 ^ 15))
+k_ok tok t d head dh n bd lt nt hd k e kl el = bounded_at _ tok bd _ (omega only (kv_index t d head dh k e (omega only (kl, nt)) el hd, lt))
+
+pub v_ok : (tok : List Float) (t d head dh n : ℕ) → Bounded (Q.nat (2 ^ 15)) tok → length tok ≡ t * (3 * d) → n ≤ t → head + dh ≤ d
+    → (k e : ℕ) → k < n → e < dh → IsFinite (vv tok d head k e) × Q.◌≤◌ (Q.abs (val (vv tok d head k e))) (Q.nat (2 ^ 15))
+v_ok tok t d head dh n bd lt nt hd k e kl el = bounded_at _ tok bd _ (omega only (vv_index t d head dh k e (omega only (kl, nt)) el hd, lt))
+
+-- -inf is below every finite float
+pub neg_inf_lt : (s : Float) → IsFinite s → F.lt (F.of_bits binary32 4286578688) s ≡ true
+neg_inf_lt (fin _ _ _) _ = refl
+neg_inf_lt (inf _) never = absurd never
+neg_inf_lt (nan _ _ _) never = absurd never
+
+-- ---- 1. the scores and their maximum
+
+pub cpu-attention_row-loop-j-preserved {𝓁} : cpu-attention_row-loop-j-preserved-goal {𝓁}
+cpu-attention_row-loop-j-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let i = known.args.i in
+    let t = known.args.t in
+    let σ = known.args.scale in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, lwrow, lo, ilt, lim_t, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (tsm, dhsm, btok, sF, sB) = hyp in
+    let (scPrev, m0, mF) = known.loop-j.invariant hyp in
+    let J = known.loop-j.j in
+    let Jl : J < known.args.limit = known.loop-j-test.is in
+    let Jt : J < t = omega only (Jl, lim_t) in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jl, known.ranges.limit) in
+    let J1 : (J + 1) % A ≡ J + 1 = mod-eq_of_lt small in
+    -- the score of token J
+    let ti = known.checked_subslice-token_i.result.now in
+    let ti_is : ti ≡ drop (i * W) (take ((i + 1) * W) tok) = known.checked_subslice-token_i.ensures.picks in
+    let q = known.checked_subslice-q.result.now in
+    let q_is : q ≡ drop head (take he (drop (i * W) (take ((i + 1) * W) tok))) =
+      known.checked_subslice-q.ensures.picks ∙ ap (λ l. drop head (take he l)) ti_is in
+    let tj = known.checked_subslice-token_j.result.now in
+    let tj_is : tj ≡ drop (J * W) (take ((J + 1) * W) tok) = known.checked_subslice-token_j.ensures.picks in
+    let key = known.checked_subslice-key.result.now in
+    let key_is : key ≡ drop (d + head) (take (d + he) (drop (J * W) (take ((J + 1) * W) tok))) =
+      known.checked_subslice-key.ensures.picks ∙ ap (λ l. drop (d + head) (take (d + he) l)) tj_is in
+    let iw3 : i * W ≡ i * (3 * d) = ap (λ m. i * m) w3 in
+    let Jw3 : J * W ≡ J * (3 * d) = ap (λ m. J * m) w3 in
+    let iW : (i + 1) * W ≤ length tok = omega only (mul-suc-le i t (3 * d) ilt, ltok, w3, iw3, add-mul i 1 W, one-mul W) in
+    let JW : (J + 1) * W ≤ length tok = omega only (mul-suc-le J t (3 * d) Jt, ltok, w3, Jw3, add-mul J 1 W, one-mul W) in
+    let qB : Bounded (Q.nat (2 ^ 15)) q = subst (Bounded (Q.nat (2 ^ 15))) (sym q_is) (win_bounded _ tok W i head he iW (omega only (hed, w3)) btok) in
+    let kB : Bounded (Q.nat (2 ^ 15)) key = subst (Bounded (Q.nat (2 ^ 15))) (sym key_is) (win_bounded _ tok W J (d + head) (d + he) JW (omega only (hed, w3)) btok) in
+    let lq : length q ≡ dh =
+      ap length q_is ∙ length-drop head _ ∙ ap (λ m. m - head) (length-take_of_le he _ (omega only (length-drop (i * W) (take ((i + 1) * W) tok), length-take_of_le ((i + 1) * W) tok iW, hed, w3, add-mul i 1 W, one-mul W))) in
+    let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (length q)) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) =
+      SR.lin (nat_mono (length q) (2 ^ 20) (omega only (lq, dhsm))) (reify SR.atom) unfold SR.follows in tt in
+    let dothyp : DotHyp (Q.nat (2 ^ 15)) (Q.nat (2 ^ 15)) q key =
+      (omega only (lq, dhsm), SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt, cap, qB, kB) in
+    let qE : (e : ℕ) → e < dh → entry q e ≡ qv tok d head i e =
+      λ e el. ap (λ l. entry l e) q_is ∙ win_entry tok W i head he e (omega only (el)) (omega only (hed, w3)) ∙ ap (λ m. entry tok m) (omega only (iw3)) in
+    let kE : (e : ℕ) → e < dh → entry key e ≡ kv tok d head J e =
+      λ e el. ap (λ l. entry l e) key_is ∙ win_entry tok W J (d + head) (d + he) e (omega only (el)) (omega only (hed, w3)) ∙ ap (λ m. entry tok m) (omega only (Jw3)) in
+    let rs : F.rounded binary32 known.row_dot-s.result ≡ fsum (prods (qv tok d head i) (kv tok d head J)) dh =
+      (known.row_dot-s.ensures.value _ _ dothyp).1
+        ∙ ap (λ n. fsum (prods (entry q) (entry key)) n) lq
+        ∙ fsum_ext _ _ dh (λ e el. ap₂ (F.mul binary32) (qE e el) (kE e el)) in
+    let FQ = q_ok tok t d head dh i btok ltok ilt hd in
+    let FK = k_ok tok t d head dh t btok ltok (omega) hd in
+    let (SF, _, _, SB) = score_ok (qv tok d head i) (kv tok d head J) dh σ dhsm FQ (λ e el. FK J e Jt el) sF sB in
+    let s = known.mul-s.result in
+    let S = scoreF (qv tok d head i) (kv tok d head J) dh σ in
+    let s_is : s ≡ S = result_of _ _ (known.mul-s.ensures.value ∙ ap₂ (F.mul binary32) rs (operand_of σ known.ranges.scale.0 sF)) SF in
+    let sF' : IsFinite s = subst IsFinite (sym s_is) SF in
+    -- the new row of scores
+    let Lw = known.loop-j.wrow in
+    let JL : J < length Lw = omega only (known.loop-j.wrow-keeps_length, lwrow, Jt) in
+    let Ln = set Lw J s in
+    let kept : (k : ℕ) → k < J → entry Ln k ≡ entry Lw k = λ k lt. get_or-set-ne Lw J k s zf (λ e. omega only (e, lt)) in
+    let atJ : entry Ln J ≡ s = get_or-set_same Lw J s zf JL in
+    let part_a : (k : ℕ) → k < (J + 1) % A → entry Ln k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ =
+      λ k lt.
+        let lt' : k < J + 1 = subst (λ m. k < m) J1 lt in
+        elim (dec_lt k J) [
+        | yes earlier ↦ kept k earlier ∙ scPrev k earlier
+        | no last ↦
+            let at_J : k ≡ J = omega only (lt', last) in
+            subst (λ m. entry Ln m ≡ scoreF (qv tok d head i) (kv tok d head m) dh σ) (sym at_J) (atJ ∙ s_is)
+        ] in
+    let part_b : (J + 1) % A ≡ 0 → known.if-s-m.m ≡ F.of_bits binary32 4286578688 = λ z. absurd (omega only (z, J1)) in
+    let le_refl : Q.◌≤◌ (val s) (val s) = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let part_c : 0 < (J + 1) % A
+        → IsFinite known.if-s-m.m × ((k : ℕ) → k < (J + 1) % A → Q.◌≤◌ (val (entry Ln k)) (val known.if-s-m.m))
+          × ((k0 : ℕ) × (k0 < (J + 1) % A) × (known.if-s-m.m ≡ entry Ln k0)) =
+      λ _.
+        -- the new maximum is s, when s is above the old one (or the old one is -inf)
+        let took : known.if-s-m.m ≡ s → ((k : ℕ) → k < J → Q.◌≤◌ (val (entry Lw k)) (val s))
+            → IsFinite known.if-s-m.m × ((k : ℕ) → k < (J + 1) % A → Q.◌≤◌ (val (entry Ln k)) (val known.if-s-m.m))
+              × ((k0 : ℕ) × (k0 < (J + 1) % A) × (known.if-s-m.m ≡ entry Ln k0)) =
+          λ m_is below.
+            (subst IsFinite (sym m_is) sF',
+              λ k lt.
+                let lt' : k < J + 1 = subst (λ m. k < m) J1 lt in
+                subst (λ z. Q.◌≤◌ (val (entry Ln k)) (val z)) (sym m_is)
+                  (elim (dec_lt k J) [
+                  | yes earlier ↦ subst (λ z. Q.◌≤◌ (val z) (val s)) (sym (kept k earlier)) (below k earlier)
+                  | no last ↦
+                      let at_J : k ≡ J = omega only (lt', last) in
+                      subst (λ m. Q.◌≤◌ (val (entry Ln m)) (val s)) (sym at_J) (subst (λ z. Q.◌≤◌ (val z) (val s)) (sym atJ) le_refl)
+                  ]),
+              (J, subst (λ m. J < m) (sym J1) (omega), m_is ∙ sym atJ)) in
+        elim (dec_lt 0 J) [
+        | no first ↦
+            let J0 : J ≡ 0 = omega only (first) in
+            let minf : known.loop-j.m ≡ F.of_bits binary32 4286578688 = m0 J0 in
+            elim known.if-s-m.branch [
+            | inl way ↦ took way.m-is (λ k lt. absurd (omega only (lt, J0)))
+            | inr way ↦
+                let never : true ≡ false = sym (neg_inf_lt s sF') ∙ ap (λ z. F.lt z s) (sym minf) ∙ way.if-s-m.is in
+                absurd (grind_qf only (never))
+            ]
+        | yes later ↦
+            let (mFin, mle, (k0, k0lt, mk0)) = mF later in
+            elim known.if-s-m.branch [
+            | inl way ↦
+                let lt : Q.◌<◌ (val known.loop-j.m) (val s) = (lt_iff known.loop-j.m s mFin sF').0 (subst T (sym way.if-s-m.is) tt) in
+                let le : Q.◌≤◌ (val known.loop-j.m) (val s) = QL.total _ _ lt in
+                took way.m-is (λ k l. SR.lin (mle k l & le) (reify SR.atom) unfold SR.follows in tt)
+            | inr way ↦
+                let nlt : Q.◌<◌ (val known.loop-j.m) (val s) → ⊥ =
+                  λ lt. subst T way.if-s-m.is ((lt_iff known.loop-j.m s mFin sF').1 lt) in
+                let le : Q.◌≤◌ (val s) (val known.loop-j.m) = QL.stable _ _ nlt in
+                let m_is : known.if-s-m.m ≡ known.loop-j.m = way.m-is in
+                (subst IsFinite (sym m_is) mFin,
+                  λ k lt.
+                    let lt' : k < J + 1 = subst (λ m. k < m) J1 lt in
+                    subst (λ z. Q.◌≤◌ (val (entry Ln k)) (val z)) (sym m_is)
+                      (elim (dec_lt k J) [
+                      | yes earlier ↦ subst (λ z. Q.◌≤◌ (val z) (val known.loop-j.m)) (sym (kept k earlier)) (mle k earlier)
+                      | no last ↦
+                          let at_J : k ≡ J = omega only (lt', last) in
+                          subst (λ m. Q.◌≤◌ (val (entry Ln m)) (val known.loop-j.m)) (sym at_J)
+                            (subst (λ z. Q.◌≤◌ (val z) (val known.loop-j.m)) (sym atJ) le)
+                      ]),
+                  (k0, subst (λ m. k0 < m) (sym J1) (omega only (k0lt)), m_is ∙ mk0 ∙ sym (kept k0 k0lt)))
+            ]
+        ] in
+    (part_a, part_b, part_c)
+
+-- ---- the row's facts after the first loop
+
+-- a score of the row is finite and at most 2 ^ 62 in magnitude
+pub sc_fin : (tok : List Float) (t d head dh i : ℕ) (σ : Float) → RowFwdHyp t dh tok σ → length tok ≡ t * (3 * d) → i < t
+    → head + dh ≤ d → (k : ℕ) → k < t
+    → IsFinite (scoreF (qv tok d head i) (kv tok d head k) dh σ)
+      × Q.◌≤◌ (Q.abs (val (scoreF (qv tok d head i) (kv tok d head k) dh σ))) (Q.nat (2 ^ 62))
+sc_fin tok t d head dh i σ (tsm, dhsm, btok, sF, sB) lt it hd k kt =
+    let (F0, _, _, B0) = score_ok (qv tok d head i) (kv tok d head k) dh σ dhsm (q_ok tok t d head dh i btok lt it hd)
+        (λ e el. k_ok tok t d head dh t btok lt (omega) hd k e kt el) sF sB in
+    (F0, B0)
+
+-- the maximum of the scores of the first n tokens, n > 0: finite, at most 2 ^ 62 in magnitude, and above each
+pub max_facts : (tok L : List Float) (t d head dh i n : ℕ) (σ m : Float) → RowFwdHyp t dh tok σ → length tok ≡ t * (3 * d)
+    → i < t → head + dh ≤ d → n ≤ t → 0 < n
+    → ((k : ℕ) → k < n → entry L k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ)
+    → (0 < n → IsFinite m × ((k : ℕ) → k < n → Q.◌≤◌ (val (entry L k)) (val m)) × ((k0 : ℕ) × (k0 < n) × (m ≡ entry L k0)))
+    → IsFinite m × Q.◌≤◌ (Q.abs (val m)) (Q.nat (2 ^ 62))
+      × ((k : ℕ) → k < n → Q.◌≤◌ (val (scoreF (qv tok d head i) (kv tok d head k) dh σ)) (val m))
+      × ((k0 : ℕ) × (k0 < n) × (m ≡ scoreF (qv tok d head i) (kv tok d head k0) dh σ))
+max_facts tok L t d head dh i n σ m hyp lt it hd nt npos sc mx =
+    let (mF, mle, (k0, k0n, mk)) = mx npos in
+    let mk' : m ≡ scoreF (qv tok d head i) (kv tok d head k0) dh σ = mk ∙ sc k0 k0n in
+    let (_, B0) = sc_fin tok t d head dh i σ hyp lt it hd k0 (omega only (k0n, nt)) in
+    (mF, subst (λ z. Q.◌≤◌ (Q.abs (val z)) (Q.nat (2 ^ 62))) (sym mk') B0,
+      λ k kl. subst (λ z. Q.◌≤◌ (val z) (val m)) (sc k kl) (mle k kl),
+      (k0, k0n, mk'))
+
+-- the difference of two scores is finite
+pub sub_fin : (s m : Float) → IsFinite s → IsFinite m → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 62)) → Q.◌≤◌ (Q.abs (val m)) (Q.nat (2 ^ 62))
+    → IsFinite (F.sub binary32 s m)
+sub_fin s m SF MF sb mb =
+    let r : Q.◌≤◌ (Q.abs (Q.◌-◌ (val s) (val m))) (Q.nat (2 ^ 127)) =
+      SR.lin (Ord.abs-add ℚ_algebra (val s) (Q.neg (val m)) & Ord.abs-neg ℚ_algebra (val m) & sb & mb) (reify SR.atom) unfold SR.follows in tt in
+    (sub_val binary32 s m SF MF (in_range _ r)).0
+
+-- ---- 2. the exponentials and their sum
+
+pub cpu-attention_row-loop-j-2-init {𝓁} : cpu-attention_row-loop-j-2-init-goal {𝓁}
+unfolding fsum
+cpu-attention_row-loop-j-2-init known hyp =
+    let (sc, _, _) = known.loop-j.invariant hyp in
+    let jend : known.loop-j.j ≡ known.args.limit = omega only (known.loop-j-test.is, known.loop-j.is-between) in
+    (λ k lt _. absurd (omega only (lt)),
+      λ k _ kl. sc k (omega only (kl, jend)),
+      λ k lt _. absurd (omega only (lt)),
+      λ _. refl,
+      λ l0. let z : known.args.limit ≡ 0 = omega only (l0) in
+        subst (λ n. F.rounded binary32 (F.of_bits binary32 0) ≡ fsum (entry known.loop-j.wrow) n) (sym z) refl)
+
+-- the fold's step, at k + 1
+fsum-next : (x : ℕ → Float) (k : ℕ) → fsum x (k + 1) ≡ F.add binary32 (fsum x k) (x k)
+unfolding fsum
+fsum-next x k = let e : k + 1 ≡ suc k = omega in ap (fsum x) e
+
+pub cpu-attention_row-loop-j-2-preserved {𝓁} : cpu-attention_row-loop-j-2-preserved-goal {𝓁}
+cpu-attention_row-loop-j-2-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let i = known.args.i in
+    let t = known.args.t in
+    let n = known.args.limit in
+    let σ = known.args.scale in
+    let m = known.loop-j.m in
+    let S = λ (k : ℕ). scoreF (qv tok d head i) (kv tok d head k) dh σ in
+    let (ltok, lwrow, lo, ilt, lim_t, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (tsm, dhsm, btok, sF, sB) = hyp in
+    let (sc1, _, mx) = known.loop-j.invariant hyp in
+    let jend : known.loop-j.j ≡ n = omega only (known.loop-j-test.is, known.loop-j.is-between) in
+    let sc1' : (k : ℕ) → k < n → entry known.loop-j.wrow k ≡ S k = λ k l. sc1 k (omega only (l, jend)) in
+    let mx' : 0 < n → IsFinite m × ((k : ℕ) → k < n → Q.◌≤◌ (val (entry known.loop-j.wrow k)) (val m)) × ((k0 : ℕ) × (k0 < n) × (m ≡ entry known.loop-j.wrow k0)) =
+      subst (λ z. 0 < z → IsFinite m × ((k : ℕ) → k < z → Q.◌≤◌ (val (entry known.loop-j.wrow k)) (val m)) × ((k0 : ℕ) × (k0 < z) × (m ≡ entry known.loop-j.wrow k0))) jend mx in
+    let (exps, scs, zeros, sumA, sumB) = known.loop-j-2.invariant hyp in
+    let J = known.loop-j-2.j in
+    let Jt : J < t = known.loop-j-2-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jt, known.ranges.t) in
+    let J1 : (J + 1) % A ≡ J + 1 = mod-eq_of_lt small in
+    let Lw = known.loop-j-2.wrow in
+    let JL : J < length Lw = omega only (known.loop-j-2.wrow-keeps_length, known.loop-j.wrow-keeps_length, lwrow, Jt) in
+    let n20 : n ≤ 2 ^ 20 = omega only (lim_t, tsm) in
+    -- the exponentials before J are finite and in [0, 1 + 2 ^ -20]
+    let e_in : (L : List Float) (k : ℕ) → k < n → 0 < n
+        → RoundsWithin binary32 52 (exp (real (F.sub binary32 (S k) m))) (entry L k)
+        → IsFinite (entry L k) × Q.◌≤◌ Q.𝟘 (val (entry L k)) × Q.◌≤◌ (val (entry L k)) (Q.◌+◌ Q.𝟙 (bit 20)) =
+      λ L k kl npos near.
+        let (mF, mb, mle, _) = max_facts tok known.loop-j.wrow t d head dh i n σ m hyp ltok ilt hd lim_t npos sc1' mx' in
+        let (SF, SB) = sc_fin tok t d head dh i σ hyp ltok ilt hd k (omega only (kl, lim_t)) in
+        let (_, _, _, EF, E0, E1, _, _) = exp_step (S k) m (entry L k) SF mF SB mb (mle k kl) near in
+        (EF, E0, E1) in
+    elim known.if-j-limit.branch [
+    | inr way ↦
+        -- past the limit: a zero, and the sum stays
+        let Jn : n ≤ J = way.if-j-limit.is in
+        let L' = known.if-j-limit.wrow in
+        let L'_is : L' ≡ set Lw J (F.of_bits binary32 0) = way.wrow-is in
+        let kept : (k : ℕ) → k < J → entry L' k ≡ entry Lw k =
+          λ k lt. ap (λ l. entry l k) L'_is ∙ get_or-set-ne Lw J k (F.of_bits binary32 0) zf (λ e. omega only (e, lt)) in
+        let atJ : entry L' J ≡ F.of_bits binary32 0 = ap (λ l. entry l J) L'_is ∙ get_or-set_same Lw J (F.of_bits binary32 0) zf JL in
+        (λ k lt kl. subst (λ z. RoundsWithin binary32 52 (exp (real (F.sub binary32 (S k) m))) z) (sym (kept k (omega only (kl, Jn))))
+            (exps k (omega only (kl, Jn)) kl),
+          λ k ge kl. absurd (omega only (ge, kl, Jn, J1)),
+          λ k lt ge.
+            let lt' : k < J + 1 = subst (λ z. k < z) J1 lt in
+            elim (dec_lt k J) [
+            | yes earlier ↦ subst (λ z. HasVal z Q.𝟘) (sym (kept k earlier)) (zeros k earlier ge)
+            | no last ↦
+                let at_J : k ≡ J = omega only (lt', last) in
+                subst (λ z. HasVal (entry L' z) Q.𝟘) (sym at_J) (subst (λ z. HasVal z Q.𝟘) (sym atJ) (lit_zero_finite, lit_zero_val))
+            ],
+          λ le. absurd (omega only (le, Jn, J1)),
+          λ _.
+            let s_is : known.if-j-limit.sum ≡ known.loop-j-2.sum = way.sum-is in
+            ap (F.rounded binary32) s_is ∙ sumB Jn ∙ fsum_ext _ _ n (λ k kl. sym (kept k (omega only (kl, Jn)))))
+    | inl way ↦
+        -- below the limit: the exponential of the score less the maximum, added to the sum
+        let Jn : J < n = way.if-j-limit.is in
+        let npos : 0 < n = omega only (Jn) in
+        let (mF, mb, mle, _) = max_facts tok known.loop-j.wrow t d head dh i n σ m hyp ltok ilt hd lim_t npos sc1' mx' in
+        let (SF, SB) = sc_fin tok t d head dh i σ hyp ltok ilt hd J Jt in
+        let ev : way.element-wrow.value ≡ S J = some_same _ _ (sym way.element-wrow.is ∙ at_entry Lw J JL) ∙ scs J (omega) Jn in
+        let evF : IsFinite way.element-wrow.value = subst IsFinite (sym ev) SF in
+        let x = F.sub binary32 (S J) m in
+        let xF : IsFinite x = sub_fin (S J) m SF mF SB mb in
+        let x_is : way.sub.result ≡ x =
+          result_of _ _ (way.sub.ensures.value ∙ ap₂ (F.sub binary32) (operand_of _ way.ranges-wrow.value.0 evF ∙ ev) (operand_of m known.ranges-loop-j.m.0 mF)) xF in
+        let e = way.exp-e.result in
+        let near0 : RoundsWithin binary32 52 (exp (real way.sub.result)) e = exp_case way.sub.result e way.exp-e.ensures.near (subst IsFinite (sym x_is) xF) in
+        let near : RoundsWithin binary32 52 (exp (real x)) e = subst (λ z. RoundsWithin binary32 52 (exp (real z)) e) x_is near0 in
+        let (_, _, _, EF, E0, E1, _, _) = exp_step (S J) m e SF mF SB mb (mle J Jn) near in
+        let L' = known.if-j-limit.wrow in
+        let L'_is : L' ≡ set Lw J e = way.wrow-is in
+        let kept : (k : ℕ) → ¬ (J ≡ k) → entry L' k ≡ entry Lw k =
+          λ k ne. ap (λ l. entry l k) L'_is ∙ get_or-set-ne Lw J k e zf ne in
+        let atJ : entry L' J ≡ e = ap (λ l. entry l J) L'_is ∙ get_or-set_same Lw J e zf JL in
+        let terms : (k : ℕ) → k < J + 1 → IsFinite (entry L' k) × Q.◌≤◌ Q.𝟘 (val (entry L' k)) × Q.◌≤◌ (val (entry L' k)) (Q.◌+◌ Q.𝟙 (bit 20)) =
+          λ k lt.
+            elim (dec_lt k J) [
+            | yes earlier ↦
+                let same = kept k (λ z. omega only (z, earlier)) in
+                subst (λ z. IsFinite z × Q.◌≤◌ Q.𝟘 (val z) × Q.◌≤◌ (val z) (Q.◌+◌ Q.𝟙 (bit 20))) (sym same)
+                  (e_in Lw k (omega only (earlier, Jn)) npos (exps k earlier (omega only (earlier, Jn))))
+            | no last ↦
+                let at_J : k ≡ J = omega only (lt, last) in
+                subst (λ z. IsFinite (entry L' z) × Q.◌≤◌ Q.𝟘 (val (entry L' z)) × Q.◌≤◌ (val (entry L' z)) (Q.◌+◌ Q.𝟙 (bit 20))) (sym at_J)
+                  (subst (λ z. IsFinite z × Q.◌≤◌ Q.𝟘 (val z) × Q.◌≤◌ (val z) (Q.◌+◌ Q.𝟙 (bit 20))) (sym atJ) (EF, E0, E1))
+            ] in
+        let fF : IsFinite (fsum (entry L') (J + 1)) = fold_fin (entry L') (J + 1) (omega only (Jn, n20)) terms in
+        let fold_is : fsum (entry L') (J + 1) ≡ F.add binary32 (fsum (entry Lw) J) e =
+          fsum-next (entry L') J ∙ ap₂ (F.add binary32) (fsum_ext _ _ J (λ k kl. kept k (λ z. omega only (z, kl)))) atJ in
+        let sum_is : known.if-j-limit.sum ≡ fsum (entry L') (J + 1) =
+          way.sum-is ∙ result_of _ _ (way.add-sum.ensures.value ∙ ap₂ (F.add binary32) (sumA (omega only (Jn))) (operand_of e way.exp-e.range.0 EF) ∙ sym fold_is) fF in
+        let r4 : F.rounded binary32 known.if-j-limit.sum ≡ fsum (entry L') (J + 1) =
+          ap (F.rounded binary32) sum_is ∙ operand_of _ (subst (λ z. T (F.fits binary32 z)) (sym fold_is) (add-fits binary32 (fsum (entry Lw) J) e)) fF in
+        (λ k lt kl.
+            let lt' : k < J + 1 = subst (λ z. k < z) J1 lt in
+            elim (dec_lt k J) [
+            | yes earlier ↦ subst (λ z. RoundsWithin binary32 52 (exp (real (F.sub binary32 (S k) m))) z) (sym (kept k (λ z. omega only (z, earlier)))) (exps k earlier kl)
+            | no last ↦
+                let at_J : k ≡ J = omega only (lt', last) in
+                subst (λ z. RoundsWithin binary32 52 (exp (real (F.sub binary32 (S z) m))) (entry L' z)) (sym at_J)
+                  (subst (λ z. RoundsWithin binary32 52 (exp (real x)) z) (sym atJ) near)
+            ],
+          λ k ge kl.
+            let ge' : J + 1 ≤ k = subst (λ z. z ≤ k) J1 ge in
+            kept k (λ z. omega only (z, ge')) ∙ scs k (omega only (ge')) kl,
+          λ k lt ge. absurd (omega only (subst (λ z. k < z) J1 lt, ge, Jn)),
+          λ _. subst (λ z. F.rounded binary32 known.if-j-limit.sum ≡ fsum (entry L') z) (sym J1) r4,
+          λ le.
+            let nJ : n ≡ J + 1 = omega only (subst (λ z. n ≤ z) J1 le, Jn) in
+            subst (λ z. F.rounded binary32 known.if-j-limit.sum ≡ fsum (entry L') z) (sym nJ) r4)
+    ]
+
+-- ---- the row's weights, from the first two loops
+
+-- the literal 1.0 once rounded is finite, with the value 1
+lit_one_fin : IsFinite (F.rounded binary32 (F.of_bits binary32 1065353216))
+lit_one_fin = tt
+
+-- what the first two loops leave determines the weights below the limit: the exponentials, the inverse of
+-- their sum and every weight are finite, each weight in [-2, 2], and the clauses of `AttnFwdOut`'s row lemmas hold
+pub row_done : (tok L1 L2 : List Float) (t d head dh i n : ℕ) (σ m : Float)
+    → RowFwdHyp t dh tok σ → length tok ≡ t * (3 * d) → i < t → head + dh ≤ d → n ≤ t → 0 < n
+    → ((k : ℕ) → k < n → entry L1 k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ)
+    → (0 < n → IsFinite m × ((k : ℕ) → k < n → Q.◌≤◌ (val (entry L1 k)) (val m)) × ((k0 : ℕ) × (k0 < n) × (m ≡ entry L1 k0)))
+    → ((k : ℕ) → k < n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (scoreF (qv tok d head i) (kv tok d head k) dh σ) m))) (entry L2 k))
+    → ((j : ℕ) → j < n → IsFinite (entry L2 j))
+      × IsFinite (F.div binary32 (F.rounded binary32 (F.of_bits binary32 1065353216)) (fsum (entry L2) n))
+      × ((j : ℕ) → j < n → IsFinite (wF (entry L2) (F.rounded binary32 (F.of_bits binary32 1065353216)) n j)
+          × Q.◌≤◌ (Q.abs (val (wF (entry L2) (F.rounded binary32 (F.of_bits binary32 1065353216)) n j))) (2 Q.// 1))
+      × ((j : ℕ) (pos : 0 < n) → j < n
+          → WeightOK (qv tok d head i) (kv tok d head) dh n pos σ j (wF (entry L2) (F.rounded binary32 (F.of_bits binary32 1065353216)) n j))
+      × ((pos : 0 < n) (c : ℕ) (o : Float) → c < dh
+          → HasVal o (val (fsum (prods (λ j. wF (entry L2) (F.rounded binary32 (F.of_bits binary32 1065353216)) n j) (λ j. vv tok d head j c)) n))
+          → OutOK (qv tok d head i) (kv tok d head) (vv tok d head) dh n pos σ c o)
+row_done tok L1 L2 t d head dh i n σ m hyp lt it hd nt npos sc1 mx exps =
+    let (tsm, dhsm, btok, sF, sB) = hyp in
+    let one = F.rounded binary32 (F.of_bits binary32 1065353216) in
+    let ov : val one ≡ Q.𝟙 = lit_one_val in
+    let (mF, mb, mle, (k0, k0n, mk)) = max_facts tok L1 t d head dh i n σ m hyp lt it hd nt npos sc1 mx in
+    let small : n ≤ 2 ^ 20 = omega only (nt, tsm) in
+    let FQ = q_ok tok t d head dh i btok lt it hd in
+    let FK = k_ok tok t d head dh n btok lt nt hd in
+    let E = entry L2 in
+    let eo = λ (k : ℕ) (l : k < n). e_ok n dh k0 (qv tok d head i) (kv tok d head) σ m E small dhsm k0n FQ FK sF sB mk mle exps k l in
+    let (RF, _, _, _) = inv_ok n dh k0 (qv tok d head i) (kv tok d head) σ m E small dhsm k0n FQ FK sF sB mk mle exps one lit_one_fin ov in
+    let wo : (j : ℕ) → j < n → IsFinite (wF E one n j) × Q.◌≤◌ (Q.abs (val (wF E one n j))) (2 Q.// 1) =
+      λ j l.
+        let (WF, w0, w2, _) = w_ok n dh k0 (qv tok d head i) (kv tok d head) σ m E small dhsm k0n FQ FK sF sB mk mle exps one j lit_one_fin ov l in
+        (WF, SR.lin (Ord.abs_of_nonneg ℚ_algebra _ w0 & w2) (reify SR.atom) unfold SR.follows in tt) in
+    (λ j l. (eo j l).0, RF, wo,
+      λ j pos l. row_weight n dh k0 (qv tok d head i) (kv tok d head) σ m E small dhsm k0n FQ FK sF sB mk mle exps one lit_one_fin ov j pos l,
+      λ pos c o cl hv. row_output n dh k0 (qv tok d head i) (kv tok d head) σ m E small dhsm k0n FQ FK sF sB mk mle exps one lit_one_fin ov pos
+          (vv tok d head) c o (λ j l. v_ok tok t d head dh n btok lt nt hd j c l cl) hv)
+
+-- the first two loops' facts at their ends, as `row_done` takes them
+pub loops12 : (tok L1 L2 : List Float) (t d head dh i n j1 j2 : ℕ) (σ m sum : Float)
+    → j1 ≡ n → n ≤ t → j2 ≡ t
+    → ((k : ℕ) → k < j1 → entry L1 k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ)
+    → (0 < j1 → IsFinite m × ((k : ℕ) → k < j1 → Q.◌≤◌ (val (entry L1 k)) (val m)) × ((k0 : ℕ) × (k0 < j1) × (m ≡ entry L1 k0)))
+    → ((k : ℕ) → k < j2 → k < n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (scoreF (qv tok d head i) (kv tok d head k) dh σ) m))) (entry L2 k))
+    → (n ≤ j2 → F.rounded binary32 sum ≡ fsum (entry L2) n)
+    → ((k : ℕ) → k < n → entry L1 k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ)
+      × (0 < n → IsFinite m × ((k : ℕ) → k < n → Q.◌≤◌ (val (entry L1 k)) (val m)) × ((k0 : ℕ) × (k0 < n) × (m ≡ entry L1 k0)))
+      × ((k : ℕ) → k < n → RoundsWithin binary32 52 (exp (real (F.sub binary32 (scoreF (qv tok d head i) (kv tok d head k) dh σ) m))) (entry L2 k))
+      × (F.rounded binary32 sum ≡ fsum (entry L2) n)
+loops12 tok L1 L2 t d head dh i n j1 j2 σ m sum e1 nt e2 sc1 mx exps sumB =
+    (subst (λ z. (k : ℕ) → k < z → entry L1 k ≡ scoreF (qv tok d head i) (kv tok d head k) dh σ) e1 sc1,
+      subst (λ z. 0 < z → IsFinite m × ((k : ℕ) → k < z → Q.◌≤◌ (val (entry L1 k)) (val m)) × ((k0 : ℕ) × (k0 < z) × (m ≡ entry L1 k0))) e1 mx,
+      λ k l. exps k (omega only (l, nt, e2)) l,
+      sumB (omega only (nt, e2)))
+
+-- ---- 3. the weights
+
+pub cpu-attention_row-loop-j-3-preserved {𝓁} : cpu-attention_row-loop-j-3-preserved-goal {𝓁}
+cpu-attention_row-loop-j-3-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let i = known.args.i in
+    let t = known.args.t in
+    let n = known.args.limit in
+    let σ = known.args.scale in
+    let (ltok, lwrow, lo, ilt, lim_t, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let L2 = known.loop-j-2.wrow in
+    let one = F.rounded binary32 (F.of_bits binary32 1065353216) in
+    let (sc1, _, mx) = known.loop-j.invariant hyp in
+    let (exps, _, _, _, sumB) = known.loop-j-2.invariant hyp in
+    let (sc1', mx', exps', sumB') = loops12 tok known.loop-j.wrow L2 t d head dh i n known.loop-j.j known.loop-j-2.j σ known.loop-j.m known.loop-j-2.sum
+        (omega only (known.loop-j-test.is, known.loop-j.is-between)) lim_t (omega only (known.loop-j-2-test.is, known.loop-j-2.is-between)) sc1 mx exps sumB in
+    let (done, unt) = known.loop-j-3.invariant hyp in
+    let J = known.loop-j-3.j in
+    let Jn : J < n = known.loop-j-3-test.is in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jn, known.ranges.limit) in
+    let J1 : (J + 1) % A ≡ J + 1 = mod-eq_of_lt small in
+    let (E2F, RF, wo, _, _) = row_done tok known.loop-j.wrow L2 t d head dh i n σ known.loop-j.m hyp ltok ilt hd lim_t (omega only (Jn)) sc1' mx' exps' in
+    let Lw = known.loop-j-3.wrow in
+    let JL : J < length Lw = omega only (known.loop-j-3.wrow-keeps_length, known.loop-j-2.wrow-keeps_length, known.loop-j.wrow-keeps_length, lwrow, Jn, lim_t) in
+    let ev : known.element-wrow.value ≡ entry L2 J = some_same _ _ (sym known.element-wrow.is ∙ at_entry Lw J JL) ∙ unt J (omega) in
+    let evF : IsFinite known.element-wrow.value = subst IsFinite (sym ev) (E2F J Jn) in
+    let inv_is : known.div-inv.result ≡ F.div binary32 one (fsum (entry L2) n) =
+      result_of _ _ (known.div-inv.ensures.value ∙ ap (λ z. F.div binary32 one z) sumB') RF in
+    let invF : IsFinite known.div-inv.result = subst IsFinite (sym inv_is) RF in
+    let r_is : known.mul-wrow.result ≡ wF (entry L2) one n J =
+      result_of _ _ (known.mul-wrow.ensures.value
+          ∙ ap₂ (F.mul binary32) (operand_of _ known.ranges-wrow.value.0 evF ∙ ev) (operand_of _ known.div-inv.range.0 invF ∙ inv_is)) (wo J Jn).0 in
+    let r = known.mul-wrow.result in
+    let Ln = set Lw J r in
+    let kept : (k : ℕ) → ¬ (J ≡ k) → entry Ln k ≡ entry Lw k = λ k ne. get_or-set-ne Lw J k r zf ne in
+    let atJ : entry Ln J ≡ r = get_or-set_same Lw J r zf JL in
+    (λ k lt.
+        let lt' : k < J + 1 = subst (λ z. k < z) J1 lt in
+        elim (dec_lt k J) [
+        | yes earlier ↦ kept k (λ z. omega only (z, earlier)) ∙ done k earlier
+        | no last ↦
+            let at_J : k ≡ J = omega only (lt', last) in
+            subst (λ z. entry Ln z ≡ wF (entry L2) one n z) (sym at_J) (atJ ∙ r_is)
+        ],
+      λ k ge.
+        let ge' : J + 1 ≤ k = subst (λ z. z ≤ k) J1 ge in
+        kept k (λ z. omega only (z, ge')) ∙ unt k (omega only (ge')))
+
+-- ---- 4. the output
+
+pub cpu-attention_row-loop-j-4-init {𝓁} : cpu-attention_row-loop-j-4-init-goal {𝓁}
+cpu-attention_row-loop-j-4-init known hyp c r cl is =
+    let (_, zero) = known.fill.ensures.value in
+    let e : r ≡ F.of_bits binary32 0 = zero c r is in
+    let z0 : val (fsum (prods (entry known.loop-j-3.wrow) (λ j. vv known.args.tokens.now known.args.d known.args.head j c)) 0) ≡ Q.𝟘 =
+      ap val (fsum-zero _) ∙ val-zero false (pos 0) in
+    (subst IsFinite (sym e) lit_zero_finite, ap val e ∙ lit_zero_val ∙ sym z0)
+
+-- the fold of the first k products of the weights and a value column: finite and at most 2 ^ 37 in magnitude
+pub out_fold : (w v : ℕ → Float) (k : ℕ) → k ≤ 2 ^ 20
+    → ((j : ℕ) → j < k → IsFinite (w j) × Q.◌≤◌ (Q.abs (val (w j))) (2 Q.// 1))
+    → ((j : ℕ) → j < k → IsFinite (v j) × Q.◌≤◌ (Q.abs (val (v j))) (Q.nat (2 ^ 15)))
+    → IsFinite (fsum (prods w v) k) × Q.◌≤◌ (Q.abs (val (fsum (prods w v) k))) (Q.nat (2 ^ 37))
+out_fold w v k small FW FV =
+    let Nb : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) small in
+    let cap : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat k) (2 Q.// 1)) (Q.nat (2 ^ 15))) (Q.nat (2 ^ 123)) = SR.lin Nb (reify SR.atom) unfold SR.follows in tt in
+    let (F0, _, _, B0) = dot_gen w v k (2 Q.// 1) (Q.nat (2 ^ 15)) small (SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+        (SR.lin tt (reify SR.atom) unfold SR.follows in tt) cap FW FV in
+    (F0, SR.lin (B0 & Nb) (reify SR.atom) unfold SR.follows in tt)
+
+pub cpu-attention_row-loop-j-4-preserved {𝓁} : cpu-attention_row-loop-j-4-preserved-goal {𝓁}
+cpu-attention_row-loop-j-4-preserved known hyp =
+    let tok = known.args.tokens.now in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let i = known.args.i in
+    let t = known.args.t in
+    let n = known.args.limit in
+    let σ = known.args.scale in
+    let W = known.width.result in
+    let w3 : W ≡ 3 * d = known.width.is in
+    let (ltok, lwrow, lo, ilt, lim_t, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let (tsm, dhsm, btok, sF, sB) = hyp in
+    let L2 = known.loop-j-2.wrow in
+    let L3 = known.loop-j-3.wrow in
+    let one = F.rounded binary32 (F.of_bits binary32 1065353216) in
+    let (sc1, _, mx) = known.loop-j.invariant hyp in
+    let (exps, _, _, _, sumB) = known.loop-j-2.invariant hyp in
+    let (sc1', mx', exps', sumB') = loops12 tok known.loop-j.wrow L2 t d head dh i n known.loop-j.j known.loop-j-2.j σ known.loop-j.m known.loop-j-2.sum
+        (omega only (known.loop-j-test.is, known.loop-j.is-between)) lim_t (omega only (known.loop-j-2-test.is, known.loop-j-2.is-between)) sc1 mx exps sumB in
+    let (done3, _) = known.loop-j-3.invariant hyp in
+    let j3 : known.loop-j-3.j ≡ n = omega only (known.loop-j-3-test.is, known.loop-j-3.is-between) in
+    let J = known.loop-j-4.j in
+    let Jn : J < n = known.loop-j-4-test.is in
+    let Jt : J < t = omega only (Jn, lim_t) in
+    let A = address_space known.target in
+    let small : J + 1 < A = omega only (Jn, known.ranges.limit) in
+    let J1 : (J + 1) % A ≡ J + 1 = mod-eq_of_lt small in
+    let sI : suc J ≡ J + 1 = omega in
+    let (_, _, wo, _, _) = row_done tok known.loop-j.wrow L2 t d head dh i n σ known.loop-j.m hyp ltok ilt hd lim_t (omega only (Jn)) sc1' mx' exps' in
+    let w3e : (k : ℕ) → k < n → entry L3 k ≡ wF (entry L2) one n k = λ k l. done3 k (omega only (l, j3)) in
+    let WB : (k : ℕ) → k < n → IsFinite (entry L3 k) × Q.◌≤◌ (Q.abs (val (entry L3 k))) (2 Q.// 1) =
+      λ k l. subst (λ z. IsFinite z × Q.◌≤◌ (Q.abs (val z)) (2 Q.// 1)) (sym (w3e k l)) (wo k l) in
+    -- the weight of token J and its value window
+    let L3J : J < length L3 = omega only (known.loop-j-3.wrow-keeps_length, known.loop-j-2.wrow-keeps_length, known.loop-j.wrow-keeps_length, lwrow, Jt) in
+    let c_is : known.element-wrow.value ≡ entry L3 J = some_same _ _ (sym known.element-wrow.is ∙ at_entry L3 J L3J) in
+    let (cF, cB) = subst (λ z. IsFinite z × Q.◌≤◌ (Q.abs (val z)) (2 Q.// 1)) (sym c_is) (WB J Jn) in
+    let tj_is : known.checked_subslice-token_j-2.result.now ≡ drop (J * W) (take ((J + 1) * W) tok) = known.checked_subslice-token_j-2.ensures.picks in
+    let x = known.checked_subslice-value.result.now in
+    let x_is : x ≡ drop (2 * d + head) (take (2 * d + he) (drop (J * W) (take ((J + 1) * W) tok))) =
+      known.checked_subslice-value.ensures.picks ∙ ap (λ l. drop (2 * d + head) (take (2 * d + he) l)) tj_is in
+    let Jw3 : J * W ≡ J * (3 * d) = ap (λ m. J * m) w3 in
+    let JW : (J + 1) * W ≤ length tok = omega only (mul-suc-le J t (3 * d) Jt, ltok, w3, Jw3, add-mul J 1 W, one-mul W) in
+    let xB : Bounded (Q.nat (2 ^ 15)) x = subst (Bounded (Q.nat (2 ^ 15))) (sym x_is) (win_bounded _ tok W J (2 * d + head) (2 * d + he) JW (omega only (hed, w3)) btok) in
+    let xE : (e : ℕ) → e < dh → entry x e ≡ vv tok d head J e =
+      λ e el. ap (λ l. entry l e) x_is ∙ win_entry tok W J (2 * d + head) (2 * d + he) e (omega only (el)) (omega only (hed, w3)) ∙ ap (λ m. entry tok m) (omega only (Jw3)) in
+    let e2 : 2 * d + he - (2 * d + head) ≡ he - head = omega in
+    let lx : length x ≡ dh =
+      ap length x_is ∙ length-drop (2 * d + head) _ ∙ ap (λ m. m - (2 * d + head)) (length-take_of_le (2 * d + he) _
+        (omega only (length-drop (J * W) (take ((J + 1) * W) tok), length-take_of_le ((J + 1) * W) tok JW, hed, w3, add-mul J 1 W, one-mul W))) ∙ e2 in
+    -- the output so far
+    let Lo = known.loop-j-4.o in
+    let lLo : length Lo ≡ dh = known.loop-j-4.o-keeps_length ∙ known.borrow-fill.length ∙ lo in
+    let inv4 = known.loop-j-4.invariant hyp in
+    let vcol = λ (c : ℕ). λ (j : ℕ). vv tok d head j c in
+    let FV = λ (c : ℕ) (cl : c < dh) (k : ℕ) (l : k < J). v_ok tok t d head dh n btok ltok lim_t hd k c (omega only (l, Jn)) cl in
+    let foldJ = λ (c : ℕ) (cl : c < dh). out_fold (entry L3) (vcol c) J (omega only (Jn, lim_t, tsm)) (λ k l. WB k (omega only (l, Jn))) (FV c cl) in
+    let LoB : Bounded (Q.nat (2 ^ 37)) Lo =
+      λ c o is.
+        let (cl, o_is) = entry_of Lo c o is in
+        let (oF, ov) = inv4 c o (omega only (cl, lLo)) is in
+        let (_, fb) = foldJ c (omega only (cl, lLo)) in
+        (oF, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 37))) (sym ov) fb) in
+    let ahyp : AxpyHyp (2 Q.// 1) (Q.nat (2 ^ 15)) (Q.nat (2 ^ 37)) known.element-wrow.value x Lo =
+      (SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+        cF, cB, xB, LoB, SR.lin tt (reify SR.atom) unfold SR.follows in tt) in
+    let (_, elems) = known.axpy_into.ensures.value _ _ _ ahyp in
+    λ c r cl is.
+      let cl' : c < length Lo = omega only (cl, lLo) in
+      let o = entry Lo c in
+      let (oF, ov) = inv4 c o cl (at_entry Lo c cl') in
+      let v = entry x c in
+      let vE : v ≡ vv tok d head J c = xE c cl in
+      let (vF, vB) = bounded_at _ x xB c (omega only (cl, lx)) in
+      let el : AxpyElement known.element-wrow.value o v r = elems c o v r (at_entry Lo c cl') (at_entry x c (omega only (cl, lx))) is in
+      let X = prods (entry L3) (vcol c) in
+      let xk : X J ≡ F.mul binary32 known.element-wrow.value v = ap₂ (F.mul binary32) (sym c_is) (sym vE) in
+      let (SF', sb) = foldJ c cl in
+      let res = axpy_fold X J known.element-wrow.value v o r xk cF vF
+          (SR.lin (mul_le (val known.element-wrow.value) (val v) _ _ cB vB) (reify SR.atom) unfold SR.follows in tt)
+          SF' (SR.lin sb (reify SR.atom) unfold SR.follows in tt) ov el in
+      subst (λ z. HasVal r (val (fsum X z))) (sI ∙ sym J1) res
+
+-- ---- the row's clause: every weight and every output column
+
+pub cpu-attention_row-returns {𝓁} : cpu-attention_row-returns-goal {𝓁}
+cpu-attention_row-returns known hyp =
+    let tok = known.args.tokens.now in
+    let d = known.args.d in
+    let head = known.args.head in
+    let he = known.args.head_end in
+    let dh = he - head in
+    let i = known.args.i in
+    let t = known.args.t in
+    let n = known.args.limit in
+    let σ = known.args.scale in
+    let (ltok, lwrow, lo, ilt, lim_t, hle, hed) = known.requires in
+    let hd : head + dh ≤ d = omega only (hle, hed) in
+    let L2 = known.loop-j-2.wrow in
+    let L3 = known.loop-j-3.wrow in
+    let L4 = known.loop-j-4.o in
+    let one = F.rounded binary32 (F.of_bits binary32 1065353216) in
+    let (sc1, _, mx) = known.loop-j.invariant hyp in
+    let (exps, _, zeros, _, sumB) = known.loop-j-2.invariant hyp in
+    let j2 : known.loop-j-2.j ≡ t = omega only (known.loop-j-2-test.is, known.loop-j-2.is-between) in
+    let (sc1', mx', exps', sumB') = loops12 tok known.loop-j.wrow L2 t d head dh i n known.loop-j.j known.loop-j-2.j σ known.loop-j.m known.loop-j-2.sum
+        (omega only (known.loop-j-test.is, known.loop-j.is-between)) lim_t j2 sc1 mx exps sumB in
+    let (done3, unt3) = known.loop-j-3.invariant hyp in
+    let j3 : known.loop-j-3.j ≡ n = omega only (known.loop-j-3-test.is, known.loop-j-3.is-between) in
+    let j4 : known.loop-j-4.j ≡ n = omega only (known.loop-j-4-test.is, known.loop-j-4.is-between) in
+    let inv4 = known.loop-j-4.invariant hyp in
+    let lL3 : length L3 ≡ t = known.loop-j-3.wrow-keeps_length ∙ known.loop-j-2.wrow-keeps_length ∙ known.loop-j.wrow-keeps_length ∙ lwrow in
+    (λ j w is.
+        let is' : get_elem? L3 j ≡ Some w = sym (ap (λ l. get_elem? l j) known.end-wrow) ∙ is in
+        let (jl, w_is) = entry_of L3 j w is' in
+        (λ nj. subst (λ z. HasVal z Q.𝟘) (sym (w_is ∙ unt3 j (omega only (nj, j3))))
+            (zeros j (omega only (jl, lL3, j2)) nj),
+          λ pos jn.
+            let (_, _, _, WOK, _) = row_done tok known.loop-j.wrow L2 t d head dh i n σ known.loop-j.m hyp ltok ilt hd lim_t pos sc1' mx' exps' in
+            subst (λ z. WeightOK (qv tok d head i) (kv tok d head) dh n pos σ j z) (sym (w_is ∙ done3 j (omega only (jn, j3)))) (WOK j pos jn)),
+      λ c r cl is pos.
+        let is' : get_elem? L4 c ≡ Some r = sym (ap (λ l. get_elem? l c) known.end-o) ∙ is in
+        let hv0 = inv4 c r cl is' in
+        let hv : HasVal r (val (fsum (prods (λ j. wF (entry L2) one n j) (λ j. vv tok d head j c)) n)) =
+          (hv0.0, hv0.1 ∙ ap (λ z. val (fsum (prods (entry L3) (λ j. vv tok d head j c)) z)) j4
+            ∙ ap val (fsum_ext _ _ n (λ k kl. ap (λ z. F.mul binary32 z (vv tok d head k c)) (done3 k (omega only (kl, j3)))))) in
+        let (_, _, _, _, OOK) = row_done tok known.loop-j.wrow L2 t d head dh i n σ known.loop-j.m hyp ltok ilt hd lim_t pos sc1' mx' exps' in
+        OOK pos c r cl hv)
