@@ -1,0 +1,49 @@
+-- Attention's backward residual from the two kernels' clauses, with or without the causal mask, on the constructor
+-- itself (`attention_sem` unfolds here, below NodesFlow): the forward kernel's clause (`AttnKernel`, which saved the
+-- weights w and the output os) puts the saved weights within δ = att_wkappa T (D / H) s B 1 of the exact softmax
+-- weights (`noncausal_weight`, FloatFlow.antt; with the mask `causal_weight`, ResidualBwdCausalAttn.antt, which also
+-- gives the zeros past each row's prefix), and with the backward kernel's clause and its hypotheses, qkv within
+-- B ≤ 2 ^ 15 and the upstream gradient within G, the gradient is within errQK + errV + att_L at that δ of the local
+-- gradient (`attn_bwd_spec`, `attention_causal_bwd_kernels_res`).
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌^◌
+from native.List use length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟙, ◌+◌, ◌≤◌
+use reals.Rational.Rat as Q
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use refl, ◌≡◌
+from Rattle.rt_tensor.specs use AllFinite
+from Rattle.rt_tensor.specs.Calculus.Perturb use Within
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use attention_sem
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, AttnHyp
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsAttn use att_L, attn_bwd_spec, errQK, errV
+from Rattle.rt_tensor.specs.Calculus.ResidualFlow use AttnKernel, att_wkappa
+from Rattle.rt_tensor.specs.Calculus.NodesFlow.ResidualBwdAttn use attention_causal_bwd_kernels_res
+from Rattle.rt_tensor.specs.Calculus.FloatFlow use noncausal_weight
+
+-- Attention (input 0 the fused qkv [NB, T, 3 D], H heads of D / H features, scale s), causal or not: from the forward
+-- kernel's clause on qkv, the saved weights w and the output os, the backward kernel's clause and its hypotheses, qkv
+-- within B ≤ 2 ^ 15 and the upstream gradient within G, the gradient is within
+-- errQK + errV + att_L (s, T, D / H, G, B, att_wkappa T (D / H) s B 1) of the local gradient
+pub attention_bwd_kernels_res : (qkv NB T D H : ℕ) (s : Float) (causal : Bool) (ls : ℕ → List Float) (w os dout gs : List Float) (G B : ℝ)
+    → AttnKernel NB T D H causal (ls 0) s w os
+    → H *ℕ (D /ℕ H) ≡ D → length (ls 0) ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → B ≤ rat (Q.nat (2 ^ 15))
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes (attention_sem qkv NB T D H (real s) causal) ls dout 0 gs
+        (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B (att_wkappa T (D /ℕ H) (real s) B 𝟙))
+unfolding attention_sem
+attention_bwd_kernels_res qkv NB T D H s true ls w os dout gs G B fwd hd lq lg lw h15 cl hyp wx wg =
+    attention_causal_bwd_kernels_res qkv NB T D H s ls w os dout gs G B fwd hd lq lg lw h15 cl hyp wx wg
+attention_bwd_kernels_res qkv NB T D H s false ls w os dout gs G B fwd hd lq lg lw h15 cl hyp wx wg =
+    let fq : AllFinite (ls 0) = λ k v lk e. (hyp.2 k v e).0 in
+    attn_bwd_spec (attention_sem qkv NB T D H (real s) false) NB T D H s (λ p. refl) (λ ins d. d.1.1.0) (λ ins d sm g p k. refl)
+      ls w dout gs G B (att_wkappa T (D /ℕ H) (real s) B 𝟙) hd lg lw cl hyp
+      (λ b h i j lb lh li lj p. noncausal_weight (ls 0) w os NB T D H s B fwd hd lq lw wx h15 hyp.0 hyp.1 fq hyp.5 hyp.6 b h i j lb lh li lj p)
+      wx wg

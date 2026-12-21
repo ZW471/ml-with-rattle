@@ -23,6 +23,8 @@ pub mod FloatFwdLinear
 pub mod FloatBwdLinear
 pub mod FloatFwdRows
 pub mod FloatBwdRows
+pub mod FloatFwdFlow
+pub mod FloatBwdFlow
 
 -- Whether every input of an operation is a node below `i`: what node `i` may refer to.
 abbrev pub inputs_below : Op → ℕ → Type 0
