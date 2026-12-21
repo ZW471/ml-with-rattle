@@ -15,15 +15,36 @@ from reals.Field.Sum use sum, sum_nonneg
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb, ltb-eq-true_iff
-from native.Nat use mod-lt, mul_assoc
+from native.Nat use add-mul, div-add-mod', mod-lt, mul_assoc
+from native.List use get_elem?, get_or, length
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use underflow_error, unit_error
+from RattleFloats.Ieee use binary32
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Value use val
+from RattleFloats.Proofs.Real use rat-mul, rat-sub
+from std.List use List
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Curves use sum-ext
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsLn use rat_qs
+from Rattle.rt_tensor.specs.Calculus.AttentionBwd use AttnGradFull, AttnHyp, Bounded, posK, posQ, posV, WithinK, WithinQ, WithinV, epsQ, epsV, tauQ, tauV, DqG, Gv, KaG, KbG, KqG, KtG, Kv, PAG, PaG, PqG, QaG, QbG, QqG, QtG, Qv, SaG, SqG, VaG, VqG, Vv, Wv
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.Real use rat-add
+from reals.Field.Sum use sum-const, sum_mono
+use reals.Rational.Rat as Q
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
 from native.Bool use ltb-eq-false_iff
 from Rattle.rt_tensor.specs.Calculus.NodesFlow use at2
 from Rattle.rt_tensor.specs.Calculus.NodesRows use cols-pos, flat-lt, row-lt
 from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
 from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
 from Rattle.rt_tensor.specs.Calculus.NodesFlow use att_dk, att_dq, att_dv, att_grad, att_vjp, hg, hk, hq, hv, lim-pos, row_dw, row_w
-from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sum-sub
-from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use scale_diff, sum_abs_le_n, sum_le_n
+from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, mul_sz, sm_abs, sum-sub
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of
+from RattleFloats.Value use IsFinite
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem_at, real_le, saved_bwd, scale_diff, sum_abs_le_n, sum_le_n, zf
+from std.Option use some as Some
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use le_times_one, sm_core
 
 -- ---- 1. one head over the reals, with the weights w (i, j) a parameter
@@ -283,3 +304,380 @@ pub kphi_lip : (s : ℝ) (X dout : RT) (NB T D H dh : ℕ) (W W' : ℕ → ℕ �
 kphi_lip s X dout NB T D H dh W W' G B δ hd wx wg w1 w1' wn k kn =
     let (lb, lj, lf) = flat3 NB T D k kn in
     kgrad_lip s X dout NB T D H dh W W' G B δ hd wx wg w1 w1' wn _ _ _ lb lj lf
+
+-- ---- 5. the clause's exact formulas are the head formulas at the saved weights
+
+-- b (T F) + i F + c, as the kernel indexes, is the coordinate (b, i, c) of [_, T, F]
+pub idx3 : (b T F i c : ℕ) → b *ℕ (T *ℕ F) +ℕ i *ℕ F +ℕ c ≡ at2 T F b i c
+idx3 b T F i c =
+    let h1 = mul_assoc b T F in
+    let h2 = add-mul (b *ℕ T) i F in
+    omega
+
+-- the saved weights by (batch, head, row, column), as the kernel reads them
+abbrev pub Ws : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℝ
+Ws w H T b h i j = vals w ((b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ i *ℕ T +ℕ j)
+
+pub eQv : (qkv : List Float) (T D dh b h i e : ℕ) → real (Qv qkv D T b i (h *ℕ dh +ℕ e)) ≡ hq (vals qkv) T D dh b h i e
+eQv qkv T D dh b h i e = ap (λ m. real (get_or qkv m zf)) (idx3 b T (3 *ℕ D) i (h *ℕ dh +ℕ e))
+
+pub eKv : (qkv : List Float) (T D dh b h j e : ℕ) → real (Kv qkv D T b j (h *ℕ dh +ℕ e)) ≡ hk (vals qkv) T D dh b h j e
+eKv qkv T D dh b h j e =
+    let a : b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ D +ℕ (h *ℕ dh +ℕ e) ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (D +ℕ (h *ℕ dh +ℕ e)) = omega in
+    ap (λ m. real (get_or qkv m zf)) (a ∙ idx3 b T (3 *ℕ D) j (D +ℕ (h *ℕ dh +ℕ e)))
+
+pub eVv : (qkv : List Float) (T D dh b h j e : ℕ) → real (Vv qkv D T b j (h *ℕ dh +ℕ e)) ≡ hv (vals qkv) T D dh b h j e
+eVv qkv T D dh b h j e =
+    let a : b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ 2 *ℕ D +ℕ (h *ℕ dh +ℕ e) ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)) = omega in
+    ap (λ m. real (get_or qkv m zf)) (a ∙ idx3 b T (3 *ℕ D) j (2 *ℕ D +ℕ (h *ℕ dh +ℕ e)))
+
+pub eGv : (g : List Float) (T D dh b h i e : ℕ) → real (Gv g D T b i (h *ℕ dh +ℕ e)) ≡ hg (vals g) T D dh b h i e
+eGv g T D dh b h i e = ap (λ m. real (get_or g m zf)) (idx3 b T D i (h *ℕ dh +ℕ e))
+
+pub rat_PqG : (qkv g : List Float) (T D dh b h i j : ℕ) → rat (PqG qkv g D T dh b h i j) ≡ kdP (vals qkv) (vals g) T D dh b h i j
+rat_PqG qkv g T D dh b h i j =
+    rat_qs _ dh ∙ sum-ext _ _ dh (λ e. rat-mul _ _ ∙ ap₂ (λ u v. u * v) (eGv g T D dh b h i e) (eVv qkv T D dh b h j e))
+
+pub rat_SqG : (qkv w g : List Float) (s : Float) (T D H dh b h i j : ℕ)
+    → rat (SqG qkv w g D T H dh s b h i j) ≡ kS (real s) (kdP (vals qkv) (vals g) T D dh b h) (Ws w H T b h) T i j
+rat_SqG qkv w g s T D H dh b h i j =
+    rat-mul _ _
+      ∙ ap₂ (λ u v. u * v) (rat-mul _ _)
+          (rat-sub _ _ ∙ ap₂ (λ u v. u - v) (rat_PqG qkv g T D dh b h i j)
+            (rat_qs _ T ∙ sum-ext _ _ T (λ m. rat-mul _ _ ∙ ap (λ z. z * Ws w H T b h i m) (rat_PqG qkv g T D dh b h i m))))
+
+pub rat_QqG : (qkv w g : List Float) (s : Float) (T D H dh b h i c : ℕ)
+    → rat (QqG qkv w g D T H dh s b h i c) ≡ kdq (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h i c
+rat_QqG qkv w g s T D H dh b h i c =
+    rat_qs _ T ∙ sum-ext _ _ T (λ j. rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat_SqG qkv w g s T D H dh b h i j) (eKv qkv T D dh b h j c))
+
+pub rat_KqG : (qkv w g : List Float) (s : Float) (T D H dh b h j c : ℕ)
+    → rat (KqG qkv w g D T H dh s b h j c) ≡ kdk (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c
+rat_KqG qkv w g s T D H dh b h j c =
+    rat_qs _ T ∙ sum-ext _ _ T (λ i. rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat_SqG qkv w g s T D H dh b h i j) (eQv qkv T D dh b h i c))
+
+pub rat_VqG : (qkv w g : List Float) (s : Float) (T D H dh b h j c : ℕ)
+    → rat (VqG w g D T H dh b h j c) ≡ kdv (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c
+rat_VqG qkv w g s T D H dh b h j c =
+    rat_qs _ T ∙ sum-ext _ _ T (λ i. rat-mul _ _ ∙ ap (λ z. Ws w H T b h i j * z) (eGv g T D dh b h i c))
+
+-- ---- 6. the sizes in the clause's error terms
+
+pub qs_le : (f : ℕ → Q.ℚ) (n : ℕ) (b : ℝ) → ((k : ℕ) → k <ℕ n → rat {R = ℝ} (f k) ≤ b) → rat {R = ℝ} (qs f n) ≤ whole n * b
+qs_le f n b h =
+    subst (λ z. z ≤ whole n * b) (sym (rat_qs f n)) (subst (λ z. sum (λ k. rat {R = ℝ} (f k)) n ≤ z) (sum-const b n) (sum_mono _ _ n h))
+
+pub qs_nonneg : (f : ℕ → Q.ℚ) (n : ℕ) → ((k : ℕ) → k <ℕ n → 𝟘 ≤ rat {R = ℝ} (f k)) → 𝟘 ≤ rat {R = ℝ} (qs f n)
+qs_nonneg f n h = subst (λ z. 𝟘 ≤ z) (sym (rat_qs f n)) (sum_nonneg _ n h)
+
+pub rat_abs0 : (q : Q.ℚ) → 𝟘 ≤ rat {R = ℝ} (Q.abs q)
+rat_abs0 q = subst (λ z. 𝟘 ≤ z) (sym (rat-abs ℝ_algebra q)) (abs_nonneg _)
+
+-- the sizes of the bounds' hypotheses, bundled
+abbrev pub AttnSizes : List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℝ → ℝ → Type 0
+AttnSizes qkv w g NB T D H dh G B =
+    (H *ℕ dh ≡ D) × Within (vals qkv) (NB *ℕ (T *ℕ (3 *ℕ D))) B × Within (vals g) (NB *ℕ (T *ℕ D)) G × W1 NB H T (Ws w H T)
+
+pub rPaG : (qkv w g : List Float) (NB T D H dh b h i j : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T
+    → (𝟘 ≤ rat {R = ℝ} (PaG qkv g D T dh b h i j)) × (rat {R = ℝ} (PaG qkv g D T dh b h i j) ≤ whole dh * (G * B))
+rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj =
+    (qs_nonneg _ dh (λ e le. rat_abs0 _),
+     qs_le _ dh (G * B) (λ e le.
+       subst (λ z. z ≤ G * B) (sym (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _ ∙ ap₂ (λ u v. u * v) (eGv g T D dh b h i e) (eVv qkv T D dh b h j e))))
+         (mul_le _ _ G B (hg_le (vals g) NB T D H dh b h i e G A.0 A.2 lb lh li le) (hv_le (vals qkv) NB T D H dh b h j e B A.0 A.1 lb lh lj le))))
+
+pub rPAG : (qkv w g : List Float) (NB T D H dh b h i : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → b <ℕ NB → h <ℕ H → i <ℕ T
+    → (𝟘 ≤ rat {R = ℝ} (PAG qkv w g D T H dh b h i)) × (rat {R = ℝ} (PAG qkv w g D T H dh b h i) ≤ whole T * (whole dh * (G * B)))
+rPAG qkv w g NB T D H dh b h i G B A lb lh li =
+    let term : (j : ℕ) → j <ℕ T → rat {R = ℝ} (Q.◌*◌ (PaG qkv g D T dh b h i j) (Q.abs (val (Wv w H T b h i j))))
+          ≡ rat (PaG qkv g D T dh b h i j) * abs (Ws w H T b h i j) = λ j lj. rat-mul _ _ ∙ ap (λ z. rat (PaG qkv g D T dh b h i j) * z) (rat-abs ℝ_algebra _) in
+    (qs_nonneg _ T (λ j lj. subst (λ z. 𝟘 ≤ z) (sym (term j lj)) (mul_nonneg _ _ (rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj).0 (abs_nonneg _))),
+     qs_le _ T (whole dh * (G * B)) (λ j lj.
+       let (x0, x1) = rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj in
+       subst (λ z. z ≤ whole dh * (G * B)) (sym (term j lj))
+         (lin (A.3 b h i j lb lh li lj ✕ x0 & x1) (reify atom) unfold follows in tt)))
+
+pub rSaG : (qkv w g : List Float) (s : Float) (NB T D H dh b h i j : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T
+    → (𝟘 ≤ rat {R = ℝ} (SaG qkv w g D T H dh s b h i j))
+      × (rat {R = ℝ} (SaG qkv w g D T H dh s b h i j) ≤ abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B))))
+rSaG qkv w g s NB T D H dh b h i j G B A lb lh li lj =
+    let (a0, a1) = rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj in
+    let (b0, b1) = rPAG qkv w g NB T D H dh b h i G B A lb lh li in
+    let e : rat {R = ℝ} (SaG qkv w g D T H dh s b h i j)
+          ≡ abs (real s) * abs (Ws w H T b h i j) * (rat (PaG qkv g D T dh b h i j) + rat (PAG qkv w g D T H dh b h i)) =
+      rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat-abs ℝ_algebra _) (rat-abs ℝ_algebra _)) (rat-add _ _) in
+    let w0 = abs_nonneg (Ws w H T b h i j) in
+    let w1 = A.3 b h i j lb lh li lj in
+    let s0 = abs_nonneg (real s) in
+    let X0 : 𝟘 ≤ rat {R = ℝ} (PaG qkv g D T dh b h i j) + rat (PAG qkv w g D T H dh b h i) = lin (a0 & b0) (reify atom) unfold follows in tt in
+    let X1 : rat {R = ℝ} (PaG qkv g D T dh b h i j) + rat (PAG qkv w g D T H dh b h i) ≤ whole dh * (G * B) + whole T * (whole dh * (G * B)) =
+      lin (a1 & b1) (reify atom) unfold follows in tt in
+    let I : abs (Ws w H T b h i j) * (rat {R = ℝ} (PaG qkv g D T dh b h i j) + rat (PAG qkv w g D T H dh b h i))
+          ≤ whole dh * (G * B) + whole T * (whole dh * (G * B)) = lin (w1 ✕ X0 & X1) (reify atom) unfold follows in tt in
+    let I0 : 𝟘 ≤ abs (Ws w H T b h i j) * (rat {R = ℝ} (PaG qkv g D T dh b h i j) + rat (PAG qkv w g D T H dh b h i)) = mul_nonneg _ _ w0 X0 in
+    (subst (λ z. 𝟘 ≤ z) (sym e) (lin (s0 ✕ I0) (reify atom) unfold follows in tt),
+     subst (λ z. z ≤ abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B)))) (sym e) (lin (s0 ✕ I) (reify atom) unfold follows in tt))
+
+-- the error of a query or key gradient, with |g| ≤ G, |qkv| ≤ B, weights at most 1: P = dh G B, S = |s| (P + T P)
+abbrev pub errQK : ℝ → ℕ → ℕ → ℝ → ℝ → ℝ
+errQK s T dh G B =
+    whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32)
+        * (whole T * (abs s * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B))
+      + (rat (bit 147) * (whole T * ((𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B))
+          + rat (bit 105) * abs s * (whole T * B) + rat (bit 128))
+
+-- the error of a value gradient: (2 T + 2) u T G + 3 T 2^-150
+abbrev pub errV : ℕ → ℝ → ℝ
+errV T G = whole (N.◌+◌ (N.◌*◌ 2 T) 2) * rat (unit_error binary32) * (whole T * G) + whole 3 * whole T * rat (underflow_error binary32)
+
+-- a product of a size in [0, S] and one in [0, V] is at most S V
+pub prod_le : (x y S V : ℝ) → 𝟘 ≤ x → x ≤ S → 𝟘 ≤ y → y ≤ V → x * y ≤ S * V
+prod_le x y S V x0 x1 y0 y1 =
+    let S0 : 𝟘 ≤ S = lin (x0 & x1) (reify atom) unfold follows in tt in
+    lin (x1 ✕ y0 & S0 ✕ y1) (reify atom) unfold follows in tt
+
+pub withinQ_real : (qkv w g : List Float) (s r : Float) (NB T D H dh b h i c : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → WithinQ qkv w g D T H dh s b h i c r → b <ℕ NB → h <ℕ H → i <ℕ T → c <ℕ dh
+    → abs (real r - kdq (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h i c) ≤ errQK (real s) T dh G B
+withinQ_real qkv w g s r NB T D H dh b h i c G B A WQ lb lh li lc =
+    let kb : (j : ℕ) → j <ℕ T → abs (hk (vals qkv) T D dh b h j c) ≤ B = λ j lj. hk_le (vals qkv) NB T D H dh b h j c B A.0 A.1 lb lh lj lc in
+    let ek : (j : ℕ) → rat {R = ℝ} (Q.abs (val (Kv qkv D T b j (h *ℕ dh +ℕ c)))) ≡ abs (hk (vals qkv) T D dh b h j c) =
+      λ j. rat-abs ℝ_algebra _ ∙ ap abs (eKv qkv T D dh b h j c) in
+    let Qa : rat {R = ℝ} (QaG qkv w g D T H dh s b h i c) ≤ whole T * (abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B) =
+      qs_le _ T _ (λ j lj.
+        let (s0, s1) = rSaG qkv w g s NB T D H dh b h i j G B A lb lh li lj in
+        subst (λ z. z ≤ abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B)
+          (sym (rat-mul _ _ ∙ ap (λ z. rat (SaG qkv w g D T H dh s b h i j) * z) (ek j)))
+          (prod_le _ _ _ _ s0 s1 (abs_nonneg _) (kb j lj))) in
+    let Qt : rat {R = ℝ} (QtG qkv w g D T H dh b h i c) ≤ whole T * ((𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B) =
+      qs_le _ T _ (λ j lj.
+        let (a0, a1) = rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj in
+        let (p0, p1) = rPAG qkv w g NB T D H dh b h i G B A lb lh li in
+        let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+        subst (λ z. z ≤ (𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B)
+          (sym (rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat-add _ _ ∙ ap₂ (λ u v. u + v) one (rat-add _ _)) (ek j)))
+          (prod_le _ _ _ _ (lin (a0 & p0) (reify atom) unfold follows in tt) (lin (a1 & p1) (reify atom) unfold follows in tt) (abs_nonneg _) (kb j lj))) in
+    let Qb : rat {R = ℝ} (QbG qkv D T dh b h c) ≤ whole T * B =
+      qs_le _ T B (λ j lj. subst (λ z. z ≤ B) (sym (ek j)) (kb j lj)) in
+    let eL : rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (QqG qkv w g D T H dh s b h i c)))
+          ≡ abs (real r - kdq (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h i c) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ z. real r - z) (rat_QqG qkv w g s T D H dh b h i c)) in
+    let eR : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (epsQ T dh) (QaG qkv w g D T H dh s b h i c)) (tauQ s (QtG qkv w g D T H dh b h i c) (QbG qkv D T dh b h c)))
+          ≡ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) * rat (QaG qkv w g D T H dh s b h i c)
+            + (rat (bit 147) * rat (QtG qkv w g D T H dh b h i c) + rat (bit 105) * abs (real s) * rat (QbG qkv D T dh b h c) + rat (bit 128)) =
+      rat-add _ _ ∙ ap₂ (λ u v. u + v) (rat-mul _ _ ∙ ap (λ z. z * rat (QaG qkv w g D T H dh s b h i c)) (rat-mul _ _))
+        (rat-add _ _ ∙ ap (λ u. u + rat (bit 128))
+          (rat-add _ _ ∙ ap₂ (λ u v. u + v) (rat-mul _ _)
+            (rat-mul _ _ ∙ ap (λ z. z * rat (QbG qkv D T dh b h c)) (rat-mul _ _ ∙ ap (λ z. rat (bit 105) * z) (rat-abs ℝ_algebra _))))) in
+    let R1 = subst (λ z. z ≤ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) * rat (QaG qkv w g D T H dh s b h i c)
+            + (rat (bit 147) * rat (QtG qkv w g D T H dh b h i c) + rat (bit 105) * abs (real s) * rat (QbG qkv D T dh b h c) + rat (bit 128))) eL
+      (subst (λ z. rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (QqG qkv w g D T H dh s b h i c))) ≤ z) eR (rat_mono _ _ WQ)) in
+    let c0 : 𝟘 ≤ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) =
+      mul_nonneg _ _ (whole_nonneg ℝ _) (lin tt (reify atom) unfold follows in tt) in
+    let s5 : 𝟘 ≤ rat (bit 105) * abs (real s) = mul_nonneg _ _ (lin tt (reify atom) unfold follows in tt) (abs_nonneg (real s)) in
+    lin (R1 & c0 ✕ Qa & Qt & s5 ✕ Qb) (reify atom) unfold follows in tt
+
+pub withinK_real : (qkv w g : List Float) (s r : Float) (NB T D H dh b h j c : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → WithinK qkv w g D T H dh s b h j c r → b <ℕ NB → h <ℕ H → j <ℕ T → c <ℕ dh
+    → abs (real r - kdk (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c) ≤ errQK (real s) T dh G B
+withinK_real qkv w g s r NB T D H dh b h j c G B A WK lb lh lj lc =
+    let qb : (i : ℕ) → i <ℕ T → abs (hq (vals qkv) T D dh b h i c) ≤ B = λ i li. hq_le (vals qkv) NB T D H dh b h i c B A.0 A.1 lb lh li lc in
+    let eq : (i : ℕ) → rat {R = ℝ} (Q.abs (val (Qv qkv D T b i (h *ℕ dh +ℕ c)))) ≡ abs (hq (vals qkv) T D dh b h i c) =
+      λ i. rat-abs ℝ_algebra _ ∙ ap abs (eQv qkv T D dh b h i c) in
+    let Ka : rat {R = ℝ} (KaG qkv w g D T H dh s b h j c) ≤ whole T * (abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B) =
+      qs_le _ T _ (λ i li.
+        let (s0, s1) = rSaG qkv w g s NB T D H dh b h i j G B A lb lh li lj in
+        subst (λ z. z ≤ abs (real s) * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B)
+          (sym (rat-mul _ _ ∙ ap (λ z. rat (SaG qkv w g D T H dh s b h i j) * z) (eq i)))
+          (prod_le _ _ _ _ s0 s1 (abs_nonneg _) (qb i li))) in
+    let Kt : rat {R = ℝ} (KtG qkv w g D T H dh b h j c) ≤ whole T * ((𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B) =
+      qs_le _ T _ (λ i li.
+        let (a0, a1) = rPaG qkv w g NB T D H dh b h i j G B A lb lh li lj in
+        let (p0, p1) = rPAG qkv w g NB T D H dh b h i G B A lb lh li in
+        let one : rat {R = ℝ} Q.𝟙 ≡ 𝟙 = to_≡ (lin tt (reify atom) unfold follows in tt) in
+        subst (λ z. z ≤ (𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B)
+          (sym (rat-mul _ _ ∙ ap₂ (λ u v. u * v) (rat-add _ _ ∙ ap₂ (λ u v. u + v) one (rat-add _ _)) (eq i)))
+          (prod_le _ _ _ _ (lin (a0 & p0) (reify atom) unfold follows in tt) (lin (a1 & p1) (reify atom) unfold follows in tt) (abs_nonneg _) (qb i li))) in
+    let Kb : rat {R = ℝ} (KbG qkv D T dh b h c) ≤ whole T * B =
+      qs_le _ T B (λ i li. subst (λ z. z ≤ B) (sym (eq i)) (qb i li)) in
+    let eL : rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (KqG qkv w g D T H dh s b h j c)))
+          ≡ abs (real r - kdk (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ z. real r - z) (rat_KqG qkv w g s T D H dh b h j c)) in
+    let eR : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (epsQ T dh) (KaG qkv w g D T H dh s b h j c)) (tauQ s (KtG qkv w g D T H dh b h j c) (KbG qkv D T dh b h c)))
+          ≡ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) * rat (KaG qkv w g D T H dh s b h j c)
+            + (rat (bit 147) * rat (KtG qkv w g D T H dh b h j c) + rat (bit 105) * abs (real s) * rat (KbG qkv D T dh b h c) + rat (bit 128)) =
+      rat-add _ _ ∙ ap₂ (λ u v. u + v) (rat-mul _ _ ∙ ap (λ z. z * rat (KaG qkv w g D T H dh s b h j c)) (rat-mul _ _))
+        (rat-add _ _ ∙ ap (λ u. u + rat (bit 128))
+          (rat-add _ _ ∙ ap₂ (λ u v. u + v) (rat-mul _ _)
+            (rat-mul _ _ ∙ ap (λ z. z * rat (KbG qkv D T dh b h c)) (rat-mul _ _ ∙ ap (λ z. rat (bit 105) * z) (rat-abs ℝ_algebra _))))) in
+    let R1 = subst (λ z. z ≤ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) * rat (KaG qkv w g D T H dh s b h j c)
+            + (rat (bit 147) * rat (KtG qkv w g D T H dh b h j c) + rat (bit 105) * abs (real s) * rat (KbG qkv D T dh b h c) + rat (bit 128))) eL
+      (subst (λ z. rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (KqG qkv w g D T H dh s b h j c))) ≤ z) eR (rat_mono _ _ WK)) in
+    let c0 : 𝟘 ≤ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) =
+      mul_nonneg _ _ (whole_nonneg ℝ _) (lin tt (reify atom) unfold follows in tt) in
+    let s5 : 𝟘 ≤ rat (bit 105) * abs (real s) = mul_nonneg _ _ (lin tt (reify atom) unfold follows in tt) (abs_nonneg (real s)) in
+    lin (R1 & c0 ✕ Ka & Kt & s5 ✕ Kb) (reify atom) unfold follows in tt
+
+pub withinV_real : (qkv w g : List Float) (s r : Float) (NB T D H dh b h j c : ℕ) (G B : ℝ) → AttnSizes qkv w g NB T D H dh G B
+    → WithinV w g D T H dh b h j c r → b <ℕ NB → h <ℕ H → j <ℕ T → c <ℕ dh
+    → abs (real r - kdv (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c) ≤ errV T G
+withinV_real qkv w g s r NB T D H dh b h j c G B A WV lb lh lj lc =
+    let Va : rat {R = ℝ} (VaG w g D T H dh b h j c) ≤ whole T * G =
+      qs_le _ T G (λ i li.
+        subst (λ z. z ≤ G) (sym (rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _ ∙ ap (λ z. Ws w H T b h i j * z) (eGv g T D dh b h i c))))
+          (lin (mul_le _ _ 𝟙 G (A.3 b h i j lb lh li lj) (hg_le (vals g) NB T D H dh b h i c G A.0 A.2 lb lh li lc)) (reify atom) unfold follows in tt)) in
+    let eL : rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (VqG w g D T H dh b h j c)))
+          ≡ abs (real r - kdv (real s) (vals qkv) (vals g) T D dh (Ws w H T) b h j c) =
+      rat-abs ℝ_algebra _ ∙ ap abs (rat-sub _ _ ∙ ap (λ z. real r - z) (rat_VqG qkv w g s T D H dh b h j c)) in
+    let eR : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (epsV T) (VaG w g D T H dh b h j c)) (tauV T))
+          ≡ whole (N.◌+◌ (N.◌*◌ 2 T) 2) * rat (unit_error binary32) * rat (VaG w g D T H dh b h j c)
+            + whole 3 * whole T * rat (underflow_error binary32) =
+      rat-add _ _ ∙ ap₂ (λ u v. u + v) (rat-mul _ _ ∙ ap (λ z. z * rat (VaG w g D T H dh b h j c)) (rat-mul _ _))
+        (rat-mul _ _ ∙ ap (λ z. z * rat (underflow_error binary32)) (rat-mul _ _)) in
+    let R1 = subst (λ z. z ≤ whole (N.◌+◌ (N.◌*◌ 2 T) 2) * rat (unit_error binary32) * rat (VaG w g D T H dh b h j c)
+            + whole 3 * whole T * rat (underflow_error binary32)) eL
+      (subst (λ z. rat {R = ℝ} (Q.abs (Q.◌-◌ (val r) (VqG w g D T H dh b h j c))) ≤ z) eR (rat_mono _ _ WV)) in
+    let c0 : 𝟘 ≤ whole (N.◌+◌ (N.◌*◌ 2 T) 2) * rat (unit_error binary32) =
+      mul_nonneg _ _ (whole_nonneg ℝ _) (lin tt (reify atom) unfold follows in tt) in
+    lin (R1 & c0 ✕ Va) (reify atom) unfold follows in tt
+
+-- ---- 7. the clause read on the flat gradient list
+
+pub cond_le : (c : Bool) (x a b E : ℝ) → (c ≡ true → abs (x - a) ≤ E) → (c ≡ false → abs (x - b) ≤ E) → abs (x - cond c a b) ≤ E
+cond_le true x a b E h k = h refl
+cond_le false x a b E h k = k refl
+
+pub errs_nonneg : (s : ℝ) (T dh : ℕ) (G B : ℝ) → 𝟘 ≤ G → 𝟘 ≤ B → (𝟘 ≤ errQK s T dh G B) × (𝟘 ≤ errV T G)
+errs_nonneg s T dh G B G0 B0 =
+    let P0 : 𝟘 ≤ whole dh * (G * B) = mul_nonneg _ _ (whole_nonneg ℝ dh) (mul_nonneg _ _ G0 B0) in
+    let TP : 𝟘 ≤ whole T * (whole dh * (G * B)) = mul_nonneg _ _ (whole_nonneg ℝ T) P0 in
+    let PP : 𝟘 ≤ whole dh * (G * B) + whole T * (whole dh * (G * B)) = lin (P0 & TP) (reify atom) unfold follows in tt in
+    let S0 : 𝟘 ≤ abs s * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B = mul_nonneg _ _ (mul_nonneg _ _ (abs_nonneg s) PP) B0 in
+    let A : 𝟘 ≤ whole T * (abs s * (whole dh * (G * B) + whole T * (whole dh * (G * B))) * B) = mul_nonneg _ _ (whole_nonneg ℝ T) S0 in
+    let c0 : 𝟘 ≤ whole (N.◌+◌ (N.◌+◌ (N.◌*◌ 6 T) (N.◌*◌ 3 dh)) 15) * rat (unit_error binary32) =
+      mul_nonneg _ _ (whole_nonneg ℝ _) (lin tt (reify atom) unfold follows in tt) in
+    let C : 𝟘 ≤ whole T * ((𝟙 + (whole dh * (G * B) + whole T * (whole dh * (G * B)))) * B) =
+      mul_nonneg _ _ (whole_nonneg ℝ T) (mul_nonneg _ _ (lin PP (reify atom) unfold follows in tt) B0) in
+    let D0 : 𝟘 ≤ whole T * B = mul_nonneg _ _ (whole_nonneg ℝ T) B0 in
+    let s5 : 𝟘 ≤ rat (bit 105) * abs s = mul_nonneg _ _ (lin tt (reify atom) unfold follows in tt) (abs_nonneg s) in
+    let v0 : 𝟘 ≤ whole (N.◌+◌ (N.◌*◌ 2 T) 2) * rat (unit_error binary32) = mul_nonneg _ _ (whole_nonneg ℝ _) (lin tt (reify atom) unfold follows in tt) in
+    let TG : 𝟘 ≤ whole T * G = mul_nonneg _ _ (whole_nonneg ℝ T) G0 in
+    let t3 : 𝟘 ≤ whole 3 * whole T = mul_nonneg _ _ (whole_nonneg ℝ 3) (whole_nonneg ℝ T) in
+    (lin (c0 ✕ A & C & s5 ✕ D0) (reify atom) unfold follows in tt, lin (v0 ✕ TG & t3) (reify atom) unfold follows in tt)
+
+pub attn_clause : (qkv w g out : List Float) (s : Float) (NB T D H dh : ℕ) (G B : ℝ)
+    → AttnSizes qkv w g NB T D H dh G B → length out ≡ NB *ℕ (T *ℕ (3 *ℕ D))
+    → AttnGradFull NB T D H dh qkv w g s out
+    → Near (vals out) (kphi (real s) (vals qkv) (vals g) T D dh (Ws w H T)) (NB *ℕ (T *ℕ (3 *ℕ D))) (errQK (real s) T dh G B + errV T G)
+attn_clause qkv w g out s NB T D H dh G B A lo cl k kn =
+    let (lb, lj, lf) = flat3 NB T D k kn in
+    let b : ℕ = (k /ℕ (3 *ℕ D)) /ℕ T in
+    let j : ℕ = (k /ℕ (3 *ℕ D)) %ℕ T in
+    let f : ℕ = k %ℕ (3 *ℕ D) in
+    let ek : at2 T (3 *ℕ D) b j f ≡ k =
+      ap (λ m. m *ℕ (3 *ℕ D) +ℕ f) (div-add-mod' (k /ℕ (3 *ℕ D)) T) ∙ div-add-mod' k (3 *ℕ D) in
+    let el : get_elem? out k ≡ Some (get_or out k zf) = elem_at out k (subst (λ m. k <ℕ m) (sym lo) kn) in
+    let fine : (hi c : ℕ) → hi <ℕ H → c <ℕ dh → (𝟘 ≤ errQK (real s) T dh G B) × (𝟘 ≤ errV T G) = λ hi c lh lc.
+      let G0 : 𝟘 ≤ G = lin (abs_nonneg (hg (vals g) T D dh b hi j c) & hg_le (vals g) NB T D H dh b hi j c G A.0 A.2 lb lh lj lc) (reify atom) unfold follows in tt in
+      let B0 : 𝟘 ≤ B = lin (abs_nonneg (hq (vals qkv) T D dh b hi j c) & hq_le (vals qkv) NB T D H dh b hi j c B A.0 A.1 lb lh lj lc) (reify atom) unfold follows in tt in
+      errs_nonneg (real s) T dh G B G0 B0 in
+    cond_le (ltb f D) (vals out k) _ _ (errQK (real s) T dh G B + errV T G)
+      (λ e1.
+        let fD : f <ℕ D = (ltb-eq-true_iff f D).0 e1 in
+        let fH : f <ℕ H *ℕ dh = subst (λ m. f <ℕ m) (sym A.0) fD in
+        let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} f fH in
+        let lh : f /ℕ dh <ℕ H = row-lt {R = H} {C = dh} f fH in
+        let lc : f %ℕ dh <ℕ dh = mod-lt f pdh in
+        let a : posQ (b *ℕ (T *ℕ (3 *ℕ D))) D dh (f /ℕ dh) j (f %ℕ dh)
+              ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (f /ℕ dh *ℕ dh +ℕ f %ℕ dh) = omega in
+        let ep : posQ (b *ℕ (T *ℕ (3 *ℕ D))) D dh (f /ℕ dh) j (f %ℕ dh) ≡ k =
+          a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (at2 T (3 *ℕ D) b j) (div-add-mod' f dh) ∙ ek in
+        let elQ = subst (λ i. get_elem? out i ≡ Some (get_or out k zf)) (sym ep) el in
+        let WQ = ((cl b (f /ℕ dh) lb lh).0 j (f %ℕ dh) (get_or out k zf) lj lc elQ).1 in
+        let R = withinQ_real qkv w g s (get_or out k zf) NB T D H dh b (f /ℕ dh) j (f %ℕ dh) G B A WQ lb lh lj lc in
+        lin (R & (fine _ _ lh lc).1) (reify atom) unfold follows in tt)
+      (λ e1.
+        let Df : D ≤ℕ f = (ltb-eq-false_iff f D).0 e1 in
+        cond_le (ltb f (2 *ℕ D)) (vals out k) _ _ (errQK (real s) T dh G B + errV T G)
+          (λ e2.
+            let f2 : f <ℕ 2 *ℕ D = (ltb-eq-true_iff f (2 *ℕ D)).0 e2 in
+            let fl : f -ℕ D <ℕ D = omega in
+            let fH : f -ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ D <ℕ m) (sym A.0) fl in
+            let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ D) fH in
+            let lh : (f -ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ D) fH in
+            let lc : (f -ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ D) pdh in
+            let a : posK (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh)
+                  ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (D +ℕ ((f -ℕ D) /ℕ dh *ℕ dh +ℕ (f -ℕ D) %ℕ dh)) = omega in
+            let df : D +ℕ (f -ℕ D) ≡ f = omega in
+            let ep : posK (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) ≡ k =
+              a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (λ m. at2 T (3 *ℕ D) b j (D +ℕ m)) (div-add-mod' (f -ℕ D) dh)
+                ∙ ap (at2 T (3 *ℕ D) b j) df ∙ ek in
+            let elK = subst (λ i. get_elem? out i ≡ Some (get_or out k zf)) (sym ep) el in
+            let WK = ((cl b ((f -ℕ D) /ℕ dh) lb lh).1 j ((f -ℕ D) %ℕ dh) (get_or out k zf) lj lc elK).1 in
+            let R = withinK_real qkv w g s (get_or out k zf) NB T D H dh b ((f -ℕ D) /ℕ dh) j ((f -ℕ D) %ℕ dh) G B A WK lb lh lj lc in
+            lin (R & (fine _ _ lh lc).1) (reify atom) unfold follows in tt)
+          (λ e2.
+            let f2 : 2 *ℕ D ≤ℕ f = (ltb-eq-false_iff f (2 *ℕ D)).0 e2 in
+            let fl : f -ℕ 2 *ℕ D <ℕ D = omega in
+            let fH : f -ℕ 2 *ℕ D <ℕ H *ℕ dh = subst (λ m. f -ℕ 2 *ℕ D <ℕ m) (sym A.0) fl in
+            let pdh : 0 <ℕ dh = cols-pos {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+            let lh : (f -ℕ 2 *ℕ D) /ℕ dh <ℕ H = row-lt {R = H} {C = dh} (f -ℕ 2 *ℕ D) fH in
+            let lc : (f -ℕ 2 *ℕ D) %ℕ dh <ℕ dh = mod-lt (f -ℕ 2 *ℕ D) pdh in
+            let a : posV (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh)
+                  ≡ b *ℕ (T *ℕ (3 *ℕ D)) +ℕ j *ℕ (3 *ℕ D) +ℕ (2 *ℕ D +ℕ ((f -ℕ 2 *ℕ D) /ℕ dh *ℕ dh +ℕ (f -ℕ 2 *ℕ D) %ℕ dh)) = omega in
+            let df : 2 *ℕ D +ℕ (f -ℕ 2 *ℕ D) ≡ f = omega in
+            let ep : posV (b *ℕ (T *ℕ (3 *ℕ D))) D dh ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) ≡ k =
+              a ∙ idx3 b T (3 *ℕ D) j _ ∙ ap (λ m. at2 T (3 *ℕ D) b j (2 *ℕ D +ℕ m)) (div-add-mod' (f -ℕ 2 *ℕ D) dh)
+                ∙ ap (at2 T (3 *ℕ D) b j) df ∙ ek in
+            let elV = subst (λ i. get_elem? out i ≡ Some (get_or out k zf)) (sym ep) el in
+            let WV = ((cl b ((f -ℕ 2 *ℕ D) /ℕ dh) lb lh).2 j ((f -ℕ 2 *ℕ D) %ℕ dh) (get_or out k zf) lj lc elV).1 in
+            let R = withinV_real qkv w g s (get_or out k zf) NB T D H dh b ((f -ℕ 2 *ℕ D) /ℕ dh) j ((f -ℕ 2 *ℕ D) %ℕ dh) G B A WV lb lh lj lc in
+            lin (R & (fine _ _ lh lc).0) (reify atom) unfold follows in tt))
+
+-- ---- 8. the residual
+
+-- the saved weights are at most 1, by the clause's hypotheses
+pub ws_le1 : (w : List Float) (NB T H : ℕ) → length w ≡ NB *ℕ H *ℕ (T *ℕ T) → Bounded Q.𝟙 w → W1 NB H T (Ws w H T)
+ws_le1 w NB T H lw bw b h i j lb lh li lj =
+    let l0 : (b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ (i *ℕ T +ℕ j) <ℕ NB *ℕ H *ℕ (T *ℕ T) =
+      flat-lt {R = NB *ℕ H} {C = T *ℕ T} (b *ℕ H +ℕ h) (i *ℕ T +ℕ j) (flat-lt {R = NB} {C = H} b h lb lh) (flat-lt {R = T} {C = T} i j li lj) in
+    let l1 : (b *ℕ H +ℕ h) *ℕ (T *ℕ T) +ℕ i *ℕ T +ℕ j <ℕ length w = omega in
+    let F = bw _ _ (elem_at w _ l1) in
+    lin (real_le _ Q.𝟙 F.1) (reify atom) unfold follows in tt
+
+-- Attention without the causal mask (any node whose fields are attention's: the coordinate counts, a proof of 0 < T
+-- from the domain, the local gradient `att_vjp`): the kernel's clause and its hypotheses (`AttnHyp`), the saved
+-- weights within δ of the exact softmax weights (the forward residual, for any proof of 0 < T), qkv at most B and the
+-- upstream gradient at most G in size give the backward residual errQK + errV + att_L: with dh = D / H, P = dh G B and
+-- S = |s| (P + T P), (6 T + 3 dh + 15) u T S B + 2^-147 T (1 + P + T P) B + 2^-105 |s| T B + 2^-128 (a query or key
+-- gradient's clause), + (2 T + 2) u T G + 3 T 2^-150 (a value gradient's), + T B |s| ((P + T P) δ + T P δ) + T δ G
+-- (the weights' error carried through the formulas).
+pub attn_bwd_spec : (S : NodeSem) (NB T D H : ℕ) (s : Float)
+    (hnin : (p : ℕ) → S.nin p ≡ NB *ℕ (T *ℕ (3 *ℕ D))) (tpf : (ins : ℕ → RT) → S.Dom ins → 0 <ℕ T)
+    (hvj : (ins : ℕ → RT) (d : S.Dom ins) (sm : S.Sm ins) (dout : RT) (p k : ℕ)
+        → S.vjp ins d sm dout p k ≡ att_vjp (real s) false (ins 0) dout T D (D /ℕ H) (tpf ins d) k)
+    (ls : ℕ → List Float) (w dout gs : List Float) (G B δ : ℝ)
+    → H *ℕ (D /ℕ H) ≡ D → length gs ≡ NB *ℕ (T *ℕ (3 *ℕ D)) → length w ≡ NB *ℕ H *ℕ (T *ℕ T)
+    → (AttnHyp T D (ls 0) w dout s → AttnGradFull NB T D H (D /ℕ H) (ls 0) w dout s gs) → AttnHyp T D (ls 0) w dout s
+    → ((b h i j : ℕ) → b <ℕ NB → h <ℕ H → i <ℕ T → j <ℕ T → (p : 0 <ℕ T)
+        → abs (Ws w H T b h i j - row_w (real s) (hq (ins_of ls 0) T D (D /ℕ H) b h i) (hk (ins_of ls 0) T D (D /ℕ H) b h) T (D /ℕ H) p j) ≤ δ)
+    → Within (ins_of ls 0) (NB *ℕ (T *ℕ (3 *ℕ D))) B → Within (vals dout) (NB *ℕ (T *ℕ D)) G
+    → BwdRes S ls dout 0 gs (errQK (real s) T (D /ℕ H) G B + errV T G + att_L (real s) T (D /ℕ H) G B δ)
+attn_bwd_spec S NB T D H s hnin tpf hvj ls w dout gs G B δ hd lg lw cl hyp fres wx wg =
+    let A : AttnSizes (ls 0) w dout NB T D H (D /ℕ H) G B = (hd, wx, wg, ws_le1 w NB T H lw hyp.3) in
+    saved_bwd S ls dout gs 0 (errQK (real s) T (D /ℕ H) G B + errV T G) (att_L (real s) T (D /ℕ H) G B δ)
+      (ℕ → ℕ → ℕ → ℕ → ℝ) (WNear NB H T δ) (W1 NB H T) (Ws w H T) (λ d. wex (real s) (ins_of ls 0) T D (D /ℕ H) (tpf (ins_of ls) d))
+      (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H))
+      (subst (λ m. Near (vals gs) (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) (Ws w H T)) m (errQK (real s) T (D /ℕ H) G B + errV T G))
+        (sym (hnin 0)) (attn_clause (ls 0) w dout gs s NB T D H (D /ℕ H) G B A lg (cl hyp)))
+      (λ d b h i j lb lh li lj. fres b h i j lb lh li lj (lim-pos false T i (tpf (ins_of ls) d)))
+      A.3
+      (λ d b h i j lb lh li lj. sm_abs (real s) _ T j (lim-pos false T i (tpf (ins_of ls) d)) lj)
+      (λ a a' ra ra' nn.
+        subst (λ m. Near (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) a) (kphi (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) a') m
+                      (att_L (real s) T (D /ℕ H) G B δ))
+          (sym (hnin 0)) (kphi_lip (real s) (ins_of ls 0) (vals dout) NB T D H (D /ℕ H) a a' G B δ hd wx wg ra ra' nn))
+      (λ d h c l. kphi_ex (real s) (ins_of ls 0) (vals dout) T D (D /ℕ H) (tpf (ins_of ls) d) c ∙ sym (hvj (ins_of ls) d h (vals dout) 0 c))

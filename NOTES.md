@@ -18,3 +18,4 @@ Task: crates/rt_tensor/specs/Calculus/ResidualBwdRows.antt: BwdRes lemmas for Op
 - full dev loop passes at b86672c; hostbuild1 started after clamp/log commit
 - hostbuild1 PASSED (51 axioms) at b93bb39
 - Attn stage A-C (kS lips, kphi_ex, kphi_lip) done in scratch (33 decls). Next: clause translation (QqG→kdq etc.), error bounds, assembly.
+- Attn DONE in scratch (62 decls): attn_bwd_spec (generic S with hnin/tpf/hvj, non-causal)
