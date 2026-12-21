@@ -10,7 +10,7 @@ from Rattle.core.specs.Sequences.Slice use between
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxGradElement, SoftmaxRowHyp, SoftmaxRowsGrad, SoftmaxRowsHyp, entry
 from Rattle.rt_tensor.specs.Calculus.AttentionBwd use DotHyp, AxpyHyp, AxpyElement, RowHyp, RowState, sP, dotv, dSv, kv, AttnHyp, BatchDone, BatchZero, HeadDone, HeadZero, HeadPart
 from Rattle.rt_tensor.crate.given use cpu-reduce_rows-given, cpu-row_max-given, cpu-row_sumsq-given, cpu-reduce_cols_sum-given, cpu-reduce_mid_sum-given
-from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, LanesAt, MaxOf, ReduceModel, SumHyp, TermsHyp, MidSum, colv, qfold, row_at, tail
+from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, LanesAt, MaxUpTo, ReduceModel, SumHyp, TermsHyp, MidSum, colv, qfold, row_at, tail
 from RattleFloats.Value use fl
 from RattleFloats.Value use HasVal, val
 use RattleFloats.Ieee as F
@@ -277,7 +277,7 @@ cpu-reduce_rows = record {
 abbrev pub cpu-row_max {𝓁} : cpu-row_max-given {𝓁, _}
 cpu-row_max = record {
   loop-c = λ now. ((k : ℕ) (v : Float) → get_elem? now.row.now k ≡ Some v → IsFinite v)
-      → (now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → MaxOf (take now.c now.row.now) now.m);
+      → (now.c ≡ 0 → now.m ≡ inf true) × (0 < now.c → MaxUpTo now.row.now now.c now.m);
 }
 
 -- row_sumsq: s has the value of the fold of the rounded squares so far.

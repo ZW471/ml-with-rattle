@@ -1,0 +1,425 @@
+-- The goals of the reduction kernels: `reduce_rows` and its row helpers (`reduce_row`, `row_max`,
+-- `row_sumsq`), `add_in_place` (eight lanes, then one at a time), `reduce_cols_sum`, `reduce_mid_sum` and
+-- `sum_all` (eight lanes over the blocks of eight, the lanes summed, then the rest). Each loop keeps the
+-- value of its fold (`Reductions.qfold`); the bounds are `ReductionGlue`'s.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, ◌++◌, ◌%◌
+mod Reductions ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-reduce_rows-loop-r-preserved-goal, cpu-reduce_row-returns-in-Mean-goal, cpu-row_max-loop-c-preserved-goal,
+    cpu-row_sumsq-loop-c-init-goal, cpu-row_sumsq-loop-c-preserved-goal, cpu-row_sumsq-returns-goal,
+    cpu-reduce_cols_sum-loop-r-init-goal, cpu-reduce_cols_sum-loop-r-preserved-goal, cpu-reduce_cols_sum-returns-goal,
+    cpu-reduce_mid_sum-loop-o-preserved-goal, cpu-add_in_place-loop-i-preserved-goal, cpu-add_in_place-loop-i-2-preserved-goal,
+    cpu-add_in_place-returns-goal, cpu-sum_all-loop-i-init-goal, cpu-sum_all-loop-i-preserved-goal, cpu-sum_all-loop-i-2-init-goal,
+    cpu-sum_all-loop-i-2-preserved-goal, cpu-sum_all-returns-goal
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Reductions use
+    AddDone, ColsSum, LanesAt, MaxUpTo, MeanNear, MidSum, ReduceModel, SumAllNear, SumAllValue, SumHyp, TermsHyp, colv, qfold,
+    row_at, tail
+from Rattle.rt_tensor.crate.proofs.ReductionGlue use col_range, fold_near, max_step, mean_near, sq_near, sq_range, sq_small, sum_all_near, sum_all_small
+from Rattle.rt_tensor.crate.proofs.ReductionAdd use add1_step, add8_step
+from Rattle.rt_tensor.crate.proofs.ReductionLanes use head_val, lanes_init, lanes_step, tail_val
+from Rattle.rt_tensor.crate.proofs.ReductionMid use mid_step
+from Rattle.rt_tensor.crate.proofs.Splices use at_between
+from Rattle.rt_tensor.specs use index2-lt, prefix-le
+from native.Nat use add-mul, one-mul
+from RattleIeee.Float use neg as fneg
+from std.List use map, zip_with, foldl
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_at, lit_zero_finite, lit_zero_val
+from Rattle.rt_tensor.crate.proofs.GlueInt use of_int32_val
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use div_mean, fl_le, mul_le
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.Steps use add_step, mul_step
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, inf, of_int, rounded
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Fits use round-fits
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, get_or-take, length,
+    length-set, length-take_of_le, set, take, take-suc
+from native.Nat use mod-eq_of_lt
+from native.Rat use zero-lt-one, <_of_<_of_≤
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use false, true
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an element read from a list is in it, and is its entry
+entry_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k < length xs) × (v ≡ entry xs k)
+entry_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the entries of a list in range of SumHyp
+sum_hyp_at : (xs : List Float) → SumHyp xs → (k : ℕ) → k < length xs
+    → IsFinite (entry xs k) × Q.◌≤◌ (Q.abs (val (entry xs k))) (Q.nat (2 ^ 50))
+sum_hyp_at xs hyp k inside = bounded_at (Q.nat (2 ^ 50)) xs hyp.1 k inside
+
+-- the fold's step, at k + 1
+qfold-next : (s : Q.ℚ) (x : ℕ → Q.ℚ) (k : ℕ) → qfold s x (k + 1) ≡ fl binary32 (Q.◌+◌ (qfold s x k) (x k))
+unfolding qfold
+qfold-next s x k = let e : k + 1 ≡ suc k = omega in ap (qfold s x) e
+
+-- ---- reduce_rows: the row r gets its reduction, the rows before it keep theirs
+
+pub cpu-reduce_rows-loop-r-preserved {𝓁} : cpu-reduce_rows-loop-r-preserved-goal {𝓁}
+cpu-reduce_rows-loop-r-preserved known q v q_lt v_is =
+    let L = known.loop-r.out in
+    let r = known.loop-r.r in
+    let res = known.reduce_row-out.result in
+    let op = known.args.op in
+    let cols = known.args.cols in
+    let x = known.args.x.now in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let q_le : q < r + 1 = subst (λ k. q < k) (mod-eq_of_lt small) q_lt in
+    let r_in : r < length L = known.check_bound.ensures.value in
+    let len_set : length (set L r res) ≡ length L = length-set L r res in
+    elim (dec_lt q r) [
+    | yes earlier ↦
+        let q_in : q < length L = omega only (earlier, r_in) in
+        let q_set : q < length (set L r res) = omega only (q_in, len_set) in
+        let same : get_elem? (set L r res) q ≡ get_elem? L q =
+          get_elem?-eq-get_or (set L r res) v q_set
+          ∙ ap Some (get_or-set-ne L r q res v (λ e. omega only (e, earlier)))
+          ∙ sym (get_elem?-eq-get_or L v q_in) in
+        known.loop-r.invariant q v earlier (sym same ∙ v_is)
+    | no last ↦
+        let at_r : q ≡ r = omega only (q_le, last) in
+        let r_set : r < length (set L r res) = omega only (r_in, len_set) in
+        let set_at : get_elem? (set L r res) r ≡ Some res =
+          get_elem?-eq-get_or (set L r res) res r_set ∙ ap Some (get_or-set_same L r res res r_in) in
+        let v_same : v ≡ res = some_same _ _ (sym v_is ∙ ap (λ k. get_elem? (set L r res) k) at_r ∙ set_at) in
+        let row_is : known.checked_subslice-row.result.now ≡ row_at cols x r = known.checked_subslice-row.ensures.picks in
+        let m : ReduceModel op (row_at cols x r) res =
+          subst (λ w. ReduceModel op w res) row_is known.reduce_row-out.ensures.value in
+        subst (λ w. ReduceModel op (row_at cols x q) w) (sym v_same)
+          (subst (λ k. ReduceModel op (row_at cols x k) res) (sym at_r) m)
+    ]
+
+-- ---- reduce_row's mean: sum_all's result over n as f32, one rounded division
+
+pub cpu-reduce_row-returns-in-Mean {𝓁} : cpu-reduce_row-returns-in-Mean-goal {𝓁}
+cpu-reduce_row-returns-in-Mean known =
+    let row = known.args.row.now in
+    let n = known.args.cols in
+    let s = known.sum_all-in-Mean.result in
+    let r = known.div.result in
+    let nf = of_int binary32 (pos n) in
+    let mean : SumHyp row → 0 < length row → MeanNear row r = λ hyp pos.
+      let (sv, _) = known.sum_all-in-Mean.ensures.value hyp in
+      let len : length row ≡ n = known.requires in
+      let small : n ≤ 2 ^ 20 = omega only (len, hyp.0) in
+      let HV : HasVal nf (Q.nat n) = of_int32_val n (omega only (small)) in
+      let nfits : T (fits binary32 nf) = round-fits binary32 false n 1 in
+      let (sF, sb) = sum_all_small row s hyp sv in
+      let N1 : Q.◌≤◌ Q.𝟙 (Q.nat n) = SR.lin (QL.nat_mono 1 n (omega only (pos, len))) (reify SR.atom) unfold SR.follows in tt in
+      let Npos : Q.◌<◌ Q.𝟘 (Q.nat n) = <_of_<_of_≤ Q.𝟘 Q.𝟙 (Q.nat n) zero-lt-one N1 in
+      let cb : Q.◌≤◌ (Q.nat (2 ^ 72)) (Q.nat (2 ^ 127)) = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+      let (DF, dv) = div_mean s nf n (Q.nat (2 ^ 72)) sF HV Npos N1 sb cb in
+      let r_is : r ≡ F.div binary32 s nf =
+        result_of r _ (known.div.ensures.value
+          ∙ ap₂ (F.div binary32) (operand_of s known.sum_all-in-Mean.range.0 sF) (operand_of nf nfits HV.0)) DF in
+      let hr : HasVal r (fl binary32 (Q.◌*◌ (val s) (Q.inv (Q.nat (length row))))) =
+        (subst IsFinite (sym r_is) DF, ap val r_is ∙ dv ∙ ap (λ k. fl binary32 (Q.◌*◌ (val s) (Q.inv (Q.nat k)))) (sym len)) in
+      mean_near row s r hyp pos sv hr in
+    subst (λ o. ReduceModel o row r) (sym known.in-Mean.is) mean
+
+-- ---- row_max: -inf, then the first of the largest values so far
+
+pub cpu-row_max-loop-c-preserved {𝓁} : cpu-row_max-loop-c-preserved-goal {𝓁}
+cpu-row_max-loop-c-preserved known fin_all =
+    let row = known.args.row.now in
+    let c = known.loop-c.c in
+    let m = known.loop-c.m in
+    let v = known.element-row.value in
+    let m' = known.if-v-m.m in
+    let (m0, mc) = known.loop-c.invariant fin_all in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-test.is, known.len.range) in
+    let wrap : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let vF : IsFinite v = fin_all c v known.element-row.is in
+    let branch : ((F.lt m v ≡ true) × (m' ≡ v)) ⊎ ((F.lt m v ≡ false) × (m' ≡ m)) =
+      elim known.if-v-m.branch [
+      | inl way ↦ inl (way.if-v-m.is, way.m-is)
+      | inr way ↦ inr (way.if-v-m.is, way.m-is)
+      ] in
+    let step : MaxUpTo row (c + 1) m' = max_step row c m v m' known.element-row.is vF m0 mc branch in
+    subst (λ k. (k ≡ 0 → m' ≡ inf true) × (0 < k → MaxUpTo row k m')) (sym wrap)
+      (λ never. absurd (omega only (never)), λ _. step)
+
+-- ---- row_sumsq: s has the value of the fold of the rounded squares
+
+pub cpu-row_sumsq-loop-c-init {𝓁} : cpu-row_sumsq-loop-c-init-goal {𝓁}
+unfolding qfold
+cpu-row_sumsq-loop-c-init known hyp = (lit_zero_finite, lit_zero_val)
+
+pub cpu-row_sumsq-loop-c-preserved {𝓁} : cpu-row_sumsq-loop-c-preserved-goal {𝓁}
+cpu-row_sumsq-loop-c-preserved known hyp =
+    let row = known.args.row.now in
+    let c = known.loop-c.c in
+    let s = known.loop-c.s in
+    let v = known.element-row.value in
+    let p = known.mul.result in
+    let s' = known.add-s.result in
+    let f = λ (k : ℕ). fl binary32 (Q.◌*◌ (val (entry row k)) (val (entry row k))) in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-test.is, known.len.range) in
+    let wrap : (c + 1) % address_space known.target ≡ c + 1 = mod-eq_of_lt small in
+    let c_in : c < length row = omega only (known.loop-c-test.is, known.len.ensures.value) in
+    let v_is : v ≡ entry row c = (entry_of row c v known.element-row.is).1 in
+    let (eF, eB) = sum_hyp_at row hyp c c_in in
+    let vF : IsFinite v = subst IsFinite (sym v_is) eF in
+    let vB : Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ 50)) = subst (λ z. Q.◌≤◌ (Q.abs (val z)) (Q.nat (2 ^ 50))) (sym v_is) eB in
+    let (sF, sv) = known.loop-c.invariant hyp in
+    let P : HasVal p (fl binary32 (Q.◌*◌ (val v) (val v))) =
+      mul_step p v v known.ranges-v.v.0 vF known.ranges-v.v.0 vF known.mul.ensures.value (in_range _ (sq_small (val v) vB)) in
+    let pv : val p ≡ f c = P.1 ∙ ap (λ z. fl binary32 (Q.◌*◌ (val z) (val z))) v_is in
+    let rg : Q.◌≤◌ (Q.abs (Q.◌+◌ (val s) (val p))) (Q.nat (2 ^ 127)) =
+      subst₂ (λ a b. Q.◌≤◌ (Q.abs (Q.◌+◌ a b)) (Q.nat (2 ^ 127))) (sym sv) (sym pv) (sq_range row c hyp c_in) in
+    let S = add_step s' s p known.ranges-loop-c.s.0 sF known.mul.range.0 P.0 known.add-s.ensures.value (in_range _ rg) in
+    let res : HasVal s' (qfold Q.𝟘 f (c + 1)) =
+      (S.0, S.1 ∙ ap₂ (λ a b. fl binary32 (Q.◌+◌ a b)) sv pv ∙ sym (qfold-next Q.𝟘 f c)) in
+    subst (λ k. HasVal s' (qfold Q.𝟘 f k)) (sym wrap) res
+
+pub cpu-row_sumsq-returns {𝓁} : cpu-row_sumsq-returns-goal {𝓁}
+cpu-row_sumsq-returns known hyp =
+    let row = known.args.row.now in
+    let s = known.loop-c.s in
+    let c_end : known.loop-c.c ≡ length row = omega only (known.loop-c.is-between, known.loop-c-test.is, known.len.ensures.value) in
+    let hv = known.loop-c.invariant hyp in
+    sq_near row s hyp
+      (subst (λ k. HasVal s (qfold Q.𝟘 (λ j. fl binary32 (Q.◌*◌ (val (entry row j)) (val (entry row j)))) k)) c_end hv)
+
+-- ---- reduce_cols_sum: 0.0 everywhere, then row r added into every element
+
+pub cpu-reduce_cols_sum-loop-r-init {𝓁} : cpu-reduce_cols_sum-loop-r-init-goal {𝓁}
+unfolding qfold
+cpu-reduce_cols_sum-loop-r-init known hyp c v c_lt v_is =
+    let e : v ≡ F.of_bits binary32 0 = known.fill.ensures.value.1 c v v_is in
+    (subst IsFinite (sym e) lit_zero_finite, ap val e ∙ lit_zero_val)
+
+pub cpu-reduce_cols_sum-loop-r-preserved {𝓁} : cpu-reduce_cols_sum-loop-r-preserved-goal {𝓁}
+cpu-reduce_cols_sum-loop-r-preserved known hyp c v c_lt v_is =
+    let z = fin false 0 (pos 0) in
+    let x = known.args.x.now in
+    let rows = known.args.rows in
+    let cols = known.args.cols in
+    let r = known.loop-r.r in
+    let L = known.loop-r.out in
+    let row = known.checked_subslice.result.now in
+    let col = λ (q : ℕ). val (colv x cols c q) in
+    let small : r + 1 < address_space known.target = omega only (known.loop-r-test.is, known.ranges.rows) in
+    let wrap : (r + 1) % address_space known.target ≡ r + 1 = mod-eq_of_lt small in
+    let len_L : length L ≡ cols = known.loop-r.out-keeps_length ∙ known.borrow-fill.length ∙ known.requires.1 in
+    let c_L : c < length L = omega only (c_lt, len_L) in
+    let o_is : get_elem? L c ≡ Some (get_or L c z) = get_elem?-eq-get_or L z c_L in
+    let (oF, ov) = known.loop-r.invariant hyp c (get_or L c z) c_lt o_is in
+    let len_x : length x ≡ rows * cols = known.requires.0 in
+    let rl : r < rows = known.loop-r-test.is in
+    let idx : r * cols + c < rows * cols = index2-lt r c rows cols rl c_lt in
+    let fit : (r + 1) * cols ≤ length x = subst (λ m. (r + 1) * cols ≤ m) (sym len_x) (prefix-le r rows cols rl) in
+    let RE : (r + 1) * cols ≡ r * cols + cols = add-mul r 1 cols ∙ ap (λ t. r * cols + t) (one-mul cols) in
+    let w_is : get_elem? row c ≡ Some (entry x (r * cols + c)) =
+      ap (λ l. get_elem? l c) known.checked_subslice.ensures.picks
+      ∙ at_between x (r * cols) ((r + 1) * cols) c (omega only (RE, c_lt)) fit
+      ∙ get_elem?-eq-get_or x z (omega only (idx, len_x)) in
+    let wF : IsFinite (entry x (r * cols + c)) = (bounded_at (Q.nat (2 ^ 50)) x hyp.1 (r * cols + c) (omega only (idx, len_x))).0 in
+    let rg : Q.◌≤◌ (Q.abs (Q.◌+◌ (val (get_or L c z)) (val (entry x (r * cols + c))))) (Q.nat (2 ^ 127)) =
+      subst (λ q. Q.◌≤◌ (Q.abs (Q.◌+◌ q (val (entry x (r * cols + c))))) (Q.nat (2 ^ 127))) (sym ov)
+        (col_range x rows cols c r hyp len_x c_lt rl) in
+    let (vF, vv) = known.add_in_place.ensures.value.1 c (get_or L c z) (entry x (r * cols + c)) v o_is w_is v_is oF wF rg in
+    let res : HasVal v (qfold Q.𝟘 col (r + 1)) =
+      (vF, vv ∙ ap (λ q. fl binary32 (Q.◌+◌ q (val (entry x (r * cols + c))))) ov ∙ sym (qfold-next Q.𝟘 col r)) in
+    subst (λ k. HasVal v (qfold Q.𝟘 col k)) (sym wrap) res
+
+pub cpu-reduce_cols_sum-returns {𝓁} : cpu-reduce_cols_sum-returns-goal {𝓁}
+cpu-reduce_cols_sum-returns known hyp c v c_lt v_is =
+    let x = known.args.x.now in
+    let cols = known.args.cols in
+    let rows = known.args.rows in
+    let r_end : known.loop-r.r ≡ rows = omega only (known.loop-r.is-between, known.loop-r-test.is) in
+    let v_at : get_elem? known.loop-r.out c ≡ Some v = sym (ap (λ l. get_elem? l c) known.end-out) ∙ v_is in
+    let hv = known.loop-r.invariant hyp c v c_lt v_at in
+    fold_near (colv x cols c) rows v hyp.0 (subst (λ k. HasVal v (qfold Q.𝟘 (λ q. val (colv x cols c q)) k)) r_end hv)
+
+-- ---- reduce_mid_sum: the block of o, summed by reduce_cols_sum into the window of o
+
+pub cpu-reduce_mid_sum-loop-o-preserved {𝓁} : cpu-reduce_mid_sum-loop-o-preserved-goal {𝓁}
+cpu-reduce_mid_sum-loop-o-preserved known hyp =
+    let x = known.args.x.now in
+    let outer = known.args.outer in
+    let mid = known.args.mid in
+    let inner = known.args.inner in
+    let o = known.loop-o.o in
+    let old = known.loop-o.out in
+    let new = known.borrow-checked_subslice.new in
+    let bn = known.borrow.new in
+    let small : o + 1 < address_space known.target = omega only (known.loop-o-test.is, known.ranges.outer) in
+    let wrap : (o + 1) % address_space known.target ≡ o + 1 = mod-eq_of_lt small in
+    let (bo_is, new_is) = known.checked_subslice.ensures.picks in
+    let new_is' : new ≡ (take (o * inner) (take ((o + 1) * inner) old) ++ bn) ++ drop ((o + 1) * inner) old =
+      new_is ∙ ap (λ w. (take (o * inner) (take ((o + 1) * inner) old) ++ w) ++ drop ((o + 1) * inner) old) known.end-value in
+    let len_old : length old ≡ outer * inner = known.loop-o.out-keeps_length ∙ known.requires.1 in
+    let len_bn : length bn ≡ length known.checked_subslice.result.old = known.borrow.length in
+    let blk : known.block.result ≡ mid * inner = known.block.is in
+    let xo_is : known.checked_subslice-2.result.now ≡ drop (o * (mid * inner)) (take ((o + 1) * (mid * inner)) x) =
+      known.checked_subslice-2.ensures.picks ∙ ap (λ b. drop (o * b) (take ((o + 1) * b) x)) blk in
+    let cols : TermsHyp mid (drop (o * (mid * inner)) (take ((o + 1) * (mid * inner)) x))
+        → ColsSum mid inner (drop (o * (mid * inner)) (take ((o + 1) * (mid * inner)) x)) bn =
+      subst (λ xs. TermsHyp mid xs → ColsSum mid inner xs bn) xo_is known.reduce_cols_sum.ensures.value in
+    let step = mid_step x old new known.checked_subslice.result.old bn outer mid inner o known.requires.0 len_old known.loop-o-test.is
+      bo_is new_is' len_bn known.loop-o.invariant cols hyp in
+    subst (λ k. MidSum k mid inner x new) (sym wrap) step
+
+-- ---- add_in_place: eight lanes at a time, then one element at a time
+
+pub cpu-add_in_place-loop-i-preserved {𝓁} : cpu-add_in_place-loop-i-preserved-goal {𝓁}
+cpu-add_in_place-loop-i-preserved known =
+    let L = known.loop-i.y in
+    let i = known.loop-i.i in
+    let n = known.len-n.result in
+    let X = known.args.x.now in
+    let Y0 = known.args.y.old in
+    let R = known.add-r.result in
+    let (i_le, done) = known.loop-i.invariant in
+    let fit : i + 8 ≤ n = known.loop-i-test.is in
+    let n_is : n ≡ length Y0 = known.len-n.ensures.value in
+    let len_L : length L ≡ length Y0 = known.loop-i.y-keeps_length in
+    let len_X : length X ≡ length Y0 = known.requires in
+    let fx : known.from_slice.result ≡ take 8 (drop i X) =
+      known.from_slice.ensures.value ∙ ap (take 8) known.checked_subslice.ensures.picks in
+    let fy : known.from_slice-2.result ≡ take 8 (drop i L) =
+      known.from_slice-2.ensures.value ∙ ap (take 8) known.checked_subslice-2.ensures.picks in
+    let sum0 : map canonicalize R ≡ zip_with (F.add binary32) known.from_slice.result known.from_slice-2.result =
+      known.add-r.ensures.value in
+    let sum : map canonicalize R ≡ zip_with (F.add binary32) (take 8 (drop i X)) (take 8 (drop i L)) =
+      sum0 ∙ ap₂ (zip_with (F.add binary32)) fx fy in
+    let (part_old, whole_new) = known.checked_subslice-3.ensures.picks in
+    let store : known.borrow.new ≡ R ++ drop 8 known.checked_subslice-3.result.old = known.copy_to_slice.ensures.value in
+    let y'_is : known.borrow-checked_subslice.new ≡ take i L ++ (R ++ drop 8 (drop i L)) =
+      whole_new ∙ ap (λ w. take i L ++ w) (known.end-value ∙ store ∙ ap (λ p. R ++ drop 8 p) part_old) in
+    let len_R : length R ≡ 8 = known.add-r.range-length in
+    let step = add8_step Y0 X L R i len_L len_X (omega only (fit, n_is)) len_R sum done in
+    (subst (λ k. k ≤ n) (sym known.i.is) fit,
+      subst₂ (λ l k. AddDone Y0 X l k) (sym y'_is) (sym known.i.is) step)
+
+pub cpu-add_in_place-loop-i-2-preserved {𝓁} : cpu-add_in_place-loop-i-2-preserved-goal {𝓁}
+cpu-add_in_place-loop-i-2-preserved known =
+    let L = known.loop-i-2.y in
+    let i = known.loop-i-2.i in
+    let n = known.len-n.result in
+    let X = known.args.x.now in
+    let Y0 = known.args.y.old in
+    let r = known.add-y.result in
+    let (i_le, done) = known.loop-i-2.invariant in
+    let len_L : length L ≡ length Y0 = known.loop-i-2.y-keeps_length ∙ known.loop-i.y-keeps_length in
+    let inside : i < length L = known.check_bound-2.ensures.value in
+    let step = add1_step Y0 X L i known.element-y.value known.element-x.value r len_L inside known.element-y.is known.element-x.is
+      known.ranges-y.value.0 known.ranges-x.value.0 known.add-y.ensures.value done in
+    (subst (λ k. k ≤ n) (sym known.i.is) (omega only (known.loop-i-2-test.is)),
+      subst (λ k. AddDone Y0 X (set L i r) k) (sym known.i.is) step)
+
+pub cpu-add_in_place-returns {𝓁} : cpu-add_in_place-returns-goal {𝓁}
+cpu-add_in_place-returns known =
+    let L = known.loop-i-2.y in
+    let (i_le, (before, _)) = known.loop-i-2.invariant in
+    let len : length known.args.y.new ≡ length known.args.y.old = known.ranges.y-last_length in
+    (len, λ e o v r o_is v_is r_is.
+      let r_at : get_elem? L e ≡ Some r = sym (ap (λ l. get_elem? l e) known.end-y) ∙ r_is in
+      elim (dec_lt e known.loop-i-2.i) [
+      | yes earlier ↦ before e o v r earlier o_is v_is r_at
+      | no past ↦
+          let beyond : length known.args.x.now ≤ e =
+            omega only (past, known.loop-i-2-test.is, known.len-n.ensures.value, known.requires) in
+          let never : None ≡ Some v = sym (get_elem?-eq-none known.args.x.now beyond) ∙ v_is in
+          absurd (grind_qf only (never))
+      ])
+
+-- ---- sum_all: the lanes over the blocks, the lanes summed from -0, then the tail
+
+pub cpu-sum_all-loop-i-init {𝓁} : cpu-sum_all-loop-i-init-goal {𝓁}
+cpu-sum_all-loop-i-init known =
+    let z0 : 0 ≡ 8 * 0 = omega in
+    (omega, λ hyp. (0, z0, subst (LanesAt known.args.x.now 0) (sym known.splat-acc.ensures.value) (lanes_init known.args.x.now)))
+
+pub cpu-sum_all-loop-i-preserved {𝓁} : cpu-sum_all-loop-i-preserved-goal {𝓁}
+cpu-sum_all-loop-i-preserved known =
+    let x = known.args.x.now in
+    let i = known.loop-i.i in
+    let n = known.len-n.result in
+    let (_, inv) = known.loop-i.invariant in
+    let fit : i + 8 ≤ n = known.loop-i-test.is in
+    let n_is : n ≡ length x = known.len-n.ensures.value in
+    (subst (λ k. k ≤ n) (sym known.i.is) fit,
+      λ hyp.
+        let (k, ik, lanes) = inv hyp in
+        let chunk : known.from_slice.result ≡ take 8 (drop (8 * k) x) =
+          known.from_slice.ensures.value ∙ ap (take 8) (known.checked_subslice.ensures.picks ∙ ap (λ m. drop m x) ik) in
+        let sum0 : map canonicalize known.borrow-add_assign.new ≡ zip_with (F.add binary32) known.loop-i.acc known.from_slice.result =
+          known.add_assign.ensures.value in
+        let sum = sum0 ∙ ap (zip_with (F.add binary32) known.loop-i.acc) chunk in
+        let step = lanes_step x known.loop-i.acc known.borrow-add_assign.new k hyp (omega only (fit, ik, n_is))
+          lanes known.ranges-returned-acc.acc-length sum in
+        let ik' : i + 8 ≡ 8 * (k + 1) = omega only (ik) in
+        (k + 1, known.i.is ∙ ik', step))
+
+pub cpu-sum_all-loop-i-2-init {𝓁} : cpu-sum_all-loop-i-2-init-goal {𝓁}
+cpu-sum_all-loop-i-2-init known =
+    let x = known.args.x.now in
+    let i = known.loop-i.i in
+    let n = known.len-n.result in
+    let tot = known.reduce_sum-total.result in
+    let (i_le, inv) = known.loop-i.invariant in
+    let n_is : n ≡ length x = known.len-n.ensures.value in
+    (i_le, λ hyp.
+      let (k, ik, lanes) = inv hyp in
+      let same : canonicalize tot ≡ foldl (F.add binary32) (fneg (of_int binary32 (pos 0))) known.loop-i.acc =
+        known.reduce_sum-total.ensures.value in
+      let hv = head_val x known.loop-i.acc k tot hyp (omega only (ik, i_le, n_is)) (omega only (ik, known.loop-i-test.is, n_is)) lanes same in
+      let z : 0 ≡ i - 8 * k = omega only (ik) in
+      (k, omega only (ik), omega only (ik, known.loop-i-test.is), subst (λ m. HasVal tot (tail x k m)) z hv))
+
+pub cpu-sum_all-loop-i-2-preserved {𝓁} : cpu-sum_all-loop-i-2-preserved-goal {𝓁}
+cpu-sum_all-loop-i-2-preserved known =
+    let x = known.args.x.now in
+    let i = known.loop-i-2.i in
+    let n = known.len-n.result in
+    let (i_le, inv) = known.loop-i-2.invariant in
+    let n_is : n ≡ length x = known.len-n.ensures.value in
+    let lt : i < n = known.loop-i-2-test.is in
+    (subst (λ k. k ≤ n) (sym known.i.is) (omega only (lt)),
+      λ hyp.
+        let (k, low, high, hv) = inv hyp in
+        let next = tail_val x k i known.loop-i-2.total known.element-x.value known.add-total.result hyp low (omega only (lt, n_is))
+          (omega only (high, n_is)) hv known.element-x.is known.ranges-loop-i-2.total.0 known.ranges-x.value.0 known.add-total.ensures.value in
+        (k, omega only (low, known.i.is), high, subst (λ m. HasVal known.add-total.result (tail x k (m - 8 * k))) (sym known.i.is) next))
+
+pub cpu-sum_all-returns {𝓁} : cpu-sum_all-returns-goal {𝓁}
+cpu-sum_all-returns known hyp =
+    let x = known.args.x.now in
+    let n = known.len-n.result in
+    let tot = known.loop-i-2.total in
+    let (i_le, inv) = known.loop-i-2.invariant in
+    let n_is : n ≡ length x = known.len-n.ensures.value in
+    let (k, low, high, hv) = inv hyp in
+    let i_n : known.loop-i-2.i ≡ length x = omega only (i_le, known.loop-i-2-test.is, n_is) in
+    let len : length x ≡ 8 * k + (length x - 8 * k) = omega only (low, i_n) in
+    let t_lt : length x - 8 * k < 8 = omega only (high, n_is) in
+    let hv' : HasVal tot (tail x k (length x - 8 * k)) = subst (λ m. HasVal tot (tail x k (m - 8 * k))) i_n hv in
+    let sv : SumAllValue x tot = (k, length x - 8 * k, len, t_lt, hv') in
+    (sv, sum_all_near x tot hyp sv)

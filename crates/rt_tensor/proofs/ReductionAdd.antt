@@ -1,0 +1,150 @@
+-- add_in_place's two steps on lists: eight lanes at once, then one element.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌
+from std.List use List, map, zip_with, ◌++◌
+from std.Option use some as Some, none as None
+from native.Decide use dec_lt
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-set-ne, get_or-set_same, get_or-take,
+    length, length-drop, length-set, length-take_of_le, set, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, rounded
+from RattleFloats.Proofs.FloatOps use add_val
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+use reals.Rational.RatLaws as QL
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.specs.Calculus.Reductions use AddDone, AddElement
+from Rattle.rt_tensor.crate.proofs.ReductionLists use get_or-map, get_or-zip_with, splice_back, splice_front, splice_length, splice_mid
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an element read from a list is its entry, inside it
+at_of : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → (k <ℕ length xs) × (v ≡ get_or xs k (fin false 0 (pos 0)))
+at_of xs k v is =
+    elim (dec_lt k (length xs)) [
+    | yes inside ↦ (inside, some_same _ _ (sym is ∙ get_elem?-eq-get_or xs (fin false 0 (pos 0)) inside))
+    | no outside ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none xs (omega only (outside))) ∙ is in
+        absurd (grind_qf only (never))
+    ]
+
+-- the sum of two finite floats, either way round, is the element `AddElement` describes
+add_element : (o v r : Float) → canonicalize r ≡ F.add binary32 v o → AddElement o v r
+add_element o v r same oF vF rng =
+    let sw : Q.◌+◌ (val v) (val o) ≡ Q.◌+◌ (val o) (val v) = QL.add_comm (val v) (val o) in
+    let rng' : Q.◌≤◌ (Q.abs (Q.◌+◌ (val v) (val o))) (Q.nat (2 ^ℕ 127)) = subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ℕ 127))) (sym sw) rng in
+    let (S, sv) = add_val binary32 v o vF oF (in_range _ rng') in
+    let r_is : r ≡ F.add binary32 v o = result_of r _ same S in
+    (subst IsFinite (sym r_is) S, ap val r_is ∙ sv ∙ ap (fl binary32) sw)
+
+-- eight lanes: the elements i .. i + 7 of L become the lanes of R, the sums of x[i + l] and L[i + l]
+pub add8_step : (Y0 X L R : List Float) (i : ℕ)
+    → length L ≡ length Y0 → length X ≡ length Y0 → i +ℕ 8 ≤ℕ length Y0 → length R ≡ 8
+    → map canonicalize R ≡ zip_with (F.add binary32) (take 8 (drop i X)) (take 8 (drop i L))
+    → AddDone Y0 X L i
+    → AddDone Y0 X (take i L ++ (R ++ drop 8 (drop i L))) (i +ℕ 8)
+add8_step Y0 X L R i lenL lenX fit lenR sum (before, after) =
+    let z = fin false 0 (pos 0) in
+    let Y' = take i L ++ (R ++ drop 8 (drop i L)) in
+    let fitL : i +ℕ 8 ≤ℕ length L = omega only (fit, lenL) in
+    let lenY : length Y' ≡ length L = splice_length L R i lenR fitL in
+    let at_Y : (e : ℕ) (r : Float) → get_elem? Y' e ≡ Some r → (e <ℕ length L) × (r ≡ get_or Y' e z) = λ e r is.
+      let (inside, r_is) = at_of Y' e r is in (omega only (inside, lenY), r_is) in
+    let L_at : (e : ℕ) → e <ℕ length L → get_elem? L e ≡ Some (get_or L e z) = λ e inside. get_elem?-eq-get_or L z inside in
+    (λ e o v r e_lt o_is v_is r_is.
+        let (e_in, r_eq) = at_Y e r r_is in
+        elim (dec_lt e i) [
+        | yes earlier ↦
+            let r_L : get_elem? L e ≡ Some r = L_at e e_in ∙ ap Some (sym (splice_front L R i e z fitL earlier) ∙ sym r_eq) in
+            before e o v r earlier o_is v_is r_L
+        | no later ↦
+            let l = e -ℕ i in
+            let lt8 : l <ℕ 8 = omega only (e_lt, later) in
+            let r_R : r ≡ get_or R l z = r_eq ∙ splice_mid L R i e z lenR fitL (omega only (later)) e_lt in
+            let dX : length (drop i X) ≡ length X -ℕ i = length-drop i X in
+            let dL : length (drop i L) ≡ length L -ℕ i = length-drop i L in
+            let tX : length (take 8 (drop i X)) ≡ 8 = length-take_of_le 8 (drop i X) (omega only (dX, fit, lenX)) in
+            let tL : length (take 8 (drop i L)) ≡ 8 = length-take_of_le 8 (drop i L) (omega only (dL, fit, lenL)) in
+            let lenTX : l <ℕ length (take 8 (drop i X)) = omega only (tX, lt8) in
+            let lenTL : l <ℕ length (take 8 (drop i L)) = omega only (tL, lt8) in
+            let canon : canonicalize r ≡ F.add binary32 (get_or (take 8 (drop i X)) l z) (get_or (take 8 (drop i L)) l z) =
+              ap canonicalize r_R
+              ∙ sym (get_or-map canonicalize R l z (canonicalize z) (omega only (lt8, lenR)))
+              ∙ ap (λ m. get_or m l (canonicalize z)) sum
+              ∙ get_or-zip_with (F.add binary32) (take 8 (drop i X)) (take 8 (drop i L)) l z z (canonicalize z) lenTX lenTL in
+            let ie : i +ℕ l ≡ e = omega only (later) in
+            let xv : get_or (take 8 (drop i X)) l z ≡ v =
+              get_or-take 8 (drop i X) l z lt8 ∙ get_or-drop i X l z ∙ ap (λ k. get_or X k z) ie
+              ∙ sym (at_of X e v v_is).1 in
+            let ov : get_or (take 8 (drop i L)) l z ≡ o =
+              get_or-take 8 (drop i L) l z lt8 ∙ get_or-drop i L l z ∙ ap (λ k. get_or L k z) ie
+              ∙ some_same _ _ (sym (L_at e e_in) ∙ after e (omega only (later)) ∙ o_is) in
+            add_element o v r (canon ∙ ap₂ (F.add binary32) xv ov)
+        ],
+      λ e e_ge.
+        elim (dec_lt e (length L)) [
+        | yes inside ↦
+            get_elem?-eq-get_or Y' z (omega only (inside, lenY))
+            ∙ ap Some (splice_back L R i e z lenR fitL e_ge)
+            ∙ sym (L_at e inside)
+            ∙ after e (omega only (e_ge))
+        | no outside ↦
+            get_elem?-eq-none Y' (omega only (outside, lenY))
+            ∙ sym (get_elem?-eq-none L (omega only (outside)))
+            ∙ after e (omega only (e_ge))
+        ])
+
+-- one element: the element i of L becomes r, the sum of L[i] and x[i]
+pub add1_step : (Y0 X L : List Float) (i : ℕ) (a v r : Float)
+    → length L ≡ length Y0 → i <ℕ length L
+    → get_elem? L i ≡ Some a → get_elem? X i ≡ Some v → T (fits binary32 a) → T (fits binary32 v)
+    → canonicalize r ≡ F.add binary32 (rounded binary32 a) (rounded binary32 v)
+    → AddDone Y0 X L i
+    → AddDone Y0 X (set L i r) (i +ℕ 1)
+add1_step Y0 X L i a v r lenL inside a_is v_is ah vh same (before, after) =
+    let z = fin false 0 (pos 0) in
+    let len_set : length (set L i r) ≡ length L = length-set L i r in
+    (λ e o w r' e_lt o_is w_is r_is.
+        elim (dec_lt e i) [
+        | yes earlier ↦
+            let e_in : e <ℕ length L = omega only (earlier, inside) in
+            let same_e : get_elem? (set L i r) e ≡ get_elem? L e =
+              get_elem?-eq-get_or (set L i r) z (omega only (e_in, len_set))
+              ∙ ap Some (get_or-set-ne L i e r z (λ q. omega only (q, earlier)))
+              ∙ sym (get_elem?-eq-get_or L z e_in) in
+            before e o w r' earlier o_is w_is (sym same_e ∙ r_is)
+        | no last ↦
+            let ei : e ≡ i = omega only (e_lt, last) in
+            let r_at : get_elem? (set L i r) i ≡ Some r =
+              get_elem?-eq-get_or (set L i r) z (omega only (inside, len_set)) ∙ ap Some (get_or-set_same L i r z inside) in
+            let rr : r' ≡ r = some_same _ _ (sym r_is ∙ ap (get_elem? (set L i r)) ei ∙ r_at) in
+            let oa : o ≡ a = some_same _ _ (sym o_is ∙ ap (get_elem? Y0) ei ∙ sym (after i (omega)) ∙ a_is) in
+            let wv : w ≡ v = some_same _ _ (sym w_is ∙ ap (get_elem? X) ei ∙ v_is) in
+            λ oF wF rng.
+              let aF : IsFinite a = subst IsFinite oa oF in
+              let vF : IsFinite v = subst IsFinite wv wF in
+              let rng' = subst₂ (λ p q. Q.◌≤◌ (Q.abs (Q.◌+◌ (val p) (val q))) (Q.nat (2 ^ℕ 127))) oa wv rng in
+              let (S, sv) = add_val binary32 a v aF vF (in_range _ rng') in
+              let r_is' : r ≡ F.add binary32 a v =
+                result_of r _ (same ∙ ap₂ (F.add binary32) (operand_of a ah aF) (operand_of v vh vF)) S in
+              (subst IsFinite (sym (rr ∙ r_is')) S,
+                ap val (rr ∙ r_is') ∙ sv ∙ ap₂ (λ p q. fl binary32 (Q.◌+◌ (val p) (val q))) (sym oa) (sym wv))
+        ],
+      λ e e_ge.
+        elim (dec_lt e (length L)) [
+        | yes e_in ↦
+            get_elem?-eq-get_or (set L i r) z (omega only (e_in, len_set))
+            ∙ ap Some (get_or-set-ne L i e r z (λ q. omega only (q, e_ge)))
+            ∙ sym (get_elem?-eq-get_or L z e_in)
+            ∙ after e (omega only (e_ge))
+        | no outside ↦
+            get_elem?-eq-none (set L i r) (omega only (outside, len_set))
+            ∙ sym (get_elem?-eq-none L (omega only (outside)))
+            ∙ after e (omega only (e_ge))
+        ])

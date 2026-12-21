@@ -1,0 +1,125 @@
+-- sum_all's loops on lists: the lanes after a block, the lanes summed from -0, one more term of the tail.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌
+from std.List use List, map, zip_with, foldl
+from std.Option use some as Some, none as None
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-replicate, get_or-take, length, length-drop, length-replicate, length-take_of_le, replicate, take
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_int, rounded
+from RattleIeee.Float use neg as fneg
+from RattleFloats.Proofs.FloatOps use add_val, val-zero
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, val
+from RattleIntegers.Integer use pos
+use reals.Rational.Rat as Q
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, ring
+from std.Bool use false, true
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_at
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of, result_of
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use in_range
+from Rattle.rt_tensor.specs.Calculus.Reductions use LanesAt, SumHyp, head, lane, qfold, tail
+from Rattle.rt_tensor.crate.proofs.ReductionLists use foldl_val, get_or-map, get_or-zip_with
+from Rattle.rt_tensor.crate.proofs.ReductionSums use head_step, lane_step, tail_step
+
+some_same' : {a b : Float} → Some a ≡ Some b → a ≡ b
+some_same' same = grind_qf
+
+-- the start of the lanes' sum, -0, has the value 0
+pub minus_zero_val : HasVal (fneg (of_int binary32 (pos 0))) Q.𝟘
+unfolding val
+minus_zero_val = (tt, SR.ring (reify SR.atom) unfold SR.alike in tt)
+
+-- the literal 0.0 has the value 0
+pub zero_lit_val : HasVal (F.of_bits binary32 0) Q.𝟘
+unfolding val
+zero_lit_val = (tt, SR.ring (reify SR.atom) unfold SR.alike in tt)
+
+-- the fold's step, at k + 1
+qfold-next : (s : Q.ℚ) (x : ℕ → Q.ℚ) (k : ℕ) → qfold s x (k +ℕ 1) ≡ fl binary32 (Q.◌+◌ (qfold s x k) (x k))
+unfolding qfold
+qfold-next s x k = let e : k +ℕ 1 ≡ suc k = omega in ap (qfold s x) e
+
+-- the terms of a list in range are at most 2 ^ 50
+terms_bound : (xs : List Float) → SumHyp xs → (i : ℕ) → i <ℕ length xs → Q.◌≤◌ (Q.abs (val (entry xs i))) (Q.nat (2 ^ℕ 50))
+terms_bound xs hyp i inside = (bounded_at (Q.nat (2 ^ℕ 50)) xs hyp.1 i inside).1
+
+-- the accumulator at the start: eight lanes of 0.0
+pub lanes_init : (xs : List Float) → LanesAt xs 0 (replicate 8 (F.of_bits binary32 0))
+unfolding qfold
+lanes_init xs = (length-replicate 8 (F.of_bits binary32 0), λ l ll.
+    subst (λ w. HasVal w Q.𝟘) (sym (get_or-replicate (F.of_bits binary32 0) (fin false 0 (pos 0)) 8 ll)) zero_lit_val)
+
+-- one block: lane l gains x[8 k + l]
+pub lanes_step : (xs acc acc' : List Float) (k : ℕ) → SumHyp xs → 8 *ℕ k +ℕ 8 ≤ℕ length xs
+    → LanesAt xs k acc → length acc' ≡ 8
+    → map canonicalize acc' ≡ zip_with (F.add binary32) acc (take 8 (drop (8 *ℕ k) xs))
+    → LanesAt xs (k +ℕ 1) acc'
+lanes_step xs acc acc' k hyp fit (lenA, lanes) lenA' sum =
+    (lenA', λ l ll.
+      let z = fin false 0 (pos 0) in
+      let n = length xs in
+      let chunk = take 8 (drop (8 *ℕ k) xs) in
+      let dX : length (drop (8 *ℕ k) xs) ≡ n -ℕ 8 *ℕ k = length-drop (8 *ℕ k) xs in
+      let tX : length chunk ≡ 8 = length-take_of_le 8 (drop (8 *ℕ k) xs) (omega only (dX, fit)) in
+      let canon : canonicalize (entry acc' l) ≡ F.add binary32 (entry acc l) (entry chunk l) =
+        sym (get_or-map canonicalize acc' l z (canonicalize z) (omega only (ll, lenA')))
+        ∙ ap (λ m. get_or m l (canonicalize z)) sum
+        ∙ get_or-zip_with (F.add binary32) acc chunk l z z (canonicalize z) (omega only (ll, lenA)) (omega only (ll, tX)) in
+      let ce : entry chunk l ≡ entry xs (8 *ℕ k +ℕ l) = get_or-take 8 (drop (8 *ℕ k) xs) l z ll ∙ get_or-drop (8 *ℕ k) xs l z in
+      let (aF, av) = lanes l ll in
+      let inside : 8 *ℕ k +ℕ l <ℕ n = omega only (ll, fit) in
+      let xF : IsFinite (entry xs (8 *ℕ k +ℕ l)) = (bounded_at (Q.nat (2 ^ℕ 50)) xs hyp.1 (8 *ℕ k +ℕ l) inside).0 in
+      let bd : (i : ℕ) → i <ℕ 8 *ℕ (k +ℕ 1) +ℕ (n -ℕ 8 *ℕ (k +ℕ 1)) → Q.◌≤◌ (Q.abs (val (entry xs i))) (Q.nat (2 ^ℕ 50)) =
+        λ i li. terms_bound xs hyp i (omega only (li, fit)) in
+      let rg = lane_step (λ i. val (entry xs i)) (k +ℕ 1) (n -ℕ 8 *ℕ (k +ℕ 1)) l k (omega only (fit, hyp.0)) ll (omega) bd in
+      let rg' = subst (λ q. Q.◌≤◌ (Q.abs (Q.◌+◌ q (val (entry xs (8 *ℕ k +ℕ l))))) (Q.nat (2 ^ℕ 127))) (sym av) rg in
+      let (S, sv) = add_val binary32 (entry acc l) (entry xs (8 *ℕ k +ℕ l)) aF xF (in_range _ rg') in
+      let r_is : entry acc' l ≡ F.add binary32 (entry acc l) (entry xs (8 *ℕ k +ℕ l)) =
+        result_of (entry acc' l) _ (canon ∙ ap (F.add binary32 (entry acc l)) ce) S in
+      (subst IsFinite (sym r_is) S,
+        ap val r_is ∙ sv ∙ ap (λ q. fl binary32 (Q.◌+◌ q (val (entry xs (8 *ℕ k +ℕ l))))) av
+        ∙ sym (qfold-next Q.𝟘 (λ j. val (entry xs (8 *ℕ j +ℕ l))) k)))
+
+-- the lanes summed in order from -0: the value of `head`, which is the tail of no terms
+pub head_val : (xs acc : List Float) (k : ℕ) (tot : Float) → SumHyp xs → 8 *ℕ k ≤ℕ length xs → length xs <ℕ 8 *ℕ k +ℕ 8
+    → LanesAt xs k acc
+    → canonicalize tot ≡ foldl (F.add binary32) (fneg (of_int binary32 (pos 0))) acc
+    → HasVal tot (tail xs k 0)
+unfolding qfold
+head_val xs acc k tot hyp low high (lenA, lanes) same =
+    let n = length xs in
+    let bd : (i : ℕ) → i <ℕ 8 *ℕ k +ℕ (n -ℕ 8 *ℕ k) → Q.◌≤◌ (Q.abs (val (entry xs i))) (Q.nat (2 ^ℕ 50)) =
+      λ i li. terms_bound xs hyp i (omega only (li, low)) in
+    let Fo = foldl_val acc (fneg (of_int binary32 (pos 0))) Q.𝟘 (lane xs k) (fin false 0 (pos 0)) minus_zero_val
+      (λ l ll. lanes l (omega only (ll, lenA)))
+      (λ j jl. head_step (λ i. val (entry xs i)) k (n -ℕ 8 *ℕ k) j (omega only (low, hyp.0)) (omega only (jl, lenA)) bd) in
+    let F' : HasVal (foldl (F.add binary32) (fneg (of_int binary32 (pos 0))) acc) (head xs k) =
+      subst (λ m. HasVal (foldl (F.add binary32) (fneg (of_int binary32 (pos 0))) acc) (qfold Q.𝟘 (lane xs k) m)) lenA Fo in
+    let t_is : tot ≡ foldl (F.add binary32) (fneg (of_int binary32 (pos 0))) acc = result_of tot _ same F'.0 in
+    (subst IsFinite (sym t_is) F'.0, ap val t_is ∙ F'.1)
+
+-- one more term of the tail
+pub tail_val : (xs : List Float) (k i : ℕ) (tot v tot' : Float) → SumHyp xs → 8 *ℕ k ≤ℕ i → i <ℕ length xs
+    → length xs <ℕ 8 *ℕ k +ℕ 8
+    → HasVal tot (tail xs k (i -ℕ 8 *ℕ k)) → get_elem? xs i ≡ Some v → T (fits binary32 tot) → T (fits binary32 v)
+    → canonicalize tot' ≡ F.add binary32 (rounded binary32 tot) (rounded binary32 v)
+    → HasVal tot' (tail xs k (i +ℕ 1 -ℕ 8 *ℕ k))
+tail_val xs k i tot v tot' hyp low inside high (tF, tv) v_is th vh same =
+    let z = fin false 0 (pos 0) in
+    let n = length xs in
+    let j = i -ℕ 8 *ℕ k in
+    let v_e : v ≡ entry xs i = some_same' (sym v_is ∙ get_elem?-eq-get_or xs z inside) in
+    let vF : IsFinite v = subst IsFinite (sym v_e) (bounded_at (Q.nat (2 ^ℕ 50)) xs hyp.1 i inside).0 in
+    let bd : (q : ℕ) → q <ℕ 8 *ℕ k +ℕ (n -ℕ 8 *ℕ k) → Q.◌≤◌ (Q.abs (val (entry xs q))) (Q.nat (2 ^ℕ 50)) =
+      λ q lq. terms_bound xs hyp q (omega only (lq, low, inside)) in
+    let rg = tail_step (λ q. val (entry xs q)) k (n -ℕ 8 *ℕ k) j (omega only (low, inside, hyp.0)) (omega only (low, high)) (omega only (low, inside)) bd in
+    let ij : 8 *ℕ k +ℕ j ≡ i = omega only (low) in
+    let rg' = subst₂ (λ p q. Q.◌≤◌ (Q.abs (Q.◌+◌ p q)) (Q.nat (2 ^ℕ 127))) (sym tv) (ap (λ m. val (entry xs m)) ij ∙ ap val (sym v_e)) rg in
+    let (S, sv) = add_val binary32 tot v tF vF (in_range _ rg') in
+    let r_is : tot' ≡ F.add binary32 tot v = result_of tot' _ (same ∙ ap₂ (F.add binary32) (operand_of tot th tF) (operand_of v vh vF)) S in
+    let next : i +ℕ 1 -ℕ 8 *ℕ k ≡ j +ℕ 1 = omega only (low) in
+    (subst IsFinite (sym r_is) S,
+      ap val r_is ∙ sv ∙ ap₂ (λ p q. fl binary32 (Q.◌+◌ p q)) tv (ap val v_e ∙ ap (λ m. val (entry xs m)) (sym ij))
+      ∙ sym (qfold-next (head xs k) (λ q. val (entry xs (8 *ℕ k +ℕ q))) j) ∙ ap (λ m. tail xs k m) (sym next))

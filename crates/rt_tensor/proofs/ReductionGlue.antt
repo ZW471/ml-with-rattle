@@ -2,6 +2,16 @@
 use Prim.Native.Nat as N
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌ as ◌^ℕ◌, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌
 from RattleGenerated.Prelude use List
+from RattleGenerated.Prelude use Some
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from native.Decide use dec_lt
+from native.List use get_elem?
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use fin, inf, nan
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Support.Numbers use T
+use reals.Rational.RatLaws as QL
 from native.List use length
 from RattleFloats.Ieee use Float, binary32
 from RattleFloats.Rounds use bit
@@ -12,8 +22,16 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.rt_tensor.specs.Calculus.Folds use qs
 from Rattle.rt_tensor.crate.proofs.Sums use abs_qs
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
-from Rattle.rt_tensor.specs.Calculus.Reductions use MeanNear, SumAllNear, SumAllValue, SumHyp, SumNear, SumSqNear, eps_fold, qfold, tail, tau_fold
-from Rattle.rt_tensor.crate.proofs.ReductionSums use fold0_simple, mean_err, simd_simple, sq_simple
+from Rattle.rt_tensor.specs use index2-lt
+from Rattle.rt_tensor.specs.Calculus.Reductions use TermsHyp, colv, MaxUpTo, MeanNear, SumAllNear, SumAllValue, SumHyp, SumNear, SumSqNear, eps_fold, qfold, tail, tau_fold
+from Rattle.rt_tensor.crate.proofs.LayerNormRow use fl_le, mul_le
+from Rattle.rt_tensor.crate.proofs.ReductionSums use fold0_step, fold0_simple, mean_err, qa_nonneg, qs_le_const, simd_simple, sq_simple
+from Rattle.rt_tensor.crate.proofs.AttentionRowMath use bounded_at
+from native.Rat use nat-add, nat_mono
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
 from Rattle.rt_tensor.crate.proofs.ReductionReal use mean_of, near_of, sq_of
 
 -- sum_all: the value of the fold in its order is within its budget of the exact sum
@@ -46,3 +64,127 @@ mean_near xs s r (small, _) pos (k, t, len, short, (sF, sv)) hr =
       (sym len) (subst (λ q. Q.◌≤◌ (Q.abs (Q.◌-◌ q (qs x (8 *ℕ k +ℕ t)))) (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (8 *ℕ k +ℕ t +ℕ 120)) (bit 26)) (qs (λ i. Q.abs (x i)) (8 *ℕ k +ℕ t))) (Q.◌*◌ (Q.nat (8 *ℕ k +ℕ t +ℕ 8)) (bit 149)))) (sym sv) E) in
     let M = mean_err (val s) (qs x (length xs)) (qs (λ i. Q.abs (x i)) (length xs)) (length xs) (omega only (pos)) small (abs_qs x (length xs)) E' in
     mean_of xs _ r hr M
+
+-- sum_all's result in range: finite and at most 2 ^ 72
+pub sum_all_small : (xs : List Float) (r : Float) → SumHyp xs → SumAllValue xs r
+    → IsFinite r × Q.◌≤◌ (Q.abs (val r)) (Q.nat (2 ^ℕ 72))
+sum_all_small xs r (small, bd) (k, t, len, short, (rF, rv)) =
+    let x = λ (i : ℕ). val (entry xs i) in
+    let n = length xs in
+    let E = simd_simple x k t (subst (λ m. m ≤ℕ 2 ^ℕ 20) len small) short in
+    let E' = subst (λ m. Q.◌≤◌ (Q.abs (Q.◌-◌ (tail xs k t) (qs x m))) (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (m +ℕ 120)) (bit 26)) (qs (λ i. Q.abs (x i)) m)) (Q.◌*◌ (Q.nat (m +ℕ 8)) (bit 149))))
+      (sym len) E in
+    let A = qs (λ i. Q.abs (x i)) n in
+    let A0 : Q.◌≤◌ Q.𝟘 A = qa_nonneg x n in
+    let Ab : Q.◌≤◌ A (Q.◌*◌ (Q.nat n) (Q.nat (2 ^ℕ 50))) =
+      qs_le_const (λ i. Q.abs (x i)) (Q.nat (2 ^ℕ 50)) n λ i li. (bounded_at (Q.nat (2 ^ℕ 50)) xs bd i li).1 in
+    let mn : Q.◌≤◌ (Q.nat n) (Q.nat (2 ^ℕ 20)) = nat_mono n (2 ^ℕ 20) small in
+    let B0 : Q.◌≤◌ Q.𝟘 (Q.nat (2 ^ℕ 50)) = lin tt (reify atom) unfold follows in tt in
+    let A1 : Q.◌≤◌ A (Q.nat (2 ^ℕ 70)) = lin (Ab & mn ✕ B0) (reify atom) unfold follows in tt in
+    let e120 : Q.nat (n +ℕ 120) ≡ Q.◌+◌ (Q.nat n) (Q.nat 120) = nat-add n 120 in
+    let e8 : Q.nat (n +ℕ 8) ≡ Q.◌+◌ (Q.nat n) (Q.nat 8) = nat-add n 8 in
+    let N0 : Q.◌≤◌ Q.𝟘 (Q.nat n) = nat_mono 0 n omega in
+    let P : Q.◌≤◌ (Q.◌*◌ (Q.◌*◌ (Q.nat (n +ℕ 120)) (bit 26)) A) A =
+      lin (e120 & multiple A e120 & mn ✕ A0 & A0) (reify atom) unfold follows in tt in
+    let Qa : Q.◌≤◌ (Q.abs (qs x n)) A = abs_qs x n in
+    let d1 = Ord.≤-abs ℚ_algebra (Q.◌-◌ (tail xs k t) (qs x n)) in
+    let d2 = Ord.neg-≤-abs ℚ_algebra (Q.◌-◌ (tail xs k t) (qs x n)) in
+    let s1 = Ord.≤-abs ℚ_algebra (qs x n) in
+    let s2 = Ord.neg-≤-abs ℚ_algebra (qs x n) in
+    let tb : Q.◌≤◌ (Q.abs (tail xs k t)) (Q.nat (2 ^ℕ 72)) =
+      Ord.abs-≤ ℚ_algebra _ _ (lin (E' & d1 & s1 & Qa & P & A1 & e8 & mn & N0) (reify atom) unfold follows in tt)
+        (lin (E' & d2 & s2 & Qa & P & A1 & e8 & mn & N0) (reify atom) unfold follows in tt) in
+    (rF, subst (λ q. Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ℕ 72))) (sym rv) tb)
+
+-- ---- the maximum: one step of `if v > m { m = v }`
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- -inf is below every finite value
+minus_inf_below : (v : Float) → IsFinite v → F.lt (inf true) v ≡ true
+minus_inf_below (fin _ _ _) _ = refl
+minus_inf_below (inf _) never = absurd never
+minus_inf_below (nan _ _ _) never = absurd never
+
+-- v at position c, above every earlier value: the maximum of the first c + 1
+new_max : (xs : List Float) (c : ℕ) (v : Float) → get_elem? xs c ≡ Some v → IsFinite v
+    → ((k : ℕ) (w : Float) → k <ℕ c → get_elem? xs k ≡ Some w → Q.◌≤◌ (val w) (val v))
+    → MaxUpTo xs (c +ℕ 1) v
+new_max xs c v v_is vF below =
+    (vF,
+      λ k w kl w_is. elim (dec_lt k c) [
+      | yes earlier ↦ below k w earlier w_is
+      | no last ↦
+          let kc : k ≡ c = omega only (kl, last) in
+          let wv : w ≡ v = some_same _ _ (sym w_is ∙ ap (get_elem? xs) kc ∙ v_is) in
+          subst (λ z. Q.◌≤◌ (val z) (val v)) (sym wv) (lin tt (reify atom) unfold follows in tt)
+      ],
+      (c, omega, v_is))
+
+pub max_step : (xs : List Float) (c : ℕ) (m v m' : Float) → get_elem? xs c ≡ Some v → IsFinite v
+    → (c ≡ 0 → m ≡ inf true) → (0 <ℕ c → MaxUpTo xs c m)
+    → ((F.lt m v ≡ true) × (m' ≡ v)) ⊎ ((F.lt m v ≡ false) × (m' ≡ m))
+    → MaxUpTo xs (c +ℕ 1) m'
+max_step xs c m v m' v_is vF m0 mc branch =
+    elim (dec_lt 0 c) [
+    | yes pos ↦
+        let (mF, below, (j, jc, jm)) = mc pos in
+        elim branch [
+        | inl (lt_t, mv) ↦
+            let lt : Q.◌<◌ (val m) (val v) = (lt_iff m v mF vF).0 (subst T (sym lt_t) tt) in
+            let le : Q.◌≤◌ (val m) (val v) = QL.total (val v) (val m) lt in
+            subst (MaxUpTo xs (c +ℕ 1)) (sym mv)
+              (new_max xs c v v_is vF λ k w kl w_is. QL.≤_trans (val w) (val m) (val v) (below k w kl w_is) le)
+        | inr (lt_f, mm) ↦
+            let not_lt : ¬ (Q.◌<◌ (val m) (val v)) = λ lt. subst T lt_f ((lt_iff m v mF vF).1 lt) in
+            let vm : Q.◌≤◌ (val v) (val m) = QL.stable (val v) (val m) not_lt in
+            subst (MaxUpTo xs (c +ℕ 1)) (sym mm)
+              (mF,
+                λ k w kl w_is. elim (dec_lt k c) [
+                | yes earlier ↦ below k w earlier w_is
+                | no last ↦
+                    let kc : k ≡ c = omega only (kl, last) in
+                    let wv : w ≡ v = some_same _ _ (sym w_is ∙ ap (get_elem? xs) kc ∙ v_is) in
+                    subst (λ z. Q.◌≤◌ (val z) (val m)) (sym wv) vm
+                ],
+                (j, omega, jm))
+        ]
+    | no zero_c ↦
+        let c0 : c ≡ 0 = omega only (zero_c) in
+        let lt_true : F.lt m v ≡ true = ap (λ z. F.lt z v) (m0 c0) ∙ minus_inf_below v vF in
+        elim branch [
+        | inl (_, mv) ↦
+            subst (MaxUpTo xs (c +ℕ 1)) (sym mv) (new_max xs c v v_is vF λ k w kl _. absurd (omega only (kl, c0)))
+        | inr (lt_f, _) ↦ absurd (grind_qf only (sym lt_true ∙ lt_f))
+        ]
+    ]
+
+-- ---- the sum of squares: each step in range
+
+pub sq_range : (xs : List Float) (c : ℕ) → SumHyp xs → c <ℕ length xs
+    → Q.◌≤◌ (Q.abs (Q.◌+◌ (qfold Q.𝟘 (λ k. fl binary32 (Q.◌*◌ (val (entry xs k)) (val (entry xs k)))) c)
+        (fl binary32 (Q.◌*◌ (val (entry xs c)) (val (entry xs c)))))) (Q.nat (2 ^ℕ 127))
+sq_range xs c (small, bd) cl =
+    fold0_step (λ k. fl binary32 (Q.◌*◌ (val (entry xs k)) (val (entry xs k)))) (length xs) c small
+      (λ k kl.
+        let b = (bounded_at (Q.nat (2 ^ℕ 50)) xs bd k kl).1 in
+        let p : Q.◌≤◌ (Q.abs (Q.◌*◌ (val (entry xs k)) (val (entry xs k)))) (Q.◌*◌ (Q.nat (2 ^ℕ 50)) (Q.nat (2 ^ℕ 50))) = mul_le _ _ _ _ b b in
+        lin (fl_le _ _ p) (reify atom) unfold follows in tt)
+      cl
+
+-- a square of a value at most 2 ^ 50 is at most 2 ^ 127
+pub sq_small : (q : ℚ) → Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ℕ 50)) → Q.◌≤◌ (Q.abs (Q.◌*◌ q q)) (Q.nat (2 ^ℕ 127))
+sq_small q b = lin (mul_le q q _ _ b b) (reify atom) unfold follows in tt
+
+-- ---- the column sums: each step in range
+
+pub col_range : (xs : List Float) (rows cols c r : ℕ) → TermsHyp rows xs → length xs ≡ rows *ℕ cols → c <ℕ cols → r <ℕ rows
+    → Q.◌≤◌ (Q.abs (Q.◌+◌ (qfold Q.𝟘 (λ q. val (colv xs cols c q)) r) (val (colv xs cols c r)))) (Q.nat (2 ^ℕ 127))
+col_range xs rows cols c r (small, bd) len cl rl =
+    let b50 : Q.◌≤◌ (Q.nat (2 ^ℕ 50)) (Q.nat (2 ^ℕ 101)) = lin tt (reify atom) unfold follows in tt in
+    fold0_step (λ q. val (colv xs cols c q)) rows r small
+      (λ q ql.
+        let inside : q *ℕ cols +ℕ c <ℕ length xs = subst (λ m. q *ℕ cols +ℕ c <ℕ m) (sym len) (index2-lt q c rows cols ql cl) in
+        lin ((bounded_at (Q.nat (2 ^ℕ 50)) xs bd (q *ℕ cols +ℕ c) inside).1 & b50) (reify atom) unfold follows in tt)
+      rl

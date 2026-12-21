@@ -113,12 +113,16 @@ SumSqNear xs r =
         ≤ rat (Q.◌*◌ (Q.nat (N.◌+◌ (length xs) 1)) (bit 23)) * sum (λ k. real (entry xs k) * real (entry xs k)) (length xs)
           + rat (Q.◌*◌ (Q.nat (length xs)) (bit 148)))
 
--- the maximum: an element of the list, and no element is above it
-abbrev pub MaxOf : List Float → Float → Type 0
-MaxOf xs r =
+-- the maximum of the first c elements of a list: finite, one of them, and none of them is above it
+abbrev pub MaxUpTo : List Float → ℕ → Float → Type 0
+MaxUpTo xs c r =
     IsFinite r
-    × ((k : ℕ) (v : Float) → get_elem? xs k ≡ Some v → Q.◌≤◌ (val v) (val r))
-    × ((k : ℕ) × (get_elem? xs k ≡ Some r))
+    × ((k : ℕ) (v : Float) → N.◌<◌ k c → get_elem? xs k ≡ Some v → Q.◌≤◌ (val v) (val r))
+    × ((k : ℕ) × N.◌<◌ k c × (get_elem? xs k ≡ Some r))
+
+-- the maximum of the list
+abbrev pub MaxOf : List Float → Float → Type 0
+MaxOf xs r = MaxUpTo xs (length xs) r
 
 -- What one row's reduction returns, op by op, for a row in range: a sum or a sum of squares of at most
 -- 2 ^ 20 finite terms of magnitude at most 2 ^ 50 as above; a mean of such a row that is not empty; and
