@@ -1,10 +1,16 @@
 -- scratch: real lemmas for the forward softmax and loss
 from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, ring, square, of_≡, to_≡, ◌&◌, ◌✕◌
 from RattleFloats.Proofs.Real use ℝ_algebra
-from reals.Analysis.Exp use exp, exp-add, exp-neg, exp-pos, exp-≤-one, exp_lower, exp_mono, exp_nonneg, exp_upper
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp-neg-≤, exp-pos, exp-≤-one, exp_lower, exp_mono, exp_nonneg, exp_reflects, exp_upper, two^-≤-exp
+from reals.Analysis.Log use exp-log, log
+from reals.Field.FieldLaws use mul-inv, ≤_of_<
+from reals.Field.Strict use inv-pos
+from std.Logic use inr
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 use reals.Rational.Rat as Q
 use reals.Solver.Order as Ord
 from std.Path use ap, sym, ◌∙◌, ◌≡◌
@@ -165,3 +171,59 @@ pert_err Gc Γ IΓ Ez Δ IΔ c0 D IG0 GI ID0 DI Ez0 c00 D0 D1 g1 g2 h1 h2 F1 =
     Ord.abs-≤ ℝ_algebra _ _
       (lin (u1 & p2 & AD & D0) (reify atom) unfold follows in tt)
       (lin (q2 & l1 & AD & D0) (reify atom) unfold follows in tt)
+
+-- ---- logarithms
+
+-- the logarithms of two positive reals within a relative e ≤ 1/4 of each other differ by at most (4/3) e
+pub log_close : (a b : ℝ) (ha : 𝟘 < a) (hb : 𝟘 < b) (e : ℝ) → 𝟘 ≤ e → e ≤ rat (1 Q.// 4) → abs (a - b) ≤ e * b
+    → abs (log a ha - log b hb) ≤ rat (4 Q.// 3) * e
+log_close a b ha hb e e0 e1 close =
+    let la = log a ha in
+    let lb = log b hb in
+    let ea : exp la ≡ a = exp-log a ha in
+    let eb : exp lb ≡ b = exp-log b hb in
+    let Na = exp (neg la) in
+    let Nb = exp (neg lb) in
+    let na : exp la * Na ≡ 𝟙 = exp-neg la in
+    let nb : exp lb * Nb ≡ 𝟙 = exp-neg lb in
+    let w = la - lb in
+    let sw : exp w ≡ exp la * Nb = ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add la (neg lb) in
+    let sw' : exp (neg w) ≡ exp lb * Na = ap exp (ring (reify atom) unfold alike in tt) ∙ exp-add lb (neg la) in
+    let a0 : 𝟘 ≤ a = ≤_of_< _ _ ha in
+    let b0 : 𝟘 ≤ b = ≤_of_< _ _ hb in
+    let up1 : b * (𝟙 + w) ≤ a =
+      lin (exp_lower w ✕ b0 & multiple b (of_≡ sw) & multiple (exp la * Nb) (of_≡ eb) & multiple (exp la) (of_≡ nb) & of_≡ ea)
+        (reify atom) unfold follows in tt in
+    let lo1 : a * (𝟙 + neg w) ≤ b =
+      lin (exp_lower (neg w) ✕ a0 & multiple a (of_≡ sw') & multiple (exp lb * Na) (of_≡ ea) & multiple (exp lb) (of_≡ na) & of_≡ eb)
+        (reify atom) unfold follows in tt in
+    let c1 : a - b ≤ e * b = lin (close & Ord.≤-abs ℝ_algebra (a - b)) (reify atom) unfold follows in tt in
+    let c2 : b - a ≤ e * b = lin (close & Ord.neg-≤-abs ℝ_algebra (a - b)) (reify atom) unfold follows in tt in
+    let IB = inv b (inr hb) in
+    let IA = inv a (inr ha) in
+    let bI : b * IB ≡ 𝟙 = mul-inv b (inr hb) in
+    let aI : a * IA ≡ 𝟙 = mul-inv a (inr ha) in
+    let IB0 : 𝟘 ≤ IB = ≤_of_< _ _ (inv-pos b (inr hb) hb) in
+    let IA0 : 𝟘 ≤ IA = ≤_of_< _ _ (inv-pos a (inr ha) ha) in
+    let wb : w * b ≤ e * b = lin (up1 & c1) (reify atom) unfold follows in tt in
+    let wup : w ≤ e = lin (wb ✕ IB0 & multiple w (of_≡ bI) & multiple e (of_≡ bI)) (reify atom) unfold follows in tt in
+    let wa : neg w * a ≤ e * b = lin (lo1 & c2) (reify atom) unfold follows in tt in
+    let wa' : neg w ≤ e * (b * IA) = lin (wa ✕ IA0 & multiple (neg w) (of_≡ aI)) (reify atom) unfold follows in tt in
+    let ab : b * (𝟙 - e) ≤ a = lin c2 (reify atom) unfold follows in tt in
+    let bIA0 : 𝟘 ≤ b * IA = lin (b0 ✕ IA0) (reify atom) unfold follows in tt in
+    let ab' : b * IA * (𝟙 - e) ≤ 𝟙 = lin (ab ✕ IA0 & of_≡ aI) (reify atom) unfold follows in tt in
+    let bIA : b * IA ≤ rat (4 Q.// 3) = lin (ab' & e1 ✕ bIA0) (reify atom) unfold follows in tt in
+    let ebIA : e * (b * IA) ≤ rat (4 Q.// 3) * e = lin (bIA ✕ e0) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℝ_algebra _ _
+      (lin (wup & e0) (reify atom) unfold follows in tt)
+      (lin (wa' & ebIA) (reify atom) unfold follows in tt)
+
+-- the logarithm of a real between 1/2 and 2 ^ 21 is at most 21 in size
+pub log_small : (x : ℝ) (h : 𝟘 < x) → rat (1 Q.// 2) ≤ x → x ≤ rat (Q.nat (2 ^ 21)) → abs (log x h) ≤ whole 21
+log_small x h lo hi =
+    let e : exp (log x h) ≡ x = exp-log x h in
+    let up2 : whole {R = ℝ} (2 ^ 21) ≤ exp (whole 21) = two^-≤-exp ℝ 21 in
+    let upper : log x h ≤ whole 21 = exp_reflects _ _ (lin (of_≡ e & hi & up2) (reify atom) unfold follows in tt) in
+    let dn : exp {R = ℝ} (neg (whole 1)) * whole (2 ^ 1) ≤ 𝟙 = exp-neg-≤ ℝ 1 in
+    let lower : neg (whole 1) ≤ log x h = exp_reflects _ _ (lin (of_≡ e & lo & dn) (reify atom) unfold follows in tt) in
+    Ord.abs-≤ ℝ_algebra _ _ upper (lin lower (reify atom) unfold follows in tt)
