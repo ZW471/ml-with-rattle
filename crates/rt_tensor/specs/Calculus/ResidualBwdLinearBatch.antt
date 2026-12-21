@@ -1,0 +1,363 @@
+-- The batched GEMM's clause read for the backward residuals of MatMulBatched: every batch item's element is the
+-- GEMM's element (`cell_core`, `batch_cell`), the item's operands at q sa and q sb (a shared b at stride 0).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length
+from native.Nat use div-add-mod', mul_comm
+from native.Rat use nat_mono
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleFloats.Proofs.Real use rat_nonneg, ℝ_algebra
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, not, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.NodesMatMul use mm_db, div-rect, mod-rect, bcount, bgrad, bmm_da, bmm_db, boff, boff-lt, lay-lt, lay_at, mm_vjp_a, mm_vjp_b
+from Rattle.rt_tensor.specs.Calculus.Arena use RT
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, CellClose, CellHyp, one32, zero32
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, entry-of, lt-of-some, len-lt, near-of-elems, near-weaken, one32_finite, some-entry, zero32_finite, zero32_val
+from Rattle.rt_tensor.specs.Calculus.Movement use TransposedBatched
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, SumNear, TermsHyp, colv, eps_fold, tau_fold
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use sum-le, sum-lip
+from RattleFloats.Proofs.Real use rat_reflects
+from RattleFloats.Proofs.Sizes use rat-abs
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use cell01, kappa_gemm, kappa_gemm-le, kappa_mm, lay-not, mul-comm, one_mul_cap, sum-le-const
+
+-- ---- 1. one element, from the clause's conclusion for any constants
+
+pub cell_core : (c : Float) (fa fb : ℕ → Float) (k : ℕ) (r : Float) (A B : ℝ)
+    → ((A0 B0 C0 : ℚ) → CellHyp A0 B0 C0 one32 zero32 c fa fb k → CellClose one32 zero32 c fa fb k r)
+    → k ≤ℕ 2 ^ 20
+    → ((p : ℕ) → p <ℕ k → IsFinite (fa p) × Q.◌≤◌ (Q.abs (val (fa p))) (Q.nat (2 ^ 40)))
+    → ((p : ℕ) → p <ℕ k → IsFinite (fb p) × Q.◌≤◌ (Q.abs (val (fb p))) (Q.nat (2 ^ 40)))
+    → ((p : ℕ) → p <ℕ k → abs (real (fa p)) ≤ A) → ((p : ℕ) → p <ℕ k → abs (real (fb p)) ≤ B)
+    → IsFinite r × (abs (real r - sum (λ p. real (fa p) * real (fb p)) k) ≤ kappa_gemm k A B)
+cell_core c fa fb k r A B cl hk af bf hA hB =
+    let nk : Q.◌≤◌ (Q.nat k) (Q.nat (2 ^ 20)) = nat_mono k (2 ^ 20) hk in
+    let hyp : CellHyp (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘 one32 zero32 c fa fb k =
+      (hk, SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt,
+       SR.lin nk (reify SR.atom) unfold SR.follows in tt, one32_finite, zero32_finite, (λ nz. absurd (nz zero32_val)),
+       (λ p lp. ((af p lp).0, one_mul_cap (val (fa p)) (Q.nat (2 ^ 40)) (af p lp).1)), bf) in
+    let close = cl (Q.nat (2 ^ 40)) (Q.nat (2 ^ 40)) Q.𝟘 hyp in
+    let h = cell01 c fa fb k r close in
+    let T = sum (λ p. abs (real (fa p) * real (fb p))) k in
+    let U = sum (λ p. abs (real (fb p))) k in
+    let hT : T ≤ whole k * (A * B) = sum-le-const _ k (A * B) (λ p lp.
+      let x = real (fa p) in
+      let y = real (fb p) in
+      let hx = hA p lp in
+      let hy = hB p lp in
+      let a0 : 𝟘 ≤ A = lin (hx & Ord.abs_nonneg ℝ_algebra x) (reify atom) unfold follows in tt in
+      lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hx ✕ Ord.abs_nonneg ℝ_algebra y & hy ✕ a0) (reify atom) unfold follows in tt) in
+    let hU : U ≤ whole k * B = sum-le-const _ k B hB in
+    let z1 : 0 ≤ℕ k +ℕ 1 = omega in
+    let e0 : 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.nat (k +ℕ 1)) (bit 23)) =
+      rat_nonneg _ (SR.lin (nat_mono 0 (k +ℕ 1) z1) (reify SR.atom) unfold SR.follows in tt) in
+    (close.0, lin (h & hT ✕ e0 & hU) (reify atom) unfold follows in tt)
+
+-- ---- 2. one element of a batch item
+
+pub batch_cell : (ta tb : Bool) (m n k count sa sb sc : ℕ) (a b c0 c : List Float) (A B : ℝ)
+    → BatchClose ta tb one32 zero32 a sa b sb c0 c sc m n k count
+    → k ≤ℕ 2 ^ 20 → Capped a 40 → Capped b 40
+    → ((q i p : ℕ) → q <ℕ count → i <ℕ m → p <ℕ k → q *ℕ sa +ℕ lay_at ta m k i p <ℕ length a)
+    → ((q p j : ℕ) → q <ℕ count → p <ℕ k → j <ℕ n → q *ℕ sb +ℕ lay_at tb k n p j <ℕ length b)
+    → ((q i p : ℕ) → q <ℕ count → i <ℕ m → p <ℕ k → abs (vals a (q *ℕ sa +ℕ lay_at ta m k i p)) ≤ A)
+    → ((q p j : ℕ) → q <ℕ count → p <ℕ k → j <ℕ n → abs (vals b (q *ℕ sb +ℕ lay_at tb k n p j)) ≤ B)
+    → (q i j : ℕ) (r : Float) → q <ℕ count → i <ℕ m → j <ℕ n → get_elem? c (q *ℕ sc +ℕ (i *ℕ n +ℕ j)) ≡ some r
+    → IsFinite r
+      × (abs (real r - sum (λ p. vals a (q *ℕ sa +ℕ lay_at ta m k i p) * vals b (q *ℕ sb +ℕ lay_at tb k n p j)) k)
+          ≤ kappa_gemm k A B)
+batch_cell ta tb m n k count sa sb sc a b c0 c A B cl hk ca cb la lb hA hB q i j r lq li lj hr =
+    cell_core (entry c0 (q *ℕ sc +ℕ (i *ℕ n +ℕ j))) (λ p. entry a (q *ℕ sa +ℕ lay_at ta m k i p))
+      (λ p. entry b (q *ℕ sb +ℕ lay_at tb k n p j)) k r A B (cl q i j r lq li lj hr) hk
+      (λ p lp. ca _ _ (some-entry a _ (la q i p lq li lp)))
+      (λ p lp. cb _ _ (some-entry b _ (lb q p j lq lp lj)))
+      (λ p lp. hA q i p lq li lp) (λ p lp. hB q p j lq lp lj)
+
+-- ---- 3. the per-item gradients of the batched product, case by case
+
+-- an item's operand at stride 0 when shared, else at q S
+pub boff-eq : (sh : Bool) (S q c : ℕ) → q *ℕ cond sh 0 S +ℕ c ≡ boff sh S q c
+boff-eq true S q c = omega
+boff-eq false S q c = refl
+
+-- the gradients at the items' indices assemble into the whole operand's
+pub item_near : (nb S : ℕ) (gs : List Float) (F : ℕ → RT) (k : ℝ) → length gs ≡ nb *ℕ S
+    → ((q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ S → get_elem? gs (q *ℕ S +ℕ x) ≡ some r → abs (real r - F q x) ≤ k)
+    → Near (vals gs) (bgrad false nb S F) (nb *ℕ S) k
+item_near nb S gs F k lg h =
+    near-of-elems gs _ (nb *ℕ S) k (len-lt gs _ lg) (λ X r lX hr.
+      h (X /ℕ S) (X %ℕ S) r (col_lt nb S X lX) (row_lt nb S X lX) (subst (λ w. get_elem? gs w ≡ some r) (sym (div-add-mod' X S)) hr))
+
+-- da, not ta: `matmul_batched(dout, b, false, !tb)`, b shared (stride 0) or per item
+pub bA1 : (tb sh : Bool) (nb M K N : ℕ) (bl dout c0 gs : List Float) (B G : ℝ)
+    → BatchClose false (not tb) one32 zero32 dout (M *ℕ N) bl (cond sh 0 (K *ℕ N)) c0 gs (M *ℕ K) M K N nb
+    → N ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length bl ≡ bcount sh nb (K *ℕ N) → Capped dout 40 → Capped bl 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals bl) (bcount sh nb (K *ℕ N)) B
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ M *ℕ K → get_elem? gs (q *ℕ (M *ℕ K) +ℕ x) ≡ some r
+    → IsFinite r × (abs (real r - bmm_da false tb sh M K N (vals bl) (vals dout) q x) ≤ kappa_gemm N G B)
+bA1 tb sh nb M K N bl dout c0 gs B G cl hN ld lb cd cb hG hB q x r lq lx hr =
+    let i = x /ℕ K in
+    let j = x %ℕ K in
+    let e : i *ℕ K +ℕ j ≡ x = div-add-mod' x K in
+    let ia = λ (q i p : ℕ) (lq : q <ℕ nb) (li : i <ℕ M) (lp : p <ℕ N). rect_lt q _ nb (M *ℕ N) lq (lay-lt false M N i p li lp) in
+    let ib = λ (q p j : ℕ) (lq : q <ℕ nb) (lp : p <ℕ N) (lj : j <ℕ K).
+      subst (λ w. w <ℕ bcount sh nb (K *ℕ N)) (sym (boff-eq sh (K *ℕ N) q (lay_at (not tb) N K p j)))
+        (boff-lt sh nb (K *ℕ N) q _ lq (subst (λ w. lay_at (not tb) N K p j <ℕ w) (mul_comm N K) (lay-lt (not tb) N K p j lp lj))) in
+    let h = batch_cell false (not tb) M K N nb (M *ℕ N) (cond sh 0 (K *ℕ N)) (M *ℕ K) dout bl c0 gs G B cl hN cd cb
+      (λ q i p lq li lp. len-lt dout _ ld _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. len-lt bl _ lb _ (ib q p j lq lp lj))
+      (λ q i p lq li lp. hG _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. hB _ (ib q p j lq lp lj))
+      q i j r lq (col_lt M K x lx) (row_lt M K x lx) (subst (λ w. get_elem? gs (q *ℕ (M *ℕ K) +ℕ w) ≡ some r) (sym e) hr) in
+    (h.0, subst (λ w. abs (real r - w) ≤ kappa_gemm N G B)
+        (sum-ext-lt _ _ N (λ p lp. ap (λ w. vals dout (q *ℕ (M *ℕ N) +ℕ (i *ℕ N +ℕ p)) * vals bl w)
+            (ap (λ w. q *ℕ cond sh 0 (K *ℕ N) +ℕ w) (lay-not tb N K p j) ∙ boff-eq sh (K *ℕ N) q (lay_at tb K N j p)))) h.1)
+
+-- da, ta, b per item: `matmul_batched(b, dout, tb, true)`
+pub bA2 : (tb : Bool) (nb M K N : ℕ) (bl dout c0 gs : List Float) (B G : ℝ)
+    → BatchClose tb true one32 zero32 bl (K *ℕ N) dout (M *ℕ N) c0 gs (K *ℕ M) K M N nb
+    → N ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length bl ≡ nb *ℕ (K *ℕ N) → Capped dout 40 → Capped bl 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals bl) (nb *ℕ (K *ℕ N)) B
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ M *ℕ K → get_elem? gs (q *ℕ (M *ℕ K) +ℕ x) ≡ some r
+    → IsFinite r × (abs (real r - bmm_da true tb false M K N (vals bl) (vals dout) q x) ≤ kappa_gemm N B G)
+bA2 tb nb M K N bl dout c0 gs B G cl hN ld lb cd cb hG hB q x r lq lx hr =
+    let lx' : x <ℕ K *ℕ M = subst (λ w. x <ℕ w) (mul_comm M K) lx in
+    let i = x /ℕ M in
+    let j = x %ℕ M in
+    let e : q *ℕ (K *ℕ M) +ℕ (i *ℕ M +ℕ j) ≡ q *ℕ (M *ℕ K) +ℕ x =
+      ap (λ w. q *ℕ w +ℕ (i *ℕ M +ℕ j)) (mul_comm K M) ∙ ap (λ w. q *ℕ (M *ℕ K) +ℕ w) (div-add-mod' x M) in
+    let ia = λ (q i p : ℕ) (lq : q <ℕ nb) (li : i <ℕ K) (lp : p <ℕ N). rect_lt q _ nb (K *ℕ N) lq (lay-lt tb K N i p li lp) in
+    let ib = λ (q p j : ℕ) (lq : q <ℕ nb) (lp : p <ℕ N) (lj : j <ℕ M).
+      rect_lt q _ nb (M *ℕ N) lq (subst (λ w. lay_at true N M p j <ℕ w) (mul_comm N M) (lay-lt true N M p j lp lj)) in
+    let h = batch_cell tb true K M N nb (K *ℕ N) (M *ℕ N) (K *ℕ M) bl dout c0 gs B G cl hN cb cd
+      (λ q i p lq li lp. len-lt bl _ lb _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. len-lt dout _ ld _ (ib q p j lq lp lj))
+      (λ q i p lq li lp. hB _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. hG _ (ib q p j lq lp lj))
+      q i j r lq (col_lt K M x lx') (row_lt K M x lx') (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+    (h.0, subst (λ w. abs (real r - w) ≤ kappa_gemm N B G)
+        (sum-ext-lt _ _ N (λ p lp. mul-comm (vals bl (q *ℕ (K *ℕ N) +ℕ lay_at tb K N i p)) (vals dout (q *ℕ (M *ℕ N) +ℕ (j *ℕ N +ℕ p))))) h.1)
+
+-- db, b per item, not tb: `matmul_batched(a, dout, !ta, false)`
+pub bB1 : (ta : Bool) (nb M K N : ℕ) (al dout c0 gs : List Float) (B G : ℝ)
+    → BatchClose (not ta) false one32 zero32 al (M *ℕ K) dout (M *ℕ N) c0 gs (K *ℕ N) K N M nb
+    → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K) → Capped dout 40 → Capped al 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ K *ℕ N → get_elem? gs (q *ℕ (K *ℕ N) +ℕ x) ≡ some r
+    → IsFinite r × (abs (real r - bmm_db ta false M K N (vals al) (vals dout) q x) ≤ kappa_gemm M B G)
+bB1 ta nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA q x r lq lx hr =
+    let i = x /ℕ N in
+    let j = x %ℕ N in
+    let e : i *ℕ N +ℕ j ≡ x = div-add-mod' x N in
+    let ia = λ (q i p : ℕ) (lq : q <ℕ nb) (li : i <ℕ K) (lp : p <ℕ M).
+      rect_lt q _ nb (M *ℕ K) lq (subst (λ w. lay_at (not ta) K M i p <ℕ w) (mul_comm K M) (lay-lt (not ta) K M i p li lp)) in
+    let ib = λ (q p j : ℕ) (lq : q <ℕ nb) (lp : p <ℕ M) (lj : j <ℕ N). rect_lt q _ nb (M *ℕ N) lq (lay-lt false M N p j lp lj) in
+    let h = batch_cell (not ta) false K N M nb (M *ℕ K) (M *ℕ N) (K *ℕ N) al dout c0 gs B G cl hM ca cd
+      (λ q i p lq li lp. len-lt al _ la _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. len-lt dout _ ld _ (ib q p j lq lp lj))
+      (λ q i p lq li lp. hA _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. hG _ (ib q p j lq lp lj))
+      q i j r lq (col_lt K N x lx) (row_lt K N x lx) (subst (λ w. get_elem? gs (q *ℕ (K *ℕ N) +ℕ w) ≡ some r) (sym e) hr) in
+    (h.0, subst (λ w. abs (real r - w) ≤ kappa_gemm M B G)
+        (sum-ext-lt _ _ M (λ p lp. ap (λ w. vals al (q *ℕ (M *ℕ K) +ℕ w) * vals dout (q *ℕ (M *ℕ N) +ℕ (p *ℕ N +ℕ j)))
+            (lay-not ta K M i p))) h.1)
+
+-- db, b per item, tb: `matmul_batched(dout, a, true, ta)`
+pub bB2 : (ta : Bool) (nb M K N : ℕ) (al dout c0 gs : List Float) (B G : ℝ)
+    → BatchClose true ta one32 zero32 dout (M *ℕ N) al (M *ℕ K) c0 gs (N *ℕ K) N K M nb
+    → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K) → Capped dout 40 → Capped al 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ K *ℕ N → get_elem? gs (q *ℕ (K *ℕ N) +ℕ x) ≡ some r
+    → IsFinite r × (abs (real r - bmm_db ta true M K N (vals al) (vals dout) q x) ≤ kappa_gemm M G B)
+bB2 ta nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA q x r lq lx hr =
+    let lx' : x <ℕ N *ℕ K = subst (λ w. x <ℕ w) (mul_comm K N) lx in
+    let i = x /ℕ K in
+    let j = x %ℕ K in
+    let e : q *ℕ (N *ℕ K) +ℕ (i *ℕ K +ℕ j) ≡ q *ℕ (K *ℕ N) +ℕ x =
+      ap (λ w. q *ℕ w +ℕ (i *ℕ K +ℕ j)) (mul_comm N K) ∙ ap (λ w. q *ℕ (K *ℕ N) +ℕ w) (div-add-mod' x K) in
+    let ia = λ (q i p : ℕ) (lq : q <ℕ nb) (li : i <ℕ N) (lp : p <ℕ M).
+      rect_lt q _ nb (M *ℕ N) lq (subst (λ w. lay_at true N M i p <ℕ w) (mul_comm N M) (lay-lt true N M i p li lp)) in
+    let ib = λ (q p j : ℕ) (lq : q <ℕ nb) (lp : p <ℕ M) (lj : j <ℕ K). rect_lt q _ nb (M *ℕ K) lq (lay-lt ta M K p j lp lj) in
+    let h = batch_cell true ta N K M nb (M *ℕ N) (M *ℕ K) (N *ℕ K) dout al c0 gs G B cl hM cd ca
+      (λ q i p lq li lp. len-lt dout _ ld _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. len-lt al _ la _ (ib q p j lq lp lj))
+      (λ q i p lq li lp. hG _ (ia q i p lq li lp))
+      (λ q p j lq lp lj. hA _ (ib q p j lq lp lj))
+      q i j r lq (col_lt N K x lx') (row_lt N K x lx') (subst (λ w. get_elem? gs w ≡ some r) (sym e) hr) in
+    (h.0, subst (λ w. abs (real r - w) ≤ kappa_gemm M G B)
+        (sum-ext-lt _ _ M (λ p lp. mul-comm (vals dout (q *ℕ (M *ℕ N) +ℕ (p *ℕ N +ℕ i))) (vals al (q *ℕ (M *ℕ K) +ℕ lay_at ta M K p j)))) h.1)
+
+-- da, ta, b shared: `matmul_batched(dout, b, false, !tb)` then `transpose`
+pub bA3 : (tb : Bool) (nb M K N : ℕ) (bl dout c0 t gs : List Float) (B G : ℝ)
+    → BatchClose false (not tb) one32 zero32 dout (M *ℕ N) bl (cond true 0 (K *ℕ N)) c0 t (M *ℕ K) M K N nb
+    → TransposedBatched nb M K t gs
+    → N ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length bl ≡ K *ℕ N → Capped dout 40 → Capped bl 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals bl) (K *ℕ N) B
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ M *ℕ K → get_elem? gs (q *ℕ (M *ℕ K) +ℕ x) ≡ some r
+    → abs (real r - bmm_da true tb true M K N (vals bl) (vals dout) q x) ≤ kappa_gemm N G B
+bA3 tb nb M K N bl dout c0 t gs B G cl tr hN ld lb cd cb hG hB q x r lq lx hr =
+    let lx' : x <ℕ K *ℕ M = subst (λ w. x <ℕ w) (mul_comm M K) lx in
+    let kk = x /ℕ M in
+    let i = x %ℕ M in
+    let lk : kk <ℕ K = col_lt K M x lx' in
+    let li : i <ℕ M = row_lt K M x lx' in
+    let e : kk *ℕ M +ℕ i ≡ x = div-add-mod' x M in
+    let ht : get_elem? t (q *ℕ (M *ℕ K) +ℕ (i *ℕ K +ℕ kk)) ≡ some r =
+      sym (tr q i kk lq li lk) ∙ subst (λ w. get_elem? gs (q *ℕ (M *ℕ K) +ℕ w) ≡ some r) (sym e) hr in
+    let h = bA1 tb true nb M K N bl dout c0 t B G cl hN ld lb cd cb hG hB q (i *ℕ K +ℕ kk) r lq (rect_lt i kk M K li lk) ht in
+    subst (λ w. abs (real r - w) ≤ kappa_gemm N G B)
+      (rw (div-rect i kk K lk, mod-rect i kk K lk) refl) h.1
+
+-- the arm's gradient for a, case by case: not ta; ta with b per item; ta with b shared (through a transpose)
+abbrev pub BatchA : Bool → Bool → Bool → ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → List Float → Type 0
+BatchA ta tb sh nb M K N bl dout c0 gs =
+    cond ta
+      (cond sh
+        ((t : List Float) × BatchClose false (not tb) one32 zero32 dout (M *ℕ N) bl (cond true 0 (K *ℕ N)) c0 t (M *ℕ K) M K N nb
+          × TransposedBatched nb M K t gs)
+        (BatchClose tb true one32 zero32 bl (K *ℕ N) dout (M *ℕ N) c0 gs (K *ℕ M) K M N nb))
+      (BatchClose false (not tb) one32 zero32 dout (M *ℕ N) bl (cond sh 0 (K *ℕ N)) c0 gs (M *ℕ K) M K N nb)
+
+pub mmb_a_near : (ta tb sh : Bool) (nb M K N : ℕ) (bl dout c0 gs : List Float) (B G : ℝ)
+    → BatchA ta tb sh nb M K N bl dout c0 gs
+    → N ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length bl ≡ bcount sh nb (K *ℕ N) → length gs ≡ nb *ℕ (M *ℕ K)
+    → Capped dout 40 → Capped bl 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals bl) (bcount sh nb (K *ℕ N)) B
+    → 𝟘 ≤ B → 𝟘 ≤ G
+    → Near (vals gs) (bgrad false nb (M *ℕ K) (bmm_da ta tb sh M K N (vals bl) (vals dout))) (nb *ℕ (M *ℕ K)) (kappa_mm N B G)
+mmb_a_near false tb sh nb M K N bl dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 =
+    item_near nb (M *ℕ K) gs _ _ lg (λ q x r lq lx hr.
+      ≤_trans _ _ _ (bA1 tb sh nb M K N bl dout c0 gs B G cl hN ld lb cd cb hG hB q x r lq lx hr).1 (kappa_gemm-le N B G b0 g0).0)
+mmb_a_near true tb false nb M K N bl dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 =
+    item_near nb (M *ℕ K) gs _ _ lg (λ q x r lq lx hr.
+      ≤_trans _ _ _ (bA2 tb nb M K N bl dout c0 gs B G cl hN ld lb cd cb hG hB q x r lq lx hr).1 (kappa_gemm-le N B G b0 g0).1)
+mmb_a_near true tb true nb M K N bl dout c0 gs B G cl hN ld lb lg cd cb hG hB b0 g0 =
+    item_near nb (M *ℕ K) gs _ _ lg (λ q x r lq lx hr.
+      ≤_trans _ _ _ (bA3 tb nb M K N bl dout c0 cl.0 gs B G cl.1 cl.2 hN ld lb cd cb hG hB q x r lq lx hr) (kappa_gemm-le N B G b0 g0).0)
+
+-- the arm's gradient for a b per item, by tb
+abbrev pub BatchB : Bool → Bool → ℕ → ℕ → ℕ → ℕ → List Float → List Float → List Float → List Float → Type 0
+BatchB ta tb nb M K N al dout c0 gs =
+    cond tb (BatchClose true ta one32 zero32 dout (M *ℕ N) al (M *ℕ K) c0 gs (N *ℕ K) N K M nb)
+      (BatchClose (not ta) false one32 zero32 al (M *ℕ K) dout (M *ℕ N) c0 gs (K *ℕ N) K N M nb)
+
+pub mmb_b_item : (ta tb : Bool) (nb M K N : ℕ) (al dout c0 gs : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N al dout c0 gs
+    → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K) → Capped dout 40 → Capped al 40
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → (q x : ℕ) (r : Float) → q <ℕ nb → x <ℕ K *ℕ N → get_elem? gs (q *ℕ (K *ℕ N) +ℕ x) ≡ some r
+    → IsFinite r × (abs (real r - bmm_db ta tb M K N (vals al) (vals dout) q x) ≤ kappa_mm M B G)
+mmb_b_item ta true nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA b0 g0 q x r lq lx hr =
+    let h = bB2 ta nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA q x r lq lx hr in
+    (h.0, ≤_trans _ _ _ h.1 (kappa_gemm-le M B G b0 g0).0)
+mmb_b_item ta false nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA b0 g0 q x r lq lx hr =
+    let h = bB1 ta nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA q x r lq lx hr in
+    (h.0, ≤_trans _ _ _ h.1 (kappa_gemm-le M B G b0 g0).1)
+
+pub mmb_b_near : (ta tb : Bool) (nb M K N : ℕ) (al dout c0 gs : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N al dout c0 gs
+    → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K) → length gs ≡ nb *ℕ (K *ℕ N)
+    → Capped dout 40 → Capped al 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B → 𝟘 ≤ B → 𝟘 ≤ G
+    → Near (vals gs) (bgrad false nb (K *ℕ N) (bmm_db ta tb M K N (vals al) (vals dout))) (nb *ℕ (K *ℕ N)) (kappa_mm M B G)
+mmb_b_near ta tb nb M K N al dout c0 gs B G cl hM ld la lg cd ca hG hA b0 g0 =
+    item_near nb (K *ℕ N) gs _ _ lg (λ q x r lq lx hr.
+      (mmb_b_item ta tb nb M K N al dout c0 gs B G cl hM ld la cd ca hG hA b0 g0 q x r lq lx hr).1)
+
+-- ---- 4. a shared b: the per-item gradients summed over the items (`sum_cols` of the [nb, K N] products)
+
+-- dB k j of one item is at most M B G when its factors are at most B and G
+pub mm_db_bound : (ta : Bool) (M K N : ℕ) (A d : RT) (kk jj : ℕ) (B G : ℝ) → 𝟘 ≤ B
+    → ((ii : ℕ) → ii <ℕ M → abs (A (lay_at ta M K ii kk)) ≤ B) → ((ii : ℕ) → ii <ℕ M → abs (d (ii *ℕ N +ℕ jj)) ≤ G)
+    → abs (mm_db ta M K N A d kk jj) ≤ whole M * (B * G)
+mm_db_bound ta M K N A d kk jj B G b0 hA hd =
+    sum-le _ M (B * G) (λ ii li.
+      let x = A (lay_at ta M K ii kk) in
+      let y = d (ii *ℕ N +ℕ jj) in
+      lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hA ii li ✕ Ord.abs_nonneg ℝ_algebra y & hd ii li ✕ b0) (reify atom) unfold follows in tt)
+
+-- an item's dB at x below K N, with its operands at most B and G
+pub bmm_db_bound : (ta tb : Bool) (nb M K N : ℕ) (al dout : List Float) (B G : ℝ) → 𝟘 ≤ B
+    → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B
+    → (q x : ℕ) → q <ℕ nb → x <ℕ K *ℕ N → abs (bmm_db ta tb M K N (vals al) (vals dout) q x) ≤ whole M * (B * G)
+bmm_db_bound ta false nb M K N al dout B G b0 hG hA q x lq lx =
+    mm_db_bound ta M K N (λ c. vals al (q *ℕ (M *ℕ K) +ℕ c)) (λ c. vals dout (q *ℕ (M *ℕ N) +ℕ c)) (x /ℕ N) (x %ℕ N) B G b0
+      (λ ii li. hA _ (rect_lt q _ nb (M *ℕ K) lq (lay-lt ta M K ii (x /ℕ N) li (col_lt K N x lx))))
+      (λ ii li. hG _ (rect_lt q _ nb (M *ℕ N) lq (rect_lt ii (x %ℕ N) M N li (row_lt K N x lx))))
+bmm_db_bound ta true nb M K N al dout B G b0 hG hA q x lq lx =
+    let lx' : x <ℕ N *ℕ K = subst (λ w. x <ℕ w) (mul_comm K N) lx in
+    mm_db_bound ta M K N (λ c. vals al (q *ℕ (M *ℕ K) +ℕ c)) (λ c. vals dout (q *ℕ (M *ℕ N) +ℕ c)) (x %ℕ K) (x /ℕ K) B G b0
+      (λ ii li. hA _ (rect_lt q _ nb (M *ℕ K) lq (lay-lt ta M K ii (x %ℕ K) li (row_lt N K x lx'))))
+      (λ ii li. hG _ (rect_lt q _ nb (M *ℕ N) lq (rect_lt ii (x /ℕ K) M N li (col_lt N K x lx'))))
+
+-- the residual of the summed gradient: the column sum's fold error on terms at most M B G + κ, plus nb κ
+abbrev pub kappa_mmb : ℕ → ℕ → ℝ → ℝ → ℝ
+kappa_mmb nb M B G =
+    rat (eps_fold nb) * (whole nb * (whole M * (B * G) + kappa_mm M B G)) + rat (tau_fold nb) + whole nb * kappa_mm M B G
+
+pub mmb_b_shared : (ta tb : Bool) (nb M K N : ℕ) (al dout c0 pb gs : List Float) (B G : ℝ)
+    → BatchB ta tb nb M K N al dout c0 pb → length pb ≡ nb *ℕ (K *ℕ N) → (TermsHyp nb pb → ColsSum nb (K *ℕ N) pb gs)
+    → nb ≤ℕ 2 ^ 20 → M ≤ℕ 2 ^ 20 → length dout ≡ nb *ℕ (M *ℕ N) → length al ≡ nb *ℕ (M *ℕ K) → length gs ≡ K *ℕ N
+    → Capped dout 40 → Capped al 40 → Within (vals dout) (nb *ℕ (M *ℕ N)) G → Within (vals al) (nb *ℕ (M *ℕ K)) B
+    → 𝟘 ≤ B → 𝟘 ≤ G → whole M * (B * G) + kappa_mm M B G ≤ rat (Q.nat (2 ^ 50))
+    → Near (vals gs) (bgrad true nb (K *ℕ N) (bmm_db ta tb M K N (vals al) (vals dout))) (K *ℕ N) (kappa_mmb nb M B G)
+mmb_b_shared ta tb nb M K N al dout c0 pb gs B G cl lpb cs hnb hM ld la lg cd ca hG hA b0 g0 h50 =
+    let W = whole M * (B * G) in
+    let κ = kappa_mm M B G in
+    let item = mmb_b_item ta tb nb M K N al dout c0 pb B G cl hM ld la cd ca hG hA b0 g0 in
+    let tb_ = bmm_db_bound ta tb nb M K N al dout B G b0 hG hA in
+    let pq = λ (q x : ℕ) (lq : q <ℕ nb) (lx : x <ℕ K *ℕ N).
+      let ix : q *ℕ (K *ℕ N) +ℕ x <ℕ length pb = len-lt pb _ lpb _ (rect_lt q x nb (K *ℕ N) lq lx) in
+      item q x (entry pb (q *ℕ (K *ℕ N) +ℕ x)) lq lx (some-entry pb _ ix) in
+    let size = λ (q x : ℕ) (lq : q <ℕ nb) (lx : x <ℕ K *ℕ N).
+      let t = bmm_db ta tb M K N (vals al) (vals dout) q x in
+      let p = vals pb (q *ℕ (K *ℕ N) +ℕ x) in
+      let s1 = Ord.abs-add ℝ_algebra t (p - t) in
+      let e1 : p ≡ t + (p - t) = ring (reify atom) unfold alike in tt in
+      subst (λ w. abs w ≤ W + κ) (sym e1) (lin (s1 & (pq q x lq lx).1 & tb_ q x lq lx) (reify atom) unfold follows in tt) in
+    let terms : TermsHyp nb pb = (hnb, λ k v hv.
+      let lk : k <ℕ nb *ℕ (K *ℕ N) = subst (λ w. k <ℕ w) lpb (lt-of-some pb k v hv) in
+      let q = k /ℕ (K *ℕ N) in
+      let x = k %ℕ (K *ℕ N) in
+      let lq : q <ℕ nb = col_lt nb (K *ℕ N) k lk in
+      let lx : x <ℕ K *ℕ N = row_lt nb (K *ℕ N) k lk in
+      let ek : q *ℕ (K *ℕ N) +ℕ x ≡ k = div-add-mod' k (K *ℕ N) in
+      let hv' : get_elem? pb (q *ℕ (K *ℕ N) +ℕ x) ≡ some v = subst (λ w. get_elem? pb w ≡ some v) (sym ek) hv in
+      let it = item q x v lq lx hv' in
+      let ev : entry pb (q *ℕ (K *ℕ N) +ℕ x) ≡ v = entry-of pb _ v (lt-of-some pb _ v hv') hv' in
+      let sz : abs (real v) ≤ rat (Q.nat (2 ^ 50)) = subst (λ w. abs (real w) ≤ rat (Q.nat (2 ^ 50))) ev
+        (≤_trans _ _ _ (size q x lq lx) h50) in
+      (it.0, rat_reflects _ _ (subst (λ w. w ≤ rat (Q.nat (2 ^ 50))) (sym (rat-abs ℝ_algebra (val v))) sz))) in
+    let sums = cs terms in
+    near-of-elems gs _ (K *ℕ N) _ (len-lt gs _ lg) (λ c v lc hv.
+      let sn = (sums c v lc hv).1 in
+      let P = sum (λ q. vals pb (q *ℕ (K *ℕ N) +ℕ c)) nb in
+      let T = sum (λ q. bmm_db ta tb M K N (vals al) (vals dout) q c) nb in
+      let A = sum (λ q. abs (vals pb (q *ℕ (K *ℕ N) +ℕ c))) nb in
+      let lip : abs (P - T) ≤ whole nb * κ = sum-lip _ _ nb κ (λ q lq. (pq q c lq lc).1) in
+      let hA' : A ≤ whole nb * (W + κ) = sum-le-const _ nb (W + κ) (λ q lq. size q c lq lc) in
+      let z1 : 0 ≤ℕ nb = omega in
+      let e0 : 𝟘 ≤ rat {R = ℝ} (eps_fold nb) = rat_nonneg _ (SR.lin (nat_mono 0 nb z1) (reify SR.atom) unfold SR.follows in tt) in
+      let tri = Ord.abs-add ℝ_algebra (real v - P) (P - T) in
+      let e2 : real v - T ≡ (real v - P) + (P - T) = ring (reify atom) unfold alike in tt in
+      subst (λ w. abs w ≤ kappa_mmb nb M B G) (sym e2)
+        (lin (tri & sn & lip & hA' ✕ e0) (reify atom) unfold follows in tt))

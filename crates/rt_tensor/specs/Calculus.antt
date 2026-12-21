@@ -75,6 +75,15 @@ pub mod LaneSum
 pub mod LayerNormFwd
 pub mod Modulate
 pub mod Residual
+pub mod ResidualBwdLinearGlue
+pub mod ResidualBwdLinearElem
+pub mod ResidualBwdLinearGemm
+pub mod ResidualBwdLinearBatch
+pub mod ResidualBwdLinearMove
+pub mod ResidualBwdLinearSum
+pub mod ResidualBwdLinearDiv
+pub mod ResidualBwdLinearFlow
+pub mod ResidualBwdLinear
 
 -- -1.0
 abbrev pub minus_one : Float

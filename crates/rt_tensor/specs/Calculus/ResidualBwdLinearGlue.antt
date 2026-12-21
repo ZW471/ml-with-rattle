@@ -1,0 +1,230 @@
+-- Glue for the backward residuals of the linear family: lists read by index, equal reals, and one rounding.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌ as ◌<ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use get_elem?, get_or, length, get_elem?-eq-get_or, get_elem?-eq-none
+from std.Option use none-ne-some
+from Rattle.rt_tensor.specs.Calculus.Arena use le_or_lt
+from std.Logic use inl, inr
+from RattleFloats.Ieee use Float, binary32, fin
+use RattleFloats.Ieee as F
+from RattleFloats.Rounds use real
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, underflow_error, unit_error, val
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.FloatOps use InRange, add_val, mul_val
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Class use fits
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use at2
+from Rattle.rt_tensor.specs.Calculus.Gemm use one32, zero32
+
+-- ---- 1. lists read by index
+
+-- the float of an option, +0 for none
+abbrev pub opt0 : Option Float → Float
+opt0 (some x) = x
+opt0 none = fin false 0 (pos 0)
+
+-- the element of an option, or d
+abbrev pub opt_or {ℓ} : {A : Type ℓ} → Option A → A → A
+opt_or (some x) d = x
+opt_or none d = d
+
+-- an element below the length is the entry
+pub some-entry : (xs : List Float) (c : ℕ) → c <ℕ length xs → get_elem? xs c ≡ some (entry xs c)
+some-entry xs c h = get_elem?-eq-get_or xs (fin false 0 (pos 0)) h
+
+-- two positions in range holding the same option hold floats of the same value
+pub vals-same : (xs ys : List Float) (c e : ℕ) → c <ℕ length xs → e <ℕ length ys
+    → get_elem? xs c ≡ get_elem? ys e → vals xs c ≡ vals ys e
+vals-same xs ys c e hc he h = ap (λ o. real (opt0 o)) (sym (some-entry xs c hc) ∙ h ∙ some-entry ys e he)
+
+-- ---- 2. equal reals
+
+pub near-of-eq : (a b k : ℝ) → a ≡ b → 𝟘 ≤ k → abs (a - b) ≤ k
+near-of-eq a b k e h =
+    subst (λ w. abs (a - w) ≤ k) e
+      (Ord.abs-≤ ℝ_algebra (a - a) k (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt))
+
+pub near-zero : (a b : ℝ) → a ≡ b → abs (a - b) ≤ 𝟘
+near-zero a b e = near-of-eq a b 𝟘 e (≤_refl 𝟘)
+
+-- the float at position c, in range, is the entry
+pub entry-of : (xs : List Float) (c : ℕ) (x : Float) → c <ℕ length xs → get_elem? xs c ≡ some x → entry xs c ≡ x
+entry-of xs c x hc h = ap opt0 (sym (some-entry xs c hc) ∙ h)
+
+-- a list whose elements below n are each within k of F gives Near
+pub near-of-elems : (gs : List Float) (F : ℕ → ℝ) (n : ℕ) (k : ℝ) → ((c : ℕ) → c <ℕ n → c <ℕ length gs)
+    → ((c : ℕ) (r : Float) → c <ℕ n → get_elem? gs c ≡ some r → abs (real r - F c) ≤ k)
+    → Near (vals gs) F n k
+near-of-elems gs F n k hl h c cn = h c (entry gs c) cn (some-entry gs c (hl c cn))
+
+-- every element finite, and at most 2 ^ e in magnitude
+abbrev pub Capped : List Float → ℕ → Type 0
+Capped xs e = (k : ℕ) (v : Float) → get_elem? xs k ≡ some v → IsFinite v × Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ e))
+
+-- ---- 3. one rounding
+
+-- the rounding of q, as a real, is q to within the unit error of q and the underflow error (`Glue.fl_close`)
+pub fl_close : (q : ℚ)
+    → abs (rat {R = ℝ} (fl binary32 q) - rat q) ≤ rat (unit_error binary32) * abs (rat q) + rat (underflow_error binary32)
+fl_close q =
+    let (above, below) = fl_error binary32 q in
+    let size : rat {R = ℝ} (Q.◌*◌ (unit_error binary32) (Q.abs q)) ≡ rat (unit_error binary32) * abs (rat q) =
+      rat-mul _ _ ∙ ap (λ z. rat (unit_error binary32) * z) (rat-abs ℝ_algebra q) in
+    let up = rat_mono _ _ above in
+    let down = rat_mono _ _ below in
+    let e1 = rat-add q (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs q)) (underflow_error binary32)) in
+    let e2 = rat-add (fl binary32 q) (Q.◌+◌ (Q.◌*◌ (unit_error binary32) (Q.abs q)) (underflow_error binary32)) in
+    let e3 = rat-add (Q.◌*◌ (unit_error binary32) (Q.abs q)) (underflow_error binary32) in
+    abs_le _ _ (lin (down & of_≡ e2 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+      (lin (up & of_≡ e1 & of_≡ e3 & of_≡ size) (reify atom) unfold follows in tt)
+
+-- a float with the value of the rounding of q is within the unit error of q, plus the underflow error
+pub hasval_close : (r : Float) (q : ℚ) → HasVal r (fl binary32 q)
+    → abs (real r - rat q) ≤ rat (unit_error binary32) * abs (rat q) + rat (underflow_error binary32)
+hasval_close r q h = subst (λ w. abs (rat {R = ℝ} w - rat q) ≤ rat (unit_error binary32) * abs (rat q) + rat (underflow_error binary32)) (sym h.1) (fl_close q)
+
+-- one rounded product of finite floats whose exact product is in range
+pub mul_close : (x y r : Float) → IsFinite x → IsFinite y → InRange binary32 (Q.◌*◌ (val x) (val y)) → r ≡ F.mul binary32 x y
+    → abs (real r - real x * real y) ≤ rat (unit_error binary32) * abs (real x * real y) + rat (underflow_error binary32)
+mul_close x y r fx fy range e =
+    let hv : HasVal r (fl binary32 (Q.◌*◌ (val x) (val y))) = subst (λ w. HasVal w (fl binary32 (Q.◌*◌ (val x) (val y)))) (sym e) (mul_val binary32 x y fx fy range) in
+    subst (λ w. abs (real r - w) ≤ rat (unit_error binary32) * abs w + rat (underflow_error binary32)) (rat-mul (val x) (val y))
+      (hasval_close r (Q.◌*◌ (val x) (val y)) hv)
+
+-- ---- 4. small identities
+
+pub mul-one : (x : ℝ) → x * 𝟙 ≡ x
+mul-one x = ring (reify atom) unfold alike in tt
+
+pub at2-same {κ} : {A : Type κ} (x : A) (p : ℕ) → at2 x x p ≡ x
+at2-same x zero = refl
+at2-same x (suc p) = refl
+
+-- ---- 5. ranges over ℚ
+
+-- a rational at most 2 ^ 127 in magnitude is in binary32's range
+pub inrange : (q : ℚ) → Q.◌≤◌ (Q.abs q) (Q.nat (2 ^ 127)) → InRange binary32 q
+inrange q h =
+    (SR.lin (h & Ord.neg-≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt,
+     SR.lin (h & Ord.≤-abs ℚ_algebra q) (reify SR.atom) unfold SR.follows in tt)
+
+-- the product of two rationals at most 2 ^ 60 in magnitude is in range
+pub inrange-mul : (x y : ℚ) → Q.◌≤◌ (Q.abs x) (Q.nat (2 ^ 60)) → Q.◌≤◌ (Q.abs y) (Q.nat (2 ^ 60)) → InRange binary32 (Q.◌*◌ x y)
+inrange-mul x y hx hy =
+    inrange (Q.◌*◌ x y)
+      (SR.lin (Ord.abs-mul ℚ_algebra x y & hx & hy & hx ✕ Ord.abs_nonneg ℚ_algebra y) (reify SR.atom) unfold SR.follows in tt)
+
+-- ---- 6. a copy through 0 + g, and one rounded product, element by element
+
+-- 0 + g for a finite g of the format, in range, is g's value
+pub add0_real : (z g r : Float) → HasVal z Q.𝟘 → IsFinite g → T (fits binary32 g) → Q.◌≤◌ (Q.abs (val g)) (Q.nat (2 ^ 127))
+    → r ≡ F.add binary32 z g → real r ≡ real g
+add0_real z g r hz fg fit cap e =
+    let v2 : Q.◌+◌ (val z) (val g) ≡ val g = ap (λ w. Q.◌+◌ w (val g)) hz.1 ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let range : InRange binary32 (Q.◌+◌ (val z) (val g)) = subst (InRange binary32) (sym v2) (inrange (val g) cap) in
+    let hv : HasVal (F.add binary32 z g) (fl binary32 (Q.◌+◌ (val z) (val g))) = add_val binary32 z g hz.0 fg range in
+    ap rat (ap val e ∙ hv.1 ∙ ap (fl binary32) v2 ∙ fl-val binary32 g fit fg)
+
+-- one rounded product of x at most G and y at most B, both finite and at most 2 ^ 60 in magnitude
+pub mul_res : (x y r : Float) (G B : ℝ) → IsFinite x → IsFinite y → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 60))
+    → Q.◌≤◌ (Q.abs (val y)) (Q.nat (2 ^ 60)) → abs (real x) ≤ G → abs (real y) ≤ B → r ≡ F.mul binary32 x y
+    → abs (real r - real x * real y) ≤ rat (unit_error binary32) * (G * B) + rat (underflow_error binary32)
+mul_res x y r G B fx fy cx cy hx hy e =
+    let close = mul_close x y r fx fy (inrange-mul (val x) (val y) cx cy) e in
+    let m = Ord.abs-mul ℝ_algebra (real x) (real y) in
+    let g0 : 𝟘 ≤ G = lin (hx & Ord.abs_nonneg ℝ_algebra (real x)) (reify atom) unfold follows in tt in
+    lin (close & of_≡ m & hx ✕ Ord.abs_nonneg ℝ_algebra (real y) & hy ✕ g0) (reify atom) unfold follows in tt
+
+-- every element finite; every element a value of the format
+abbrev pub Finite : List Float → Type 0
+Finite xs = (k : ℕ) (v : Float) → get_elem? xs k ≡ some v → IsFinite v
+
+abbrev pub AllFit : List Float → Type 0
+AllFit xs = (k : ℕ) (v : Float) → get_elem? xs k ≡ some v → T (fits binary32 v)
+
+-- a length equal to n bounds the indices below n
+pub len-lt : (xs : List Float) (n : ℕ) → length xs ≡ n → (k : ℕ) → k <ℕ n → k <ℕ length xs
+len-lt xs n h k kn = subst (λ w. k <ℕ w) (sym h) kn
+
+-- ---- 7. the literal 1.0, and a product by it
+
+pub one32_val : val one32 ≡ Q.𝟙
+unfolding val
+one32_val = SR.ring (reify SR.atom) unfold SR.alike in tt
+
+pub one32_finite : IsFinite one32
+one32_finite = tt
+
+pub zero32_val : val zero32 ≡ Q.𝟘
+unfolding val
+zero32_val = SR.ring (reify SR.atom) unfold SR.alike in tt
+
+pub zero32_finite : IsFinite zero32
+zero32_finite = tt
+
+-- s 1.0 for a finite s of the format, in range, is s's value
+pub mul1_real : (s v : Float) → IsFinite s → T (fits binary32 s) → Q.◌≤◌ (Q.abs (val s)) (Q.nat (2 ^ 127))
+    → v ≡ F.mul binary32 s one32 → real v ≡ real s
+mul1_real s v fs fit cap e =
+    let v2 : Q.◌*◌ (val s) (val one32) ≡ val s = ap (λ w. Q.◌*◌ (val s) w) one32_val ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let range : InRange binary32 (Q.◌*◌ (val s) (val one32)) = subst (InRange binary32) (sym v2) (inrange (val s) cap) in
+    let hv : HasVal (F.mul binary32 s one32) (fl binary32 (Q.◌*◌ (val s) (val one32))) = mul_val binary32 s one32 fs one32_finite range in
+    ap rat (ap val e ∙ hv.1 ∙ ap (fl binary32) v2 ∙ fl-val binary32 s fit fs)
+
+-- a bound under a larger one
+pub near-weaken : (x y : ℕ → ℝ) (n : ℕ) (k k' : ℝ) → Near x y n k → k ≤ k' → Near x y n k'
+near-weaken x y n k k' h e c cn = ≤_trans _ _ _ (h c cn) e
+
+-- an index that holds an element is below the length
+pub lt-of-some : (xs : List Float) (k : ℕ) (v : Float) → get_elem? xs k ≡ some v → k <ℕ length xs
+lt-of-some xs k v h = elim (le_or_lt (length xs) k) [
+  | inl le ↦ absurd (none-ne-some v (sym (get_elem?-eq-none xs le) ∙ h))
+  | inr lt ↦ lt
+  ]
+
+-- the element at i of any list, read with any default, when get_elem? names it
+pub get_or-of-some {ℓ} : {A : Type ℓ} (xs : List A) (i : ℕ) (d x : A) → get_elem? xs i ≡ some x → get_or xs i d ≡ x
+get_or-of-some xs i d x h = elim (le_or_lt (length xs) i) [
+  | inl le ↦ absurd (none-ne-some x (sym (get_elem?-eq-none xs le) ∙ h))
+  | inr lt ↦ ap (λ o. opt_or o d) (sym (get_elem?-eq-get_or xs d lt) ∙ h)
+  ]
+
+-- a term of a selection, at most G when chosen and 0 ≤ G when not
+pub cond-abs-le : (b : Bool) (a G : ℝ) → abs a ≤ G → 𝟘 ≤ G → cond b (abs a) 𝟘 ≤ G
+cond-abs-le true a G h z = h
+cond-abs-le false a G h z = z
+
+-- a rounded product of finite factors in range is finite
+pub mul_fin : (x y r : Float) → IsFinite x → IsFinite y → Q.◌≤◌ (Q.abs (val x)) (Q.nat (2 ^ 60))
+    → Q.◌≤◌ (Q.abs (val y)) (Q.nat (2 ^ 60)) → r ≡ F.mul binary32 x y → IsFinite r
+mul_fin x y r fx fy cx cy e = subst IsFinite (sym e) (mul_val binary32 x y fx fy (inrange-mul (val x) (val y) cx cy)).0
+
+-- a float whose real value is at most 2 ^ e in size has its value at most 2 ^ e in size
+pub cap-of-real : (v : Float) (e : ℕ) → abs (real v) ≤ rat (Q.nat (2 ^ e)) → Q.◌≤◌ (Q.abs (val v)) (Q.nat (2 ^ e))
+cap-of-real v e h = rat_reflects _ _ (subst (λ w. w ≤ rat (Q.nat (2 ^ e))) (sym (rat-abs ℝ_algebra (val v))) h)
+
+-- |t| is at most |y| plus the distance
+pub abs-le-near : (t y : ℝ) (k : ℝ) → abs (t - y) ≤ k → abs t ≤ abs y + k
+abs-le-near t y k h =
+    let e1 : t ≡ y + (t - y) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ abs y + k) (sym e1) (lin (Ord.abs-add ℝ_algebra y (t - y) & h) (reify atom) unfold follows in tt)

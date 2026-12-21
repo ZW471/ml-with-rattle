@@ -1,0 +1,175 @@
+-- The reductions' clauses read for the backward residuals of the broadcasts' small operand: a column sum
+-- (`ColsSum`), a row sum (`reduce_rows` with `Sum`, `sum_all`'s order) and a middle sum (`MidSum`) of a list of terms
+-- at most T in size, each within its fold's error of the exact sum; and the exact sum moved by per-term errors.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use drop, get_elem?, get_or, length, take, get_or-drop, get_or-take, length-drop, length-take_of_le
+from native.Nat use add-mul, div-add-mod', mul-le-mul_right, mul_comm
+from native.Rat use nat_mono
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleFloats.Proofs.Real use rat_nonneg, ℝ_algebra
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use ℚ_algebra
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Sum use sum
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.PerturbLinear use sum-lip
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearElem use NegEl, UnClause
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use mul-comm
+from reals.Field.Sum use sum-scale
+from reals.Solver.Ring use rat-neg
+from reals.Field.CompleteField use neg
+from Rattle.rt_tensor.specs.Calculus.Reductions use ColsSum, MidSum, SumAllNear, SumAllValue, SumHyp, SumNear, TermsHyp, colv, eps_all, eps_fold, midv, row_at, tau_all, tau_fold
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, entry-of, len-lt, lt-of-some, mul-one, near-of-elems, some-entry
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use sum-le-const
+
+-- ---- 1. the folds' constants are not negative
+
+pub eps_fold-nonneg : (n : ℕ) → 𝟘 ≤ rat {R = ℝ} (eps_fold n)
+eps_fold-nonneg n = let z1 : 0 ≤ℕ n = omega in rat_nonneg _ (SR.lin (nat_mono 0 n z1) (reify SR.atom) unfold SR.follows in tt)
+
+pub eps_all-nonneg : (n : ℕ) → 𝟘 ≤ rat {R = ℝ} (eps_all n)
+eps_all-nonneg n = let z1 : 0 ≤ℕ n +ℕ 136 = omega in rat_nonneg _ (SR.lin (nat_mono 0 (n +ℕ 136) z1) (reify SR.atom) unfold SR.follows in tt)
+
+-- a sum's bound with the size of its terms at most W
+pub fold_ineq : (x S A ε τ W : ℝ) → abs (x - S) ≤ ε * A + τ → A ≤ W → 𝟘 ≤ ε → abs (x - S) ≤ ε * W + τ
+fold_ineq x S A ε τ W h hA e0 = lin (h & hA ✕ e0) (reify atom) unfold follows in tt
+
+-- ---- 2. the three reductions of a list of terms
+
+-- `sum_cols` (`reduce_cols_sum`): out[j] sums column j over the rows
+pub red_row : (rows cols : ℕ) (t gs : List Float) (T : ℝ)
+    → (TermsHyp rows t → ColsSum rows cols t gs) → rows ≤ℕ 2 ^ 20 → Capped t 50 → length gs ≡ cols
+    → ((r j : ℕ) → r <ℕ rows → j <ℕ cols → abs (vals t (r *ℕ cols +ℕ j)) ≤ T)
+    → Near (vals gs) (λ j. sum (λ r. vals t (r *ℕ cols +ℕ j)) rows) cols (rat (eps_fold rows) * (whole rows * T) + rat (tau_fold rows))
+red_row rows cols t gs T cs hr ct lg hT =
+    let sums = cs (hr, ct) in
+    near-of-elems gs _ cols _ (len-lt gs _ lg) (λ j v lj hv.
+      fold_ineq _ _ _ _ _ _ (sums j v lj hv).1 (sum-le-const _ rows T (λ r lr. hT r j lr lj)) (eps_fold-nonneg rows))
+
+-- `sum_mid` (`reduce_mid_sum`): out[o, i] sums over the middle axis
+pub red_mid : (O M I : ℕ) (t gs : List Float) (T : ℝ)
+    → (TermsHyp M t → MidSum O M I t gs) → M ≤ℕ 2 ^ 20 → Capped t 50 → length gs ≡ O *ℕ I
+    → ((q m : ℕ) → q <ℕ O *ℕ I → m <ℕ M → abs (vals t (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)) ≤ T)
+    → Near (vals gs) (λ q. sum (λ m. vals t (((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I)) M) (O *ℕ I)
+        (rat (eps_fold M) * (whole M * T) + rat (tau_fold M))
+red_mid O M I t gs T ms hm ct lg hT =
+    let sums = ms (hm, ct) in
+    near-of-elems gs _ (O *ℕ I) _ (len-lt gs _ lg) (λ q v lq hv.
+      let e : q /ℕ I *ℕ I +ℕ q %ℕ I ≡ q = div-add-mod' q I in
+      let sn = sums (q /ℕ I) (q %ℕ I) v (col_lt O I q lq) (row_lt O I q lq) (subst (λ w. get_elem? gs w ≡ some v) (sym e) hv) in
+      fold_ineq _ _ _ _ _ _ sn.1 (sum-le-const _ M T (λ m lm. hT q m lq lm)) (eps_fold-nonneg M))
+
+-- `sum_rows` (`reduce_rows` with `Sum`): out[r] is `sum_all` of row r
+abbrev pub RowsSum : ℕ → ℕ → List Float → List Float → Type 0
+RowsSum rows cols x out =
+    (r : ℕ) (v : Float) → r <ℕ rows → get_elem? out r ≡ some v → SumHyp (row_at cols x r) → SumAllValue (row_at cols x r) v × SumAllNear (row_at cols x r) v
+
+-- row r of a rows x cols list: cols elements, the list's from r cols on
+pub row_at-length : (rows cols r : ℕ) (x : List Float) → length x ≡ rows *ℕ cols → r <ℕ rows → length (row_at cols x r) ≡ cols
+row_at-length rows cols r x lx lr =
+    let e5 : r +ℕ 1 ≡ suc r = omega in
+    let m0 : (r +ℕ 1) *ℕ cols ≤ℕ rows *ℕ cols = subst (λ w. w *ℕ cols ≤ℕ rows *ℕ cols) (sym e5) (mul-le-mul_right cols lr) in
+    let le : (r +ℕ 1) *ℕ cols ≤ℕ length x = subst (λ w. (r +ℕ 1) *ℕ cols ≤ℕ w) (sym lx) m0 in
+    let e1 = length-drop (r *ℕ cols) (take ((r +ℕ 1) *ℕ cols) x) in
+    let e2 = length-take_of_le ((r +ℕ 1) *ℕ cols) x le in
+    let e3 = add-mul r 1 cols in
+    omega
+
+pub row_at-entry : (cols r c : ℕ) (x : List Float) → c <ℕ cols → entry (row_at cols x r) c ≡ entry x (r *ℕ cols +ℕ c)
+row_at-entry cols r c x lc =
+    let e3 = add-mul r 1 cols in
+    let lt : r *ℕ cols +ℕ c <ℕ (r +ℕ 1) *ℕ cols = omega in
+    get_or-drop (r *ℕ cols) (take ((r +ℕ 1) *ℕ cols) x) c (fin false 0 (pos 0))
+      ∙ get_or-take ((r +ℕ 1) *ℕ cols) x (r *ℕ cols +ℕ c) (fin false 0 (pos 0)) lt
+
+pub red_col : (rows cols : ℕ) (t gs : List Float) (T : ℝ)
+    → RowsSum rows cols t gs → cols ≤ℕ 2 ^ 20 → Capped t 50 → length t ≡ rows *ℕ cols → length gs ≡ rows
+    → ((r c : ℕ) → r <ℕ rows → c <ℕ cols → abs (vals t (r *ℕ cols +ℕ c)) ≤ T)
+    → Near (vals gs) (λ r. sum (λ c. vals t (r *ℕ cols +ℕ c)) cols) rows (rat (eps_all cols) * (whole cols * T) + rat (tau_all cols))
+red_col rows cols t gs T rs hc ct lt lg hT =
+    near-of-elems gs _ rows _ (len-lt gs _ lg) (λ r v lr hv.
+      let xs = row_at cols t r in
+      let lx : length xs ≡ cols = row_at-length rows cols r t lt lr in
+      let ix = λ (c : ℕ) (lc : c <ℕ cols). rect_lt r c rows cols lr lc in
+      let sh : SumHyp xs = (subst (λ w. w ≤ℕ 2 ^ 20) (sym lx) hc, λ k u hu.
+        let lk : k <ℕ cols = subst (λ w. k <ℕ w) lx (lt-of-some xs k u hu) in
+        let eu : entry t (r *ℕ cols +ℕ k) ≡ u = sym (row_at-entry cols r k t lk) ∙ entry-of xs k u (lt-of-some xs k u hu) hu in
+        subst (λ w. IsFinite w × Q.◌≤◌ (Q.abs (val w)) (Q.nat (2 ^ 50))) eu
+          (ct _ _ (some-entry t _ (len-lt t _ lt _ (ix k lk))))) in
+      let near0 = (rs r v lr hv sh).1 in
+      let near1 : SumNear (entry xs) cols (eps_all cols) (tau_all cols) v =
+        subst (λ m. SumNear (entry xs) m (eps_all m) (tau_all m) v) lx near0 in
+      let s1 : sum (λ k. real (entry xs k)) cols ≡ sum (λ c. vals t (r *ℕ cols +ℕ c)) cols =
+        sum-ext-lt _ _ cols (λ c lc. ap real (row_at-entry cols r c t lc)) in
+      let s2 : sum (λ k. abs (real (entry xs k))) cols ≡ sum (λ c. abs (vals t (r *ℕ cols +ℕ c))) cols =
+        sum-ext-lt _ _ cols (λ c lc. ap (λ w. abs (real w)) (row_at-entry cols r c t lc)) in
+      let h1 = subst (λ w. abs (real v - w) ≤ rat (eps_all cols) * sum (λ k. abs (real (entry xs k))) cols + rat (tau_all cols)) s1 near1.1 in
+      let h2 = subst (λ w. abs (real v - sum (λ c. vals t (r *ℕ cols +ℕ c)) cols) ≤ rat (eps_all cols) * w + rat (tau_all cols)) s2 h1 in
+      fold_ineq _ _ _ _ _ _ h2 (sum-le-const _ cols T (λ c lc. hT r c lr lc)) (eps_all-nonneg cols))
+
+-- ---- 3. the exact sum moved by an error e in each of its rn terms
+pub sum_moved : (n rn : ℕ) (gs : List Float) (P F : ℕ → ℕ → ℝ) (K e : ℝ)
+    → Near (vals gs) (λ j. sum (P j) rn) n K → ((j r : ℕ) → j <ℕ n → r <ℕ rn → abs (P j r - F j r) ≤ e)
+    → Near (vals gs) (λ j. sum (F j) rn) n (K + whole rn * e)
+sum_moved n rn gs P F K e h hp j lj =
+    let x = vals gs j in
+    let S = sum (P j) rn in
+    let T = sum (F j) rn in
+    let lip : abs (S - T) ≤ whole rn * e = sum-lip (P j) (F j) rn e (λ r lr. hp j r lj lr) in
+    let tri = Ord.abs-add ℝ_algebra (x - S) (S - T) in
+    let e2 : x - T ≡ (x - S) + (S - T) = ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ K + whole rn * e) (sym e2) (lin (tri & h j lj & lip) (reify atom) unfold follows in tt)
+
+-- ---- 4. the reductions' constants, and the targets in the semantics' form
+
+abbrev pub kappa_fold : ℕ → ℝ → ℝ
+kappa_fold n T = rat (eps_fold n) * (whole n * T) + rat (tau_fold n)
+
+abbrev pub kappa_all : ℕ → ℝ → ℝ
+kappa_all n T = rat (eps_all n) * (whole n * T) + rat (tau_all n)
+
+pub near-ext : (x F F' : ℕ → ℝ) (n : ℕ) (k : ℝ) → Near x F n k → ((c : ℕ) → c <ℕ n → F c ≡ F' c) → Near x F' n k
+near-ext x F F' n k h e c lc = subst (λ w. abs (x c - w) ≤ k) (e c lc) (h c lc)
+
+pub sum-mul-one : (f : ℕ → ℝ) (m : ℕ) → sum f m ≡ sum (λ r. f r * 𝟙) m
+sum-mul-one f m = sum-ext-lt _ _ m (λ r lr. sym (mul-one (f r)))
+
+pub sum-neg : (f : ℕ → ℝ) (m : ℕ) → neg 𝟙 * sum f m ≡ sum (λ r. f r * neg 𝟙) m
+sum-neg f m = sym (sum-scale (neg 𝟙) f m) ∙ sum-ext-lt _ _ m (λ r lr. mul-comm (neg 𝟙) (f r))
+
+-- the negation of a list near F: -1 times F, exactly as near
+pub neg_near : (n : ℕ) (t gs : List Float) (F : ℕ → ℝ) (K : ℝ) → Near (vals t) F n K → UnClause NegEl t gs
+    → ((c : ℕ) → c <ℕ n → c <ℕ length t) → ((c : ℕ) → c <ℕ n → c <ℕ length gs) → ((c : ℕ) → c <ℕ n → IsFinite (entry t c))
+    → Near (vals gs) (λ c. neg 𝟙 * F c) n K
+neg_near n t gs F K h cl lt lg ft c lc =
+    let x = entry t c in
+    let r = entry gs c in
+    let el = cl c x r (some-entry t c (lt c lc)) (some-entry gs c (lg c lc)) (ft c lc) in
+    let er : real r ≡ neg (real x) = ap rat el.1 ∙ rat-neg ℝ_algebra (val x) in
+    let e2 : real r - neg 𝟙 * F c ≡ neg (real x - F c) = ap (λ w. w - neg 𝟙 * F c) er ∙ ring (reify atom) unfold alike in tt in
+    subst (λ w. abs w ≤ K) (sym e2) (subst (λ w. w ≤ K) (sym (Ord.abs-neg ℝ_algebra (real x - F c))) (h c lc))
+
+-- the middle broadcast's index of (q, m) is below O M I
+pub mid_ix_lt : (O M I q m : ℕ) → q <ℕ O *ℕ I → m <ℕ M → ((q /ℕ I) *ℕ M +ℕ m) *ℕ I +ℕ q %ℕ I <ℕ O *ℕ (M *ℕ I)
+mid_ix_lt O M I q m lq lm =
+    subst (λ w. w <ℕ O *ℕ (M *ℕ I)) (idx3 (q /ℕ I) M I m (q %ℕ I))
+      (rect_lt (q /ℕ I) _ O (M *ℕ I) (col_lt O I q lq) (rect_lt m (q %ℕ I) M I lm (row_lt O I q lq)))

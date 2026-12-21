@@ -1,0 +1,366 @@
+-- Modulate's backward residuals, for any semantics whose local gradients are Modulate's (`NodesFlow.modulate_sem`
+-- unfolds only in NodesFlow and the modules below it, where the equations are `refl`): the gradient to x is the
+-- forward kernel without the shift, three roundings (`ModOut` with no shift window).
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from std.List use List
+from std.Option use Option, none, some
+from native.List use drop, get_elem?, get_or, length, take, get_or-drop, get_or-take
+from native.Bool use leb, ltb, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rt_tensor.specs.Calculus.Arena use le_or_lt
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from reals.Field.Sum use sum
+from RattleFloats.Ieee use of_bits
+from native.Nat use div-add-mod'
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use HasVal, IsFinite, val
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_nonneg, ℝ_algebra
+from native.Rat use nat_mono
+from reals.Field.Size use whole_nonneg
+from Rattle.rt_tensor.specs.Calculus.Sums use sum-ext-lt
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGemm use sum-le-const
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as SR
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Arena use NodeSem, RT
+from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
+from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
+from Rattle.rt_tensor.specs.Calculus.Perturb use Near, Within
+from Rattle.rt_tensor.specs.Calculus.NodesBinary use col_lt, idx3, rect_lt, row_lt
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use at3-eq, at3, in_window, mod_cvjp, shift_vjp, win_at, win_sum
+from Rattle.rt_tensor.specs.Calculus.Modulate use GradHyp, ModClose, ModOut, Outside, OutsideShift, ScaleGrad, ShiftGrad, cs_of, sh_in
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.ResidualBwdLinearGlue use Capped, len-lt, near-of-elems, near-of-eq, some-entry, zero32_val
+from std.Option use none-ne-some, some_inj
+
+-- ---- 1. a flat index of [B, T, D]
+
+pub dec3 : (k B T D : ℕ) → k <ℕ B *ℕ (T *ℕ D)
+    → (k /ℕ (T *ℕ D) <ℕ B) × ((k %ℕ (T *ℕ D)) /ℕ D <ℕ T) × ((k %ℕ (T *ℕ D)) %ℕ D <ℕ D)
+      × ((k /ℕ (T *ℕ D) *ℕ T +ℕ (k %ℕ (T *ℕ D)) /ℕ D) *ℕ D +ℕ (k %ℕ (T *ℕ D)) %ℕ D ≡ k)
+dec3 k B T D lk =
+    let rm = k %ℕ (T *ℕ D) in
+    let lr : rm <ℕ T *ℕ D = row_lt B (T *ℕ D) k lk in
+    (col_lt B (T *ℕ D) k lk, col_lt T D rm lr, row_lt T D rm lr,
+     sym (idx3 (k /ℕ (T *ℕ D)) T D (rm /ℕ D) (rm %ℕ D)) ∙ ap (λ w. k /ℕ (T *ℕ D) *ℕ (T *ℕ D) +ℕ w) (div-add-mod' rm D)
+       ∙ div-add-mod' k (T *ℕ D))
+
+-- ---- 2. Modulate's x: `modulate(dout, cond, scale_at, -1, base)`
+
+-- the kernel's clause with no shift window: element (bi, ti, di) of out is ModOut of dout's element
+abbrev pub ModClauseX : ℕ → ℕ → ℕ → ℕ → ℕ → Float → List Float → List Float → List Float → Type 0
+ModClauseX b t d c sa base x cond out =
+    (bi ti di : ℕ) (v : Float) → bi <ℕ b → ti <ℕ t → di <ℕ d → get_elem? out ((bi *ℕ t +ℕ ti) *ℕ d +ℕ di) ≡ some v
+    → ModOut x ((bi *ℕ t +ℕ ti) *ℕ d +ℕ di) base cond (bi *ℕ c) sa none di v
+
+-- the residual: 2 ^ -22 G (|base| + B) + 2 ^ -148 (1 + G)
+abbrev pub kappa_modx : ℝ → ℝ → Float → ℝ
+kappa_modx G Bc base = rat (bit 22) * (G * (abs (real base) + Bc)) + rat (bit 148) * (𝟙 + G)
+
+-- one element: x (base + cs), with no shift (+0)
+pub modx_el : (x base cs v : Float) (G Bc : ℝ) → Fine x → Fine base → Fine cs → abs (real x) ≤ G → abs (real cs) ≤ Bc
+    → ModClose x base cs (fin false 0 (pos 0)) v
+    → abs (real v - real x * (real base + real cs)) ≤ kappa_modx G Bc base
+modx_el x base cs v G Bc fx fb fc hx hc mc =
+    let z = fin false 0 (pos 0) in
+    let vz : val z ≡ Q.𝟘 = val-zero false (pos 0) in
+    let fz : Fine z = (tt, subst (λ w. Q.◌≤◌ (Q.abs w) (Q.nat (2 ^ 20))) (sym vz)
+      (SR.lin (Ord.abs_of_nonneg ℚ_algebra Q.𝟘 (SR.lin tt (reify SR.atom) unfold SR.follows in tt)) (reify SR.atom) unfold SR.follows in tt)) in
+    let apx = (mc (fx, fb, fc, fz)).1 in
+    let rz : real z ≡ 𝟘 = ap rat vz ∙ ring (reify atom) unfold alike in tt in
+    let eY : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (val x) (Q.◌+◌ (val base) (val cs))) (val z)) ≡ real x * (real base + real cs) =
+      rat-add _ _ ∙ ap (λ w. w + real z) (rat-mul _ _ ∙ ap (λ w. real x * w) (rat-add _ _)) ∙ ap (λ w. real x * (real base + real cs) + w) rz
+        ∙ ring (reify atom) unfold alike in tt in
+    let az : abs (real z) ≡ 𝟘 = ap abs rz ∙ Ord.abs_of_nonneg ℝ_algebra 𝟘 (≤_refl 𝟘) in
+    let eC : rat {R = ℝ} (Q.◌+◌ (Q.◌*◌ (Q.abs (val x)) (Q.◌+◌ (Q.abs (val base)) (Q.abs (val cs)))) (Q.abs (val z)))
+        ≡ abs (real x) * (abs (real base) + abs (real cs)) =
+      rat-add _ _ ∙ ap (λ w. w + rat (Q.abs (val z))) (rat-mul _ _ ∙ ap (λ w. rat (Q.abs (val x)) * w) (rat-add _ _))
+        ∙ ap (λ w. rat (Q.abs (val x)) * (rat (Q.abs (val base)) + rat (Q.abs (val cs))) + w) (rat-abs ℝ_algebra (val z) ∙ az)
+        ∙ ap (λ w. w * (rat (Q.abs (val base)) + rat (Q.abs (val cs))) + 𝟘) (rat-abs ℝ_algebra (val x))
+        ∙ ap (λ w. abs (real x) * (w + rat (Q.abs (val cs))) + 𝟘) (rat-abs ℝ_algebra (val base))
+        ∙ ap (λ w. abs (real x) * (abs (real base) + w) + 𝟘) (rat-abs ℝ_algebra (val cs))
+        ∙ ring (reify atom) unfold alike in tt in
+    let eT : rat {R = ℝ} (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x)))) ≡ rat (bit 148) * (𝟙 + abs (real x)) =
+      rat-mul _ _ ∙ ap (λ w. rat (bit 148) * w) (rat-add _ _ ∙ ap (λ w. rat Q.𝟙 + w) (rat-abs ℝ_algebra (val x)) ∙ ring (reify atom) unfold alike in tt) in
+    let b1 = subst (λ w. abs (real v - w) ≤ rat (bit 22) * rat (Q.◌+◌ (Q.◌*◌ (Q.abs (val x)) (Q.◌+◌ (Q.abs (val base)) (Q.abs (val cs)))) (Q.abs (val z)))
+        + rat (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x))))) eY apx in
+    let b2 = subst (λ w. abs (real v - real x * (real base + real cs)) ≤ rat (bit 22) * w + rat (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x))))) eC b1 in
+    let b3 = subst (λ w. abs (real v - real x * (real base + real cs)) ≤ rat (bit 22) * (abs (real x) * (abs (real base) + abs (real cs))) + w) eT b2 in
+    let s0 : 𝟘 ≤ abs (real base) + abs (real cs) = lin (Ord.abs_nonneg ℝ_algebra (real base) & Ord.abs_nonneg ℝ_algebra (real cs)) (reify atom) unfold follows in tt in
+    let g0 : 𝟘 ≤ G = lin (hx & Ord.abs_nonneg ℝ_algebra (real x)) (reify atom) unfold follows in tt in
+    lin (b3 & hx ✕ s0 & hc ✕ g0 & hx) (reify atom) unfold follows in tt
+
+-- the node's local gradient to x is dout (base + cond's scale window); the kernel runs the forward with no shift
+pub modulate_bwd_x : (S : NodeSem) (B T D C a : ℕ) (base : Float) (ls : ℕ → List Float) (dout gs : List Float) (G Bc : ℝ)
+    → S.nin 0 ≡ B *ℕ (T *ℕ D)
+    → ((ins : ℕ → RT) (dm : S.Dom ins) (sm : S.Sm ins) (g : RT) (k : ℕ) → S.vjp ins dm sm g 0 k ≡ g k * (real base + ins 1 (win_at T D C a k)))
+    → length dout ≡ B *ℕ (T *ℕ D) → length (ls 1) ≡ B *ℕ C → length gs ≡ B *ℕ (T *ℕ D) → a +ℕ D ≤ℕ C
+    → Capped dout 20 → Capped (ls 1) 20 → Fine base
+    → Within (vals dout) (B *ℕ (T *ℕ D)) G → Within (vals (ls 1)) (B *ℕ C) Bc
+    → ModClauseX B T D C a base dout (ls 1) gs
+    → BwdRes S ls dout 0 gs (kappa_modx G Bc base)
+modulate_bwd_x S B T D C a base ls dout gs G Bc hn hv ld lc lg ha cd cc fb hG hC cl dm sm k lk =
+    let lk' : k <ℕ B *ℕ (T *ℕ D) = subst (λ w. k <ℕ w) hn lk in
+    let dc = dec3 k B T D lk' in
+    let bi = k /ℕ (T *ℕ D) in
+    let ti = (k %ℕ (T *ℕ D)) /ℕ D in
+    let di = (k %ℕ (T *ℕ D)) %ℕ D in
+    let idx = (bi *ℕ T +ℕ ti) *ℕ D +ℕ di in
+    let li : idx <ℕ B *ℕ (T *ℕ D) = subst (λ w. w <ℕ B *ℕ (T *ℕ D)) (sym dc.3) lk' in
+    let v = entry gs k in
+    let hv' : get_elem? gs idx ≡ some v = subst (λ w. get_elem? gs w ≡ some v) (sym dc.3) (some-entry gs k (len-lt gs _ lg k lk')) in
+    let mo = cl bi ti di v dc.0 dc.1 dc.2 hv' in
+    let x = entry dout idx in
+    let ci = bi *ℕ C +ℕ (a +ℕ di) in
+    let lad : a +ℕ di <ℕ C = let d2 = dc.2 in omega in
+    let lcs : ci <ℕ B *ℕ C = rect_lt bi (a +ℕ di) B C dc.0 lad in
+    let cs = entry (ls 1) ci in
+    let el = modx_el x base cs v G Bc (cd idx x (some-entry dout idx (len-lt dout _ ld idx li))) fb
+      (cc ci cs (some-entry (ls 1) ci (len-lt (ls 1) _ lc ci lcs))) (hG idx li) (hC ci lcs) mo.1 in
+    subst (λ w. abs (vals gs k - w) ≤ kappa_modx G Bc base) (sym (hv (ins_of ls) dm sm (vals dout) k))
+      (subst (λ j. abs (real v - vals dout j * (real base + real cs)) ≤ kappa_modx G Bc base) dc.3 el)
+
+-- ---- 3. Modulate's cond: the windows' token sums (`modulate_bwd_cond`)
+
+-- the read-only row `&xs[lo..hi]` (Rattle's `between`)
+abbrev pub slice : List Float → ℕ → ℕ → List Float
+slice xs lo hi = drop lo (take hi xs)
+
+pub slice-at : (xs : List Float) (lo n j : ℕ) → j <ℕ n → at (slice xs lo (lo +ℕ n)) j ≡ at xs (lo +ℕ j)
+slice-at xs lo n j lj =
+    let lt : lo +ℕ j <ℕ lo +ℕ n = omega in
+    get_or-drop lo (take (lo +ℕ n) xs) j (fin false 0 (pos 0)) ∙ get_or-take (lo +ℕ n) xs (lo +ℕ j) (fin false 0 (pos 0)) lt
+
+-- the kernel's clause, with the window of batch item bi of dout and x
+abbrev pub CondClause : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ → List Float → List Float → List Float → Type 0
+CondClause b t d c sa sh dout x dcond =
+    ((bi di : ℕ) (v : Float) → bi <ℕ b → di <ℕ d → OutsideShift sh (sa +ℕ di) d
+        → get_elem? dcond (bi *ℕ c +ℕ (sa +ℕ di)) ≡ some v
+        → ScaleGrad (slice dout (bi *ℕ (t *ℕ d)) (bi *ℕ (t *ℕ d) +ℕ t *ℕ d)) (slice x (bi *ℕ (t *ℕ d)) (bi *ℕ (t *ℕ d) +ℕ t *ℕ d)) t d di v)
+    × ((bi s di : ℕ) (v : Float) → bi <ℕ b → sh ≡ some s → di <ℕ d → Outside (s +ℕ di) sa d
+        → get_elem? dcond (bi *ℕ c +ℕ (s +ℕ di)) ≡ some v
+        → ShiftGrad (slice dout (bi *ℕ (t *ℕ d)) (bi *ℕ (t *ℕ d) +ℕ t *ℕ d)) (slice x (bi *ℕ (t *ℕ d)) (bi *ℕ (t *ℕ d) +ℕ t *ℕ d)) t d di v)
+    × ((bi p : ℕ) (v : Float) → bi <ℕ b → p <ℕ c → Outside p sa d → OutsideShift sh p d
+        → get_elem? dcond (bi *ℕ c +ℕ p) ≡ some v → v ≡ of_bits binary32 0)
+
+-- a window's sum inside and outside the window
+pub win_in : (P : RT) (T D C a c : ℕ) → a ≤ℕ c %ℕ C → c %ℕ C <ℕ a +ℕ D
+    → win_sum P T D C a c ≡ sum (λ t. P (at3 T D (c /ℕ C) t (c %ℕ C -ℕ a))) T
+win_in P T D C a c h1 h2 =
+    rw ((leb-eq-true_iff a (c %ℕ C)).1 h1, (ltb-eq-true_iff (c %ℕ C) (a +ℕ D)).1 h2) refl
+
+pub win_out : (P : RT) (T D C a c : ℕ) → Outside (c %ℕ C) a D → win_sum P T D C a c ≡ 𝟘
+win_out P T D C a c (inl l) = rw ((leb-eq-false_iff a (c %ℕ C)).1 l) refl
+win_out P T D C a c (inr l) = elim (le_or_lt a (c %ℕ C)) [
+  | inl h ↦ rw ((leb-eq-true_iff a (c %ℕ C)).1 h, (ltb-eq-false_iff (c %ℕ C) (a +ℕ D)).1 l) refl
+  | inr h ↦ rw ((leb-eq-false_iff a (c %ℕ C)).1 h) refl
+  ]
+
+-- an exact sum over ℚ, as reals
+pub rat-qs : (f : ℕ → ℚ) (n : ℕ) → rat {R = ℝ} (qs f n) ≡ sum (λ k. rat (f k)) n
+unfolding qs sum
+rat-qs f zero = ring (reify atom) unfold alike in tt
+rat-qs f (suc n) = rat-add (qs f n) (f n) ∙ ap (λ w. w + rat (f n)) (rat-qs f n)
+
+-- the residual of a window position: the scale window's (T + 1) 2 ^ -23 T G B + T 2 ^ -148 and the shift window's
+-- T 2 ^ -23 T G + T 2 ^ -149 together
+abbrev pub kappa_modc : ℕ → ℝ → ℝ → ℝ
+kappa_modc T G Bx =
+    (rat (Q.◌*◌ (Q.nat (T +ℕ 1)) (bit 23)) * (whole T * (G * Bx)) + rat (Q.◌*◌ (Q.nat T) (bit 148)))
+      + (rat (Q.◌*◌ (Q.nat T) (bit 23)) * (whole T * G) + rat (Q.◌*◌ (Q.nat T) (bit 149)))
+
+pub qnat-nonneg : (n : ℕ) (e : ℕ) → 𝟘 ≤ rat {R = ℝ} (Q.◌*◌ (Q.nat n) (bit e))
+qnat-nonneg n e =
+    let z1 : 0 ≤ℕ n = omega in
+    let b0 : Q.◌≤◌ Q.𝟘 (bit e) = //_nonneg _ _ in
+    rat_nonneg _ (SR.lin (nat_mono 0 n z1 ✕ b0) (reify SR.atom) unfold SR.follows in tt)
+
+pub kappa_modc-parts : (T : ℕ) (G Bx : ℝ) → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → (𝟘 ≤ rat (Q.◌*◌ (Q.nat (T +ℕ 1)) (bit 23)) * (whole T * (G * Bx)) + rat (Q.◌*◌ (Q.nat T) (bit 148)))
+      × (𝟘 ≤ rat (Q.◌*◌ (Q.nat T) (bit 23)) * (whole T * G) + rat (Q.◌*◌ (Q.nat T) (bit 149)))
+kappa_modc-parts T G Bx g0 b0 =
+    let w0 = whole_nonneg ℝ T in
+    let e1 = qnat-nonneg (T +ℕ 1) 23 in
+    let e2 = qnat-nonneg T 23 in
+    let t1 = qnat-nonneg T 148 in
+    let t2 = qnat-nonneg T 149 in
+    let gb : 𝟘 ≤ G * Bx = lin (g0 ✕ b0) (reify atom) unfold follows in tt in
+    let wg : 𝟘 ≤ whole T * (G * Bx) = lin (w0 ✕ gb) (reify atom) unfold follows in tt in
+    let wg2 : 𝟘 ≤ whole T * G = lin (w0 ✕ g0) (reify atom) unfold follows in tt in
+    (lin (e1 ✕ wg & t1) (reify atom) unfold follows in tt, lin (e2 ✕ wg2 & t2) (reify atom) unfold follows in tt)
+
+-- the token window of batch item bi: index ti D + di of it is at3 T D bi ti di of the whole
+pub win-at : (xs : List Float) (B T D bi ti di : ℕ) → ti <ℕ T → di <ℕ D
+    → at (slice xs (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) (ti *ℕ D +ℕ di) ≡ entry xs (at3 T D bi ti di)
+win-at xs B T D bi ti di lt ld =
+    slice-at xs (bi *ℕ (T *ℕ D)) (T *ℕ D) (ti *ℕ D +ℕ di) (rect_lt ti di T D lt ld) ∙ ap (entry xs) (at3-eq bi T D ti di)
+
+pub at3-lt : (B T D bi ti di : ℕ) → bi <ℕ B → ti <ℕ T → di <ℕ D → at3 T D bi ti di <ℕ B *ℕ (T *ℕ D)
+at3-lt B T D bi ti di lb lt ld = subst (λ w. w <ℕ B *ℕ (T *ℕ D)) (at3-eq bi T D ti di) (rect_lt bi _ B (T *ℕ D) lb (rect_lt ti di T D lt ld))
+
+-- a scale window position
+pub modc_scale : (B T D bi di : ℕ) (dout xl : List Float) (v : Float) (G Bx : ℝ)
+    → bi <ℕ B → di <ℕ D → T ≤ℕ 2 ^ 20 → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D)
+    → Capped dout 20 → Capped xl 20 → Within (vals dout) (B *ℕ (T *ℕ D)) G → Within (vals xl) (B *ℕ (T *ℕ D)) Bx → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → ScaleGrad (slice dout (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) (slice xl (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) T D di v
+    → abs (real v - sum (λ t. vals dout (at3 T D bi t di) * vals xl (at3 T D bi t di)) T) ≤ kappa_modc T G Bx
+modc_scale B T D bi di dout xl v G Bx lb ld hT lo lx cd cx hG hX g0 b0 sg =
+    let dy = slice dout (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D) in
+    let xs = slice xl (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D) in
+    let ix = λ (ti : ℕ) (lt : ti <ℕ T). at3-lt B T D bi ti di lb lt ld in
+    let ay = λ (ti : ℕ) (lt : ti <ℕ T). win-at dout B T D bi ti di lt ld in
+    let ax = λ (ti : ℕ) (lt : ti <ℕ T). win-at xl B T D bi ti di lt ld in
+    let gh : GradHyp dy xs T D di = (hT, λ ti lt.
+      (subst Fine (sym (ay ti lt)) (cd _ _ (some-entry dout _ (len-lt dout _ lo _ (ix ti lt)))),
+       subst Fine (sym (ax ti lt)) (cx _ _ (some-entry xl _ (len-lt xl _ lx _ (ix ti lt)))))) in
+    let apx = (sg.1 gh).1 in
+    let eS : rat {R = ℝ} (qs (λ ti. Q.◌*◌ (val (at dy (ti *ℕ D +ℕ di))) (val (at xs (ti *ℕ D +ℕ di)))) T)
+        ≡ sum (λ t. vals dout (at3 T D bi t di) * vals xl (at3 T D bi t di)) T =
+      rat-qs _ T ∙ sum-ext-lt _ _ T (λ ti lt. rat-mul _ _ ∙ rw (ay ti lt, ax ti lt) refl) in
+    let eA : rat {R = ℝ} (qs (λ ti. Q.abs (Q.◌*◌ (val (at dy (ti *ℕ D +ℕ di))) (val (at xs (ti *ℕ D +ℕ di))))) T)
+        ≡ sum (λ t. abs (vals dout (at3 T D bi t di) * vals xl (at3 T D bi t di))) T =
+      rat-qs _ T ∙ sum-ext-lt _ _ T (λ ti lt. rat-abs ℝ_algebra _ ∙ ap abs (rat-mul _ _) ∙ rw (ay ti lt, ax ti lt) refl) in
+    let b1 = subst (λ w. abs (real v - w) ≤ rat (Q.◌*◌ (Q.nat (T +ℕ 1)) (bit 23)) * rat (qs (λ ti. Q.abs (Q.◌*◌ (val (at dy (ti *ℕ D +ℕ di))) (val (at xs (ti *ℕ D +ℕ di))))) T) + rat (Q.◌*◌ (Q.nat T) (bit 148))) eS apx in
+    let b2 = subst (λ w. abs (real v - sum (λ t. vals dout (at3 T D bi t di) * vals xl (at3 T D bi t di)) T) ≤ rat (Q.◌*◌ (Q.nat (T +ℕ 1)) (bit 23)) * w + rat (Q.◌*◌ (Q.nat T) (bit 148))) eA b1 in
+    let hs : sum (λ t. abs (vals dout (at3 T D bi t di) * vals xl (at3 T D bi t di))) T ≤ whole T * (G * Bx) =
+      sum-le-const _ T (G * Bx) (λ ti lt.
+        let x = vals dout (at3 T D bi ti di) in
+        let y = vals xl (at3 T D bi ti di) in
+        lin (of_≡ (Ord.abs-mul ℝ_algebra x y) & hG _ (ix ti lt) ✕ Ord.abs_nonneg ℝ_algebra y & hX _ (ix ti lt) ✕ g0) (reify atom) unfold follows in tt) in
+    let parts = kappa_modc-parts T G Bx g0 b0 in
+    lin (b2 & hs ✕ qnat-nonneg (T +ℕ 1) 23 & parts.1) (reify atom) unfold follows in tt
+
+-- a shift window position
+pub modc_shift : (B T D bi di : ℕ) (dout xl : List Float) (v : Float) (G Bx : ℝ)
+    → bi <ℕ B → di <ℕ D → T ≤ℕ 2 ^ 20 → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D)
+    → Capped dout 20 → Capped xl 20 → Within (vals dout) (B *ℕ (T *ℕ D)) G → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → ShiftGrad (slice dout (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) (slice xl (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D)) T D di v
+    → abs (real v - sum (λ t. vals dout (at3 T D bi t di)) T) ≤ kappa_modc T G Bx
+modc_shift B T D bi di dout xl v G Bx lb ld hT lo lx cd cx hG g0 b0 sg =
+    let dy = slice dout (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D) in
+    let xs = slice xl (bi *ℕ (T *ℕ D)) (bi *ℕ (T *ℕ D) +ℕ T *ℕ D) in
+    let ix = λ (ti : ℕ) (lt : ti <ℕ T). at3-lt B T D bi ti di lb lt ld in
+    let ay = λ (ti : ℕ) (lt : ti <ℕ T). win-at dout B T D bi ti di lt ld in
+    let ax = λ (ti : ℕ) (lt : ti <ℕ T). win-at xl B T D bi ti di lt ld in
+    let gh : GradHyp dy xs T D di = (hT, λ ti lt.
+      (subst Fine (sym (ay ti lt)) (cd _ _ (some-entry dout _ (len-lt dout _ lo _ (ix ti lt)))),
+       subst Fine (sym (ax ti lt)) (cx _ _ (some-entry xl _ (len-lt xl _ lx _ (ix ti lt)))))) in
+    let apx = (sg.1 gh).1 in
+    let eS : rat {R = ℝ} (qs (λ ti. val (at dy (ti *ℕ D +ℕ di))) T) ≡ sum (λ t. vals dout (at3 T D bi t di)) T =
+      rat-qs _ T ∙ sum-ext-lt _ _ T (λ ti lt. rw (ay ti lt) refl) in
+    let eA : rat {R = ℝ} (qs (λ ti. Q.abs (val (at dy (ti *ℕ D +ℕ di)))) T) ≡ sum (λ t. abs (vals dout (at3 T D bi t di))) T =
+      rat-qs _ T ∙ sum-ext-lt _ _ T (λ ti lt. rat-abs ℝ_algebra _ ∙ rw (ay ti lt) refl) in
+    let b1 = subst (λ w. abs (real v - w) ≤ rat (Q.◌*◌ (Q.nat T) (bit 23)) * rat (qs (λ ti. Q.abs (val (at dy (ti *ℕ D +ℕ di)))) T) + rat (Q.◌*◌ (Q.nat T) (bit 149))) eS apx in
+    let b2 = subst (λ w. abs (real v - sum (λ t. vals dout (at3 T D bi t di)) T) ≤ rat (Q.◌*◌ (Q.nat T) (bit 23)) * w + rat (Q.◌*◌ (Q.nat T) (bit 149))) eA b1 in
+    let hs : sum (λ t. abs (vals dout (at3 T D bi t di))) T ≤ whole T * G = sum-le-const _ T G (λ ti lt. hG _ (ix ti lt)) in
+    let parts = kappa_modc-parts T G Bx g0 b0 in
+    lin (b2 & hs ✕ qnat-nonneg T 23 & parts.0) (reify atom) unfold follows in tt
+
+-- the shift's gradient vanishes outside its window
+pub shift_zero : (sh : Option ℕ) (dout : RT) (T D C c : ℕ) → OutsideShift sh (c %ℕ C) D → shift_vjp dout T D C sh c ≡ 𝟘
+shift_zero none dout T D C c h = refl
+shift_zero (some s) dout T D C c h = win_out dout T D C s c (h s refl)
+
+-- a position outside both windows holds +0, and the gradient there is 0
+pub modc_zero : (v : Float) (y : ℝ) (K : ℝ) → v ≡ of_bits binary32 0 → y ≡ 𝟘 → 𝟘 ≤ K → abs (real v - y) ≤ K
+modc_zero v y K ev ey k0 =
+    let rv : real v ≡ 𝟘 = ap real ev ∙ ap rat zero32_val ∙ ring (reify atom) unfold alike in tt in
+    near-of-eq (real v) y K (rv ∙ sym ey) k0
+
+-- a position outside the scale window: in the shift window, or outside both
+pub modc_out : (sh : Option ℕ) (B T D C a c : ℕ) (dout xl gs : List Float) (v : Float) (G Bx : ℝ)
+    → c <ℕ B *ℕ C → get_elem? gs (c /ℕ C *ℕ C +ℕ c %ℕ C) ≡ some v → Outside (c %ℕ C) a D
+    → ((s : ℕ) → sh ≡ some s → (a +ℕ D ≤ℕ s) ⊎ (s +ℕ D ≤ℕ a))
+    → T ≤ℕ 2 ^ 20 → length dout ≡ B *ℕ (T *ℕ D) → length xl ≡ B *ℕ (T *ℕ D) → Capped dout 20 → Capped xl 20
+    → Within (vals dout) (B *ℕ (T *ℕ D)) G → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → CondClause B T D C a sh dout xl gs
+    → abs (real v - mod_cvjp (vals dout) (vals xl) T D C a sh c) ≤ kappa_modc T G Bx
+modc_out none B T D C a c dout xl gs v G Bx lc hv out dj hT lo lx cd cx hG g0 b0 cl =
+    let parts = kappa_modc-parts T G Bx g0 b0 in
+    modc_zero v (mod_cvjp (vals dout) (vals xl) T D C a none c) (kappa_modc T G Bx) (cl.2 (c /ℕ C) (c %ℕ C) v (col_lt B C c lc) (row_lt B C c lc) out (λ s e. absurd (none-ne-some s e)) hv)
+      (ap (λ w. w + 𝟘) (win_out (λ k. vals dout k * vals xl k) T D C a c out) ∙ ring (reify atom) unfold alike in tt)
+      (lin (parts.0 & parts.1) (reify atom) unfold follows in tt)
+modc_out (some s) B T D C a c dout xl gs v G Bx lc hv out dj hT lo lx cd cx hG g0 b0 cl =
+    let parts = kappa_modc-parts T G Bx g0 b0 in
+    let p = c %ℕ C in
+    let zero_case = λ (os : Outside p s D).
+      modc_zero v (mod_cvjp (vals dout) (vals xl) T D C a (some s) c) (kappa_modc T G Bx) (cl.2 (c /ℕ C) p v (col_lt B C c lc) (row_lt B C c lc) out (λ s' e. subst (λ w. Outside p w D) (some_inj.0 e) os) hv)
+        (ap (λ w. w + win_sum (vals dout) T D C s c) (win_out (λ k. vals dout k * vals xl k) T D C a c out) ∙ ap (λ w. 𝟘 + w) (win_out (vals dout) T D C s c os)
+          ∙ ring (reify atom) unfold alike in tt)
+        (lin (parts.0 & parts.1) (reify atom) unfold follows in tt) in
+    elim (le_or_lt s p) [
+      | inr h1 ↦ zero_case (inl h1)
+      | inl h1 ↦ elim (le_or_lt (s +ℕ D) p) [
+          | inl h2 ↦ zero_case (inr h2)
+          | inr h2 ↦
+              let di = p -ℕ s in
+              let ed : s +ℕ di ≡ p = omega in
+              let ld : di <ℕ D = omega in
+              let os : Outside (s +ℕ di) a D = subst (λ w. Outside w a D) (sym ed) out in
+              let hv' = subst (λ w. get_elem? gs (c /ℕ C *ℕ C +ℕ w) ≡ some v) (sym ed) hv in
+              let h = modc_shift B T D (c /ℕ C) di dout xl v G Bx (col_lt B C c lc) ld hT lo lx cd cx hG g0 b0
+                (cl.1 (c /ℕ C) s di v (col_lt B C c lc) refl ld os hv') in
+              let et : mod_cvjp (vals dout) (vals xl) T D C a (some s) c ≡ sum (λ t. vals dout (at3 T D (c /ℕ C) t di)) T =
+                ap (λ w. w + win_sum (vals dout) T D C s c) (win_out (λ k. vals dout k * vals xl k) T D C a c out) ∙ ap (λ w. 𝟘 + w) (win_in (vals dout) T D C s c h1 h2)
+                  ∙ ring (reify atom) unfold alike in tt in
+              subst (λ w. abs (real v - w) ≤ kappa_modc T G Bx) (sym et) h
+          ]
+      ]
+
+-- the node's local gradient to cond: the scale window's token sums of dout x, the shift window's of dout, 0 elsewhere
+pub modulate_bwd_cond : (S : NodeSem) (B T D C a : ℕ) (sh : Option ℕ) (ls : ℕ → List Float) (dout gs : List Float) (G Bx : ℝ)
+    → S.nin 1 ≡ B *ℕ C
+    → ((ins : ℕ → RT) (dm : S.Dom ins) (sm : S.Sm ins) (g : RT) (c : ℕ) → S.vjp ins dm sm g 1 c ≡ mod_cvjp g (ins 0) T D C a sh c)
+    → length dout ≡ B *ℕ (T *ℕ D) → length (ls 0) ≡ B *ℕ (T *ℕ D) → length gs ≡ B *ℕ C
+    → ((s : ℕ) → sh ≡ some s → (a +ℕ D ≤ℕ s) ⊎ (s +ℕ D ≤ℕ a))
+    → T ≤ℕ 2 ^ 20 → Capped dout 20 → Capped (ls 0) 20
+    → Within (vals dout) (B *ℕ (T *ℕ D)) G → Within (vals (ls 0)) (B *ℕ (T *ℕ D)) Bx → 𝟘 ≤ G → 𝟘 ≤ Bx
+    → CondClause B T D C a sh dout (ls 0) gs
+    → BwdRes S ls dout 1 gs (kappa_modc T G Bx)
+modulate_bwd_cond S B T D C a sh ls dout gs G Bx hn hv ld lx lg dj hT cd cx hG hX g0 b0 cl dm sm c lc =
+    let lc' : c <ℕ B *ℕ C = subst (λ w. c <ℕ w) hn lc in
+    let p = c %ℕ C in
+    let lb : c /ℕ C <ℕ B = col_lt B C c lc' in
+    let v = entry gs c in
+    let hv0 : get_elem? gs (c /ℕ C *ℕ C +ℕ p) ≡ some v =
+      subst (λ w. get_elem? gs w ≡ some v) (sym (div-add-mod' c C)) (some-entry gs c (len-lt gs _ lg c lc')) in
+    let main : abs (real v - mod_cvjp (vals dout) (vals (ls 0)) T D C a sh c) ≤ kappa_modc T G Bx =
+      elim (le_or_lt a p) [
+        | inr h1 ↦ modc_out sh B T D C a c dout (ls 0) gs v G Bx lc' hv0 (inl h1) dj hT ld lx cd cx hG g0 b0 cl
+        | inl h1 ↦ elim (le_or_lt (a +ℕ D) p) [
+            | inl h2 ↦ modc_out sh B T D C a c dout (ls 0) gs v G Bx lc' hv0 (inr h2) dj hT ld lx cd cx hG g0 b0 cl
+            | inr h2 ↦
+                let di = p -ℕ a in
+                let ed : a +ℕ di ≡ p = omega in
+                let ld' : di <ℕ D = omega in
+                let os : OutsideShift sh (a +ℕ di) D = λ s e. elim (dj s e) [
+                  | inl k ↦ let k2 : a +ℕ di <ℕ s = omega in inl k2
+                  | inr k ↦ let k2 : s +ℕ D ≤ℕ a +ℕ di = omega in inr k2
+                  ] in
+                let hv' = subst (λ w. get_elem? gs (c /ℕ C *ℕ C +ℕ w) ≡ some v) (sym ed) hv0 in
+                let h = modc_scale B T D (c /ℕ C) di dout (ls 0) v G Bx lb ld' hT ld lx cd cx hG hX g0 b0
+                  (cl.0 (c /ℕ C) di v lb ld' os hv') in
+                let et : mod_cvjp (vals dout) (vals (ls 0)) T D C a sh c
+                    ≡ sum (λ t. vals dout (at3 T D (c /ℕ C) t di) * vals (ls 0) (at3 T D (c /ℕ C) t di)) T =
+                  ap (λ w. w + shift_vjp (vals dout) T D C sh c) (win_in (λ k. vals dout k * vals (ls 0) k) T D C a c h1 h2)
+                    ∙ ap (λ w. sum (λ t. vals dout (at3 T D (c /ℕ C) t di) * vals (ls 0) (at3 T D (c /ℕ C) t di)) T + w)
+                        (shift_zero sh (vals dout) T D C c (subst (λ w. OutsideShift sh w D) ed os))
+                    ∙ ring (reify atom) unfold alike in tt in
+                subst (λ w. abs (real v - w) ≤ kappa_modc T G Bx) (sym et) h
+            ]
+        ] in
+    subst (λ w. abs (vals gs c - w) ≤ kappa_modc T G Bx) (sym (hv (ins_of ls) dm sm (vals dout) c)) main
