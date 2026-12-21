@@ -3,13 +3,20 @@
 -- bounded and within an explicit error of the exact derivative on the inputs' range, which gives the constant.
 from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌
 from native.List use get_elem?, get_or, length
-from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan
+from std.Bool use false, true
 from RattleFloats.Rounds use bit, real
-from RattleFloats.Value use IsFinite, largest, underflow_error, unit_error, val
+from RattleFloats.Value use HasVal, IsFinite, largest, underflow_error, unit_error, val
 from RattleFloats.Proofs.Rounds use RoundsWithin-of_Rounds
 from RattleFloats.Solve.Real use ℝ_algebra, atom, follows, lin, ◌&◌, ◌✕◌
 from reals.Analysis.Exp use exp, exp_mono, exp_nonneg
-from reals.Analysis.Trig use cos, cos_size
+from reals.Analysis.Trig use cos, cos_size, sin, sin_size
+from Rattle.rt_tensor.specs.Calculus.Unary use tanh, tanh-library
+from Rattle.rt_tensor.specs.Calculus.PerturbUnaryReal use tanhd_size
+use RattleFloats.Ieee as F
+from RattleFloats.Proofs.FloatOps use neg_val
+from reals.Solver.Ring use rat-neg
+from std.Path use ap, subst, sym, ◌∙◌
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
 from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
@@ -25,11 +32,11 @@ from std.Option use some as Some
 from std.Path use refl, ◌≡◌
 from Rattle.rt_tensor.types use ops-UnOp as UnOp
 from Rattle.rt_tensor.specs use one, plus_zero
-from Rattle.rt_tensor.specs.Calculus use BackwardElement, DerivModel, Tame, minus_one
+from Rattle.rt_tensor.specs.Calculus use BackwardElement, DerivModel, Nearly, Tame, minus_one
 from Rattle.rt_tensor.specs.Calculus.Perturb use Within
 from Rattle.rt_tensor.specs.Calculus.Residual use BwdRes, ins_of, vals
 from Rattle.rt_tensor.specs.Calculus.Sigmoid use sigmoid
-from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, abs_sem-view, abs_side, add_scalar_sem, add_scalar_sem-view, clamp_sem, clamp_sem-view, clamp_side, log_sem, log_sem-view, exp_sem, exp_sem-view, neg_sem, neg_sem-view, relu_sem, relu_sem-view, relu_side, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem, sin_sem-view, square_sem, square_sem-view
+from Rattle.rt_tensor.specs.Calculus.NodesUnaryDom use abs_sem, abs_sem-view, abs_side, add_scalar_sem, add_scalar_sem-view, clamp_sem, clamp_sem-view, clamp_side, cos_sem, cos_sem-view, log_sem, log_sem-view, tanh_sem, tanh_sem-view, exp_sem, exp_sem-view, neg_sem, neg_sem-view, relu_sem, relu_sem-view, relu_side, scale_sem, scale_sem-view, sigmoid_sem, sigmoid_sem-view, silu_sem, silu_sem-view, sin_sem, sin_sem-view, square_sem, square_sem-view
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use abs_ge, abs_le, abs_nonneg, mul_le, sig_abs, sig_deriv_abs, sig_le_one, sig_nonneg
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use zf
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRows use exact_dv, nearly_dv, real_m1, real_one, real_z, rw_dv, un_err, unary_bwd_gen
@@ -250,4 +257,54 @@ log_bwd_res x n p0 p1 ls dout gs L G lx ld lg cl fd fx lo wd hL hb =
       (λ i d h k l e.
         rw_dv 52 d (inv (vals (ls 0) i) (inr h)) L (RoundsWithin-of_Rounds binary32 52 _ d (e (fx i l) h)) (inv_le _ L h (lo i l))
           (lin hL (reify atom) unfold follows in tt))
+      wd hb
+
+-- tanh (derivative 1 - t * t), for finite nonzero inputs: u G FB + 2^-150 + G E, E = 2^-21, FB = 1 + E
+pub tanh_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Tanh p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf) × ¬ (val (get_or (ls 0) i zf) ≡ Q.𝟘))
+    → Within (vals dout) n G → G * (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (tanh_sem x n) ls dout 0 gs (un_err G (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘))
+tanh_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
+    unary_bwd_gen (tanh_sem x n) n _ _ _ _ (tanh_sem-view x n) (λ v d. DerivModel UnOp.Tanh p0 p1 v d) ls dout gs G
+      (𝟙 + (rat (bit 21) * 𝟙 + rat Q.𝟘)) (rat (bit 21) * 𝟙 + rat Q.𝟘) lx ld lg cl fd
+      (λ i d h k l e.
+        let N = subst (λ t. Nearly (bit 21) Q.𝟘 𝟙 (𝟙 - t * t) d) (sym (tanh-library (vals (ls 0) i))) (e (fx i l).0 (fx i l).1) in
+        nearly_dv (bit 21) Q.𝟘 𝟙 _ d 𝟙 𝟙 N (lin tt (reify atom) unfold follows in tt) (tanhd_size (vals (ls 0) i)) (lin tt (reify atom) unfold follows in tt))
+      wd hb
+
+pub fneg_neg : (x : Float) → F.neg (F.neg x) ≡ x
+fneg_neg (nan false _ _) = refl
+fneg_neg (nan true _ _) = refl
+fneg_neg (inf false) = refl
+fneg_neg (inf true) = refl
+fneg_neg (fin false _ _) = refl
+fneg_neg (fin true _ _) = refl
+
+-- a derivative value whose negation is within E of y is within E of -y
+pub neg_dv : (d : Float) (y M E : ℝ) → IsFinite (F.neg d) × (abs (real (F.neg d)) ≤ M) × (abs (real (F.neg d) - y) ≤ E)
+    → IsFinite d × (abs (real d) ≤ M) × (abs (real d - neg y) ≤ E)
+neg_dv d y M E (F0, M0, E0) =
+    let H = subst (λ z. HasVal z (Q.neg (val (F.neg d)))) (fneg_neg d) (neg_val (F.neg d) F0) in
+    let er : real d ≡ neg (real (F.neg d)) = ap rat H.1 ∙ rat-neg ℝ_algebra (val (F.neg d)) in
+    let (p, q) = abs_ge (real (F.neg d)) in
+    let (u, v) = abs_ge (real (F.neg d) - y) in
+    (H.0,
+     subst (λ z. abs z ≤ M) (sym er) (abs_le _ _ (lin (q & M0) (reify atom) unfold follows in tt) (lin (p & M0) (reify atom) unfold follows in tt)),
+     subst (λ z. abs (z - neg y) ≤ E) (sym er) (abs_le _ _ (lin (v & E0) (reify atom) unfold follows in tt) (lin (u & E0) (reify atom) unfold follows in tt)))
+
+-- cos (derivative -sin), for finite nonzero inputs: u G FB + 2^-150 + G E, E = e52 1, FB = 1 + E
+pub cos_bwd_res : (x n : ℕ) (p0 p1 : Float) (ls : ℕ → List Float) (dout gs : List Float) (G : ℝ)
+    → length (ls 0) ≡ n → length dout ≡ n → length gs ≡ n → UnaryClause UnOp.Cos p0 p1 (ls 0) dout gs
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or dout i zf))
+    → ((i : ℕ) → i <ℕ n → IsFinite (get_or (ls 0) i zf) × ¬ (val (get_or (ls 0) i zf) ≡ Q.𝟘))
+    → Within (vals dout) n G → G * (𝟙 + e52 𝟙) ≤ rat (Q.nat (2 ^ 120))
+    → BwdRes (cos_sem x n) ls dout 0 gs (un_err G (𝟙 + e52 𝟙) (e52 𝟙))
+cos_bwd_res x n p0 p1 ls dout gs G lx ld lg cl fd fx wd hb =
+    unary_bwd_gen (cos_sem x n) n _ _ _ _ (cos_sem-view x n) (λ v d. DerivModel UnOp.Cos p0 p1 v d) ls dout gs G (𝟙 + e52 𝟙) (e52 𝟙)
+      lx ld lg cl fd
+      (λ i d h k l e.
+        neg_dv d (sin (vals (ls 0) i)) _ _
+          (rw_dv 52 (F.neg d) (sin (vals (ls 0) i)) 𝟙 (e (fx i l).0 (fx i l).1) (abs-≤ _ _ (sin_size (vals (ls 0) i))) (lin tt (reify atom) unfold follows in tt)))
       wd hb

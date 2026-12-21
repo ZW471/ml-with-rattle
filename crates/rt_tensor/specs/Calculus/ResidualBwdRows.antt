@@ -3,10 +3,11 @@
 -- bounds on the upstream gradient (and on the inputs where the bound needs them) and, for a kernel that reads a
 -- saved tensor, the forward residual of that tensor, give the gradient handed to the input within an explicit
 -- constant of the node's local gradient (its `vjp`) at the node's input lists, for any domain and smoothness proof.
-from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌
+from Prim.Native.Nat use ℕ, suc, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌
 use Prim.Native.Nat as N
 from native.Nat use div-add-mod', mod-lt
-from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from Rattle.rt_tensor.specs.Calculus.NodesCausal use cprob, zero-lt-suc
 from native.List use drop, get_elem?, get_or, length, take
 from native.Rat use mul-inv_of_pos, nat_mono
 from RattleFloats.Ieee use Float, binary32, fin
@@ -237,6 +238,44 @@ softmax_bwd_spec S rows cols s Gs ls y dout gs G δ ly ld lg clause hyp fres wd 
         subst (λ m. Near (sm_phi (real s) cols (vals dout) a) (sm_phi (real s) cols (vals dout) b) m (sm_lipc cols (real s) G δ))
           (sym (Gs.nin 0)) (sm_phi_lip (real s) rows cols (vals dout) a b G δ wd ra rb nab))
       (λ d h c l. sm_phi_vjp S rows cols (real s) Gs (ins_of ls) d h (vals dout) c)
+
+-- Any node whose output is a row of weights at most 1 in size and whose local gradient is the formula `sm_phi` on its
+-- output (the plain softmax rows, and the causal ones, whose masked output `cprob` and gradient `cgrad` are these):
+-- the same residual as `softmax_bwd_spec`.
+pub softmax_like_bwd : (S : NodeSem) (rows cols : ℕ) (s : Float)
+    (hn : S.n ≡ rows *ℕ cols) (hnin : S.nin 0 ≡ rows *ℕ cols)
+    (hf1 : (ins : ℕ → RT) (d : S.Dom ins) → Within (S.fwd ins d) (rows *ℕ cols) 𝟙)
+    (hvj : (ins : ℕ → RT) (d : S.Dom ins) (h : S.Sm ins) (dout : RT) (k : ℕ) → S.vjp ins d h dout 0 k ≡ sm_phi (real s) cols dout (S.fwd ins d) k)
+    (ls : ℕ → List Float) (y dout gs : List Float) (G δ : ℝ)
+    → length y ≡ rows *ℕ cols → length dout ≡ rows *ℕ cols → length gs ≡ rows *ℕ cols
+    → (SoftmaxRowsHyp rows cols dout y s → SoftmaxRowsGrad rows cols dout y s gs) → SoftmaxRowsHyp rows cols dout y s
+    → FwdRes S ls y δ → Within (vals dout) (rows *ℕ cols) G
+    → BwdRes S ls dout 0 gs (sm_err cols (real s) G + sm_lipc cols (real s) G δ)
+softmax_like_bwd S rows cols s hn hnin hf1 hvj ls y dout gs G δ ly ld lg clause hyp fres wd =
+    saved_bwd S ls dout gs 0 (sm_err cols (real s) G) (sm_lipc cols (real s) G δ)
+      RT (λ a b. Near a b (rows *ℕ cols) δ) (λ a. Within a (rows *ℕ cols) 𝟙) (vals y) (λ d. S.fwd (ins_of ls) d)
+      (sm_phi (real s) cols (vals dout))
+      (subst (λ m. Near (vals gs) (sm_phi (real s) cols (vals dout) (vals y)) m (sm_err cols (real s) G)) (sym hnin)
+        (sm_clause rows cols s y dout gs G ly ld lg (clause hyp) hyp wd))
+      (λ d. subst (λ m. Near (vals y) (S.fwd (ins_of ls) d) m δ) hn (fres d))
+      (sm_y_le1 rows cols s y dout ly hyp)
+      (λ d. hf1 (ins_of ls) d)
+      (λ a b ra rb nab.
+        subst (λ m. Near (sm_phi (real s) cols (vals dout) a) (sm_phi (real s) cols (vals dout) b) m (sm_lipc cols (real s) G δ))
+          (sym hnin) (sm_phi_lip (real s) rows cols (vals dout) a b G δ wd ra rb nab))
+      (λ d h c l. sym (hvj (ins_of ls) d h (vals dout) c))
+
+-- a value or 0, of size at most 1
+pub cond_abs1 : (b : Bool) (a : ℝ) → (b ≡ true → abs a ≤ 𝟙) → abs (cond b a 𝟘) ≤ 𝟙
+cond_abs1 true a h = h refl
+cond_abs1 false a h = abs_le 𝟘 𝟙 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+-- the causal softmax's masked output is at most 1 in size
+pub cprob_le1 : (s : ℝ) (X : RT) (rows cols : ℕ) → Within (λ k. cprob s X cols k) (rows *ℕ cols) 𝟙
+cprob_le1 s X rows cols k kn =
+    cond_abs1 (ltb (k %ℕ cols) (suc ((k /ℕ cols) %ℕ cols))) _
+      (λ e. sm_abs s (λ j. X (k /ℕ cols *ℕ cols +ℕ j)) (suc ((k /ℕ cols) %ℕ cols)) (k %ℕ cols) (zero-lt-suc ((k /ℕ cols) %ℕ cols))
+        ((ltb-eq-true_iff _ _).0 e))
 
 -- `Op.Softmax` with causal false: the node `softmax_sem x rows cols (real s)`
 pub softmax_bwd_res : (x rows cols : ℕ) (s : Float) (ls : ℕ → List Float) (y dout gs : List Float) (G δ : ℝ)
