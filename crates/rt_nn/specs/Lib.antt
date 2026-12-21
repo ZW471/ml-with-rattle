@@ -7,6 +7,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from Rattle.rt_nn.types use graph-Node as Node, graph-Op as Op
 
 pub mod Chain
+pub mod Values
 
 -- Whether every input of an operation is a node below `i`: what node `i` may refer to.
 abbrev pub inputs_below : Op → ℕ → Type 0

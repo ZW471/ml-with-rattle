@@ -142,9 +142,11 @@ impl Tensor {
         Tensor { shape, storage: Storage::Cpu(data) }
     }
 
-    /// A tensor with the values of `data`, on `device`.
+    /// A tensor with the values of `data`, on `device`. The clause: the result has `shape` and is on `device`.
     pub fn from_slice(shape: Shape, data: &[f32], device: Device) -> Tensor
-        ensures { result.shape ≡ shape }
+        ensures {
+            (result.shape ≡ shape) × (device ≡ DeviceT.Cpu → on_cpu result.storage ≡ true) × (device ≡ DeviceT.Cuda → on_cpu result.storage ≡ false)
+        }
     {
         assert!(data.len() == shape.numel(), "the data doesn't match the shape");
         match device {
@@ -175,7 +177,10 @@ impl Tensor {
         Tensor::from_slice(shape, &data, device)
     }
 
-    pub fn device(&self) -> Device {
+    /// The device the values are on. The clause: the CPU exactly when the storage is.
+    pub fn device(&self) -> Device
+        ensures { (on_cpu self.now.storage ≡ true → result ≡ DeviceT.Cpu) × (on_cpu self.now.storage ≡ false → result ≡ DeviceT.Cuda) }
+    {
         match &self.storage {
             Storage::Cpu(_) => Device::Cpu,
             Storage::Cuda(_) => Device::Cuda,
@@ -226,9 +231,14 @@ impl Tensor {
         }
     }
 
-    /// A copy on `device`.
+    /// A copy on `device`. The clause: the shape stays, the copy is on `device`, and a copy from the CPU to the CPU has
+    /// the same values.
     pub fn to_device(&self, device: Device) -> Tensor
-        ensures { result.shape ≡ self.now.shape }
+        ensures {
+            (result.shape ≡ self.now.shape) × (device ≡ DeviceT.Cpu → on_cpu result.storage ≡ true)
+            × (device ≡ DeviceT.Cuda → on_cpu result.storage ≡ false)
+            × (device ≡ DeviceT.Cpu → on_cpu self.now.storage ≡ true → cpu_values result.storage ≡ cpu_values self.now.storage)
+        }
     {
         match (&self.storage, device) {
             (Storage::Cpu(data), Device::Cpu) => Tensor { shape: self.shape, storage: Storage::Cpu(data.clone()) },
@@ -351,7 +361,10 @@ pub(crate) fn output(shape: Shape, device: Device) -> Tensor
     }
 }
 
+/// A clone has the shape, the device and, on the CPU, the values of its original.
 impl Clone for Tensor {
+    ghost is_clone = { λ a b. (b.shape ≡ a.shape) × (on_cpu b.storage ≡ on_cpu a.storage) × (cpu_values b.storage ≡ cpu_values a.storage) };
+
     fn clone(&self) -> Tensor {
         self.to_device(self.device())
     }
