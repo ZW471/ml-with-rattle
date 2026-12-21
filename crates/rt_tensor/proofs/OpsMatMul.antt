@@ -3,26 +3,25 @@
 -- dimensions. The call passes beta 0.0, so every element starts from +0 whatever the old values were
 -- (`ginit_zero`): the fold holds for any list in their place, and `GemmClose`, `BatchClose` follow from the fold
 -- (`close_fold`, `close_batch`).
-from RattleGenerated.Prelude use ThisTarget, Some, true, false, inl, inr
+from RattleGenerated.Prelude use ThisTarget, true, inl, inr
 mod OpsMatMul ⦃this_target : ThisTarget⦄ where
 
 from Rattle.rt_tensor.crate.needs use ops-matmul-returns-goal, ops-matmul_batched-returns-goal
 from Rattle.rt_tensor.crate.proofs use default_tactic
 from Rattle.rt_tensor.specs use cpu_values, on_cpu
-from Rattle.rt_tensor.types use Storage, Cpu, Cuda
-from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, BatchFold, GemmClose, GemmFold, gacc, ginit, op_cols, op_rows, one32, zero32
+from Rattle.rt_tensor.types use Storage, Cpu
+from Rattle.rt_tensor.specs.Calculus.Gemm use BatchClose, BatchFold, GemmClose, GemmFold, gacc, op_cols, op_rows, one32, zero32
 from Rattle.rt_tensor.specs.Calculus.NodesMatMul use lay_at
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use entry
 from Rattle.rt_tensor.crate.proofs.GemmFold use ginit_zero
 from Rattle.rt_tensor.crate.proofs.GemmClose use close_batch, close_fold
-from Rattle.rt_tensor.crate.proofs.GemmLayout use true_false
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
-from native.List use get_or, length
+from native.List use get_or
 from std.Bool use Bool, cond
 from std.List use List
-from std.Option use Option, none, some
+from std.Option use some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- +0 equals itself
@@ -125,7 +124,7 @@ ops-matmul-returns known =
      | inl way ↦ ap on_cpu way.in-Cpu-3.is ∙ sym (ap on_cpu way.in-Cpu-2.is)
      | inr way ↦ ap on_cpu way.in-Cuda-5.is ∙ sym (ap on_cpu way.in-Cuda-4.is)
      ],
-     λ xs ys os hx hy ho.
+     λ xs ys os cs hx hy ho.
        elim known.after-match.branch [
        | inl way ↦
            let xs_is : way.in-Cpu-2.field-0 ≡ xs = cpu_values-cpu _ _ xs way.in-Cpu-2.is hx in
@@ -135,10 +134,10 @@ ops-matmul-returns known =
            let b_now : way.deref-in-Cpu.result.now ≡ ys = grind_qf only (way.deref-in-Cpu.ensures.value, ys_is) in
            let c_new : way.deref_mut.result.new ≡ os = grind_qf only (way.deref_mut.ensures.after, os_is) in
            let (lc, fold, _) = way.gemm.ensures.value in
-           (grind default_tactic, grind default_tactic, grind default_tactic,
-            gemm_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
-              way.deref_mut.result.new os known.if-trans_a.value-field-0 (op_rows ta da 0 1) known.if-trans_b.value-field-1
-              (op_cols tb db 0 1) known.if-trans_a.value-field-1 (op_cols ta da 0 1) a_now b_now c_new M_is N_is K_is fold)
+           let p = gemm_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+             way.deref_mut.result.new os known.if-trans_a.value-field-0 (op_rows ta da 0 1) known.if-trans_b.value-field-1
+             (op_cols tb db 0 1) known.if-trans_a.value-field-1 (op_cols ta da 0 1) a_now b_now c_new M_is N_is K_is fold cs in
+           (grind default_tactic, grind default_tactic, grind default_tactic, p.0, p.1)
        | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
        ])
 
@@ -218,17 +217,22 @@ ops-matmul_batched-returns known =
            let m = known.if-trans_a.value-field-0 in
            let k = known.if-trans_a.value-field-1 in
            let n = known.if-trans_b.value-field-1 in
-           ((λ e3. batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+           (grind default_tactic,
+            (λ e3.
+               let p = batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
                  way.deref_mut.result.new os (m * k) (op_rows ta da 1 2 * op_cols ta da 1 2) S (get_or db 1 0 * get_or db 2 0)
                  (m * n) (op_rows ta da 1 2 * op_cols tb db 1 2) m (op_rows ta da 1 2) n (op_cols tb db 1 2) k (op_cols ta da 1 2)
                  known.dim-batch.result (get_or da 0 0)
                  a_now b_now c_new (ap₂ (λ x y. x * y) M_is K_is) (three e3).2 (ap₂ (λ x y. x * y) M_is (N3 e3)) M_is (N3 e3) K_is B_is
-                 fold cs),
-            (λ e2. batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
+                 fold cs in
+               (grind default_tactic, grind default_tactic, p.0, p.1)),
+            (λ e2.
+               let p = batch_moved ta tb one32 way.deref.result.now xs way.deref-in-Cpu.result.now ys way.deref_mut.result.old
                  way.deref_mut.result.new os (m * k) (op_rows ta da 1 2 * op_cols ta da 1 2) S 0
                  (m * n) (op_rows ta da 1 2 * op_cols tb db 0 1) m (op_rows ta da 1 2) n (op_cols tb db 0 1) k (op_cols ta da 1 2)
                  known.dim-batch.result (get_or da 0 0)
                  a_now b_now c_new (ap₂ (λ x y. x * y) M_is K_is) (two e2).2 (ap₂ (λ x y. x * y) M_is (N2 e2)) M_is (N2 e2) K_is B_is
-                 fold cs))
+                 fold cs in
+               (grind default_tactic, grind default_tactic, p.0, p.1)))
        | inr way ↦ absurd (grind_qf only (sym (ap cpu_values way.end-value.0) ∙ ho))
        ])

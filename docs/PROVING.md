@@ -885,6 +885,20 @@ relation between each kernel's f32 result and its real formula. Both are checked
   and Permute4 are stated for any semantics with those local gradients (the `vjp` and `nin` equations, `refl` where the
   constructor unfolds), and Permute4's takes the copy in its index map's form (`pσ`): the kernel's `Permuted4` through
   `inverse_perm`'s list is not reindexed to it yet.
+- **The op layer on the CPU values, the products, the transpose and the column sum.** `ops::matmul`,
+  `matmul_batched`, `transpose` and `sum_cols` get clauses of the same three parts. `matmul`: with m, k and n read
+  off the operands' dimensions as the `if`s on `trans_a` and `trans_b` choose them (`op_rows`, `op_cols` in
+  `specs/Calculus/Gemm.antt`), every element on the CPU is the float of its fold from +0, one fused multiply-add per
+  term whose rounded factor is not 0, and under `CellHyp` within (k + 1) 2^-23 of the size of its terms plus 2^-149
+  (k + 1 + Σ |op(B)|) of the exact product (`GemmFold`, `GemmClose` at alpha 1.0 and beta 0.0, all four layouts);
+  with beta 0.0 the old values are never read, so the clause holds for any list in their place. `matmul_batched`:
+  the same for every batch item (`BatchFold`, `BatchClose`), b's stride k n for a 3-d `b` and 0 for a shared 2-d
+  one. `transpose`: entry (b, j, i) of the result is x's entry (b, i, j), the same float (`TransposedBatched`, one
+  batch item for a 2-d `x`). `sum_cols`: for at most 2^20 rows of finite values at most 2^50 in size, every element
+  is finite and within rows 2^-24 of the sum of the magnitudes, plus rows 2^-149, of its column's exact sum
+  (`TermsHyp`, `ColsSum`). The default tactic proves `transpose` and `sum_cols` alone; `proofs/OpsMatMul.antt`
+  answers the products (the `if` arms' dimensions, the kernel's fold moved onto the op's lists, `ginit_zero`,
+  `close_fold`, `close_batch`). The code of the operations is unchanged.
 
 ## What is not proved yet, and how it is covered instead
 

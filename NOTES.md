@@ -44,4 +44,13 @@
   way.dim*.ensures.value.1); matmul_batched's `if-ndim-eq3` has `is : ¬ (ndim.result ≡ 3)` in its inr arm.
 - Products `A × B × C` project flat: `.0`, `.1`, `.2` (not `.1.0`); `let (a, b, c) = fact in` works.
 - matmul's lengths (os M N, xs M K, ys K N): `grind default_tactic` with the lets in scope.
-- Full ./dev.sh: rt_tensor passes.
+- Full ./dev.sh: rt_tensor passes; CRATE=rt_nn ./dev.sh passes; ./hostbuild.sh: exit=0, 4 suites PASSED, 51 + 51.
+- Then: `cs` bound with xs ys os in both product clauses (one shape for both); matmul_batched got lengths too
+  (xs B (M K); per ndim case os B (M N), ys B (K N) or K N for a shared b), all `grind default_tactic` with the
+  lets in scope. Negative test: `length ys ≡ K N + 1` in the shared case is refused by grind (so the facts in
+  scope are not contradictory and the grind calls really check).
+- Doc comments say what is stated: d1/d2/d3 give ndim, numel and rows only (no dims), so the clauses state
+  `result.shape.ndim`, `.rows`, `.numel`, not `result.shape ≡ ...`.
+- Not touched (other owners): lib.rt's reshape_ (the shared-B backward reshapes around sum_cols), shape.rt's d2/d3
+  (they do not state dims).
+- PROVING.md bullet appended after "Backward residuals, the linear family".
