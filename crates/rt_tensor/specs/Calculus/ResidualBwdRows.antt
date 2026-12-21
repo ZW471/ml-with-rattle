@@ -9,19 +9,23 @@ from native.Nat use div-add-mod', mod-lt
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
 from native.List use drop, get_elem?, get_or, length, take
 from native.Rat use mul-inv_of_pos, nat_mono
-from RattleFloats.Ieee use Float, binary32
+from RattleFloats.Ieee use Float, binary32, fin
+from RattleFloats.Proofs.FloatOps use val-zero
 use RattleFloats.Ieee as F
 from RattleFloats.Rounds use RoundsWithin, bit, real
 from RattleFloats.Value use IsFinite, largest, least_normal, underflow_error, unit_error, val
-from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_reflects
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_mono, rat_nonneg, rat_reflects
+from reals.Rational.RatLaws use //_nonneg
 from RattleFloats.Proofs.Sizes use rat-abs
 from RattleIntegers.Integer use pos, positive_part, ℤ
+from RattleFloats.Proofs.Rounds use RoundsWithin-of_Rounds
+from RattleFloats.Rounds use Rounds
 use RattleFloats.Solve.Rat as SR
 from RattleFloats.Solve.Real use ℝ_algebra, alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
 from reals.Analysis.Exp use exp
-from reals.Field.CompleteField use abs, inv, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.CompleteField use abs, inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from reals.Field.FieldLaws use mul-inv, mul_nonneg, ≤_trans
 from reals.Field.Size use whole_nonneg
 from reals.Field.Sum use sum, sum_nonneg
@@ -42,7 +46,7 @@ from Rattle.rt_tensor.specs.Calculus.NodesUnary use UnaryView
 from Rattle.rt_tensor.specs.Calculus.PerturbRows use CESpec, GluSpec, SoftmaxSpec, abs_ge, abs_le, abs_nonneg, abs_one, ce_prob_at, glu_grad_a, glu_grad_b, sig_abs, sig_le_one, sig_nonneg, inv_whole_abs, mul_le, mul_sz, sm_abs, sum-sub
 from Rattle.rt_tensor.specs.Calculus.SoftmaxGrad use SoftmaxRowsGrad, SoftmaxRowsHyp, entry, row_of
 from Rattle.rt_tensor.specs.Calculus.ResidualBwdRowsBase use elem0, elem_at, mul_close, real_le, row_get, row_len, rw_close, saved_bwd, tri, scale_diff, sum_abs_le_n, sum_le_n, zf
-from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm, GluElement, Tame
+from Rattle.rt_tensor.specs.Calculus use CrossEntropyElement, CrossEntropyTerm, GluElement, Nearly, Tame
 
 -- ---- 0. small bounds
 
@@ -616,18 +620,66 @@ pub unary_bwd_gen : (S : NodeSem) (n : ℕ) (D : ℝ → Type 0) (Gd : ℝ → T
         → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - f' (vals (ls 0) i) h k) ≤ E))
     → Within (vals dout) n G → G * FB ≤ rat (Q.nat (2 ^ 120))
     → BwdRes S ls dout 0 gs (un_err G FB E)
-unary_bwd_gen S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fin hdv wd hb dm sm c l =
+unary_bwd_gen S n D Gd f f' V P ls dout gs G FB E lx ld lg cl fd hdv wd hb dm sm c l =
     let ln : c <ℕ n = subst (λ m. c <ℕ m) (V.size_in 0) l in
     let El = cl c (get_or dout c zf) (get_or (ls 0) c zf) (get_or gs c zf)
       (elem_at dout c (subst (λ m. c <ℕ m) (sym ld) ln)) (elem_at (ls 0) c (subst (λ m. c <ℕ m) (sym lx) ln))
       (elem_at gs c (subst (λ m. c <ℕ m) (sym lg) ln)) in
     let H = hdv c El.0 (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln) ln El.1 in
-    let er : get_or gs c zf ≡ F.mul binary32 (get_or dout c zf) El.0 = El.2 (fin c ln) H.0 in
+    let er : get_or gs c zf ≡ F.mul binary32 (get_or dout c zf) El.0 = El.2 (fd c ln) H.0 in
     let P0 : abs (real (get_or dout c zf) * real El.0) ≤ G * FB = mul_le _ _ G FB (wd c ln) H.1 in
-    let M = mul_close (get_or dout c zf) El.0 (G * FB) (fin c ln) H.0 P0 hb in
+    let M = mul_close (get_or dout c zf) El.0 (G * FB) (fd c ln) H.0 P0 hb in
     let T : abs (real (get_or dout c zf) * real El.0 - real (get_or dout c zf) * f' (vals (ls 0) c) (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln))
           ≤ G * E = scale_diff _ _ _ G E (wd c ln) H.2 in
     subst (λ z. abs (vals gs c - z) ≤ un_err G FB E) (sym (V.vjp (ins_of ls) dm sm (vals dout) 0 c ln))
       (subst (λ z. abs (real z - real (get_or dout c zf) * f' (vals (ls 0) c) (V.dom_at (ins_of ls) dm c ln) (V.sm_at (ins_of ls) sm c ln))
                    ≤ un_err G FB E) (sym er)
         (tri _ _ _ _ _ M.1 T))
+
+-- ---- 5. derivative values: exact, rounded, or within a mixed bound
+
+-- the constants the exact derivatives return: 1, -1 and +0
+pub real_one : real (fin false 1 (pos 0)) ≡ 𝟙
+unfolding val
+real_one = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+pub real_m1 : real (fin true 1 (pos 0)) ≡ neg 𝟙
+unfolding val
+real_m1 = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+pub real_z : real (fin false 0 (pos 0)) ≡ 𝟘
+real_z = ap rat (val-zero false (pos 0)) ∙ to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- a derivative value equal to a finite constant of the exact derivative's value y
+pub exact_dv : (d c : Float) (y FB : ℝ) → d ≡ c → IsFinite c → real c ≡ y → abs y ≤ FB
+    → IsFinite d × (abs (real d) ≤ FB) × (abs (real d - y) ≤ 𝟘)
+exact_dv d c y FB e F r h =
+    (subst (λ z. IsFinite z) (sym e) F,
+     subst (λ z. abs (real z) ≤ FB) (sym e) (subst (λ z. abs z ≤ FB) (sym r) h),
+     subst (λ z. abs (real z - y) ≤ 𝟘) (sym e)
+       (subst (λ z. abs (z - y) ≤ 𝟘) (sym r) (lin (abs_le (y - y) 𝟘 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)))
+
+-- a derivative value within a part in 2^e of y, with |y| ≤ M well inside binary32
+pub rw_dv : (e : ℕ) (d : Float) (y M : ℝ) → RoundsWithin binary32 e y d → abs y ≤ M → (𝟙 + rat (bit e)) * M ≤ rat (largest binary32)
+    → IsFinite d
+      × (abs (real d) ≤ M + ((rat (bit e) + rat (unit_error binary32) + rat (bit e) * rat (unit_error binary32)) * M + rat (underflow_error binary32)))
+      × (abs (real d - y) ≤ (rat (bit e) + rat (unit_error binary32) + rat (bit e) * rat (unit_error binary32)) * M + rat (underflow_error binary32))
+rw_dv e d y M R hy hM =
+    let b0 : ◌≤◌ {R = ℝ} 𝟘 (rat (bit e)) = rat_nonneg (bit e) (//_nonneg _ _) in
+    let b1 : ◌≤◌ {R = ℝ} 𝟘 (𝟙 + rat (bit e)) = lin b0 (reify atom) unfold follows in tt in
+    let c0 : ◌≤◌ {R = ℝ} 𝟘 (rat (bit e) + rat (unit_error binary32) + rat (bit e) * rat (unit_error binary32)) = lin b0 (reify atom) unfold follows in tt in
+    let (F, B) = rw_close e y d R (lin (hM & b1 ✕ hy) (reify atom) unfold follows in tt) in
+    let E : abs (real d - y) ≤ (rat (bit e) + rat (unit_error binary32) + rat (bit e) * rat (unit_error binary32)) * M + rat (underflow_error binary32) =
+      lin (B & c0 ✕ hy) (reify atom) unfold follows in tt in
+    let (p1, p2) = abs_ge y in
+    let (q1, q2) = abs_ge (real d - y) in
+    (F, abs_le _ _ (lin (p1 & q1 & hy & E) (reify atom) unfold follows in tt) (lin (p2 & q2 & hy & E) (reify atom) unfold follows in tt), E)
+
+-- a derivative value within ε c + τ of y (`Nearly`), with c ≤ C and |y| ≤ M
+pub nearly_dv : (ε τ : Q.ℚ) (cz y : ℝ) (d : Float) (C M : ℝ) → Nearly ε τ cz y d → cz ≤ C → abs y ≤ M → ◌≤◌ {R = ℝ} 𝟘 (rat ε)
+    → IsFinite d × (abs (real d) ≤ M + (rat ε * C + rat τ)) × (abs (real d - y) ≤ rat ε * C + rat τ)
+nearly_dv ε τ cz y d C M N hc hy e0 =
+    let E : abs (real d - y) ≤ rat ε * C + rat τ = lin (N.1 & e0 ✕ hc) (reify atom) unfold follows in tt in
+    let (p1, p2) = abs_ge y in
+    let (q1, q2) = abs_ge (real d - y) in
+    (N.0, abs_le _ _ (lin (p1 & q1 & hy & E) (reify atom) unfold follows in tt) (lin (p2 & q2 & hy & E) (reify atom) unfold follows in tt), E)

@@ -78,6 +78,7 @@ pub mod Residual
 pub mod ResidualBwdRowsBase
 pub mod ResidualBwdRows
 pub mod ResidualBwdRowsLn
+pub mod ResidualBwdRowsUnary
 
 -- -1.0
 abbrev pub minus_one : Float
