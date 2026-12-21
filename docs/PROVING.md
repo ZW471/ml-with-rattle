@@ -50,6 +50,7 @@ to return valid values of its types, and not to exit.
 | The backward formulas are derivatives | **Proved** over the reals for every unary op, GLU, a softmax row, a cross-entropy row, a LayerNorm row and one head of attention, coordinate by coordinate and along any differentiable curve of the inputs | `crates/rt_tensor/specs/Calculus/`: each backward formula, read over AnTT's real numbers, is proved to be the derivative of its forward formula (`DerivAt` from `reals.Analysis`), with the kinks of ReLU, `abs` and clamp excluded; `Curves.antt` restates every op along a curve of all its inputs at once (the form that composes through a graph) and composes two layers; `Attention.antt` does the same for attention's dQ, dK and dV; the build checks these theorems |
 | `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants, whose parameters are leaves and whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
+| `powf`'s derivative is sharp where its exponent is exact | **Proved**, and in general within a part of the exponent's own rounding error | `DerivModel`'s `Pow` case, for a positive `x`, a `p0` of magnitude at most `2^10` and a finite result, each part plus `2^-139`: within a part in `2^22` of `p0 x^e` for the exponent `e = fl(p0 - 1)` that the kernel computes; within a part in `2^22` of the derivative `D = p0 x^(p0 - 1)` itself where `e = p0 - 1`, which holds for every whole `p0` of magnitude at most `2^23` and every `p0` from 1/2 to `2^23` (`specs/Calculus/PowExponent.antt`); within `(4 + 301 abs(p0 - 1)) 2^-24` of `D` relatively for any `p0`; and, as before, within `2^-5` of `D` relatively. Proved from the library's `powf` clause and two roundings (`proofs/PowDerivative.antt`) |
 | The GLU, cross-entropy, softmax, LayerNorm and attention backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd` and `attention_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`, `AttnGradFull`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; for attention with `t` tokens and heads of `dh` columns, every query and key gradient within `(6 t + 3 dh + 15) 2^-24` of the size of its terms and every value gradient within `(2 t + 2) 2^-24` of the size of its terms, each plus an underflow part, of the bilinear maps `dS K`, `dS^T Q` and `P^T G` with `dS` the softmax backward of the saved weights; proved through loop invariants over the rows and columns (and, for attention, over the batch items, heads and query rows) and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`; for attention its general form `dot_gen`, `proofs/AttentionSums.antt`) |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
@@ -237,10 +238,11 @@ relation between each kernel's f32 result and its real formula. Both are checked
   has); for the Rsqrt derivative that `x` is normal and at most `2^124`, and for `-1 / (x * x)` that
   `2^-63 ≤ |x| ≤ 2^63`, so that no intermediate product leaves the normal range, where a rounding's error
   is relative. `powf`'s derivative `p0 * x.powf(p0 - 1.0)` rounds its exponent before `powf` sees it,
-  which moves the result by the factor `x^(fl(p0 - 1) - (p0 - 1))`, so its clause is a `Nearly` with a
-  coarse budget: for `x > 0`, `|p0| ≤ 2^10` and a finite result, within `2^-5 |D| + 2^-139` of the real
-  derivative `D = p0 x^(p0 - 1)` (`proofs/PowDerivative.antt`; the bound the proof reaches is about 0.018
-  relative, from `2^-24 |p0 - 1| |ln x|` with `|ln x| ≤ 150 ln 2`). `unary_bwd`'s clause
+  which moves the result by the factor `x^(fl(p0 - 1) - (p0 - 1))`, so its clause is a set of `Nearly`
+  bounds (the bullet on `powf` below): for `x > 0`, `|p0| ≤ 2^10` and a finite result, within
+  `2^-22 |D| + 2^-139` of the real derivative `D = p0 x^(p0 - 1)` wherever the exponent `p0 - 1.0` is
+  exact (every whole `p0`, every `p0` from 1/2 up), and within `(4 + 301 |p0 - 1|) 2^-24 |D| + 2^-139`
+  of it for any `p0`, which is at most `2^-5` (`proofs/PowDerivative.antt`). `unary_bwd`'s clause
   (`BackwardElement`) says that every element of `dx` is the IEEE product of the upstream gradient and
   a value `d` that `DerivModel` describes. Every one of the eighteen unary ops has both clauses. The
   error analyses are in
@@ -248,6 +250,25 @@ relation between each kernel's f32 result and its real formula. Both are checked
   `proofs/Reals.antt` (bounds on `exp`, `tanh` and the sigmoid over the reals), `proofs/Chains.antt`
   (the sqrt step and the three cancellation chains), `proofs/Steps.antt` (a step's value), and the goal
   answers in `proofs/SigmoidKernel.antt`, `ForwardCompound.antt` and `DerivCompound.antt`.
+- **`powf`'s derivative, sharp.** The kernel computes `p0 * x.powf(p0 - 1.0)`: the exponent is
+  rounded to `e = fl(p0 - 1)` (`pow_exponent` in `specs/Calculus/PowExponent.antt`), the library's `powf`
+  is within a part in `2^52` of `x^e` and rounds, and the product with `p0` rounds once more.
+  `DerivModel`'s `Pow` case has four parts, for a finite `x > 0`, a finite `p0` with `|p0| ≤ 2^10` and a
+  finite result `r`, with `D = p0 x^(p0 - 1)`, each with `2^-139` for the underflow of the two roundings:
+  `r` is within `2^-5 |D|` of `D` (the bound kept from before; the proof reaches about 0.018, from the
+  exponent's error of at most `1026 2^-24` and `|ln x| ≤ 150`); against the exponent the kernel computes
+  it is sharp, within `2^-22 |p0 x^e|` of `p0 x^e` (`pow_value_err`: `2^-23` and a little more);
+  where that exponent is exact, `val e = val p0 - 1`, it is within `2^-22 |D|` of `D` itself; and for
+  any such `p0` it is within `(4 + 301 |p0 - 1|) 2^-24 |D|` of `D` (`pow_deriv_err_gen`: the same chain
+  as the first part with the exponent's error kept as `2^-24 |p0 - 1|` plus the underflow error). The
+  exponent is exact whenever `p0 - 1` is a value of binary32 (`pow_exponent_of`), in particular for
+  every whole `p0` with `|p0| ≤ 2^23` (`pow_exponent_whole`) and every `p0` from `1/2` to `2^23`
+  (`pow_exponent_half`, Sterbenz's argument: `p0 - 1` is a whole number of the finer of the steps of
+  `p0` and of 1, and at most `p0` in size). Those lemmas are in `specs/` so that another crate can use
+  them; `pow_deriv_whole` and `pow_deriv_half` in `proofs/PowDerivative.antt` show the use, so a caller
+  with `x^2`, `x^3`, `x^-1` or `x^0.5` gets the part in `2^22`. For other exponents, such as `0.1` or
+  `-0.7`, `p0 - 1.0` is inexact, and the factor `x^(e - (p0 - 1))` is the kernel's own error, which the
+  last part bounds.
 - **Two row kernels, element by element.** `glu_bwd`'s loop body is the helper `glu_elem_bwd(a, b, d)
   -> (d * s, d * a * s * (1.0 - s))` with `s = sigmoid(b)`, the same operations in the same order; its
   clause `GluElement` says that for a tame `b` and a finite nonzero `d` the first gradient is within a
@@ -389,8 +410,11 @@ relation between each kernel's f32 result and its real formula. Both are checked
 
 ## What is not proved yet, and how it is covered instead
 
-- **The ranges.** `powf`'s derivative has a clause, but a coarse one (2^-5 relative): the kernel's
-  rounded exponent, not the proof, is what limits it. The row kernels' and attention's clauses hold
+- **The ranges.** `powf`'s derivative is within a part in `2^22` of the derivative only where its
+  exponent `p0 - 1.0` is exact (every whole `p0`, every `p0` from 1/2 up); for other exponents the
+  kernel's rounded exponent moves the result by up to `301 |p0 - 1| 2^-24` relatively, and the clause
+  says that much: the kernel, not the proof, is what limits it. Its clauses assume `|p0| ≤ 2^10` and a
+  finite result. The row kernels' and attention's clauses hold
   under stated ranges (at most `2^20` columns and tokens, inputs below `2^50` for softmax, `2^20` for
   LayerNorm, `2^15` for attention's tokens and output gradients with weights at most 1 and a scale at most
   `2^10`), which every model here meets by a wide margin; outside them nothing is claimed. The attention

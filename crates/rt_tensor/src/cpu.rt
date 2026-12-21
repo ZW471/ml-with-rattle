@@ -204,8 +204,10 @@ fn un_scalar(op: UnOp, x: f32, p0: f32, p1: f32) -> f32
 /// are the derivatives), in the same ways as `un_scalar`'s, and for the three formulas with a
 /// cancellation (`1.0 - t * t`, `s * (1.0 - s)`, `s * (1.0 + x * (1.0 - s))`) as a mixed
 /// absolute-and-relative bound (`Nearly`). Pow's `p0 * x.powf(p0 - 1.0)` rounds its exponent before
-/// `powf` sees it, so its clause is a `Nearly` as well: within 2^-5 relatively plus 2^-139 for a positive
-/// `x`, `|p0| <= 2^10` and a finite result (`proofs/PowDerivative.antt`).
+/// `powf` sees it, so its clause is stated with `Nearly` as well, for a positive `x`, `|p0| <= 2^10` and a
+/// finite result, each part plus 2^-139: within a part in 2^22 of `p0 * x^e` for the rounded exponent `e`,
+/// and of the derivative itself where `e` is exact (every whole `p0`, every `p0` from 0.5 up); in general
+/// within `(4 + 301 |p0 - 1|) 2^-24` of the derivative, at most 2^-5 (`proofs/PowDerivative.antt`).
 #[inline(always)]
 #[never_panics]
 fn un_deriv(op: UnOp, x: f32, p0: f32, p1: f32) -> f32

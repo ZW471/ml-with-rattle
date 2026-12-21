@@ -51,6 +51,7 @@ pub mod NodesRows
 pub mod NodesFlow
 pub mod Attention
 pub mod AttentionBwd
+pub mod PowExponent
 
 -- -1.0
 abbrev pub minus_one : Float
@@ -80,12 +81,18 @@ SigmoidModel x r =
 -- What `un_deriv op x p0 p1` returns: `r` against the derivative of `op` at `x`. Four kinds of relation:
 -- exact (the piecewise ops and the constants), correctly rounded (`Rounds`: one rounding of an exact
 -- value), within a part in 2 ^ e (`RoundsWithin`: the rounding of a rational that near), and `Nearly`
--- for the formulas with a cancellation. Pow's derivative `p0 * x.powf(p0 - 1.0)` is a `Nearly` too, for
--- a different reason: its exponent is rounded before `powf` sees it, and fl (p0 - 1) moves x ^ (p0 - 1) by
--- the factor exp ((fl (p0 - 1) - (p0 - 1)) log x), which no part in 2 ^ 52 bounds. For a positive x, a
--- finite p0 with |p0| ≤ 2 ^ 10 (so the exponent's error is at most 1026 / 2 ^ 24, and |log x| ≤ 150 for a
--- value of binary32) and a finite result, the result is within 2 ^ -5 of p0 x ^ (p0 - 1) relatively (the
--- bound proved is about 0.0184), plus 2 ^ -139 for the underflow of `powf`'s and the product's roundings.
+-- for the formulas with a cancellation. Pow's derivative `p0 * x.powf(p0 - 1.0)` is stated with `Nearly`
+-- too, for a different reason: its exponent is rounded before `powf` sees it, e = fl (p0 - 1)
+-- (`Calculus.PowExponent.pow_exponent`), and e moves x ^ (p0 - 1) by the factor exp ((e - (p0 - 1)) log x),
+-- which no part in 2 ^ 52 bounds. For a positive x, a finite p0 with |p0| ≤ 2 ^ 10 and a finite result,
+-- four statements hold, each with 2 ^ -139 for the underflow of `powf`'s and the product's roundings: for
+-- any such p0 the result is within 2 ^ -5 of the derivative D = p0 x ^ (p0 - 1) relatively (the bound
+-- proved is about 0.0184: the exponent's error is at most 1026 / 2 ^ 24, and |log x| ≤ 150 for a value of
+-- binary32); against the exponent the kernel computes it is sharp, within a part in 2 ^ 22 of p0 x ^ e
+-- (`powf`'s part in 2 ^ 52 and two roundings); where that exponent is exact, e = p0 - 1 (every whole p0
+-- of size at most 2 ^ 23 and every p0 from 1 / 2 to 2 ^ 23, `Calculus.PowExponent`), it is that close to
+-- D itself; and in general it is within (4 + 301 |p0 - 1|) 2 ^ -24 of D relatively, with the exponent's error
+-- kept as 2 ^ -24 |p0 - 1| rather than its worst case.
 abbrev pub DerivModel : UnOp → Float → Float → Float → Float → Type 0
 DerivModel UnOp.Neg p0 p1 x r = r ≡ minus_one
 DerivModel UnOp.Exp p0 p1 x r = IsFinite x → RoundsWithin binary32 52 (Exp.exp (real x)) r
@@ -110,6 +117,12 @@ DerivModel UnOp.AddScalar p0 p1 x r = r ≡ one
 DerivModel UnOp.Pow p0 p1 x r =
     IsFinite x → IsFinite p0 → (h : 𝟘 < real x) → Q.◌≤◌ (Q.abs (val p0)) (Q.nat (2 ^ 10)) → IsFinite r
     → Nearly (bit 5) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
+      × Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real (F.sub binary32 p0 one))))
+          (real p0 * pow (real x) h (real (F.sub binary32 p0 one))) r
+      × (val (F.sub binary32 p0 one) ≡ Q.◌-◌ (val p0) Q.𝟙
+          → Nearly (bit 22) (bit 139) (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r)
+      × Nearly (Q.◌*◌ (Q.◌+◌ (Q.nat 4) (Q.◌*◌ (Q.nat 301) (Q.abs (Q.◌-◌ (val p0) Q.𝟙)))) (bit 24)) (bit 139)
+          (abs (real p0 * pow (real x) h (real p0 - 𝟙))) (real p0 * pow (real x) h (real p0 - 𝟙)) r
 DerivModel UnOp.Clamp p0 p1 x r =
     IsFinite x → IsFinite p0 → IsFinite p1
     → (real p0 < real x → real x < real p1 → r ≡ one) × (real x < real p0 → r ≡ plus_zero) × (real p1 < real x → r ≡ plus_zero)
