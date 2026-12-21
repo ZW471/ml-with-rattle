@@ -79,6 +79,7 @@ pub mod ResidualGlue
 pub mod ResidualUnary
 pub mod ResidualMatMul
 pub mod ResidualLinear
+pub mod ResidualRows
 
 -- -1.0
 abbrev pub minus_one : Float

@@ -173,3 +173,8 @@ softmax_causal_sem-n x rows cols s = refl
 pub softmax_causal_sem-nin : (x rows cols : ℕ) (s : ℝ) (q : ℕ) → (softmax_causal_sem x rows cols s).nin q ≡ rows *ℕ cols
 unfolding softmax_causal_sem
 softmax_causal_sem-nin x rows cols s q = refl
+
+-- to unfold this is to unfold the constructor of this module (`ResidualRows` reads its forward formula)
+unfoldable pub causal_open : Unit {0}
+unfolding softmax_causal_sem
+causal_open = tt
