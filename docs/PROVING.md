@@ -51,6 +51,7 @@ to return valid values of its types, and not to exit.
 | `backward` computes the gradient of the loss | **Proved** over the reals, for every operation but a causal softmax row and a `permute4` other than `[0, 2, 1, 3]` | `crates/rt_nn/specs/Chain.antt`'s `graph_chain_rule`: for a graph with the arena's invariants, whose parameters are leaves and whose nodes' shapes agree with their operations, along any differentiable curve of the parameters (inputs fixed, every other node its operation's real formula on its inputs, divisors and logarithms' arguments in their domains, ReLU, `abs` and clamp away from their kinks at the point), the loss has the derivative that the gradients `backward` leaves on the parameters give, dotted with the parameters' velocities. The gradients are those of a real model of `backward`'s walk (`Arena.antt`'s `bwd`: the seed on the loss, the nodes from the loss down, each handing its inputs the local gradients of `Nodes*.antt`), and `backward`'s loop invariant carries that model's invariant (`ChainAt`), so the build checks the induction along the loop itself; the float tensors are related to the real model only by the kernels' clauses above |
 | The unary kernels compute those formulas | **Proved** for all 18 unary ops, both ways, with a stated rounding error each | `un_scalar` and `un_deriv` carry clauses (`ForwardModel`, `DerivModel`) that say, op by op, how the f32 result relates to the real formula: exactly, as the correctly rounded value, within a part in 2^e, or (where a subtraction cancels, and for `powf`'s rounded exponent) a mixed absolute-and-relative bound; `unary_bwd` is proved to write the rounded product of the upstream gradient and that derivative value in every element |
 | The GLU, cross-entropy, softmax, LayerNorm and attention backward kernels compute their formulas | **Proved**, element by element, for the whole slice | `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`, `layernorm_rows_bwd` and `attention_bwd` carry clauses (`GluElement`, `CrossEntropyElement`, `SoftmaxRowsGrad`, `LayerNormBwdElement`, `AttnGradFull`) on every element they write: within a part in 2^21 of `d σ(b)` and a mixed bound for `d a σ(b)(1 - σ(b))`; within a part in 2^22 of `dout / rows * (p - [c = label])`; for a softmax row of `n` columns, within `(n + 4) 2^-23` of the size of the terms of `s y_c (g_c - Σ_j g_j y_j)` plus an underflow part; for a LayerNorm row, within `(n + 10) 2^-23` of the size of the terms of `rs (g_c - mean g - xhat_c mean (g xhat))` plus an underflow part; for attention with `t` tokens and heads of `dh` columns, every query and key gradient within `(6 t + 3 dh + 15) 2^-24` of the size of its terms and every value gradient within `(2 t + 2) 2^-24` of the size of its terms, each plus an underflow part, of the bilinear maps `dS K`, `dS^T Q` and `P^T G` with `dS` the softmax backward of the saved weights; proved through loop invariants over the rows and columns (and, for attention, over the batch items, heads and query rows) and a proved bound on the rounded sum of `n` floats (`proofs/Sums.antt`; for attention its general form `dot_gen`, `proofs/AttentionSums.antt`) |
+| The LayerNorm forward, `modulate` and its condition gradient compute their formulas | **Proved**, element by element, under stated ranges | `layernorm_rows`, `modulate` and `modulate_bwd_cond` (and `sum_all`, whose clause names its lane-wise order) carry clauses on every value they write: each is the IEEE result of the kernel's own operations, and for finite inputs of magnitude at most 2^20, rows and token counts of at most 2^20 and a normal `eps` of magnitude at most 2^20, within a stated mixed bound of the exact formula: the mean, 1 / sqrt(variance + eps) and (x - mean) / sqrt(variance + eps) of a LayerNorm row, x (base + scale) + shift for `modulate`, and the token sums of g x and of g for its condition gradient (a position in both windows excepted); "Derivatives" below has the bounds |
 | Proving does not change the measured performance | **Checked** | The GPU path is unchanged. The proved builds link a verdict image of their own; run back to back on one GPU, the proved GPT and MLP binaries time the same within noise, and the CPU-only MLP path runs 3 to 5% slower. The CPU GEMM is unchanged except that its thread-count heuristic uses saturating multiplication |
 
 So the claim the README makes is: *every line of Rattle in this repository is proved memory-safe by the
@@ -337,6 +338,41 @@ relation between each kernel's f32 result and its real formula. Both are checked
   its lists) and `AttentionKernelMath.antt`. What the clause does not say: nothing when `d < h` (then
   `d = 0` by the kernel's divisibility contract, every slice is empty and the clause holds vacuously), and
   nothing outside the stated ranges, which every model here meets by a wide margin.
+- **The LayerNorm forward, `modulate` and its condition gradient.** `sum_all` sums in its own order, eight
+  lanes over every eighth element, the lanes folded in turn from -0, then the elements past the last block
+  of eight; `simd_sum` (`specs/Calculus/LaneSum.antt`) is that order, and `sum_all`'s clause says its result
+  is that fold. `proofs/LaneSumErr.antt` bounds it with one induction for any tree of rounded additions
+  (`Acc`: a finite float within `(G_d - 1) A + G_d c 2^-150` of an exact sum `S` with `|S| ≤ A`, `G_d = (1 +
+  u)^d`): for `n ≤ 2^20` finite terms of magnitude at most `2^20` the sum is finite and within `2 (n + 8) u
+  Σ|x_j| + 2 (n + 8) 2^-150` of the exact sum. `layernorm_rows`'s row body is the helper `layernorm_row`
+  (the same operations in the same order; the variance loop indexes the row instead of iterating over it),
+  whose clauses say that the mean, rstd and every output are the IEEE results of the kernel's operations
+  (`FloatRow`) and how far they are from the exact formulas (`RowClose`, `specs/Calculus/LayerNormFwd.antt`).
+  For a row of `1 ≤ n ≤ 2^20` finite inputs of magnitude at most `2^20` (`RowHyp`), the mean is finite and
+  within `(n + 9) 2^-23 a + 2^-145` of `m = Σx_j / n`, where `a = Σ|x_j| / n` (`MeanClose`). With `eps`
+  finite and `2^-126 ≤ eps ≤ 2^20` (`EpsHyp`: a normal float), rstd is finite and within `(n + 12) 2^-23 R (1 +
+  (a R)^2) + 2^-100 R^3` of `R = 1 / sqrt(V + eps)`, `V = Σ(x_j - m)^2 / n` (`RstdClose`; the term `(a R)^2` is
+  the mean's rounding error squared in the variance, which matters when the row is nearly constant: `a R` is
+  the ratio of the mean magnitude to the deviation), and output `c` is finite and within `(3n + 32) 2^-23
+  (|x_c| + a) R (1 + (a R)^2) + 2^-96 (1 + |x_c| + a) (1 + R + R^3)` of `(x_c - m) R` (`OutClose`). The kernel's
+  clause gives these for every row's `mean`, `rstd` and outputs. The real part works with AnTT's `inv_sqrt`
+  over the rationals and two lemmas proved here: a relative change `ρ ≤ 1/4` of the argument changes `1 /
+  sqrt` by at most `2/3 ρ` of itself, and growing the argument by `e^2` lowers it by at most `e^2 R^3 / 2`
+  (`proofs/LayerNormFwdReal.antt`); the chain is `proofs/LayerNormFwdErr.antt`, `LayerNormFwdSteps.antt` and
+  `LayerNormFwdValues.antt`, the row's loops `LayerNormFwdRow.antt` and the kernel's lifting
+  `LayerNormFwdRows.antt`. `modulate` writes `x (base + cs) + shift`, three roundings (`shift` is the literal
+  `0.0` without a shift window); its clause `ModOut` (`specs/Calculus/Modulate.antt`) gives every element's
+  IEEE equation and, for finite inputs of magnitude at most `2^20` (`ModHyp`), a value within `2^-22 (|x|
+  (|base| + |cs|) + |shift|) + 2^-148 (1 + |x|)` of the exact `x (base + cs) + shift`; its three loops carry
+  the outputs written so far in the order of their flat index (`proofs/ModulateErr.antt`,
+  `ModulateKernel.antt`). `modulate_bwd_cond`'s body for one batch item is the helper `modulate_bwd_row`;
+  the kernel's clause says that a position of the scale window that is not also in the shift window holds
+  the fold over the tokens of the rounded products `g x` (`ScaleGrad`: for `t ≤ 2^20` tokens and finite `g`,
+  `x` of magnitude at most `2^20`, finite and within `(t + 1) 2^-23 Σ|g x| + t 2^-148` of `Σ g x`), a position of
+  the shift window only the fold of the `g` (`ShiftGrad`: within `t 2^-23 Σ|g| + t 2^-149` of `Σ g`), and a
+  position outside both windows `0.0` (`proofs/ModulateBwdErr.antt`, `ModulateBwdKernel.antt`). A position in
+  both windows, which overlapping windows would give and no model here uses, gets the two kinds of terms
+  interleaved and is not described; nor is a LayerNorm row with a subnormal `eps`.
 - **The whole graph.** `crates/rt_tensor/specs/Calculus/Arena.antt` proves the chain rule through an
   arena of nodes for any set of operations given in dot-product form: a node's semantics (`NodeSem`)
   names its inputs by position, its coordinate counts, its real forward and backward formulas, and the

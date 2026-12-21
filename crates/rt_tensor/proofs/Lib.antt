@@ -77,6 +77,27 @@ pub from Rattle.rt_tensor.crate.proofs.AttentionKernel use
 pub from Rattle.rt_tensor.crate.proofs.SoftmaxGrad use
     cpu-softmax_rows_bwd-loop-r-preserved, cpu-softmax_row_bwd-loop-c-init, cpu-softmax_row_bwd-loop-c-preserved,
     cpu-softmax_row_bwd-loop-c-2-preserved, cpu-softmax_row_bwd-returns
+pub mod LaneSumKernel
+pub from Rattle.rt_tensor.crate.proofs.LaneSumKernel use
+    cpu-sum_all-loop-i-init, cpu-sum_all-loop-i-preserved, cpu-sum_all-loop-i-2-init, cpu-sum_all-loop-i-2-preserved
+pub mod LaneSumErr
+pub mod LayerNormFwdErr
+pub mod LayerNormFwdReal
+pub mod LayerNormFwdSteps
+pub mod LayerNormFwdValues
+pub mod LayerNormFwdRow
+pub from Rattle.rt_tensor.crate.proofs.LayerNormFwdRow use
+    cpu-layernorm_row-loop-c-init, cpu-layernorm_row-loop-c-preserved, cpu-layernorm_row-loop-c-2-preserved,
+    cpu-layernorm_row-returns
+pub mod LayerNormFwdRows
+pub from Rattle.rt_tensor.crate.proofs.LayerNormFwdRows use cpu-layernorm_rows-loop-r-preserved, cpu-layernorm_rows-returns
+pub mod ModulateErr
+pub mod ModulateKernel
+pub mod ModulateBwdErr
+pub mod ModulateBwdKernel
+pub from Rattle.rt_tensor.crate.proofs.ModulateBwdKernel use cpu-modulate_bwd_row-loop-ti-init, cpu-modulate_bwd_row-loop-di-preserved,
+    cpu-modulate_bwd_cond-loop-bi-preserved
+pub from Rattle.rt_tensor.crate.proofs.ModulateKernel use cpu-modulate-loop-bi-preserved, cpu-modulate-loop-ti-preserved, cpu-modulate-loop-di-preserved
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rt_tensor.specs use product-append, product-take-1, product-take-2, product-take-3, product-take-4, sub-mul, mul-suc-le, le-mul_of_pos_left

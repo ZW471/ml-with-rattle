@@ -8,7 +8,8 @@
 //! fault would panic, so the proof is that no check can ever fire). Float values carry no claims beyond
 //! the two numeric clauses of `adam_step` and `row_loss` and the clauses of the unary and backward kernels
 //! (`un_scalar`, `un_deriv`, `unary_bwd`, `glu_bwd`, `cross_entropy_bwd`, `softmax_rows_bwd`,
-//! `layernorm_rows_bwd`, `attention_bwd` and their helpers), which `docs/PROVING.md` describes.
+//! `layernorm_rows_bwd`, `attention_bwd` and their helpers) and of `sum_all`, `layernorm_rows`, `modulate`,
+//! `modulate_bwd_cond` and their helpers, which `docs/PROVING.md` describes.
 
 use std::simd::prelude::*;
 use std::simd::StdFloat;
@@ -28,6 +29,10 @@ ghost { from Rattle.rt_tensor.specs.Calculus.Folds use fsum, prods };
 ghost { from RattleIeee.Float use Float };
 ghost { from RattleFloats.Ieee use rounded, binary32 };
 ghost { from reals.Rational.Rat use ℚ };
+ghost { from Rattle.rt_tensor.specs.Calculus.LaneSum use simd_sum };
+ghost { from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, RowGrad, ScaleGrad, ShiftGrad, Outside, OutsideShift };
+ghost { from RattleFloats.Ieee use of_bits };
+ghost { from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use FloatRow, RowClose, MeanClose, RstdClose, OutClose };
 
 const LANES: usize = 8;
 type F8 = f32x8;
@@ -629,9 +634,12 @@ pub fn reduce_mid_sum(out: &mut [f32], x: &[f32], outer: usize, mid: usize, inne
     }
 }
 
-/// The sum of every value.
+/// The sum of every value: eight lanes of every eighth element, folded in order, then the elements past the
+/// last block of eight one by one (`simd_sum` in `specs/Calculus/LaneSum.antt`).
 #[never_panics]
-pub fn sum_all(x: &[f32]) -> f32 {
+pub fn sum_all(x: &[f32]) -> f32
+    ensures { rounded binary32 result ≡ simd_sum x.now }
+{
     let n = x.len();
     let mut acc = F8::splat(0.0);
     let mut i = 0;
@@ -709,26 +717,46 @@ fn softmax_row_bwd(dxrow: &mut [f32], drow: &[f32], yrow: &[f32], cols: usize, s
     }
 }
 
-/// out = (x - mean) * rstd per row, with the statistics saved for the backward pass.
+/// One row of `layernorm_rows`: the mean (`sum_all`), the variance as a fold of the squared deviations, the
+/// reciprocal deviation rs and the outputs (x - mu) * rs. Its clauses (`specs/Calculus/LayerNormFwd.antt`) say
+/// that each is the IEEE result of those operations (`FloatRow`) and, for a row of at most 2^20 finite inputs of
+/// magnitude at most 2^20 and a normal eps of magnitude at most 2^20, how far each is from the exact mean,
+/// 1 / sqrt(variance + eps) and (x - mean) / sqrt(variance + eps) (`RowClose`).
+#[never_panics]
+fn layernorm_row(orow: &mut [f32], row: &[f32], cols: usize, eps: f32) -> (f32, f32)
+    requires { (length row.now ≡ cols) × (length orow.old ≡ cols) }
+    ensures { FloatRow row.now cols eps result.0 result.1 orow.new × RowClose row.now cols eps result.0 result.1 orow.new }
+{
+    let mu = sum_all(row) / cols as f32;
+    let mut var = 0.0f32;
+    for c in 0..cols {
+        let d = row[c] - mu;
+        var += d * d;
+    }
+    var /= cols as f32;
+    let rs = 1.0 / (var + eps).sqrt();
+    for c in 0..cols {
+        orow[c] = (row[c] - mu) * rs;
+    }
+    (mu, rs)
+}
+
+/// out = (x - mean) * rstd per row, with the statistics saved for the backward pass. The clause says that
+/// mean[r], rstd[r] and every element of row r of out have `layernorm_row`'s clauses on row r of x.
 #[never_panics]
 pub fn layernorm_rows(out: &mut [f32], mean: &mut [f32], rstd: &mut [f32], x: &[f32], rows: usize, cols: usize, eps: f32)
     requires { (length x.now ≡ rows * cols) × (length out.old ≡ rows * cols) × (length mean.old ≡ rows) × (length rstd.old ≡ rows) }
+    ensures {
+        ((r : ℕ) (mu : Float) → item_at mean.new r ≡ Some mu → MeanClose (between x.now (r * cols) (r * cols + cols)) cols mu)
+        × ((r : ℕ) (rs : Float) → item_at rstd.new r ≡ Some rs → RstdClose (between x.now (r * cols) (r * cols + cols)) cols eps rs)
+        × ((r c : ℕ) (v : Float) → c < cols → item_at out.new (r * cols + c) ≡ Some v
+            → OutClose (between x.now (r * cols) (r * cols + cols)) cols eps c v)
+    }
 {
     for r in 0..rows {
         let start = r * cols;
         let row = &x[start..start + cols];
-        let mu = sum_all(row) / cols as f32;
-        let mut var = 0.0f32;
-        for &v in row {
-            let d = v - mu;
-            var += d * d;
-        }
-        var /= cols as f32;
-        let rs = 1.0 / (var + eps).sqrt();
-        let orow = &mut out[start..start + cols];
-        for c in 0..cols {
-            orow[c] = (row[c] - mu) * rs;
-        }
+        let (mu, rs) = layernorm_row(&mut out[start..start + cols], row, cols, eps);
         mean[r] = mu;
         rstd[r] = rs;
     }
@@ -1386,10 +1414,17 @@ fn attention_row_bwd(dtokens: &mut [f32], dw: &mut [f32], tokens: &[f32], wrow: 
 }
 
 /// adaLN modulation: out[b, t, d] = x[b, t, d] * (base + cond[b, scale_at + d]) + cond[b, shift_at + d] for
-/// x [b, t, d] and a condition matrix cond [b, c]; `None` for `shift_at` means no shift.
+/// x [b, t, d] and a condition matrix cond [b, c]; `None` for `shift_at` means no shift. The clause (`ModOut` in
+/// `specs/Calculus/Modulate.antt`) says that every element is the IEEE result of those three operations and,
+/// for finite inputs of magnitude at most 2^20, within 2^-22 of the size of its terms (plus 2^-148 (1 + |x|)) of
+/// the exact x * (base + cond_scale) + cond_shift.
 #[never_panics]
 pub fn modulate(out: &mut [f32], x: &[f32], cond: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: Option<usize>, base: f32)
     requires { (length x.now ≡ b * t * d) × (length out.old ≡ b * t * d) × (length cond.now ≡ b * c) × (scale_at + d ≤ c) × ((s : ℕ) → shift_at ≡ Some s → s + d ≤ c) }
+    ensures {
+        (bi ti di : ℕ) (v : Float) → bi < b → ti < t → di < d → item_at out.new ((bi * t + ti) * d + di) ≡ Some v
+        → ModOut x.now ((bi * t + ti) * d + di) base cond.now (bi * c) scale_at shift_at di v
+    }
 {
     let mut base_index = 0;
     for bi in 0..b {
@@ -1408,11 +1443,45 @@ pub fn modulate(out: &mut [f32], x: &[f32], cond: &[f32], b: usize, t: usize, d:
     }
 }
 
+/// One batch item of `modulate_bwd_cond`: the token sums of dout * x into the scale window of drow and of dout
+/// into the shift window. The clause (`RowGrad` in `specs/Calculus/Modulate.antt`) says that a position of one
+/// window only holds the fold, from its old value, of that window's rounded terms, and the others keep theirs.
+#[never_panics]
+fn modulate_bwd_row(drow: &mut [f32], douts: &[f32], xs: &[f32], t: usize, d: usize, c: usize, scale_at: usize, shift_at: Option<usize>)
+    requires { (length douts.now ≡ t * d) × (length xs.now ≡ t * d) × (length drow.old ≡ c) × (scale_at + d ≤ c) × ((s : ℕ) → shift_at ≡ Some s → s + d ≤ c) }
+    ensures { RowGrad drow.old drow.new douts.now xs.now t d c scale_at shift_at }
+{
+    for ti in 0..t {
+        let dy = &douts[ti * d..(ti + 1) * d];
+        let xv = &xs[ti * d..(ti + 1) * d];
+        for di in 0..d {
+            let g = dy[di];
+            drow[scale_at + di] += g * xv[di];
+            if let Some(at) = shift_at {
+                drow[at + di] += g;
+            }
+        }
+    }
+}
+
 /// The gradient of `modulate` for the condition matrix, as a full [b, c] matrix: token sums of
-/// dout * x in the scale window, of dout in the shift window, zero elsewhere.
+/// dout * x in the scale window, of dout in the shift window, zero elsewhere. The clause says that a position of
+/// one window only holds the fold of its terms over the tokens (`ScaleGrad`, `ShiftGrad`: for at most 2^20 tokens
+/// and finite inputs of magnitude at most 2^20, within (t + 1) 2^-23, resp. t 2^-23, of the sum of the terms'
+/// magnitudes of the exact sum), and a position outside both windows holds 0.0.
 #[never_panics]
 pub fn modulate_bwd_cond(dcond: &mut [f32], dout: &[f32], x: &[f32], b: usize, t: usize, d: usize, c: usize, scale_at: usize, shift_at: Option<usize>)
     requires { (length x.now ≡ b * (t * d)) × (length dout.now ≡ b * (t * d)) × (length dcond.old ≡ b * c) × (scale_at + d ≤ c) × ((s : ℕ) → shift_at ≡ Some s → s + d ≤ c) }
+    ensures {
+        ((bi di : ℕ) (v : Float) → bi < b → di < d → OutsideShift shift_at (scale_at + di) d
+            → item_at dcond.new (bi * c + (scale_at + di)) ≡ Some v
+            → ScaleGrad (between dout.now (bi * (t * d)) (bi * (t * d) + t * d)) (between x.now (bi * (t * d)) (bi * (t * d) + t * d)) t d di v)
+        × ((bi a di : ℕ) (v : Float) → bi < b → shift_at ≡ Some a → di < d → Outside (a + di) scale_at d
+            → item_at dcond.new (bi * c + (a + di)) ≡ Some v
+            → ShiftGrad (between dout.now (bi * (t * d)) (bi * (t * d) + t * d)) (between x.now (bi * (t * d)) (bi * (t * d) + t * d)) t d di v)
+        × ((bi p : ℕ) (v : Float) → bi < b → p < c → Outside p scale_at d → OutsideShift shift_at p d
+            → item_at dcond.new (bi * c + p) ≡ Some v → v ≡ of_bits binary32 0)
+    }
 {
     fill(dcond, 0.0);
     if b == 0 {
@@ -1420,19 +1489,8 @@ pub fn modulate_bwd_cond(dcond: &mut [f32], dout: &[f32], x: &[f32], b: usize, t
     }
     let stride = t * d;
     for bi in 0..b {
-        let drow = &mut dcond[bi * c..(bi + 1) * c];
         let douts = &dout[bi * stride..(bi + 1) * stride];
         let xs = &x[bi * stride..(bi + 1) * stride];
-        for ti in 0..t {
-            let dy = &douts[ti * d..(ti + 1) * d];
-            let xv = &xs[ti * d..(ti + 1) * d];
-            for di in 0..d {
-                let g = dy[di];
-                drow[scale_at + di] += g * xv[di];
-                if let Some(at) = shift_at {
-                    drow[at + di] += g;
-                }
-            }
-        }
+        modulate_bwd_row(&mut dcond[bi * c..(bi + 1) * c], douts, xs, t, d, c, scale_at, shift_at);
     }
 }

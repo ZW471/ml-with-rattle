@@ -1,0 +1,116 @@
+-- The goals of `sum_all`: the eight lanes are the folds `lanes8` of the blocks so far, `reduce_sum` folds them
+-- from -0 (`reduced`), and the tail adds the rest one by one (`tail_from`), so the result is `simd_sum`. The
+-- vector operations see a lane's NaN bits, the model does not: IEEE addition ignores them.
+from RattleGenerated.Prelude use ThisTarget, Some
+mod LaneSumKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-sum_all-loop-i-init-goal, cpu-sum_all-loop-i-preserved-goal, cpu-sum_all-loop-i-2-init-goal,
+    cpu-sum_all-loop-i-2-preserved-goal, cpu-sum_all-returns-goal
+from Rattle.rt_tensor.specs.Calculus.LaneSum use ffold, lanes8, minus_zero, reduced, simd_sum, tail_from
+from Rattle.core.specs.Lemmas.Numbers.Simd use map-replicate
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, inf, nan, of_bits, rounded
+from RattleSep.Proofs.Floats use rounded_same
+from RattleIntegers.Integer use pos
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, replicate, take
+from std.List use List, [], ◌∷◌, foldl, map, zip_with
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- ---- IEEE addition does not see a NaN's bits
+
+pub add_canon_l : (f : Format) (a b : Float) → F.add f (canonicalize a) b ≡ F.add f a b
+add_canon_l f (nan _ _ _) b = refl
+add_canon_l f (inf s) b = refl
+add_canon_l f (fin s m e) b = refl
+
+pub add_canon_r : (f : Format) (a b : Float) → F.add f a (canonicalize b) ≡ F.add f a b
+add_canon_r f (nan _ _ _) b = refl
+add_canon_r f (inf s) (nan _ _ _) = refl
+add_canon_r f (inf s) (inf t) = refl
+add_canon_r f (inf s) (fin t n d) = refl
+add_canon_r f (fin s m e) (nan _ _ _) = refl
+add_canon_r f (fin s m e) (inf t) = refl
+add_canon_r f (fin s m e) (fin t n d) = refl
+
+pub zip_add_canon : (f : Format) (a b : List Float) → zip_with (F.add f) (map canonicalize a) b ≡ zip_with (F.add f) a b
+unfolding zip_with
+zip_add_canon f [] b = refl
+zip_add_canon f (x ∷ a) [] = refl
+zip_add_canon f (x ∷ a) (y ∷ b) = ap₂ ◌∷◌ (add_canon_l f x y) (zip_add_canon f a b)
+
+pub foldl_add_canon : (f : Format) (z : Float) (a : List Float) → foldl (F.add f) z (map canonicalize a) ≡ foldl (F.add f) z a
+foldl_add_canon f z [] = refl
+foldl_add_canon f z (x ∷ a) =
+    ap (λ w. foldl (F.add f) w (map canonicalize a)) (add_canon_r f z x) ∙ foldl_add_canon f (F.add f z x) a
+
+-- ---- the goals
+
+pub cpu-sum_all-loop-i-init {𝓁} : cpu-sum_all-loop-i-init-goal {𝓁}
+unfolding lanes8
+cpu-sum_all-loop-i-init known =
+    let z = of_bits binary32 0 in
+    let canon : canonicalize z ≡ z = refl in
+    let lanes : map canonicalize known.splat-acc.result ≡ replicate 8 z =
+      ap (map canonicalize) known.splat-acc.ensures.value ∙ map-replicate canonicalize 8 z ∙ ap (replicate 8) canon in
+    (omega, omega, lanes)
+
+pub cpu-sum_all-loop-i-preserved {𝓁} : cpu-sum_all-loop-i-preserved-goal {𝓁}
+unfolding lanes8
+cpu-sum_all-loop-i-preserved known =
+    let x = known.args.x.now in
+    let i = known.loop-i.i in
+    let (le, mul8, lanes) = known.loop-i.invariant in
+    let k = i / 8 in
+    let next : known.i.result / 8 ≡ suc k = omega only (known.i.is, mul8) in
+    let at8 : i ≡ 8 * k = sym mul8 in
+    let other : known.from_slice.result ≡ take 8 (drop (8 * k) x) =
+      known.from_slice.ensures.value ∙ ap (take 8) (known.checked_subslice.ensures.picks ∙ ap (λ s. drop s x) at8) in
+    let gives : map canonicalize known.borrow-add_assign.new ≡ zip_with (F.add binary32) known.loop-i.acc known.from_slice.result =
+      known.add_assign.ensures.value in
+    let step : map canonicalize known.borrow-add_assign.new ≡ lanes8 x (suc k) =
+      gives ∙ sym (zip_add_canon binary32 known.loop-i.acc known.from_slice.result)
+        ∙ ap₂ (zip_with (F.add binary32)) lanes other in
+    (omega only (known.i.is, known.loop-i-test.is), omega only (known.i.is, mul8),
+      step ∙ ap (lanes8 x) (sym next))
+
+pub cpu-sum_all-loop-i-2-init {𝓁} : cpu-sum_all-loop-i-2-init-goal {𝓁}
+unfolding ffold
+cpu-sum_all-loop-i-2-init known =
+    let x = known.args.x.now in
+    let (le, mul8, lanes) = known.loop-i.invariant in
+    let total = known.reduce_sum-total.result in
+    let r : rounded binary32 total ≡ reduced x (known.loop-i.i / 8) =
+      rounded_same binary32 total known.reduce_sum-total.range.0
+        ∙ known.reduce_sum-total.ensures.value
+        ∙ sym (foldl_add_canon binary32 minus_zero known.loop-i.acc)
+        ∙ ap (foldl (F.add binary32) minus_zero) lanes in
+    let zero_is : known.loop-i.i - known.loop-i.i ≡ 0 = omega in
+    (omega, le, mul8, r ∙ ap (tail_from x known.loop-i.i (reduced x (known.loop-i.i / 8))) (sym zero_is))
+
+pub cpu-sum_all-loop-i-2-preserved {𝓁} : cpu-sum_all-loop-i-2-preserved-goal {𝓁}
+unfolding ffold
+cpu-sum_all-loop-i-2-preserved known =
+    let x = known.args.x.now in
+    let s = known.loop-i.i in
+    let i = known.loop-i-2.i in
+    let T = reduced x (s / 8) in
+    let (si, le, mul8, tot) = known.loop-i-2.invariant in
+    let v = known.element-x.value in
+    let v_is : v ≡ get_or x (s + (i - s)) (fin false 0 (pos 0)) =
+      some_same _ _ (sym known.element-x.is ∙ get_elem?-eq-get_or x (fin false 0 (pos 0)) known.check_bound.ensures.value)
+        ∙ ap (λ k. get_or x k (fin false 0 (pos 0))) (omega only (si)) in
+    let r : rounded binary32 known.add-total.result ≡ tail_from x s T (suc (i - s)) =
+      rounded_same binary32 known.add-total.result known.add-total.range.0
+        ∙ known.add-total.ensures.value
+        ∙ ap₂ (F.add binary32) tot (rounded_same binary32 v known.ranges-x.value.0)
+        ∙ add_canon_r binary32 (tail_from x s T (i - s)) v
+        ∙ ap (F.add binary32 (tail_from x s T (i - s))) v_is in
+    let j_is : known.i.result - s ≡ suc (i - s) = omega only (known.i.is, si) in
+    (omega only (known.i.is, si), omega only (known.i.is, known.loop-i-2-test.is), mul8,
+      r ∙ ap (tail_from x s T) (sym j_is))

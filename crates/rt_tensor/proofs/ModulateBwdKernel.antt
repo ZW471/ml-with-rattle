@@ -1,0 +1,362 @@
+-- The goals of `modulate_bwd_row` and `modulate_bwd_cond`: each token adds one term to each position of the two
+-- windows, a position of one window only gets the fold of its terms, and the others are not written.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take, ◌%◌
+mod ModulateBwdKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use cpu-modulate_bwd_row-loop-ti-init-goal, cpu-modulate_bwd_row-loop-di-preserved-goal, cpu-modulate_bwd_cond-loop-bi-preserved-goal
+from Rattle.rt_tensor.crate.proofs.Splices use at_between, length_between, splice_left, splice_mid, splice_right
+from Rattle.rt_tensor.crate.proofs.ModulateBwdErr use scale_value, shift_value
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+from Rattle.rt_tensor.specs.Calculus.Modulate use Outside, OutsideShift, RowGrad, RowGradPart, ScaleGrad, ShiftGrad, hterm, sterm
+from Rattle.rt_tensor.specs.Calculus.LaneSum use ffold
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use at
+from Rattle.core.specs.Sequences.Slice use between
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_bits, rounded
+from RattleFloats.Support.Numbers use T
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Floats use rounded_same
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-set-ne, get_or-set_same, get_or-take, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+some_inj : (a b : ℕ) → some a ≡ some b → a ≡ b
+some_inj a b same = grind_qf
+
+none_some : (a : ℕ) → none ≡ some a → ⊥
+none_some a e = grind_qf only (e)
+
+lt_some : (l : List Float) (i : ℕ) (v : Float) → get_elem? l i ≡ Some v → i < length l
+lt_some l i v at =
+    elim (dec_lt i (length l)) [
+    | yes lt ↦ lt
+    | no ge ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none l (omega only (ge))) ∙ at in
+        absurd (grind_qf only (never))
+    ]
+
+-- an element read is the element by `at`
+pub some_at : (l : List Float) (i : ℕ) (v : Float) → get_elem? l i ≡ Some v → v ≡ at l i
+some_at l i v e = some_same _ _ (sym e ∙ get_elem?-eq-get_or l (fin false 0 (pos 0)) (lt_some l i v e))
+
+-- setting one index leaves the others
+pub set_ne : (L : List Float) (k j : ℕ) (r : Float) → (k ≡ j → ⊥) → get_elem? (set L k r) j ≡ get_elem? L j
+set_ne L k j r ne =
+    elim (dec_lt j (length L)) [
+    | yes lt ↦
+        let lt' : j < length (set L k r) = omega only (lt, length-set L k r) in
+        get_elem?-eq-get_or _ r lt' ∙ ap Some (get_or-set-ne L k j r r ne) ∙ sym (get_elem?-eq-get_or L r lt)
+    | no ge ↦
+        get_elem?-eq-none (set L k r) {n = j} (omega only (ge, length-set L k r)) ∙ sym (get_elem?-eq-none L {n = j} (omega only (ge)))
+    ]
+
+pub set_at : (L : List Float) (k : ℕ) (r v : Float) → k < length L → get_elem? (set L k r) k ≡ Some v → v ≡ r
+set_at L k r v lt e =
+    let lt' : k < length (set L k r) = omega only (lt, length-set L k r) in
+    some_same _ _ (sym e ∙ get_elem?-eq-get_or _ r lt' ∙ ap Some (get_or-set_same L k r r lt))
+
+-- the element of a token's slice is the row's
+pub slice_elem : (l : List Float) (a e i : ℕ) (v : Float) → a + i < e → get_elem? (between l a e) i ≡ Some v → v ≡ at l (a + i)
+slice_elem l a e i v lt at' =
+    some_at _ i v at' ∙ get_or-drop a (take e l) i (fin false 0 (pos 0)) ∙ get_or-take e l (a + i) (fin false 0 (pos 0)) lt
+
+-- one more term of a fold
+pub ffold-next : (t : Float) (g : ℕ → Float) (k : ℕ) → ffold t g (k + 1) ≡ F.add binary32 (ffold t g k) (g k)
+unfolding ffold
+ffold-next t g k =
+    let e : k + 1 ≡ suc k = omega in
+    ap (ffold t g) e
+
+pub cpu-modulate_bwd_row-loop-ti-init {𝓁} : cpu-modulate_bwd_row-loop-ti-init-goal {𝓁}
+unfolding ffold
+cpu-modulate_bwd_row-loop-ti-init known =
+    let old = known.args.drow.old in
+    (λ di v dl out at. ap (rounded binary32) (some_at old _ v at),
+     λ a di v sa dl out at. ap (rounded binary32) (some_at old _ v at),
+     λ p v pl o1 o2 at. some_at old p v at)
+
+pub suc_mul2 : (a n : ℕ) → (a + 1) * n ≡ a * n + n
+suc_mul2 a n = omega
+
+-- a position outside a window is not one of its positions
+pub outside_ne : (p s d di : ℕ) → Outside p s d → di < d → (s + di ≡ p → ⊥)
+outside_ne p s d di o dl e = elim o [ | inl lt ↦ omega only (lt, e) | inr ge ↦ omega only (ge, dl, e) ]
+
+pub cpu-modulate_bwd_row-loop-di-preserved {𝓁} : cpu-modulate_bwd_row-loop-di-preserved-goal {𝓁}
+cpu-modulate_bwd_row-loop-di-preserved known =
+    let old = known.args.drow.old in
+    let dy = known.args.douts.now in
+    let xs = known.args.xs.now in
+    let d = known.args.d in
+    let c = known.args.c in
+    let s = known.args.scale_at in
+    let sa = known.args.shift_at in
+    let ti = known.loop-ti.ti in
+    let di = known.loop-di.di in
+    let D = known.loop-di.drow in
+    let r1 = known.add-drow.result in
+    let D1 = set D (s + di) r1 in
+    let D2 = known.after-match-shift_at.drow in
+    let (c1, c2, c3, c4, c5) = known.loop-di.invariant in
+    let dl : di < d = known.loop-di-test.is in
+    let small : di + 1 < address_space known.target = omega only (dl, known.ranges.d) in
+    let wrap : (di + 1) % address_space known.target ≡ di + 1 = mod-eq_of_lt small in
+    let lenD : length D ≡ c = known.loop-di.drow-keeps_length ∙ known.loop-ti.drow-keeps_length ∙ known.requires.2 in
+    let sl : s + di < length D = omega only (known.requires.3, dl, lenD) in
+    let td : ti * d + di < (ti + 1) * d = omega only (suc_mul2 ti d, dl) in
+    let g_is : known.element-dy.value ≡ at dy (ti * d + di) =
+      slice_elem dy (ti * d) ((ti + 1) * d) di _ td
+        (ap (λ l. get_elem? l di) (sym known.checked_subslice-dy.ensures.picks) ∙ known.element-dy.is) in
+    let x_is : known.element-xv.value ≡ at xs (ti * d + di) =
+      slice_elem xs (ti * d) ((ti + 1) * d) di _ td
+        (ap (λ l. get_elem? l di) (sym known.checked_subslice-xv.ensures.picks) ∙ known.element-xv.is) in
+    let prod_is : rounded binary32 known.mul-5.result ≡ sterm dy xs d di ti =
+      rounded_same binary32 _ known.mul-5.range.0 ∙ known.mul-5.ensures.value
+        ∙ ap₂ (λ p q. F.mul binary32 (rounded binary32 p) (rounded binary32 q)) g_is x_is in
+    let r1_is : OutsideShift sa (s + di) d → rounded binary32 r1 ≡ ffold (rounded binary32 (at old (s + di))) (sterm dy xs d di) (ti + 1) =
+      λ os. rounded_same binary32 _ known.add-drow.range.0 ∙ known.add-drow.ensures.value
+        ∙ ap₂ (F.add binary32) (c2 di known.element-drow.value (omega) dl os known.element-drow.is) prod_is
+        ∙ sym (ffold-next _ _ ti) in
+    -- the shift branch: what D2 holds against D1
+    let keep : (j : ℕ) → ((a : ℕ) → sa ≡ some a → (a + di ≡ j → ⊥)) → get_elem? D2 j ≡ get_elem? D1 j =
+      λ j ne. elim known.after-match-shift_at.branch [
+        | inl way ↦ ap (λ l. get_elem? l j) way.drow-is ∙ set_ne D1 _ j _ (ne way.in-Some.field-0 way.in-Some.is)
+        | inr way ↦ ap (λ l. get_elem? l j) way.drow-is
+        ] in
+    let shift_new : (a : ℕ) → sa ≡ some a → Outside (a + di) s d → (v : Float) → get_elem? D2 (a + di) ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di))) (hterm dy d di) (ti + 1) =
+      λ a sa_is out v ev. elim known.after-match-shift_at.branch [
+        | inl way ↦
+            let ae : way.in-Some.field-0 ≡ a = some_inj _ _ (sym way.in-Some.is ∙ sa_is) in
+            let ne1 : s + di ≡ a + di → ⊥ = outside_ne (a + di) s d di out dl in
+            let al : a + di < length D = omega only (known.requires.4 a sa_is, dl, lenD) in
+            let al1 : a + di < length D1 = omega only (al, length-set D (s + di) r1) in
+            let at' : get_elem? (set D1 (a + di) way.add-drow-in-Some.result) (a + di) ≡ Some v =
+              sym (ap (λ l. get_elem? l (a + di)) (way.drow-is ∙ ap (λ k. set D1 (k + di) way.add-drow-in-Some.result) ae)) ∙ ev in
+            let v_is : v ≡ way.add-drow-in-Some.result = set_at D1 (a + di) _ v al1 at' in
+            let cur_at : get_elem? D (a + di) ≡ Some way.element-drow-2.value =
+              sym (set_ne D (s + di) (a + di) r1 ne1)
+                ∙ ap (λ k. get_elem? D1 (k + di)) (sym ae) ∙ way.element-drow-2.is in
+            let cur : rounded binary32 way.element-drow-2.value ≡ ffold (rounded binary32 (at old (a + di))) (hterm dy d di) ti =
+              c4 a di way.element-drow-2.value sa_is (omega) dl out cur_at in
+            let gr : rounded binary32 known.element-dy.value ≡ hterm dy d di ti = ap (rounded binary32) g_is in
+            ap (rounded binary32) v_is ∙ rounded_same binary32 _ way.add-drow-in-Some.range.0 ∙ way.add-drow-in-Some.ensures.value
+              ∙ ap₂ (F.add binary32) cur gr ∙ sym (ffold-next _ _ ti)
+        | inr way ↦ absurd (none_some a (sym way.in-None.is ∙ sa_is))
+        ] in
+    let A = address_space known.target in
+    let mid : (j : ℕ) → (s + di ≡ j → ⊥) → ((a : ℕ) → sa ≡ some a → (a + di ≡ j → ⊥)) → get_elem? D2 j ≡ get_elem? D j =
+      λ j n1 n2. keep j n2 ∙ set_ne D (s + di) j r1 n1 in
+    let at_di : OutsideShift sa (s + di) d → (v : Float) → get_elem? D2 (s + di) ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di))) (sterm dy xs d di) (ti + 1) =
+      λ os v ev.
+        let n2 : (a : ℕ) → sa ≡ some a → (a + di ≡ s + di → ⊥) = λ a e. outside_ne (s + di) a d di (os a e) dl in
+        let ev1 : get_elem? D1 (s + di) ≡ Some v = sym (keep (s + di) n2) ∙ ev in
+        let vr : v ≡ r1 = set_at D (s + di) r1 v sl ev1 in
+        ap (rounded binary32) vr ∙ r1_is os in
+    let k1 : (di' : ℕ) (v : Float) → di' < (di + 1) % A → OutsideShift sa (s + di') d → get_elem? D2 (s + di') ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di'))) (sterm dy xs d di') (ti + 1) =
+      λ di' v lt os ev.
+        let lt' : di' < di + 1 = subst (λ k. di' < k) wrap lt in
+        let n2 : (a : ℕ) → sa ≡ some a → (a + di ≡ s + di' → ⊥) = λ a e. outside_ne (s + di') a d di (os a e) dl in
+        elim (dec_lt di' di) [
+        | yes b ↦ c1 di' v b os (sym (mid (s + di') (λ e. omega only (e, b)) n2) ∙ ev)
+        | no nb ↦
+            let e : di ≡ di' = omega only (lt', nb) in
+            subst (λ k. OutsideShift sa (s + k) d → get_elem? D2 (s + k) ≡ Some v
+                → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + k))) (sterm dy xs d k) (ti + 1)) e
+              (λ os' ev'. at_di os' v ev') os ev
+        ] in
+    let k2 : (di' : ℕ) (v : Float) → (di + 1) % A ≤ di' → di' < d → OutsideShift sa (s + di') d → get_elem? D2 (s + di') ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di'))) (sterm dy xs d di') ti =
+      λ di' v le dl' os ev.
+        let le' : di + 1 ≤ di' = subst (λ k. k ≤ di') wrap le in
+        let n2 : (a : ℕ) → sa ≡ some a → (a + di ≡ s + di' → ⊥) = λ a e. outside_ne (s + di') a d di (os a e) dl in
+        c2 di' v (omega only (le')) dl' os (sym (mid (s + di') (λ e. omega only (e, le')) n2) ∙ ev) in
+    let k3 : (a di' : ℕ) (v : Float) → sa ≡ some a → di' < (di + 1) % A → Outside (a + di') s d → get_elem? D2 (a + di') ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di'))) (hterm dy d di') (ti + 1) =
+      λ a di' v sa_is lt out ev.
+        let lt' : di' < di + 1 = subst (λ k. di' < k) wrap lt in
+        elim (dec_lt di' di) [
+        | yes b ↦
+            let n1 : s + di ≡ a + di' → ⊥ = outside_ne (a + di') s d di out dl in
+            let n2 : (a' : ℕ) → sa ≡ some a' → (a' + di ≡ a + di' → ⊥) =
+              λ a' e2 eq. let ae : a' ≡ a = some_inj _ _ (sym e2 ∙ sa_is) in omega only (ae, eq, b) in
+            c3 a di' v sa_is b out (sym (mid (a + di') n1 n2) ∙ ev)
+        | no nb ↦
+            let e : di ≡ di' = omega only (lt', nb) in
+            subst (λ k. Outside (a + k) s d → get_elem? D2 (a + k) ≡ Some v
+                → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + k))) (hterm dy d k) (ti + 1)) e
+              (λ out' ev'. shift_new a sa_is out' v ev') out ev
+        ] in
+    let k4 : (a di' : ℕ) (v : Float) → sa ≡ some a → (di + 1) % A ≤ di' → di' < d → Outside (a + di') s d → get_elem? D2 (a + di') ≡ Some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di'))) (hterm dy d di') ti =
+      λ a di' v sa_is le dl' out ev.
+        let le' : di + 1 ≤ di' = subst (λ k. k ≤ di') wrap le in
+        let n1 : s + di ≡ a + di' → ⊥ = outside_ne (a + di') s d di out dl in
+        let n2 : (a' : ℕ) → sa ≡ some a' → (a' + di ≡ a + di' → ⊥) =
+          λ a' e2 eq. let ae : a' ≡ a = some_inj _ _ (sym e2 ∙ sa_is) in omega only (ae, eq, le') in
+        c4 a di' v sa_is (omega only (le')) dl' out (sym (mid (a + di') n1 n2) ∙ ev) in
+    let k5 : (p : ℕ) (v : Float) → p < c → Outside p s d → OutsideShift sa p d → get_elem? D2 p ≡ Some v → v ≡ at old p =
+      λ p v pl o1 o2 ev.
+        c5 p v pl o1 o2 (sym (mid p (outside_ne p s d di o1 dl) (λ a e. outside_ne p a d di (o2 a e) dl)) ∙ ev) in
+    (k1, k2, k3, k4, k5)
+
+-- ---- The kernel: the rows one by one
+
+pub ffold_zero : (g : ℕ → Float) (n : ℕ) → ffold (fin false 0 (pos 0)) g n ≡ fsum g n
+unfolding ffold fsum
+ffold_zero g zero = refl
+ffold_zero g (suc n) = ap (λ w. F.add binary32 w (g n)) (ffold_zero g n)
+
+-- an element of a row of a [rows, w] list, by `at`, is the list's
+pub at_row : (L : List Float) (a e i : ℕ) → a + i < e → e ≤ length L → at (between L a e) i ≡ at L (a + i)
+at_row L a e i lt le =
+    get_or-drop a (take e L) i (fin false 0 (pos 0)) ∙ get_or-take e L (a + i) (fin false 0 (pos 0)) lt
+
+pub cpu-modulate_bwd_cond-loop-bi-preserved {𝓁} : cpu-modulate_bwd_cond-loop-bi-preserved-goal {𝓁}
+cpu-modulate_bwd_cond-loop-bi-preserved known =
+    let t = known.args.t in
+    let d = known.args.d in
+    let c = known.args.c in
+    let s = known.args.scale_at in
+    let sa = known.args.shift_at in
+    let bi = known.loop-bi.bi in
+    let L = known.loop-bi.dcond in
+    let N2 = known.borrow-checked_subslice.new in
+    let B = known.borrow.new in
+    let old_row = known.checked_subslice.result.old in
+    let dout = known.args.dout.now in
+    let xx = known.args.x.now in
+    let st = t * d in
+    let z = fin false 0 (pos 0) in
+    let A = address_space known.target in
+    let (I1, I2, I3, I4) = known.loop-bi.invariant in
+    let (Pold, Pnew) = known.checked_subslice.ensures.picks in
+    let (R1, R2, R3) = known.modulate_bwd_row.ensures.value in
+    let lenL : length L ≡ known.args.b * c = known.loop-bi.dcond-keeps_length ∙ known.borrow-fill.length ∙ known.requires.2 in
+    let small : bi + 1 < A = omega only (known.loop-bi-test.is, known.ranges.b) in
+    let wrap : (bi + 1) % A ≡ bi + 1 = mod-eq_of_lt small in
+    let SE : (bi + 1) * c ≡ bi * c + c = suc_mul2 bi c in
+    let El : (bi + 1) * c ≤ length L = omega only (mul-suc-le bi known.args.b c known.loop-bi-test.is, SE, lenL) in
+    let lPold : length old_row ≡ c = ap length Pold ∙ length_between L (bi * c) ((bi + 1) * c) (omega only (SE)) El ∙ omega only (SE) in
+    let lP : length known.checked_subslice.result.new ≡ (bi + 1) * c - bi * c =
+      known.checked_subslice.range-last_length ∙ lPold ∙ omega only (SE) in
+    let mid : (p : ℕ) → p < c → get_elem? N2 (bi * c + p) ≡ get_elem? B p =
+      λ p pl. let pe : bi * c + p - bi * c ≡ p = omega in
+        ap (λ w. get_elem? w (bi * c + p)) Pnew
+        ∙ splice_mid L known.checked_subslice.result.new (bi * c) ((bi + 1) * c) (bi * c + p) (omega only (SE)) El lP (omega) (omega only (SE, pl))
+        ∙ ap (λ w. get_elem? w (bi * c + p - bi * c)) known.end-value ∙ ap (get_elem? B) pe in
+    let left : (k : ℕ) → k < bi * c → get_elem? N2 k ≡ get_elem? L k =
+      λ k kl. ap (λ w. get_elem? w k) Pnew
+        ∙ splice_left L known.checked_subslice.result.new (bi * c) ((bi + 1) * c) k (omega only (SE)) El lP kl in
+    let right : (k : ℕ) → (bi + 1) * c ≤ k → get_elem? N2 k ≡ get_elem? L k =
+      λ k kr. ap (λ w. get_elem? w k) Pnew
+        ∙ splice_right L known.checked_subslice.result.new (bi * c) ((bi + 1) * c) k (omega only (SE)) El lP kr in
+    -- the row lent to the helper still holds the 0.0 of fill
+    let zero_at : (p : ℕ) → p < c → at old_row p ≡ of_bits binary32 0 =
+      λ p pl.
+        let lt : bi * c + p < length L = omega only (SE, El, pl) in
+        let e1 : at old_row p ≡ at L (bi * c + p) = ap (λ w. at w p) Pold ∙ at_row L (bi * c) ((bi + 1) * c) p (omega only (SE, pl)) El in
+        let e2 : get_elem? L (bi * c + p) ≡ Some (at L (bi * c + p)) = get_elem?-eq-get_or L z lt in
+        e1 ∙ I4 (bi * c + p) _ (omega) e2 in
+    -- the token rows of the batch item
+    let lend : bi * st + st ≤ length dout = omega only (mul-suc-le bi known.args.b st known.loop-bi-test.is, known.requires.1) in
+    let lenx : bi * st + st ≤ length xx = omega only (mul-suc-le bi known.args.b st known.loop-bi-test.is, known.requires.0) in
+    let dyr = between dout (bi * st) (bi * st + st) in
+    let xsr = between xx (bi * st) (bi * st + st) in
+    let ends : (bi + 1) * known.stride.result ≡ bi * st + st = ap (λ w. (bi + 1) * w) known.stride.is ∙ suc_mul2 bi st in
+    let dy_is : known.checked_subslice-douts.result.now ≡ dyr =
+      known.checked_subslice-douts.ensures.picks ∙ ap₂ (λ a e. between dout a e) (ap (λ w. bi * w) known.stride.is) ends in
+    let xs_is : known.checked_subslice-xs.result.now ≡ xsr =
+      known.checked_subslice-xs.ensures.picks ∙ ap₂ (λ a e. between xx a e) (ap (λ w. bi * w) known.stride.is) ends in
+    let fits_dy : (di ti : ℕ) → di < d → ti < t → T (fits binary32 (at dyr (ti * d + di))) =
+      λ di ti dl tl.
+        let il : ti * d + di < st = omega only (mul-suc-le ti t d tl, dl) in
+        let e : at dyr (ti * d + di) ≡ at dout (bi * st + (ti * d + di)) = at_row dout (bi * st) (bi * st + st) (ti * d + di) (omega only (il)) lend in
+        let lt : bi * st + (ti * d + di) < length dout = omega only (il, lend) in
+        subst (λ w. T (fits binary32 w)) (sym e) (known.ranges.dout-items _ _ (get_elem?-eq-get_or dout z lt)).0 in
+    let fits_xs : (di ti : ℕ) → di < d → ti < t → T (fits binary32 (at xsr (ti * d + di))) =
+      λ di ti dl tl.
+        let il : ti * d + di < st = omega only (mul-suc-le ti t d tl, dl) in
+        let e : at xsr (ti * d + di) ≡ at xx (bi * st + (ti * d + di)) = at_row xx (bi * st) (bi * st + st) (ti * d + di) (omega only (il)) lenx in
+        let lt : bi * st + (ti * d + di) < length xx = omega only (il, lenx) in
+        subst (λ w. T (fits binary32 w)) (sym e) (known.ranges.x-items _ _ (get_elem?-eq-get_or xx z lt)).0 in
+    let fitsB : (p : ℕ) (v : Float) → get_elem? B p ≡ Some v → T (fits binary32 v) =
+      λ p v e. (known.ranges-returned-value.value-items p v e).0 in
+    -- the four parts of the invariant
+    let k1 : (q di : ℕ) (v : Float) → q < (bi + 1) % A → di < d → OutsideShift sa (s + di) d
+        → get_elem? N2 (q * c + (s + di)) ≡ Some v
+        → ScaleGrad (between dout (q * st) (q * st + st)) (between xx (q * st) (q * st + st)) t d di v =
+      λ q di v lt dl os ev.
+        let lt' : q < bi + 1 = subst (λ k. q < k) wrap lt in
+        elim (dec_lt q bi) [
+        | yes b ↦
+            let kl : q * c + (s + di) < bi * c = omega only (mul-suc-le q bi c b, known.requires.3, dl) in
+            I1 q di v b dl os (sym (left _ kl) ∙ ev)
+        | no nb ↦
+            let e : bi ≡ q = omega only (lt', nb) in
+            subst (λ k. get_elem? N2 (k * c + (s + di)) ≡ Some v
+                → ScaleGrad (between dout (k * st) (k * st + st)) (between xx (k * st) (k * st + st)) t d di v) e
+              (λ ev'.
+                let pl : s + di < c = omega only (known.requires.3, dl) in
+                let eB : get_elem? B (s + di) ≡ Some v = sym (mid (s + di) pl) ∙ ev' in
+                let r = R1 di v dl os eB in
+                let r' : rounded binary32 v ≡ fsum (sterm dyr xsr d di) t =
+                  r ∙ ap (λ w. ffold (rounded binary32 w) (sterm known.checked_subslice-douts.result.now known.checked_subslice-xs.result.now d di) t) (zero_at (s + di) pl)
+                    ∙ ffold_zero _ t ∙ ap₂ (λ p q. fsum (sterm p q d di) t) dy_is xs_is in
+                scale_value dyr xsr t d di v (λ ti tl. (fits_dy di ti dl tl, fits_xs di ti dl tl)) (fitsB _ v eB) r')
+              ev
+        ] in
+    let k2 : (q a di : ℕ) (v : Float) → q < (bi + 1) % A → sa ≡ Some a → di < d → Outside (a + di) s d
+        → get_elem? N2 (q * c + (a + di)) ≡ Some v
+        → ShiftGrad (between dout (q * st) (q * st + st)) (between xx (q * st) (q * st + st)) t d di v =
+      λ q a di v lt sa_is dl out ev.
+        let lt' : q < bi + 1 = subst (λ k. q < k) wrap lt in
+        let ac : a + d ≤ c = known.requires.4 a sa_is in
+        elim (dec_lt q bi) [
+        | yes b ↦
+            let kl : q * c + (a + di) < bi * c = omega only (mul-suc-le q bi c b, ac, dl) in
+            I2 q a di v b sa_is dl out (sym (left _ kl) ∙ ev)
+        | no nb ↦
+            let e : bi ≡ q = omega only (lt', nb) in
+            subst (λ k. get_elem? N2 (k * c + (a + di)) ≡ Some v
+                → ShiftGrad (between dout (k * st) (k * st + st)) (between xx (k * st) (k * st + st)) t d di v) e
+              (λ ev'.
+                let pl : a + di < c = omega only (ac, dl) in
+                let eB : get_elem? B (a + di) ≡ Some v = sym (mid (a + di) pl) ∙ ev' in
+                let r = R2 a di v sa_is dl out eB in
+                let r' : rounded binary32 v ≡ fsum (hterm dyr d di) t =
+                  r ∙ ap (λ w. ffold (rounded binary32 w) (hterm known.checked_subslice-douts.result.now d di) t) (zero_at (a + di) pl)
+                    ∙ ffold_zero _ t ∙ ap (λ p. fsum (hterm p d di) t) dy_is in
+                shift_value dyr xsr t d di v (λ ti tl. fits_dy di ti dl tl) (fitsB _ v eB) r')
+              ev
+        ] in
+    let k3 : (q p : ℕ) (v : Float) → q < (bi + 1) % A → p < c → Outside p s d → OutsideShift sa p d
+        → get_elem? N2 (q * c + p) ≡ Some v → v ≡ of_bits binary32 0 =
+      λ q p v lt pl o1 o2 ev.
+        let lt' : q < bi + 1 = subst (λ k. q < k) wrap lt in
+        elim (dec_lt q bi) [
+        | yes b ↦
+            let kl : q * c + p < bi * c = omega only (mul-suc-le q bi c b, pl) in
+            I3 q p v b pl o1 o2 (sym (left _ kl) ∙ ev)
+        | no nb ↦
+            let e : bi ≡ q = omega only (lt', nb) in
+            subst (λ k. get_elem? N2 (k * c + p) ≡ Some v → v ≡ of_bits binary32 0) e
+              (λ ev'. R3 p v pl o1 o2 (sym (mid p pl) ∙ ev') ∙ zero_at p pl) ev
+        ] in
+    let k4 : (k : ℕ) (v : Float) → (bi + 1) % A * c ≤ k → get_elem? N2 k ≡ Some v → v ≡ of_bits binary32 0 =
+      λ k v kl ev.
+        let kl' : (bi + 1) * c ≤ k = subst (λ m. m * c ≤ k) wrap kl in
+        I4 k v (omega only (kl', SE)) (sym (right k kl') ∙ ev) in
+    (k1, k2, k3, k4)

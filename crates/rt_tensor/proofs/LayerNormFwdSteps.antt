@@ -1,0 +1,111 @@
+-- The model's root and reciprocal root of a positive float, as the kernel's rstd computes them:
+-- 1.0 / (w).sqrt() is within a part in about 2 ^ 23 of 1 / sqrt w.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, of_bits, rounded
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Results use Close
+from RattleFloats.Rounds use RoundsWithin, bit, real
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, least_normal, unit_error, val
+from RattleFloats.Ieee use fits
+from Rattle.rt_tensor.crate.proofs.Chains use Close_pos, root_range, val_big
+from Rattle.rt_tensor.crate.proofs.Glue use Close-fl, Close-inv, budget, factor_close, finite_of_small
+from Rattle.rt_tensor.crate.proofs.GlueSqrt use sqrt_rounds_within
+use reals.Solver.Order as Ord
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt, sqrt-pos, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul_comm, rat-pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌//◌
+use reals.Rational.RatLaws as QL
+from native.Rat use inv-pos, <_irrefl
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Real use rat_reflects
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use one_f
+
+-- the literal 1.0, as an operand
+pub one_f_val : val one_f ≡ Q.𝟙
+unfolding val
+one_f_val = SR.ring (reify SR.atom) unfold SR.alike in tt
+
+-- the root of a positive value of the format, the IEEE result: finite and within a part in 2 ^ 2000
+pub sqrt_model : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌<◌ Q.𝟘 (val x)
+    → IsFinite (F.sqrt binary32 x) × Close (budget binary32 2000) (sqrt (real x)) (val (F.sqrt binary32 x))
+sqrt_model x held X positive =
+    let (lower, upper) = root_range x held X positive in
+    let big : Q.◌≤◌ (bit 300) (val x) = SR.lin (val_big x held X positive) (reify SR.atom) unfold SR.follows in tt in
+    let w : RoundsWithin binary32 2000 (sqrt (real x)) (F.sqrt binary32 x) = sqrt_rounds_within binary32 x X big in
+    let a : abs (sqrt (real x)) ≡ sqrt (real x) = Ord.abs_of_nonneg ℝ_algebra _ (sqrt_nonneg _) in
+    let S : IsFinite (F.sqrt binary32 x) =
+      finite_of_small binary32 2000 _ _ w (lin (upper & of_≡ a) (reify atom) unfold follows in tt) in
+    let c : Close (budget binary32 2000) (sqrt (real x)) (val (F.sqrt binary32 x)) =
+      factor_close binary32 2000 _ _ S w (lin (lower & of_≡ a) (reify atom) unfold follows in tt) in
+    (S, c)
+
+-- the part of rstd's rounding: 2 ^ -23 for the root and the reciprocal, then the division's unit error
+abbrev pub rs_part : ℚ
+rs_part = Q.◌+◌ (Q.◌+◌ (bit 23) (unit_error binary32)) (Q.◌*◌ (bit 23) (unit_error binary32))
+
+pub rs_model : (x : Float) → T (fits binary32 x) → IsFinite x → Q.◌<◌ Q.𝟘 (val x)
+    → IsFinite (F.div binary32 one_f (F.sqrt binary32 x))
+      × Close rs_part (inv_sqrt (val x)) (val (F.div binary32 one_f (F.sqrt binary32 x)))
+      × Q.◌≤◌ (Q.abs (val (F.div binary32 one_f (F.sqrt binary32 x)))) (Q.nat (N.◌^◌ 2 77))
+rs_model x held X positive =
+    let q = F.sqrt binary32 x in
+    let (S, c) = sqrt_model x held X positive in
+    let (lower, upper) = root_range x held X positive in
+    let hx : 𝟘 < real x = rat-pos ℝ (val x) positive in
+    let small : Q.◌≤◌ (budget binary32 2000) (1 // 2) = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let qpos : Q.◌<◌ Q.𝟘 (val q) = Close_pos (budget binary32 2000) (sqrt (real x)) (val q) small (sqrt-pos (real x) hx) c in
+    let qnz : ¬ (val q ≡ Q.𝟘) = λ vanishes. <_irrefl Q.𝟘 (subst (λ a. Q.◌<◌ Q.𝟘 a) vanishes qpos) in
+    let qinv : Q.◌*◌ (val q) (Q.inv (val q)) ≡ Q.𝟙 = QL.mul-inv (val q) qnz in
+    let yw : sqrt (real x) * inv_sqrt (val x) ≡ 𝟙 = mul_comm _ _ ∙ inv_sqrt-mul-sqrt (val x) positive in
+    let b0 : Q.◌≤◌ (budget binary32 2000) Q.𝟙 = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let t0 : Q.◌≤◌ Q.𝟘 (bit 23) = SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let tq : Q.◌≤◌ (budget binary32 2000) (Q.◌*◌ (bit 23) (Q.◌-◌ Q.𝟙 (budget binary32 2000))) =
+      SR.lin tt (reify SR.atom) unfold SR.follows in tt in
+    let ci : Close (bit 23) (inv_sqrt (val x)) (Q.inv (val q)) =
+      Close-inv (budget binary32 2000) (bit 23) (sqrt (real x)) (inv_sqrt (val x)) (val q) (Q.inv (val q))
+        (sqrt_nonneg _) b0 t0 tq yw qinv c in
+    -- 2 ^ -76 ≤ q ≤ 2 ^ 65
+    let (c1, c2) = of_abs_le _ _ c in
+    let y0 : 𝟘 ≤ sqrt (real x) = sqrt_nonneg _ in
+    let ay : abs (sqrt (real x)) ≡ sqrt (real x) = Ord.abs_of_nonneg ℝ_algebra _ y0 in
+    let bb : rat {R = ℝ} (budget binary32 2000) ≤ rat (1 // 2) = rat_mono _ _ small in
+    let ql : rat {R = ℝ} (bit 76) ≤ rat (val q) =
+      lin (c1 & multiple (rat (budget binary32 2000)) (of_≡ ay) & bb ✕ y0 & lower) (reify atom) unfold follows in tt in
+    let qu : rat {R = ℝ} (val q) ≤ rat (Q.nat (N.◌^◌ 2 65)) =
+      lin (c2 & multiple (rat (budget binary32 2000)) (of_≡ ay) & bb ✕ y0 & upper) (reify atom) unfold follows in tt in
+    let ql' : Q.◌≤◌ (bit 76) (val q) = rat_reflects _ _ ql in
+    let qu' : Q.◌≤◌ (val q) (Q.nat (N.◌^◌ 2 65)) = rat_reflects _ _ qu in
+    let I0 : Q.◌≤◌ Q.𝟘 (Q.inv (val q)) = QL.total _ _ (inv-pos (val q) qpos) in
+    let iu : Q.◌≤◌ (Q.inv (val q)) (Q.nat (N.◌^◌ 2 76)) =
+      SR.lin (qinv SR.& ql' SR.✕ I0) (reify SR.atom) unfold SR.follows in tt in
+    let il : Q.◌≤◌ (bit 65) (Q.inv (val q)) =
+      SR.lin (qinv SR.& qu' SR.✕ I0) (reify SR.atom) unfold SR.follows in tt in
+    let ov : Q.◌/◌ (val one_f) (val q) ≡ Q.inv (val q) =
+      ap (λ a. Q.◌*◌ a (Q.inv (val q))) one_f_val ∙ SR.ring (reify SR.atom) unfold SR.alike in tt in
+    let range : (Q.◌≤◌ (Q.neg (largest binary32)) (Q.◌/◌ (val one_f) (val q))) × (Q.◌≤◌ (Q.◌/◌ (val one_f) (val q)) (largest binary32)) =
+      subst (λ z. (Q.◌≤◌ (Q.neg (largest binary32)) z) × (Q.◌≤◌ z (largest binary32))) (sym ov)
+        (SR.lin (I0) (reify SR.atom) unfold SR.follows in tt, SR.lin (iu) (reify SR.atom) unfold SR.follows in tt) in
+    let (D, dv) = div_val binary32 one_f q tt S qnz range in
+    let normal : Q.◌≤◌ (least_normal binary32) (Q.abs (Q.inv (val q))) =
+      SR.lin (il SR.& Ord.≤-abs QL.ℚ_algebra (Q.inv (val q))) (reify SR.atom) unfold SR.follows in tt in
+    let cf = Close-fl binary32 (bit 23) (inv_sqrt (val x)) (Q.inv (val q)) ci normal in
+    let v_is : val (F.div binary32 one_f q) ≡ fl binary32 (Q.inv (val q)) = dv ∙ ap (fl binary32) ov in
+    let (e1, e2) = fl_error binary32 (Q.inv (val q)) in
+    let aiq : Q.abs (Q.inv (val q)) ≡ Q.inv (val q) = Ord.abs_of_nonneg QL.ℚ_algebra _ I0 in
+    let rb : Q.◌≤◌ (Q.abs (val (F.div binary32 one_f q))) (Q.nat (N.◌^◌ 2 77)) =
+      subst (λ v. Q.◌≤◌ (Q.abs v) (Q.nat (N.◌^◌ 2 77))) (sym v_is)
+        (Ord.abs-≤ QL.ℚ_algebra _ _
+          (SR.lin (e1 SR.& e2 SR.& iu SR.& I0 SR.& aiq) (reify SR.atom) unfold SR.follows in tt)
+          (SR.lin (e1 SR.& e2 SR.& iu SR.& I0 SR.& aiq) (reify SR.atom) unfold SR.follows in tt)) in
+    (D, subst (λ v. Close rs_part (inv_sqrt (val x)) v) (sym v_is) cf, rb)

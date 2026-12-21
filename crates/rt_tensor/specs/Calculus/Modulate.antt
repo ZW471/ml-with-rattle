@@ -1,0 +1,125 @@
+-- What `modulate` computes, element by element, as its clause names it: out = x * (base + cs) + shift, each step
+-- rounded, where cs is the condition row's element in the scale window and shift the one in the shift window,
+-- or the literal 0.0 when there is none.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, of_bits, rounded
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from std.List use List
+from std.Option use Option, none, some
+from std.Bool use false
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+from native.List use get_elem?
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum, qs
+from Rattle.rt_tensor.specs.Calculus.LaneSum use ffold
+use reals.Rational.Rat as Q
+from reals.Field.CompleteField use rat
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use Fine, at
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use Approx
+
+-- the scale element of the condition row that starts at off, at position di of the window that starts at s
+abbrev pub cs_of : List Float → ℕ → ℕ → ℕ → Float
+cs_of cond off s di = at cond (off + (s + di))
+
+-- the shift the kernel adds: the condition row's element in the shift window, or 0 when there is none
+abbrev pub sh_in : Option ℕ → List Float → ℕ → ℕ → Float
+sh_in (some a) cond off di = at cond (off + (a + di))
+sh_in none cond off di = fin false 0 (pos 0)
+
+-- the same as the kernel's addition sees it: the element as an operand, or the literal 0.0
+abbrev pub sh_op : Option ℕ → List Float → ℕ → ℕ → Float
+sh_op (some a) cond off di = rounded binary32 (at cond (off + (a + di)))
+sh_op none cond off di = rounded binary32 (of_bits binary32 0)
+
+-- the kernel's element: x * (base + cs) + shift, on the rounded operands
+abbrev pub mod_elem : Float → Float → Float → Float → Float
+mod_elem x base cs sh = F.add binary32 (F.mul binary32 (rounded binary32 x) (F.add binary32 (rounded binary32 base) (rounded binary32 cs))) sh
+
+-- the hypotheses: every input finite and at most 2 ^ 20 in magnitude
+abbrev pub ModHyp : Float → Float → Float → Float → Type 0
+ModHyp x base cs sh = Fine x × Fine base × Fine cs × Fine sh
+
+-- the value: within 2 ^ -22 (|x| (|base| + |cs|) + |shift|) + 2 ^ -148 (1 + |x|) of x (base + cs) + shift
+abbrev pub ModClose : Float → Float → Float → Float → Float → Type 0
+ModClose x base cs sh v = ModHyp x base cs sh
+    → Approx (bit 22) (rat (Q.◌+◌ (Q.◌*◌ (Q.abs (val x)) (Q.◌+◌ (Q.abs (val base)) (Q.abs (val cs)))) (Q.abs (val sh))))
+        (rat (Q.◌*◌ (bit 148) (Q.◌+◌ Q.𝟙 (Q.abs (val x)))))
+        (rat (Q.◌+◌ (Q.◌*◌ (val x) (Q.◌+◌ (val base) (val cs))) (val sh))) v
+
+-- output k of `modulate`, for the inputs xs, the condition matrix and the offset off of its row, the scale
+-- window's start s, the shift window sa and the position di in the windows: the IEEE result of its operations
+-- (up to a NaN's bits), and its value against x (base + cs) + shift
+abbrev pub ModOut : List Float → ℕ → Float → List Float → ℕ → ℕ → Option ℕ → ℕ → Float → Type 0
+ModOut xs k base cond off s sa di v =
+    (canonicalize v ≡ mod_elem (at xs k) base (cs_of cond off s di) (sh_op sa cond off di))
+    × ModClose (at xs k) base (cs_of cond off s di) (sh_in sa cond off di) v
+
+-- ---- The gradient for the condition matrix (`modulate_bwd_cond`)
+
+-- position p lies outside the window of d positions that starts at s
+abbrev pub Outside : ℕ → ℕ → ℕ → Type 0
+Outside p s d = (N.◌<◌ p s) ⊎ (N.◌≤◌ (s + d) p)
+
+-- ... and outside the shift window, if there is one
+abbrev pub OutsideShift : Option ℕ → ℕ → ℕ → Type 0
+OutsideShift sa p d = (a : ℕ) → sa ≡ some a → Outside p a d
+
+-- the term token ti adds at position di of the scale window, g x, and of the shift window, g (dy and xs are a
+-- batch item's rows of dout and x, d to a token)
+abbrev pub sterm : List Float → List Float → ℕ → ℕ → ℕ → Float
+sterm dy xs d di ti = F.mul binary32 (rounded binary32 (at dy (ti * d + di))) (rounded binary32 (at xs (ti * d + di)))
+
+abbrev pub hterm : List Float → ℕ → ℕ → ℕ → Float
+hterm dy d di ti = rounded binary32 (at dy (ti * d + di))
+
+-- what one row of the gradient holds after the tokens, against what it held before (`old`): at a position of one
+-- window only, the fold from its old value of that window's terms; outside both windows, its old value
+abbrev pub RowGrad : List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Option ℕ → Type 0
+RowGrad old new dy xs t d c s sa =
+    ((di : ℕ) (v : Float) → N.◌<◌ di d → OutsideShift sa (s + di) d → get_elem? new (s + di) ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di))) (sterm dy xs d di) t)
+    × ((a di : ℕ) (v : Float) → sa ≡ some a → N.◌<◌ di d → Outside (a + di) s d → get_elem? new (a + di) ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di))) (hterm dy d di) t)
+    × ((p : ℕ) (v : Float) → N.◌<◌ p c → Outside p s d → OutsideShift sa p d → get_elem? new p ≡ some v → v ≡ at old p)
+
+-- the hypotheses of a gradient element: at most 2 ^ 20 tokens, every g and x finite and at most 2 ^ 20
+abbrev pub GradHyp : List Float → List Float → ℕ → ℕ → ℕ → Type 0
+GradHyp dy xs t d di = N.◌≤◌ t (2 ^ 20) × ((ti : ℕ) → N.◌<◌ ti t → Fine (at dy (ti * d + di)) × Fine (at xs (ti * d + di)))
+
+-- a scale gradient: the fold of the rounded products g x over the tokens, within (t + 1) 2 ^ -23 Σ |g x| + t 2 ^ -148
+-- of Σ g x
+abbrev pub ScaleGrad : List Float → List Float → ℕ → ℕ → ℕ → Float → Type 0
+ScaleGrad dy xs t d di v =
+    (rounded binary32 v ≡ fsum (sterm dy xs d di) t)
+    × (GradHyp dy xs t d di
+      → Approx (Q.◌*◌ (Q.nat (t + 1)) (bit 23))
+          (rat (qs (λ ti. Q.abs (Q.◌*◌ (val (at dy (ti * d + di))) (val (at xs (ti * d + di))))) t))
+          (rat (Q.◌*◌ (Q.nat t) (bit 148)))
+          (rat (qs (λ ti. Q.◌*◌ (val (at dy (ti * d + di))) (val (at xs (ti * d + di)))) t)) v)
+
+-- a shift gradient: the fold of the g over the tokens, within t 2 ^ -23 Σ |g| + t 2 ^ -149 of Σ g
+abbrev pub ShiftGrad : List Float → List Float → ℕ → ℕ → ℕ → Float → Type 0
+ShiftGrad dy xs t d di v =
+    (rounded binary32 v ≡ fsum (hterm dy d di) t)
+    × (GradHyp dy xs t d di
+      → Approx (Q.◌*◌ (Q.nat t) (bit 23)) (rat (qs (λ ti. Q.abs (val (at dy (ti * d + di)))) t))
+          (rat (Q.◌*◌ (Q.nat t) (bit 149))) (rat (qs (λ ti. val (at dy (ti * d + di))) t)) v)
+
+-- the row while token ti is under way: the positions di' < di of the windows have one more term
+abbrev pub RowGradPart : List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ → Type 0
+RowGradPart old new dy xs ti di d c s sa =
+    ((di' : ℕ) (v : Float) → N.◌<◌ di' di → OutsideShift sa (s + di') d → get_elem? new (s + di') ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di'))) (sterm dy xs d di') (ti + 1))
+    × ((di' : ℕ) (v : Float) → N.◌≤◌ di di' → N.◌<◌ di' d → OutsideShift sa (s + di') d → get_elem? new (s + di') ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (s + di'))) (sterm dy xs d di') ti)
+    × ((a di' : ℕ) (v : Float) → sa ≡ some a → N.◌<◌ di' di → Outside (a + di') s d → get_elem? new (a + di') ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di'))) (hterm dy d di') (ti + 1))
+    × ((a di' : ℕ) (v : Float) → sa ≡ some a → N.◌≤◌ di di' → N.◌<◌ di' d → Outside (a + di') s d → get_elem? new (a + di') ≡ some v
+        → rounded binary32 v ≡ ffold (rounded binary32 (at old (a + di'))) (hterm dy d di') ti)
+    × ((p : ℕ) (v : Float) → N.◌<◌ p c → Outside p s d → OutsideShift sa p d → get_elem? new p ≡ some v → v ≡ at old p)

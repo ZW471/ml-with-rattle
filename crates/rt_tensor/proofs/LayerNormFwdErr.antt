@@ -1,0 +1,257 @@
+-- The error chain of one row of layernorm_rows, over ℚ: the mean, the squares, the variance and var + eps,
+-- each step with abstract values so that the linear solver sees few atoms. u is the unit error 2 ^ -24, η the
+-- underflow error 2 ^ -150, I = 1 / n.
+from Prim.Native.Nat use ◌^◌ as ◌^ℕ◌
+from RattleFloats.Ieee use binary32
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use fl, largest, underflow_error, unit_error, val
+use RattleFloats.Solve.Rat as SR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, square, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.crate.proofs.LayerNormErr use fl_step
+from Rattle.rt_tensor.specs.Calculus.Folds use qs
+from Rattle.rt_tensor.crate.proofs.LaneSumErr use qs_add
+from Prim.Native.Nat use suc, zero, ℕ
+use Prim.Native.Nat as N
+from native.Rat use nat-suc
+
+-- the mean: m = fl (s / n) against S / n
+pub mean_err : (s S A N I m : ℚ)
+    → abs (s - S) ≤ 2 // 1 * (N + 8 // 1) * unit_error binary32 * A + 2 // 1 * (N + 8 // 1) * underflow_error binary32
+    → abs S ≤ A → N * I ≡ 𝟙 → 𝟘 ≤ I → 𝟙 ≤ N → N ≤ nat (2 ^ℕ 20) → 𝟘 ≤ A
+    → m ≡ fl binary32 (s * I)
+    → abs (m - S * I) ≤ (2 // 1 * N + 18 // 1) * unit_error binary32 * (A * I) + 20 // 1 * underflow_error binary32
+mean_err s S A N I m h hS ni I0 N1 Nb A0 me =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let split : s * I - S * I ≡ (s - S) * I = SR.ring (reify atom) unfold alike in tt in
+    let aI : abs I ≡ I = Ord.abs_of_nonneg ℚ_algebra I I0 in
+    let m1 = Ord.abs-mul ℚ_algebra (s - S) I in
+    let m2 = Ord.abs-mul ℚ_algebra S I in
+    let AI0 : 𝟘 ≤ A * I = lin (A0 ✕ I0) (reify atom) unfold follows in tt in
+    let I1 : I ≤ 𝟙 = lin (N1 ✕ I0 & ni) (reify atom) unfold follows in tt in
+    let e1 : abs (s * I - S * I) ≤ 2 // 1 * u * ((N + 8 // 1) * (A * I)) + 18 // 1 * η =
+      subst (λ w. abs w ≤ 2 // 1 * u * ((N + 8 // 1) * (A * I)) + 18 // 1 * η) (sym split)
+        (lin (m1 & multiple (abs (s - S)) aI & h ✕ I0 & ni & I1) (reify atom) unfold follows in tt) in
+    let sI : abs (S * I) ≤ A * I = lin (m2 & multiple (abs S) aI & hS ✕ I0) (reify atom) unfold follows in tt in
+    let e2 = fl_step (S * I) (s * I) _ e1 in
+    subst (λ w. abs (w - S * I) ≤ (2 // 1 * N + 18 // 1) * unit_error binary32 * (A * I) + 20 // 1 * underflow_error binary32)
+      (sym me) (lin (e2 & sI & AI0 & Nb ✕ AI0) (reify atom) unfold follows in tt)
+
+-- a square of a rounded deviation, rounded: d is δ to within u |δ| + η, p is d d to within u d d + η. The
+-- cross term 2 |δ| η is at most u δ² + 2 ^ 24 η², which is far below η.
+pub sq_err : (δ d p : ℚ)
+    → abs (d - δ) ≤ unit_error binary32 * abs δ + underflow_error binary32
+    → abs (p - d * d) ≤ unit_error binary32 * (d * d) + underflow_error binary32
+    → abs (p - δ * δ) ≤ 5 // 1 * unit_error binary32 * (δ * δ) + 2 // 1 * underflow_error binary32
+sq_err δ d p hd hp =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let a = abs δ in
+    let e = d - δ in
+    let b = abs e in
+    let A0 : 𝟘 ≤ a = Ord.abs_nonneg ℚ_algebra δ in
+    let B0 : 𝟘 ≤ b = Ord.abs_nonneg ℚ_algebra e in
+    let sqδ : 𝟘 ≤ δ * δ = lin (square δ) (reify atom) unfold follows in tt in
+    let aa : a * a ≡ δ * δ = sym (Ord.abs-mul ℚ_algebra δ δ) ∙ Ord.abs_of_nonneg ℚ_algebra (δ * δ) sqδ in
+    let sqe : 𝟘 ≤ e * e = lin (square e) (reify atom) unfold follows in tt in
+    let bb : b * b ≡ e * e = sym (Ord.abs-mul ℚ_algebra e e) ∙ Ord.abs_of_nonneg ℚ_algebra (e * e) sqe in
+    let ba : abs (e * δ) ≡ b * a = Ord.abs-mul ℚ_algebra e δ in
+    let split : d * d - δ * δ ≡ (e * e + e * δ) + e * δ = SR.ring (reify atom) unfold alike in tt in
+    let t1 : abs (d * d - δ * δ) ≤ b * b + 2 // 1 * (b * a) =
+      subst (λ w. abs w ≤ b * b + 2 // 1 * (b * a)) (sym split)
+        (lin (Ord.abs-add ℚ_algebra (e * e + e * δ) (e * δ) & Ord.abs-add ℚ_algebra (e * e) (e * δ) & ba & bb
+            & Ord.abs_of_nonneg ℚ_algebra (e * e) sqe)
+          (reify atom) unfold follows in tt) in
+    let hb : b ≤ u * a + η = hd in
+    let up : 𝟘 ≤ u * a + η + b = lin (A0 & B0) (reify atom) unfold follows in tt in
+    let b2 : b * b ≤ (u * a + η) * (u * a + η) = lin (hb ✕ up) (reify atom) unfold follows in tt in
+    let b3 : b * a ≤ (u * a + η) * a = lin (hb ✕ A0) (reify atom) unfold follows in tt in
+    let amgm : 𝟘 ≤ (bit 12 * a - nat (2 ^ℕ 12) * η) * (bit 12 * a - nat (2 ^ℕ 12) * η) =
+      lin (square (bit 12 * a - nat (2 ^ℕ 12) * η)) (reify atom) unfold follows in tt in
+    let t2 : abs (d * d - δ * δ) ≤ (3 // 1 * u + 3 // 1 * u * u) * (δ * δ) + nat (2 ^ℕ 26) * η * η =
+      lin (t1 & b2 & b3 & amgm & aa & A0) (reify atom) unfold follows in tt in
+    let s1 = Ord.≤-abs ℚ_algebra (d * d - δ * δ) in
+    let s2 = Ord.neg-≤-abs ℚ_algebra (d * d - δ * δ) in
+    let p1 = Ord.≤-abs ℚ_algebra (p - d * d) in
+    let p2 = Ord.neg-≤-abs ℚ_algebra (p - d * d) in
+    let dd : d * d ≤ (𝟙 + 3 // 1 * u + 3 // 1 * u * u) * (δ * δ) + nat (2 ^ℕ 26) * η * η =
+      lin (t2 & s1) (reify atom) unfold follows in tt in
+    Ord.abs-≤ ℚ_algebra _ _
+      (lin (hp & p1 & dd & t2 & s1 & sqδ) (reify atom) unfold follows in tt)
+      (lin (hp & p2 & dd & t2 & s2 & sqδ) (reify atom) unfold follows in tt)
+
+-- the fold of the squares: s2 is the fold of the Pp terms (fsum_close, their magnitudes are themselves), and
+-- Pp is P to within 5 u P + 2 N η
+pub sum_sq_err : (s2 Pp P N G : ℚ)
+    → abs (s2 - Pp) ≤ (G - 𝟙) * Pp + G * N * underflow_error binary32
+    → G ≤ 𝟙 + 2 // 1 * N * unit_error binary32 → 𝟙 ≤ G
+    → abs (Pp - P) ≤ 5 // 1 * unit_error binary32 * P + 2 // 1 * N * underflow_error binary32
+    → 𝟘 ≤ P → 𝟘 ≤ Pp → 𝟘 ≤ N → N ≤ nat (2 ^ℕ 20)
+    → abs (s2 - P) ≤ (2 // 1 * N + 6 // 1) * unit_error binary32 * P + 4 // 1 * N * underflow_error binary32
+sum_sq_err s2 Pp P N G h hG G1 hP P0 Pp0 N0 Nb =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let p1 = Ord.≤-abs ℚ_algebra (Pp - P) in
+    let p2 = Ord.neg-≤-abs ℚ_algebra (Pp - P) in
+    let PpB : Pp ≤ (𝟙 + 5 // 1 * u) * P + 2 // 1 * N * η = lin (hP & p1) (reify atom) unfold follows in tt in
+    let NN : N * N ≤ nat (2 ^ℕ 20) * N = lin (Nb ✕ N0) (reify atom) unfold follows in tt in
+    let NP : N * P ≤ nat (2 ^ℕ 20) * P = lin (Nb ✕ P0) (reify atom) unfold follows in tt in
+    let GPp : (G - 𝟙) * Pp ≤ 2 // 1 * N * u * Pp = lin (hG ✕ Pp0) (reify atom) unfold follows in tt in
+    let NPp : N * Pp ≤ (𝟙 + 5 // 1 * u) * (N * P) + 2 // 1 * (N * N) * η = lin (PpB ✕ N0) (reify atom) unfold follows in tt in
+    let GN : G * N ≤ N + 2 // 1 * (N * N) * u = lin (hG ✕ N0) (reify atom) unfold follows in tt in
+    let s1 = Ord.≤-abs ℚ_algebra (s2 - Pp) in
+    let s2' = Ord.neg-≤-abs ℚ_algebra (s2 - Pp) in
+    Ord.abs-≤ ℚ_algebra _ _
+      (lin (h & s1 & p1 & hP & GPp & NPp & GN & NN & NP & P0 & N0) (reify atom) unfold follows in tt)
+      (lin (h & s2' & p2 & hP & GPp & NPp & GN & NN & NP & P0 & N0) (reify atom) unfold follows in tt)
+
+-- the variance: v = fl (s2 / n) against P / n
+pub var_err : (s2 P N I v : ℚ)
+    → abs (s2 - P) ≤ (2 // 1 * N + 6 // 1) * unit_error binary32 * P + 4 // 1 * N * underflow_error binary32
+    → 𝟘 ≤ P → N * I ≡ 𝟙 → 𝟘 ≤ I → 𝟘 ≤ N → N ≤ nat (2 ^ℕ 20)
+    → v ≡ fl binary32 (s2 * I)
+    → abs (v - P * I) ≤ (2 // 1 * N + 8 // 1) * unit_error binary32 * (P * I) + 6 // 1 * underflow_error binary32
+var_err s2 P N I v h P0 ni I0 N0 Nb ve =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let split : s2 * I - P * I ≡ (s2 - P) * I = SR.ring (reify atom) unfold alike in tt in
+    let aI : abs I ≡ I = Ord.abs_of_nonneg ℚ_algebra I I0 in
+    let m1 = Ord.abs-mul ℚ_algebra (s2 - P) I in
+    let PI0 : 𝟘 ≤ P * I = lin (P0 ✕ I0) (reify atom) unfold follows in tt in
+    let e1 : abs (s2 * I - P * I) ≤ (2 // 1 * N + 6 // 1) * unit_error binary32 * (P * I) + 4 // 1 * underflow_error binary32 =
+      subst (λ w. abs w ≤ (2 // 1 * N + 6 // 1) * unit_error binary32 * (P * I) + 4 // 1 * underflow_error binary32) (sym split)
+        (lin (m1 & multiple (abs (s2 - P)) aI & h ✕ I0 & ni) (reify atom) unfold follows in tt) in
+    let pI : abs (P * I) ≡ P * I = Ord.abs_of_nonneg ℚ_algebra (P * I) PI0 in
+    let e2 = fl_step (P * I) (s2 * I) _ e1 in
+    subst (λ w. abs (w - P * I) ≤ (2 // 1 * N + 8 // 1) * unit_error binary32 * (P * I) + 6 // 1 * underflow_error binary32)
+      (sym ve) (lin (e2 & pI & PI0 & Nb ✕ PI0) (reify atom) unfold follows in tt)
+
+-- var + eps, rounded: against W' = V2 + ε where V2 is what var approximates
+pub w_err : (v V2 ε w N : ℚ)
+    → abs (v - V2) ≤ (2 // 1 * N + 8 // 1) * unit_error binary32 * V2 + 6 // 1 * underflow_error binary32
+    → 𝟘 ≤ V2 → 𝟘 ≤ ε → 𝟘 ≤ N → N ≤ nat (2 ^ℕ 20)
+    → w ≡ fl binary32 (v + ε)
+    → abs (w - (V2 + ε)) ≤ (2 // 1 * N + 10 // 1) * unit_error binary32 * (V2 + ε) + 8 // 1 * underflow_error binary32
+w_err v V2 ε w N h V0 E0 N0 Nb we =
+    let z : abs (v + ε - (V2 + ε)) ≤ (2 // 1 * N + 8 // 1) * unit_error binary32 * V2 + 6 // 1 * underflow_error binary32 =
+      let sp : v + ε - (V2 + ε) ≡ v - V2 = SR.ring (reify atom) unfold alike in tt in
+      subst (λ q. abs q ≤ (2 // 1 * N + 8 // 1) * unit_error binary32 * V2 + 6 // 1 * underflow_error binary32) (sym sp) h in
+    let e2 = fl_step (V2 + ε) (v + ε) _ z in
+    let W0 : 𝟘 ≤ V2 + ε = lin (V0 & E0) (reify atom) unfold follows in tt in
+    let aW : abs (V2 + ε) ≡ V2 + ε = Ord.abs_of_nonneg ℚ_algebra (V2 + ε) W0 in
+    subst (λ q. abs (q - (V2 + ε)) ≤ (2 // 1 * N + 10 // 1) * unit_error binary32 * (V2 + ε) + 8 // 1 * underflow_error binary32)
+      (sym we) (lin (e2 & aW & V0 & E0 & Nb ✕ V0 & N0 ✕ E0) (reify atom) unfold follows in tt)
+
+-- with eps at least 2 ^ -126, the underflow part is relative too
+pub w_rel : (w W ε N : ℚ)
+    → abs (w - W) ≤ (2 // 1 * N + 10 // 1) * unit_error binary32 * W + 8 // 1 * underflow_error binary32
+    → bit 126 ≤ ε → ε ≤ W
+    → abs (w - W) ≤ (2 // 1 * N + 18 // 1) * unit_error binary32 * W
+w_rel w W ε N h e1 e2 = lin (h & e1 & e2) (reify atom) unfold follows in tt
+
+-- ---- Sums of deviations
+
+pub qs_ext : (f g : ℕ → ℚ) (n : ℕ) → ((j : ℕ) → f j ≡ g j) → qs f n ≡ qs g n
+qs_ext f g n e = ap (λ h. qs h n) (λ i j. e j i)
+
+pub qs_scale : (c : ℚ) (f : ℕ → ℚ) (n : ℕ) → qs (λ j. c * f j) n ≡ c * qs f n
+unfolding qs
+qs_scale c f zero = SR.ring (reify atom) unfold alike in tt
+qs_scale c f (suc n) =
+    let r : c * qs f n + c * f n ≡ c * (qs f n + f n) = SR.ring (reify atom) unfold alike in tt in
+    ap (λ w. w + c * f n) (qs_scale c f n) ∙ r
+
+pub qs_const : (c : ℚ) (n : ℕ) → qs (λ _. c) n ≡ nat n * c
+unfolding qs
+qs_const c zero = SR.ring (reify atom) unfold alike in tt
+qs_const c (suc n) =
+    let e : nat (suc n) ≡ 𝟙 + nat n = nat-suc n in
+    let r : nat n * c + c ≡ nat (suc n) * c = lin (multiple c e) (reify atom) unfold follows in tt in
+    ap (λ w. w + c) (qs_const c n) ∙ r
+
+-- the squared deviations from μ are those from the mean m = S I, plus n (μ - m)²
+pub dev_sq_split : (x : ℕ → ℚ) (n : ℕ) (μ I : ℚ) → nat n * I ≡ 𝟙
+    → qs (λ j. (x j - μ) * (x j - μ)) n * I
+      ≡ qs (λ j. (x j - qs x n * I) * (x j - qs x n * I)) n * I + (μ - qs x n * I) * (μ - qs x n * I)
+dev_sq_split x n μ I ni =
+    let m = qs x n * I in
+    let e = μ - m in
+    let pw : (j : ℕ) → (x j - μ) * (x j - μ) ≡ (x j - m) * (x j - m) + ((neg (2 // 1 * e) * x j + 2 // 1 * e * m) + e * e) =
+      λ j. SR.ring (reify atom) unfold alike in tt in
+    let s1 = qs_ext _ _ n pw in
+    let s2 = qs_add (λ j. (x j - m) * (x j - m)) (λ j. (neg (2 // 1 * e) * x j + 2 // 1 * e * m) + e * e) n in
+    let s3 = qs_add (λ j. neg (2 // 1 * e) * x j + 2 // 1 * e * m) (λ _. e * e) n in
+    let s4 = qs_add (λ j. neg (2 // 1 * e) * x j) (λ _. 2 // 1 * e * m) n in
+    let s5 = qs_scale (neg (2 // 1 * e)) x n in
+    let s6 = qs_const (2 // 1 * e * m) n in
+    let s7 = qs_const (e * e) n in
+    let V = qs (λ j. (x j - m) * (x j - m)) n in
+    let P = qs (λ j. (x j - μ) * (x j - μ)) n in
+    let all : P ≡ V + ((neg (2 // 1 * e) * qs x n + nat n * (2 // 1 * e * m)) + nat n * (e * e)) =
+      s1 ∙ s2 ∙ ap (λ w. V + w) (s3 ∙ ap (λ w. w + qs (λ _. e * e) n) (s4 ∙ ap₂ (λ a b. a + b) s5 s6) ∙ ap (λ w. (neg (2 // 1 * e) * qs x n + nat n * (2 // 1 * e * m)) + w) s7) in
+    lin (multiple I all & multiple (2 // 1 * e * m) ni & multiple (e * e) ni) (reify atom) unfold follows in tt
+
+-- ---- rstd's constants
+
+pub rstd_coeffs : (N a e : ℚ) → 𝟙 ≤ N → N ≤ nat (2 ^ℕ 20) → 𝟘 ≤ a → a ≤ nat (2 ^ℕ 20)
+    → abs e ≤ (2 // 1 * N + 18 // 1) * unit_error binary32 * a + 20 // 1 * underflow_error binary32
+    → (((bit 23 + unit_error binary32) + bit 23 * unit_error binary32)
+          * (𝟙 + (2 // 1 * N + 18 // 1) * unit_error binary32) + 2 // 3 * ((2 // 1 * N + 18 // 1) * unit_error binary32)
+        ≤ (N + 12 // 1) * bit 23)
+      × (1 // 2 * (e * e) ≤ (N + 12 // 1) * bit 23 * (a * a) + bit 100)
+rstd_coeffs N a e N1 Nb A0 Ab he =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let B = (2 // 1 * N + 18 // 1) * u * a + 20 // 1 * η in
+    let ae = Ord.abs_nonneg ℚ_algebra e in
+    let se : 𝟘 ≤ e * e = lin (square e) (reify atom) unfold follows in tt in
+    let sq : abs e * abs e ≡ e * e = sym (Ord.abs-mul ℚ_algebra e e) ∙ Ord.abs_of_nonneg ℚ_algebra (e * e) se in
+    let up : 𝟘 ≤ B + abs e = lin (he & ae & A0 & N1 ✕ A0) (reify atom) unfold follows in tt in
+    let e2 : e * e ≤ B * B = lin (he ✕ up & sq) (reify atom) unfold follows in tt in
+    let N0 : 𝟘 ≤ N = lin N1 (reify atom) unfold follows in tt in
+    let aa : 𝟘 ≤ a * a = lin (square a) (reify atom) unfold follows in tt in
+    let Naa : 𝟘 ≤ N * (a * a) = lin (N0 ✕ aa) (reify atom) unfold follows in tt in
+    let NNaa : N * (N * (a * a)) ≤ nat (2 ^ℕ 20) * (N * (a * a)) = lin (Nb ✕ Naa) (reify atom) unfold follows in tt in
+    let Na : N * a ≤ nat (2 ^ℕ 20) * a = lin (Nb ✕ A0) (reify atom) unfold follows in tt in
+    let c1 : ((bit 23 + u) + bit 23 * u) * (𝟙 + (2 // 1 * N + 18 // 1) * u) + 2 // 3 * ((2 // 1 * N + 18 // 1) * u)
+        ≤ (N + 12 // 1) * bit 23 = lin (N1 & Nb) (reify atom) unfold follows in tt in
+    let c2 : 1 // 2 * (e * e) ≤ (N + 12 // 1) * bit 23 * (a * a) + bit 100 =
+      lin (e2 & NNaa & Naa & aa & Na & Ab & A0 & N0) (reify atom) unfold follows in tt in
+    (c1, c2)
+
+-- ---- An output's deviation: d = fl (x - μ) against x - m, through the mean's error
+
+pub d_err : (x μ m a d N : ℚ)
+    → abs (d - (x - μ)) ≤ unit_error binary32 * abs (x - μ) + underflow_error binary32
+    → abs (μ - m) ≤ (2 // 1 * N + 18 // 1) * unit_error binary32 * a + 20 // 1 * underflow_error binary32
+    → abs m ≤ a → 𝟘 ≤ a → 𝟘 ≤ N → N ≤ nat (2 ^ℕ 20)
+    → abs (d - (x - m)) ≤ (2 // 1 * N + 20 // 1) * unit_error binary32 * (abs x + a) + bit 144
+d_err x μ m a d N hd he hm A0 N0 Nb =
+    let u = unit_error binary32 in
+    let η = underflow_error binary32 in
+    let sp : x - μ ≡ (x - m) + (m - μ) = SR.ring (reify atom) unfold alike in tt in
+    let sp2 : x - m ≡ x + neg m = SR.ring (reify atom) unfold alike in tt in
+    let xm : abs (x - m) ≤ abs x + abs m =
+      subst (λ w. abs w ≤ abs x + abs m) (sym sp2)
+        (lin (Ord.abs-add ℚ_algebra x (neg m) & Ord.abs-neg ℚ_algebra m) (reify atom) unfold follows in tt) in
+    let mn : m - μ ≡ neg (μ - m) = SR.ring (reify atom) unfold alike in tt in
+    let em : abs (m - μ) ≡ abs (μ - m) = ap abs mn ∙ Ord.abs-neg ℚ_algebra (μ - m) in
+    let dl : abs (x - μ) ≤ abs (x - m) + abs (m - μ) =
+      subst (λ w. abs w ≤ abs (x - m) + abs (m - μ)) (sym sp) (Ord.abs-add ℚ_algebra (x - m) (m - μ)) in
+    let sp3 : d - (x - m) ≡ (d - (x - μ)) + (m - μ) = SR.ring (reify atom) unfold alike in tt in
+    let tot : abs (d - (x - m)) ≤ abs (d - (x - μ)) + abs (m - μ) =
+      subst (λ w. abs w ≤ abs (d - (x - μ)) + abs (m - μ)) (sym sp3) (Ord.abs-add ℚ_algebra (d - (x - μ)) (m - μ)) in
+    let X0 = Ord.abs_nonneg ℚ_algebra x in
+    let Na : N * a ≤ nat (2 ^ℕ 20) * a = lin (Nb ✕ A0) (reify atom) unfold follows in tt in
+    let NX : 𝟘 ≤ N * abs x = lin (N0 ✕ X0) (reify atom) unfold follows in tt in
+    lin (tot & hd & he & hm & xm & dl & em & Na & NX & X0 & A0 & N0) (reify atom) unfold follows in tt
+
+pub qs_ext_lt : (f g : ℕ → ℚ) (n : ℕ) → ((j : ℕ) → N.◌<◌ j n → f j ≡ g j) → qs f n ≡ qs g n
+unfolding qs
+qs_ext_lt f g zero e = refl
+qs_ext_lt f g (suc n) e = ap₂ (λ a b. a + b) (qs_ext_lt f g n λ j l. e j omega) (e n omega)

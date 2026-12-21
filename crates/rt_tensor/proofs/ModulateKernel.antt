@@ -1,0 +1,270 @@
+-- The goals of `modulate`: the loops over the batch items, the tokens and the channels write the outputs in the
+-- order of their flat index (bi t + ti) d + di, so a write never touches an earlier output, and each output is
+-- `mod_elem` of its operands, whose value `ModulateErr.mod_close` bounds.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, drop, length, take, ◌%◌
+mod ModulateKernel ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-modulate-loop-bi-preserved-goal, cpu-modulate-loop-ti-preserved-goal, cpu-modulate-loop-di-preserved-goal
+from Rattle.rt_tensor.crate.proofs.ModulateErr use mod_close
+from Rattle.rt_tensor.crate.proofs.Numerics use operand_of
+from Rattle.rt_tensor.specs use mul-suc-le
+from Rattle.rt_tensor.specs.Calculus.Modulate use ModOut, cs_of, mod_elem, sh_in, sh_op
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use at
+from Rattle.core.specs.Sequences.Slice use between
+from RattleLanguage.Target use address_space
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, canonicalize, fin, fits, of_bits, rounded
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Floats use rounded_same
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, get_or-set-ne, get_or-set_same, get_or-take, length-set, set
+from native.Nat use mod-eq_of_lt, mul-le-mul_right
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- (a + 1) n is a n + n
+pub suc_mul : (a n : ℕ) → (a + 1) * n ≡ a * n + n
+suc_mul a n = omega
+
+-- an output written before (bi, ti, di) has a smaller flat index
+pub flat_before : (t d bi ti di bi' ti' di' : ℕ)
+    → (bi' < bi) ⊎ ((bi' ≡ bi) × ((ti' < ti) ⊎ ((ti' ≡ ti) × (di' < di))))
+    → ti' < t → di' < d → ti < t
+    → (bi' * t + ti') * d + di' < (bi * t + ti) * d + di
+flat_before t d bi ti di bi' ti' di' before tl dl tl0 =
+    let row : (bi' * t + ti') * d + di' < (bi' * t + ti') * d + d = omega only (dl) in
+    let row' : (bi' * t + ti') * d + d ≡ (bi' * t + ti' + 1) * d = sym (suc_mul (bi' * t + ti') d) in
+    elim before [
+    | inl lt ↦
+        let a : bi' * t + t ≤ bi * t = mul-suc-le bi' bi t lt in
+        let b : (bi' * t + ti' + 1) * d ≤ (bi * t) * d = mul-le-mul_right d (omega only (a, tl)) in
+        let c : (bi * t) * d ≤ (bi * t + ti) * d = mul-le-mul_right d (omega) in
+        omega only (row, row', b, c)
+    | inr (e, rest) ↦
+        elim rest [
+        | inl lt ↦
+            let et : bi' * t ≡ bi * t = ap (λ z. z * t) e in
+            let b : (bi' * t + ti' + 1) * d ≤ (bi * t + ti) * d = mul-le-mul_right d (omega only (et, lt)) in
+            omega only (row, row', b)
+        | inr (e2, lt) ↦
+            let s : (bi' * t + ti') * d ≡ (bi * t + ti) * d = ap₂ (λ p q. (p * t + q) * d) e e2 in
+            omega only (s, lt)
+        ]
+    ]
+
+-- the outer loops: the rows of tokens before bi + 1, and the tokens before ti + 1, are done
+
+pub cpu-modulate-loop-bi-preserved {𝓁} : cpu-modulate-loop-bi-preserved-goal {𝓁}
+cpu-modulate-loop-bi-preserved known =
+    let t = known.args.t in
+    let d = known.args.d in
+    let bi = known.loop-bi.bi in
+    let (bt, done) = known.loop-ti.invariant in
+    let ti_end : known.loop-ti.ti ≡ t = omega only (known.loop-ti.is-between, known.loop-ti-test.is) in
+    let small : bi + 1 < address_space known.target = omega only (known.loop-bi-test.is, known.ranges.b) in
+    let wrap : (bi + 1) % address_space known.target ≡ bi + 1 = mod-eq_of_lt small in
+    let st : bi * t + t ≡ (bi + 1) * t = sym (suc_mul bi t) in
+    let base : known.loop-ti.base_index ≡ (bi + 1) % address_space known.target * t * d =
+      bt ∙ ap (λ k. (bi * t + k) * d) ti_end ∙ ap (λ z. z * d) st ∙ ap (λ k. k * t * d) (sym wrap) in
+    let elems : (bi' ti' di' : ℕ) (v : Float) → bi' < (bi + 1) % address_space known.target → ti' < t → di' < d
+        → get_elem? known.loop-ti.out ((bi' * t + ti') * d + di') ≡ Some v
+        → ModOut known.args.x.now ((bi' * t + ti') * d + di') known.args.base known.args.cond.now (bi' * known.args.c)
+            known.args.scale_at known.args.shift_at di' v =
+      λ bi' ti' di' v lt tl dl at.
+        let lt' : bi' < bi + 1 = subst (λ k. bi' < k) wrap lt in
+        elim (dec_lt bi' bi) [
+        | yes b ↦ done bi' ti' di' v (inl b) tl dl at
+        | no nb ↦
+            let e : bi' ≡ bi = omega only (lt', nb) in
+            done bi' ti' di' v (inr (e, subst (λ k. ti' < k) (sym ti_end) tl)) tl dl at
+        ] in
+    (base, elems)
+
+pub cpu-modulate-loop-ti-preserved {𝓁} : cpu-modulate-loop-ti-preserved-goal {𝓁}
+cpu-modulate-loop-ti-preserved known =
+    let t = known.args.t in
+    let d = known.args.d in
+    let bi = known.loop-bi.bi in
+    let ti = known.loop-ti.ti in
+    let (bt, done) = known.loop-di.invariant in
+    let di_end : known.loop-di.di ≡ d = omega only (known.loop-di.is-between, known.loop-di-test.is) in
+    let small : ti + 1 < address_space known.target = omega only (known.loop-ti-test.is, known.ranges.t) in
+    let wrap : (ti + 1) % address_space known.target ≡ ti + 1 = mod-eq_of_lt small in
+    let assoc : bi * t + ti + 1 ≡ bi * t + (ti + 1) = omega in
+    let sd : (bi * t + ti) * d + d ≡ (bi * t + (ti + 1)) * d = sym (suc_mul (bi * t + ti) d) ∙ ap (λ z. z * d) assoc in
+    let base : known.base_index.result ≡ (bi * t + (ti + 1) % address_space known.target) * d =
+      known.base_index.is ∙ ap (λ z. z + d) bt ∙ sd ∙ ap (λ k. (bi * t + k) * d) (sym wrap) in
+    let elems : (bi' ti' di' : ℕ) (v : Float) → (bi' < bi) ⊎ ((bi' ≡ bi) × (ti' < (ti + 1) % address_space known.target))
+        → ti' < t → di' < d
+        → get_elem? known.loop-di.out ((bi' * t + ti') * d + di') ≡ Some v
+        → ModOut known.args.x.now ((bi' * t + ti') * d + di') known.args.base known.args.cond.now (bi' * known.args.c)
+            known.args.scale_at known.args.shift_at di' v =
+      λ bi' ti' di' v bef tl dl at.
+        elim bef [
+        | inl b ↦ done bi' ti' di' v (inl b) tl dl at
+        | inr (e, l) ↦
+            let l' : ti' < ti + 1 = subst (λ k. ti' < k) wrap l in
+            elim (dec_lt ti' ti) [
+            | yes lt ↦ done bi' ti' di' v (inr (e, inl lt)) tl dl at
+            | no nl ↦
+                let e2 : ti' ≡ ti = omega only (l', nl) in
+                done bi' ti' di' v (inr (e, inr (e2, subst (λ k. di' < k) (sym di_end) dl))) tl dl at
+            ]
+        ] in
+    (base, elems)
+
+-- an index that reads an element is below the length
+lt_some : (l : List Float) (i : ℕ) (v : Float) → get_elem? l i ≡ Some v → i < length l
+lt_some l i v at =
+    elim (dec_lt i (length l)) [
+    | yes lt ↦ lt
+    | no ge ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none l (omega only (ge))) ∙ at in
+        absurd (grind_qf only (never))
+    ]
+
+-- the element of a row slice of the condition matrix is the matrix's
+pub row_elem : (cond : List Float) (a e i : ℕ) (v : Float) → a + i < e
+    → get_elem? (between cond a e) i ≡ Some v → v ≡ at cond (a + i)
+row_elem cond a e i v lt at =
+    let z = fin false 0 (pos 0) in
+    let l : i < length (between cond a e) = omega only (lt_some _ i v at) in
+    some_same _ _ (sym at ∙ get_elem?-eq-get_or _ z l)
+      ∙ get_or-drop a (take e cond) i z ∙ get_or-take e cond (a + i) z lt
+
+-- the innermost loop: one more output, at (bi t + ti) d + di
+pub cpu-modulate-loop-di-preserved {𝓁} : cpu-modulate-loop-di-preserved-goal {𝓁}
+cpu-modulate-loop-di-preserved known =
+    let t = known.args.t in
+    let d = known.args.d in
+    let c = known.args.c in
+    let bi = known.loop-bi.bi in
+    let ti = known.loop-ti.ti in
+    let di = known.loop-di.di in
+    let O = known.loop-di.out in
+    let y = known.add-out.result in
+    let (bt, done) = known.loop-di.invariant in
+    let P = known.loop-ti.base_index + di in
+    let Pf : P ≡ (bi * t + ti) * d + di = ap (λ z. z + di) bt in
+    let small : di + 1 < address_space known.target = omega only (known.loop-di-test.is, known.ranges.d) in
+    let wrap : (di + 1) % address_space known.target ≡ di + 1 = mod-eq_of_lt small in
+    let lenO : length O ≡ known.args.b * t * d =
+      known.loop-di.out-keeps_length ∙ known.loop-ti.out-keeps_length ∙ known.loop-bi.out-keeps_length ∙ known.requires.1 in
+    let a1 : bi * t + t ≤ known.args.b * t = mul-suc-le bi known.args.b t known.loop-bi-test.is in
+    let a2 : (bi * t + ti) * d + d ≤ (known.args.b * t) * d =
+      mul-suc-le (bi * t + ti) (known.args.b * t) d (omega only (a1, known.loop-ti-test.is)) in
+    let P_in : P < length O = omega only (Pf, a2, lenO, known.loop-di-test.is) in
+    let z = fin false 0 (pos 0) in
+    -- the operands
+    let row = known.checked_subslice-row.result.now in
+    let row_is : row ≡ between known.args.cond.now (bi * c) ((bi + 1) * c) = known.checked_subslice-row.ensures.picks in
+    let sc : bi * c + (known.args.scale_at + di) < (bi + 1) * c =
+      omega only (suc_mul bi c, known.requires.3, known.loop-di-test.is) in
+    let cs_is : known.element-row.value ≡ cs_of known.args.cond.now (bi * c) known.args.scale_at di =
+      row_elem _ _ _ _ _ sc (ap (λ l. get_elem? l (known.args.scale_at + di)) (sym row_is) ∙ known.element-row.is) in
+    let x_is : known.element-x.value ≡ at known.args.x.now P =
+      some_same _ _ (sym known.element-x.is ∙ get_elem?-eq-get_or _ z known.check_bound-2.ensures.value) in
+    let s_is : rounded binary32 known.add-s.result
+        ≡ F.add binary32 (rounded binary32 known.args.base) (rounded binary32 (cs_of known.args.cond.now (bi * c) known.args.scale_at di)) =
+      rounded_same binary32 _ known.add-s.range.0 ∙ known.add-s.ensures.value
+        ∙ ap (λ w. F.add binary32 (rounded binary32 known.args.base) (rounded binary32 w)) cs_is in
+    let p_is : rounded binary32 known.mul-3.result
+        ≡ F.mul binary32 (rounded binary32 (at known.args.x.now P))
+            (F.add binary32 (rounded binary32 known.args.base) (rounded binary32 (cs_of known.args.cond.now (bi * c) known.args.scale_at di))) =
+      rounded_same binary32 _ known.mul-3.range.0 ∙ known.mul-3.ensures.value
+        ∙ ap₂ (λ w q. F.mul binary32 (rounded binary32 w) q) x_is s_is in
+    -- the shift, by the branch of the match
+    let shift_facts : (rounded binary32 known.match-shift_at.shift ≡ sh_op known.args.shift_at known.args.cond.now (bi * c) di)
+        × (IsFinite (sh_in known.args.shift_at known.args.cond.now (bi * c) di)
+            → sh_op known.args.shift_at known.args.cond.now (bi * c) di ≡ sh_in known.args.shift_at known.args.cond.now (bi * c) di) =
+      elim known.match-shift_at.branch [
+      | inl way ↦
+          let a = way.in-Some.field-0 in
+          let sa : bi * c + (a + di) < (bi + 1) * c =
+            omega only (suc_mul bi c, known.requires.4 a way.in-Some.is, known.loop-di-test.is) in
+          let e_is : way.element-row-2.value ≡ at known.args.cond.now (bi * c + (a + di)) =
+            row_elem _ _ _ _ _ sa (ap (λ l. get_elem? l (a + di)) (sym row_is) ∙ way.element-row-2.is) in
+          let fits_e : T (fits binary32 (at known.args.cond.now (bi * c + (a + di)))) =
+            subst (λ w. T (fits binary32 w)) e_is way.ranges-shift.shift.0 in
+          subst (λ o. (rounded binary32 known.match-shift_at.shift ≡ sh_op o known.args.cond.now (bi * c) di)
+              × (IsFinite (sh_in o known.args.cond.now (bi * c) di) → sh_op o known.args.cond.now (bi * c) di ≡ sh_in o known.args.cond.now (bi * c) di))
+            (sym way.in-Some.is)
+            (ap (rounded binary32) (way.shift-is ∙ e_is), λ F. operand_of _ fits_e F)
+      | inr way ↦
+          subst (λ o. (rounded binary32 known.match-shift_at.shift ≡ sh_op o known.args.cond.now (bi * c) di)
+              × (IsFinite (sh_in o known.args.cond.now (bi * c) di) → sh_op o known.args.cond.now (bi * c) di ≡ sh_in o known.args.cond.now (bi * c) di))
+            (sym way.in-None.is)
+            (ap (rounded binary32) way.shift-is, λ F. refl)
+      ] in
+    let (sh_is, sh_same) = shift_facts in
+    let y_is : canonicalize y ≡ mod_elem (at known.args.x.now P) known.args.base (cs_of known.args.cond.now (bi * c) known.args.scale_at di)
+        (sh_op known.args.shift_at known.args.cond.now (bi * c) di) =
+      known.add-out.ensures.value ∙ ap₂ (F.add binary32) p_is sh_is in
+    let fx : T (fits binary32 (at known.args.x.now P)) = subst (λ w. T (fits binary32 w)) x_is known.ranges-x.value.0 in
+    let fc : T (fits binary32 (cs_of known.args.cond.now (bi * c) known.args.scale_at di)) =
+      subst (λ w. T (fits binary32 w)) cs_is known.ranges-row.value.0 in
+    let new_elem : ModOut known.args.x.now P known.args.base known.args.cond.now (bi * c) known.args.scale_at known.args.shift_at di y =
+      (y_is, mod_close _ _ _ _ _ y fx known.ranges.base.0 fc sh_same y_is) in
+    -- every output: the new one, or an earlier one that the write leaves alone
+    let elems : (bi' ti' di' : ℕ) (v : Float)
+        → (bi' < bi) ⊎ ((bi' ≡ bi) × ((ti' < ti) ⊎ ((ti' ≡ ti) × (di' < (di + 1) % address_space known.target))))
+        → ti' < t → di' < d
+        → get_elem? (set O P y) ((bi' * t + ti') * d + di') ≡ Some v
+        → ModOut known.args.x.now ((bi' * t + ti') * d + di') known.args.base known.args.cond.now (bi' * c)
+            known.args.scale_at known.args.shift_at di' v =
+      λ bi' ti' di' v bef tl dl at.
+        let old : (bi' < bi) ⊎ ((bi' ≡ bi) × ((ti' < ti) ⊎ ((ti' ≡ ti) × (di' < di))))
+            → ModOut known.args.x.now ((bi' * t + ti') * d + di') known.args.base known.args.cond.now (bi' * c)
+                known.args.scale_at known.args.shift_at di' v =
+          λ bef_old.
+            let lt : (bi' * t + ti') * d + di' < P =
+              subst (λ k. (bi' * t + ti') * d + di' < k) (sym Pf)
+                (flat_before t d bi ti di bi' ti' di' bef_old tl dl known.loop-ti-test.is) in
+            let ne : P ≡ (bi' * t + ti') * d + di' → ⊥ = λ e. omega only (e, lt) in
+            let k_in : (bi' * t + ti') * d + di' < length O = omega only (lt, P_in) in
+            let k_in_set : (bi' * t + ti') * d + di' < length (set O P y) = omega only (k_in, length-set O P y) in
+            let same : get_elem? (set O P y) ((bi' * t + ti') * d + di') ≡ get_elem? O ((bi' * t + ti') * d + di') =
+              get_elem?-eq-get_or _ v k_in_set ∙ ap Some (get_or-set-ne O P _ y v ne) ∙ sym (get_elem?-eq-get_or O v k_in) in
+            done bi' ti' di' v bef_old tl dl (sym same ∙ at) in
+        elim bef [
+        | inl b ↦ old (inl b)
+        | inr (e, rest) ↦
+            elim rest [
+            | inl l ↦ old (inr (e, inl l))
+            | inr (e2, l2) ↦
+                let l2' : di' < di + 1 = subst (λ k. di' < k) wrap l2 in
+                elim (dec_lt di' di) [
+                | yes l3 ↦ old (inr (e, inr (e2, l3)))
+                | no nl ↦
+                    let e3 : di' ≡ di = omega only (l2', nl) in
+                    let k_is : (bi' * t + ti') * d + di' ≡ P =
+                      ap₂ (λ p q. (p * t + q) * d + di') e e2 ∙ ap (λ q. (bi * t + ti) * d + q) e3 ∙ sym Pf in
+                    let P_in_set : P < length (set O P y) = omega only (P_in, length-set O P y) in
+                    let v_is : v ≡ y =
+                      some_same _ _ (sym at ∙ ap (λ k. get_elem? (set O P y) k) k_is ∙ get_elem?-eq-get_or _ y P_in_set
+                        ∙ ap Some (get_or-set_same O P y y P_in)) in
+                    let here : ModOut known.args.x.now ((bi * t + ti) * d + di) known.args.base known.args.cond.now (bi * c)
+                        known.args.scale_at known.args.shift_at di v =
+                      subst (λ k. ModOut known.args.x.now k known.args.base known.args.cond.now (bi * c) known.args.scale_at
+                          known.args.shift_at di v) Pf
+                        (subst (λ w. ModOut known.args.x.now P known.args.base known.args.cond.now (bi * c) known.args.scale_at
+                            known.args.shift_at di w) (sym v_is) new_elem) in
+                    subst (λ b'. ModOut known.args.x.now ((b' * t + ti') * d + di') known.args.base known.args.cond.now (b' * c)
+                        known.args.scale_at known.args.shift_at di' v) (sym e)
+                      (subst (λ q. ModOut known.args.x.now ((bi * t + q) * d + di') known.args.base known.args.cond.now (bi * c)
+                          known.args.scale_at known.args.shift_at di' v) (sym e2)
+                        (subst (λ r. ModOut known.args.x.now ((bi * t + ti) * d + r) known.args.base known.args.cond.now (bi * c)
+                            known.args.scale_at known.args.shift_at r v) (sym e3) here))
+                ]
+            ]
+        ] in
+    (bt, elems)

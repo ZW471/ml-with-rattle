@@ -1,0 +1,36 @@
+-- What `cpu::sum_all` computes, as its clause names it. The kernel keeps eight lanes, each a fold from the
+-- splat's zero of every eighth element (`lanes8`), folds the lanes in order from -0 (`reduce_sum`), then adds
+-- the elements past the last full block one by one (`tail_from`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary32, fin, neg, of_bits, of_int
+from RattleIntegers.Integer use pos
+from native.List use drop, get_or, length, replicate, take
+from std.List use List, foldl, zip_with
+from std.Bool use false
+
+-- the eight lanes after k blocks: lane l holds the fold of x (8 i + l), i < k, from the splat's 0.0
+unfoldable pub lanes8 : List Float → ℕ → List Float
+lanes8 x zero = replicate 8 (of_bits binary32 0)
+lanes8 x (suc k) = zip_with (F.add binary32) (lanes8 x k) (take 8 (drop (8 * k) x))
+
+-- t, then g 0, g 1, ..., g (j - 1) added one by one, each sum rounded to binary32
+unfoldable pub ffold : Float → (ℕ → Float) → ℕ → Float
+ffold t g zero = t
+ffold t g (suc j) = F.add binary32 (ffold t g j) (g j)
+
+-- t, then the elements x s, x (s + 1), ..., x (s + j - 1) added one by one
+abbrev pub tail_from : List Float → ℕ → Float → ℕ → Float
+tail_from x s t j = ffold t (λ i. get_or x (s + i) (fin false 0 (pos 0))) j
+
+-- the start of `reduce_sum`, -0, as the vector specification writes it
+abbrev pub minus_zero : Float
+minus_zero = neg (of_int binary32 (pos 0))
+
+-- the sum of the lanes after k blocks, as `reduce_sum` folds them
+abbrev pub reduced : List Float → ℕ → Float
+reduced x k = foldl (F.add binary32) minus_zero (lanes8 x k)
+
+-- the whole sum: n / 8 blocks, then the n % 8 elements left
+abbrev pub simd_sum : List Float → Float
+simd_sum x = tail_from x (8 * (length x / 8)) (reduced x (length x / 8)) (length x - 8 * (length x / 8))

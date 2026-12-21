@@ -1,0 +1,144 @@
+-- The goals of `layernorm_row`: the first loop keeps the variance equal to the fold of the squared
+-- deviations so far, the second writes the product of each deviation with rstd, and at the end the mean,
+-- the rstd and every output are the IEEE results that `FloatRow` names. Every step is stated on the
+-- rounded operand, `rounded binary32 x`, which is `canonicalize x` for a value of the format.
+from RattleGenerated.Prelude use ThisTarget, Some, None, List, ◌%◌
+mod LayerNormFwdRow ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rt_tensor.crate.needs use
+    cpu-layernorm_row-loop-c-init-goal, cpu-layernorm_row-loop-c-preserved-goal,
+    cpu-layernorm_row-loop-c-2-preserved-goal, cpu-layernorm_row-returns-goal
+from Rattle.rt_tensor.crate.proofs.LayerNormFwdValues use row_values
+from Rattle.rt_tensor.specs.Calculus.LayerNormFwd use FloatRow, dev, ln_mu, ln_rs, ln_var, ln_y, nf, one_f, sqdev
+from Rattle.rt_tensor.specs.Calculus.LayerNormBwd use at
+from Rattle.rt_tensor.specs.Calculus.Folds use fsum
+from Rattle.rt_tensor.crate.proofs.Sums use fsum-suc, fsum-zero, lit_zero
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32, canonicalize, fin, fits, inf, nan, rounded
+from RattleFloats.Support.Numbers use T
+from RattleIntegers.Integer use pos
+from std.Bool use false
+from RattleSep.Proofs.Floats use rounded_same
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_same : (a b : Float) → Some a ≡ Some b → a ≡ b
+some_same a b same = grind_qf
+
+-- an index that reads an element is below the length
+pub lt_of_some : (l : List Float) (c : ℕ) (v : Float) → get_elem? l c ≡ Some v → c < length l
+lt_of_some l c v at =
+    elim (dec_lt c (length l)) [
+    | yes lt ↦ lt
+    | no ge ↦
+        let never : None ≡ Some v = sym (get_elem?-eq-none l (omega only (ge))) ∙ at in
+        absurd (grind_qf only (never))
+    ]
+
+-- the IEEE root does not see a NaN's bits
+pub sqrt_canon : (f : Format) (a : Float) → F.sqrt f (canonicalize a) ≡ F.sqrt f a
+sqrt_canon f (nan _ _ _) = refl
+sqrt_canon f (inf s) = refl
+sqrt_canon f (fin s m e) = refl
+
+pub cpu-layernorm_row-loop-c-init {𝓁} : cpu-layernorm_row-loop-c-init-goal {𝓁}
+cpu-layernorm_row-loop-c-init known = lit_zero ∙ sym (fsum-zero _)
+
+pub cpu-layernorm_row-loop-c-preserved {𝓁} : cpu-layernorm_row-loop-c-preserved-goal {𝓁}
+cpu-layernorm_row-loop-c-preserved known =
+    let row = known.args.row.now in
+    let c = known.loop-c.c in
+    let mu = rounded binary32 known.div-mu.result in
+    let v_is : known.element-row.value ≡ at row c =
+      some_same _ _ (sym known.element-row.is ∙ get_elem?-eq-get_or row _ known.check_bound.ensures.value) in
+    let d_is : rounded binary32 known.sub-d.result ≡ dev row mu c =
+      rounded_same binary32 _ known.sub-d.range.0 ∙ known.sub-d.ensures.value
+        ∙ ap (λ w. F.sub binary32 (rounded binary32 w) mu) v_is in
+    let p_is : rounded binary32 known.mul.result ≡ sqdev row mu c =
+      rounded_same binary32 _ known.mul.range.0 ∙ known.mul.ensures.value ∙ ap₂ (F.mul binary32) d_is d_is in
+    let r : rounded binary32 known.add-var.result ≡ fsum (sqdev row mu) (suc c) =
+      rounded_same binary32 _ known.add-var.range.0 ∙ known.add-var.ensures.value
+        ∙ ap₂ (F.add binary32) known.loop-c.invariant p_is ∙ sym (fsum-suc _ c) in
+    let sc : c + 1 ≡ suc c = omega in
+    let wrap : (c + 1) % address_space known.target ≡ suc c =
+      mod-eq_of_lt (omega only (known.loop-c-test.is, known.ranges.cols)) ∙ sc in
+    r ∙ ap (fsum (sqdev row mu)) (sym wrap)
+
+pub cpu-layernorm_row-loop-c-2-preserved {𝓁} : cpu-layernorm_row-loop-c-2-preserved-goal {𝓁}
+cpu-layernorm_row-loop-c-2-preserved known j v j_lt v_is =
+    let row = known.args.row.now in
+    let c = known.loop-c-2.c in
+    let mu = rounded binary32 known.div-mu.result in
+    let rs = rounded binary32 known.div-rs.result in
+    let o = known.loop-c-2.orow in
+    let out = known.mul-orow.result in
+    let small : c + 1 < address_space known.target = omega only (known.loop-c-2-test.is, known.ranges.cols) in
+    let j_le : j < c + 1 = subst (λ k. j < k) (mod-eq_of_lt small) j_lt in
+    let in_range : c < length o =
+      omega only (known.loop-c-2-test.is, known.requires.1, known.loop-c-2.orow-keeps_length) in
+    elim (dec_lt j c) [
+    | yes before ↦
+        let j_in : j < length o = omega only (before, in_range) in
+        let j_in_set : j < length (set o c out) = omega only (j_in, length-set o c out) in
+        let ne : c ≡ j → ⊥ = λ e. omega only (e, before) in
+        let same : get_elem? (set o c out) j ≡ get_elem? o j =
+          get_elem?-eq-get_or _ v j_in_set ∙ ap Some (get_or-set-ne o c j out v ne) ∙ sym (get_elem?-eq-get_or o v j_in) in
+        known.loop-c-2.invariant j v before (sym same ∙ v_is)
+    | no last ↦
+        let at_c : j ≡ c = omega only (j_le, last) in
+        let c_in_set : c < length (set o c out) = omega only (in_range, length-set o c out) in
+        let set_at : get_elem? (set o c out) c ≡ Some out =
+          get_elem?-eq-get_or _ out c_in_set ∙ ap Some (get_or-set_same o c out out in_range) in
+        let v_same : v ≡ out = some_same _ _ (sym v_is ∙ ap (λ k. get_elem? (set o c out) k) at_c ∙ set_at) in
+        let x_is : known.element-row.value ≡ at row c =
+          some_same _ _ (sym known.element-row.is ∙ get_elem?-eq-get_or row _ known.check_bound-2.ensures.value) in
+        let d_is : rounded binary32 known.sub.result ≡ dev row mu c =
+          rounded_same binary32 _ known.sub.range.0 ∙ known.sub.ensures.value
+            ∙ ap (λ w. F.sub binary32 (rounded binary32 w) mu) x_is in
+        let y : canonicalize out ≡ ln_y row mu rs c =
+          known.mul-orow.ensures.value ∙ ap (λ w. F.mul binary32 w rs) d_is in
+        subst (λ k. canonicalize v ≡ ln_y row mu rs k) (sym at_c) (ap canonicalize v_same ∙ y)
+    ]
+
+pub cpu-layernorm_row-returns {𝓁} : cpu-layernorm_row-returns-goal {𝓁}
+cpu-layernorm_row-returns known =
+    let row = known.args.row.now in
+    let n = known.args.cols in
+    let eps = known.args.eps in
+    let M = ln_mu row n in
+    let mu_is : canonicalize known.div-mu.result ≡ M =
+      known.div-mu.ensures.value ∙ ap (λ s. F.div binary32 s (nf n)) known.sum_all.ensures.value in
+    let mu' : rounded binary32 known.div-mu.result ≡ M = rounded_same binary32 _ known.div-mu.range.0 ∙ mu_is in
+    let c_end : known.loop-c.c ≡ n = omega only (known.loop-c.is-between, known.loop-c-test.is) in
+    let var_is : rounded binary32 known.loop-c.var ≡ fsum (sqdev row M) n =
+      known.loop-c.invariant ∙ ap₂ (λ m k. fsum (sqdev row m) k) mu' c_end in
+    let var2 : rounded binary32 known.div-var.result ≡ ln_var row n M =
+      rounded_same binary32 _ known.div-var.range.0 ∙ known.div-var.ensures.value
+        ∙ ap (λ s. F.div binary32 s (nf n)) var_is in
+    let w_is : canonicalize known.add.result ≡ F.add binary32 (ln_var row n M) (rounded binary32 eps) =
+      known.add.ensures.value ∙ ap (λ s. F.add binary32 s (rounded binary32 eps)) var2 in
+    let q_is : rounded binary32 known.sqrt.result ≡ F.sqrt binary32 (F.add binary32 (ln_var row n M) (rounded binary32 eps)) =
+      rounded_same binary32 _ known.sqrt.range.0 ∙ known.sqrt.ensures.value
+        ∙ sym (sqrt_canon binary32 known.add.result) ∙ ap (F.sqrt binary32) w_is in
+    let rs_is : canonicalize known.div-rs.result ≡ ln_rs row n eps M =
+      known.div-rs.ensures.value ∙ ap (F.div binary32 one_f) q_is in
+    let rs' : rounded binary32 known.div-rs.result ≡ ln_rs row n eps M =
+      rounded_same binary32 _ known.div-rs.range.0 ∙ rs_is in
+    let c2_end : known.loop-c-2.c ≡ n = omega only (known.loop-c-2.is-between, known.loop-c-2-test.is) in
+    let elems : (c : ℕ) (v : Float) → get_elem? known.args.orow.new c ≡ Some v
+        → canonicalize v ≡ ln_y row M (ln_rs row n eps M) c =
+      λ c v at.
+        let at' : get_elem? known.loop-c-2.orow c ≡ Some v = sym (ap (λ l. get_elem? l c) known.end-orow) ∙ at in
+        let lt : c < known.loop-c-2.c =
+          omega only (lt_of_some known.loop-c-2.orow c v at', known.loop-c-2.orow-keeps_length, known.requires.1, c2_end) in
+        known.loop-c-2.invariant c v lt at' ∙ ap₂ (λ m r. ln_y row m r c) mu' rs' in
+    let float_row : FloatRow row n eps known.div-mu.result known.div-rs.result known.args.orow.new = (mu_is, rs_is, elems) in
+    let fr : (j : ℕ) → j < n → T (fits binary32 (at row j)) =
+      λ j l. (known.ranges.row-items j (at row j)
+        (get_elem?-eq-get_or row (fin false 0 (pos 0)) (omega only (l, known.requires.0)))).0 in
+    (float_row, row_values row n eps known.div-mu.result known.div-rs.result known.args.orow.new known.requires.0 fr
+      known.ranges.eps.0 float_row)
