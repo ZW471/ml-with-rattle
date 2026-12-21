@@ -493,7 +493,7 @@ fn add_in_place(y: &mut [f32], x: &[f32])
 #[never_panics]
 pub fn transpose2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32>
     requires { length x.now ≡ rows * cols }
-    ensures { (length result ≡ rows * cols) × Transposed rows cols x.now result }
+    ensures { (length result ≡ rows * cols) × Transposed x.now result rows cols }
 /// The transpose of a row-major `rows` x `cols` matrix: entry (c, r) of the result is entry (r, c) of x
 /// (`Transposed`).
 {
