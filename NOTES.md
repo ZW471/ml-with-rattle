@@ -44,3 +44,32 @@
   loop reports every failing function, not just the first (LINES_MAX cuts the printout; grep the host log).
 - full ./dev.sh: passes (19 s); CRATE=rt_nn ./dev.sh: passes (9 s); ./hostbuild.sh: exit 0, 4 suites
   PASSED, 51 + 51 axioms (99 s, cold folder).
+# NOTES (wave 3 stage 2, c_matmul): contracts on matmul, matmul_batched, transpose, sum_cols
+
+## Log
+- Baseline: ./dev.sh ops-matmul passes on the untouched tree (78 s cold, then 5 to 20 s warm).
+- sum_cols: clause (shape d1(cols), device, lengths, `TermsHyp rows xs → ColsSum rows cols xs os` with rows =
+  x.now.shape.rows, cols = item_or dims (ndim - 1) 0): default tactic alone; negative test (`length os ≡ 7`) fails.
+- transpose: clause by cases on x.now.shape.ndim (2: TransposedBatched 1 d0 d1, 3: TransposedBatched d0 d1 d2, the
+  kernel's argument order), shape by cases, `length os ≡ length xs`: default tactic alone; negative test fails.
+- matmul, matmul_batched: the kernel's clause mentions c.old (`ginit beta (entry c0 ...)`), which the op cannot
+  name (output() states only the shape). With beta = 0.0 the start is +0 whatever c0 is, so the clause is stated
+  for ANY list cs in place of the old values (`(cs : List Float) → GemmFold ... cs os ...`), the strongest form.
+  Dimensions via two new abbrevs at the end of specs/Calculus/Gemm.antt: `op_rows t dims i j`, `op_cols t dims i j`
+  (cond t (dims j) (dims i) and the swap). Hand answers in proofs/OpsMatMul.antt (registered by `pub mod` only,
+  it imports default_tactic): `zero32_eq : F.eq zero32 zero32 ≡ true` is `refl`; `fold_any`/`batch_any` (ginit_zero
+  twice); `gemm_moved`/`batch_moved` (subst chains onto the op's lists and dims, then close_fold/close_batch).
+  The `if`s give `known.if-trans_a.value-field-0/1` with `branch : inl way | inr way` (way.value-field-0-is,
+  way.dim*.ensures.value.1); matmul_batched's `if-ndim-eq3` has `is : ¬ (ndim.result ≡ 3)` in its inr arm.
+- Products `A × B × C` project flat: `.0`, `.1`, `.2` (not `.1.0`); `let (a, b, c) = fact in` works.
+- matmul's lengths (os M N, xs M K, ys K N): `grind default_tactic` with the lets in scope.
+- Full ./dev.sh: rt_tensor passes; CRATE=rt_nn ./dev.sh passes; ./hostbuild.sh: exit=0, 4 suites PASSED, 51 + 51.
+- Then: `cs` bound with xs ys os in both product clauses (one shape for both); matmul_batched got lengths too
+  (xs B (M K); per ndim case os B (M N), ys B (K N) or K N for a shared b), all `grind default_tactic` with the
+  lets in scope. Negative test: `length ys ≡ K N + 1` in the shared case is refused by grind (so the facts in
+  scope are not contradictory and the grind calls really check).
+- Doc comments say what is stated: d1/d2/d3 give ndim, numel and rows only (no dims), so the clauses state
+  `result.shape.ndim`, `.rows`, `.numel`, not `result.shape ≡ ...`.
+- Not touched (other owners): lib.rt's reshape_ (the shared-B backward reshapes around sum_cols), shape.rt's d2/d3
+  (they do not state dims).
+- PROVING.md bullet appended after "Backward residuals, the linear family".
