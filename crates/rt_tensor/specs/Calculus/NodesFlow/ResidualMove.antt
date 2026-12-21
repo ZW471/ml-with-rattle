@@ -1,0 +1,159 @@
+-- The forward residuals (`FwdRes`, Residual.antt) of `patchify_sem` and `unpatchify_sem` from the clauses of the
+-- kernels `patchify` and `unpatchify` (`Patchified`, `Unpatchified`, Movement.antt): both copy floats, so kappa = 0.
+-- The clauses name every pixel by (b, c, py, oy, px, ox), at `patch_at` among the patches and at `pixel_at` in the
+-- images; the semantics reads patch index k at image index `patch_π k` (two exchanges of middle dimensions,
+-- `swp`). A patch index is `patch_at` of its digits (`patch-dec`), and `patch_π` takes `patch_at` to `pixel_at`
+-- (`patch-π-at`), so every output element is the input element the formula names; unpatchify goes back through
+-- `patch_σ`, the inverse. The constructors unfold only in NodesFlow.antt and the modules below it.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌*◌ as ◌*ℕ◌, ◌/◌ as ◌/ℕ◌, ◌%◌ as ◌%ℕ◌, ◌<◌ as ◌<ℕ◌
+from RattleGenerated.Prelude use List
+from native.Nat use add-mul, div-lt_iff_lt-mul, mod-lt, mul_assoc
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use 𝟘
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.rt_tensor.specs.Calculus.Movement use Patchified, Unpatchified, patch_at, pixel_at
+from Rattle.rt_tensor.specs.Calculus.NodesFlow use
+    dm-lt, dm-split, index_map_sem, patch-pos, patch-πσ, patch-σ-lt, patch_π, patch_σ, patchify_sem, swp, swp-enc, unpatchify_sem
+from Rattle.rt_tensor.specs.Calculus.Residual use FwdRes, vals
+from Rattle.rt_tensor.specs.Calculus.ResidualLinear use near-exact, vals-move
+
+-- ---- 1. a patch index and its digits
+
+-- the patches [B, hp, wp, C, p, p], row-major, from their digits (Horner's form)
+abbrev pub horner6 : (C hp wp p b py px c oy ox : ℕ) → ℕ
+horner6 C hp wp p b py px c oy ox = ((((b *ℕ hp +ℕ py) *ℕ wp +ℕ px) *ℕ C +ℕ c) *ℕ p +ℕ oy) *ℕ p +ℕ ox
+
+-- `patch_at` is that form
+pub patch_at-horner : (C hp wp p b py px c oy ox : ℕ) → patch_at C hp wp p b py px c oy ox ≡ horner6 C hp wp p b py px c oy ox
+patch_at-horner C hp wp p b py px c oy ox =
+    let P1 = b *ℕ hp +ℕ py in
+    let P2 = P1 *ℕ wp +ℕ px in
+    let P3 = P2 *ℕ C +ℕ c in
+    let W = wp *ℕ (C *ℕ (p *ℕ p)) in
+    let f1 = add-mul (P3 *ℕ p) oy p in
+    let f2 = mul_assoc P3 p p in
+    let f3 = add-mul (P2 *ℕ C) c (p *ℕ p) in
+    let f4 = mul_assoc P2 C (p *ℕ p) in
+    let f5 = add-mul (P1 *ℕ wp) px (C *ℕ (p *ℕ p)) in
+    let f6 = mul_assoc P1 wp (C *ℕ (p *ℕ p)) in
+    let f7 = add-mul (b *ℕ hp) py W in
+    let f8 = mul_assoc b hp W in
+    omega
+
+-- a patch index below B * (hp * (wp * (C * (p * p)))): its six digits, each in range, and the index from them
+pub patch-dec : (B C hp wp p k : ℕ) → k <ℕ B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))
+    → (k /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp <ℕ B) × ((k /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp <ℕ hp) × ((k /ℕ p /ℕ p /ℕ C) %ℕ wp <ℕ wp)
+      × ((k /ℕ p /ℕ p) %ℕ C <ℕ C) × ((k /ℕ p) %ℕ p <ℕ p) × (k %ℕ p <ℕ p)
+      × (k ≡ patch_at C hp wp p (k /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp) ((k /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp) ((k /ℕ p /ℕ p /ℕ C) %ℕ wp)
+            ((k /ℕ p /ℕ p) %ℕ C) ((k /ℕ p) %ℕ p) (k %ℕ p))
+patch-dec B C hp wp p k l =
+    let ps = patch-pos B C hp wp p k l in
+    let pw : 0 <ℕ wp = ps.1.0 in
+    let pp : 0 <ℕ p = ps.1.1.0 in
+    let pC : 0 <ℕ C = ps.1.1.1.0 in
+    let ph : 0 <ℕ hp = ps.1.1.1.1.0 in
+    let k1 = k /ℕ p in
+    let k2 = k1 /ℕ p in
+    let k3 = k2 /ℕ C in
+    let k4 = k3 /ℕ wp in
+    let N5 : B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p)))) ≡ B *ℕ hp *ℕ wp *ℕ C *ℕ p *ℕ p =
+      sym (mul_assoc B hp (wp *ℕ (C *ℕ (p *ℕ p)))) ∙ sym (mul_assoc (B *ℕ hp) wp (C *ℕ (p *ℕ p)))
+        ∙ sym (mul_assoc (B *ℕ hp *ℕ wp) C (p *ℕ p)) ∙ sym (mul_assoc (B *ℕ hp *ℕ wp *ℕ C) p p) in
+    let l0 : k <ℕ B *ℕ hp *ℕ wp *ℕ C *ℕ p *ℕ p = subst (λ z. k <ℕ z) N5 l in
+    let l1 : k1 <ℕ B *ℕ hp *ℕ wp *ℕ C *ℕ p = (div-lt_iff_lt-mul {k = p} {x = k} {y = B *ℕ hp *ℕ wp *ℕ C *ℕ p} pp).1 l0 in
+    let l2 : k2 <ℕ B *ℕ hp *ℕ wp *ℕ C = (div-lt_iff_lt-mul {k = p} {x = k1} {y = B *ℕ hp *ℕ wp *ℕ C} pp).1 l1 in
+    let l3 : k3 <ℕ B *ℕ hp *ℕ wp = (div-lt_iff_lt-mul {k = C} {x = k2} {y = B *ℕ hp *ℕ wp} pC).1 l2 in
+    let l4 : k4 <ℕ B *ℕ hp = (div-lt_iff_lt-mul {k = wp} {x = k3} {y = B *ℕ hp} pw).1 l3 in
+    let l5 : k4 /ℕ hp <ℕ B = (div-lt_iff_lt-mul {k = hp} {x = k4} {y = B} ph).1 l4 in
+    let b = k4 /ℕ hp in
+    let py = k4 %ℕ hp in
+    let px = k3 %ℕ wp in
+    let c = k2 %ℕ C in
+    let oy = k1 %ℕ p in
+    let ox = k %ℕ p in
+    let e : k ≡ horner6 C hp wp p b py px c oy ox =
+      sym (dm-split k p)
+        ∙ ap (λ z. z *ℕ p +ℕ ox) (sym (dm-split k1 p))
+        ∙ ap (λ z. (z *ℕ p +ℕ oy) *ℕ p +ℕ ox) (sym (dm-split k2 C))
+        ∙ ap (λ z. ((z *ℕ C +ℕ c) *ℕ p +ℕ oy) *ℕ p +ℕ ox) (sym (dm-split k3 wp))
+        ∙ ap (λ z. (((z *ℕ wp +ℕ px) *ℕ C +ℕ c) *ℕ p +ℕ oy) *ℕ p +ℕ ox) (sym (dm-split k4 hp)) in
+    (l5, mod-lt k4 ph, mod-lt k3 pw, mod-lt k2 pC, mod-lt k1 pp, mod-lt k pp, e ∙ sym (patch_at-horner C hp wp p b py px c oy ox))
+
+-- ---- 2. patch_π takes a patch position to its pixel position
+
+pub patch-π-at : (C hp wp p b py px c oy ox : ℕ) → py <ℕ hp → px <ℕ wp → c <ℕ C → oy <ℕ p → ox <ℕ p
+    → patch_π C hp wp p (patch_at C hp wp p b py px c oy ox) ≡ pixel_at C hp wp p b c py oy px ox
+patch-π-at C hp wp p b py px c oy ox lpy lpx lc loy lox =
+    let a = b *ℕ hp +ℕ py in
+    let Zo = p *ℕ (wp *ℕ p) in
+    let z' = (oy *ℕ wp +ℕ px) *ℕ p +ℕ ox in
+    -- the patch position in the form the first exchange reads
+    let A = a *ℕ wp +ℕ px in
+    let g1 = add-mul (A *ℕ C) c p in
+    let g2 = mul_assoc A C p in
+    let h2 : horner6 C hp wp p b py px c oy ox ≡ ((a *ℕ wp +ℕ px) *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ p +ℕ ox = omega in
+    let s1 = swp-enc (C *ℕ p) wp p a (c *ℕ p +ℕ oy) px ox (dm-lt c C p oy lc loy) lpx lox in
+    -- the result in the form the second exchange reads
+    let X = a *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy) in
+    let m1 = add-mul (X *ℕ wp) px p in
+    let m2 = mul_assoc X wp p in
+    let m3 = add-mul (a *ℕ (C *ℕ p)) (c *ℕ p +ℕ oy) (wp *ℕ p) in
+    let m4 = add-mul (c *ℕ p) oy (wp *ℕ p) in
+    let m5 = add-mul (a *ℕ C) c Zo in
+    let m6 = mul_assoc a C Zo in
+    let m7 = mul_assoc a (C *ℕ p) (wp *ℕ p) in
+    let m8 = ap (λ z. a *ℕ z) (sym (mul_assoc C p (wp *ℕ p))) in
+    let m9 = mul_assoc c p (wp *ℕ p) in
+    let m10 = add-mul (oy *ℕ wp) px p in
+    let m11 = mul_assoc oy wp p in
+    let h4 : ((a *ℕ (C *ℕ p) +ℕ (c *ℕ p +ℕ oy)) *ℕ wp +ℕ px) *ℕ p +ℕ ox ≡ ((b *ℕ hp +ℕ py) *ℕ C +ℕ c) *ℕ Zo +ℕ z' = omega in
+    let lz : z' <ℕ Zo =
+      subst (λ w. z' <ℕ w) (mul_assoc p wp p) (dm-lt (oy *ℕ wp +ℕ px) (p *ℕ wp) p ox (dm-lt oy p wp px loy lpx) lox) in
+    let s2 = swp-enc C hp Zo b c py z' lc lpy lz in
+    -- the image position
+    let n1 = add-mul ((b *ℕ C +ℕ c) *ℕ hp) py Zo in
+    let n2 = mul_assoc (b *ℕ C +ℕ c) hp Zo in
+    let n3 = add-mul (b *ℕ C) c (hp *ℕ Zo) in
+    let n4 = mul_assoc b C (hp *ℕ Zo) in
+    let h6 : ((b *ℕ C +ℕ c) *ℕ hp +ℕ py) *ℕ Zo +ℕ z' ≡ pixel_at C hp wp p b c py oy px ox = omega in
+    ap (λ z. swp C hp Zo (swp (C *ℕ p) wp p z)) (patch_at-horner C hp wp p b py px c oy ox ∙ h2)
+      ∙ ap (λ z. swp C hp Zo z) (s1 ∙ h4) ∙ s2 ∙ h6
+
+-- ---- 3. the residuals
+
+-- patchify: images [B, C, hp p, wp p] (input 0) to patches [B, hp wp, C p p]
+pub patchify_res : (x B C hp wp p : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → Patchified B C hp wp p (ls 0) os
+    → FwdRes (patchify_sem x B C hp wp p) ls os 𝟘
+unfolding patchify_sem index_map_sem
+patchify_res x B C hp wp p ls os pf d =
+    near-exact (vals os) _ (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) λ k l.
+      let t = patch-dec B C hp wp p k l in
+      let b = k /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp in
+      let py = (k /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp in
+      let px = (k /ℕ p /ℕ p /ℕ C) %ℕ wp in
+      let c = (k /ℕ p /ℕ p) %ℕ C in
+      let oy = (k /ℕ p) %ℕ p in
+      let ox = k %ℕ p in
+      vals-move os (ls 0) k _ _ _ t.6 (ap (patch_π C hp wp p) t.6 ∙ patch-π-at C hp wp p b py px c oy ox t.1 t.2 t.3 t.4 t.5)
+        (pf b c py oy px ox t.0 t.3 t.1 t.4 t.2 t.5)
+
+-- unpatchify: patches [B, hp wp, C p p] (input 0) back to images [B, C, hp p, wp p]
+pub unpatchify_res : (x B C hp wp p : ℕ) (ls : ℕ → List Float) (os : List Float)
+    → Unpatchified B C hp wp p (ls 0) os
+    → FwdRes (unpatchify_sem x B C hp wp p) ls os 𝟘
+unfolding unpatchify_sem index_map_sem
+unpatchify_res x B C hp wp p ls os uf d =
+    near-exact (vals os) _ (B *ℕ (hp *ℕ (wp *ℕ (C *ℕ (p *ℕ p))))) λ k l.
+      let k' = patch_σ C hp wp p k in
+      let t = patch-dec B C hp wp p k' (patch-σ-lt B C hp wp p k l) in
+      let b = k' /ℕ p /ℕ p /ℕ C /ℕ wp /ℕ hp in
+      let py = (k' /ℕ p /ℕ p /ℕ C /ℕ wp) %ℕ hp in
+      let px = (k' /ℕ p /ℕ p /ℕ C) %ℕ wp in
+      let c = (k' /ℕ p /ℕ p) %ℕ C in
+      let oy = (k' /ℕ p) %ℕ p in
+      let ox = k' %ℕ p in
+      let at : k ≡ pixel_at C hp wp p b c py oy px ox =
+        sym (patch-πσ B C hp wp p k l) ∙ ap (patch_π C hp wp p) t.6 ∙ patch-π-at C hp wp p b py px c oy ox t.1 t.2 t.3 t.4 t.5 in
+      vals-move os (ls 0) k _ _ _ at t.6 (uf b c py oy px ox t.0 t.3 t.1 t.4 t.2 t.5)
