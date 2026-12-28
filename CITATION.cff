@@ -5,8 +5,8 @@ authors:
   - family-names: Wang
     given-names: Zhiyu
 type: software
-version: 0.2.0
-date-released: 2026-12-20
+version: 0.1.0
+date-released: 2026-12-28
 url: "https://github.com/ZW471/ml-with-rattle"
 repository-code: "https://github.com/ZW471/ml-with-rattle"
 license: Apache-2.0

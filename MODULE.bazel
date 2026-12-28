@@ -1,6 +1,9 @@
 """ml_with_rattle: a compact ML stack in Rattle, built against a local Rattle checkout."""
 
-module(name = "ml_with_rattle")
+module(
+    name = "ml_with_rattle",
+    version = "0.1.0",
+)
 
 bazel_dep(name = "rattle")
 local_path_override(
