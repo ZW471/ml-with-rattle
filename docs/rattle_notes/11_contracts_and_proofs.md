@@ -62,6 +62,15 @@ checked against Rattle's compiler in December 2026; names and file paths are the
   State what a list of indices satisfies with `(i : ℕ) (v : ℤ) → i < length idx → item_at idx i ≡ Some v → ...`,
   in the shape the index read produces (`get_elem? idx i ≡ Some v`), and prove it once in a checking
   helper (`rows_in_range`) whose loop invariant has the same shape.
+- **Checks that return a `bool`.** State an equivalence, `result ≡ true ↔ (P)`, never only
+  `result ≡ true → P`: the one-way clause also proves for a body that always returns `false`. Put the
+  right side in parentheses when it has binders or arrows (`A ↔ B → C` reads as `(A ↔ B) → C`). The
+  default tactic closed both directions of `Shape::same`, `rows_in_range` and `window_fits` with no hand
+  proof. The two loops kept their invariants, which say only what has been checked so far: at an early
+  `return false` the test that just failed contradicts the right side, and at the last `true` the
+  converse is `refl`. `window_fits` has no loop. To test such a clause, make the body answer `false`
+  where it should answer `true` and watch its `returns` goal fail. Keep the loops when you do: a body
+  without its loop fails on its invariant record instead, under any clause, which shows nothing.
 - **Divisibility.** `d % h == 0` is hard to use; assert `h * (d / h) == d` instead, and state that in the
   kernel's `requires`; `d / h` is then an atom the tactic can carry.
 - **Rulesets are fragile.** Adding a conditional lemma to `default_tactic` can make an unrelated goal

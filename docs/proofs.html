@@ -260,7 +260,7 @@ CUDA kernel errors might be asynchronously reported at some other API call,
     goal returns, line 972 :
         ⟦... × ((i : ℕ) (v : ℤ) → i &lt; length idx.now.values → item_at idx.now.values i ≡ Some v
                 → (pos 0 ≤ℤ v) × (v &lt;ℤ pos dtable.old.shape.rows)) × ...⟧</code></pre>
-        <p>For data the only way to establish that clause is the check, <code>rows_in_range</code>, whose own <code>ensures</code> clause says that a <code>true</code> result means every index is in range. So the check cannot be forgotten; it runs once on the host before any launch; and a bad edge stops the program at the op, with its name: <code>scatter_add_rows_: an index is out of range</code>. The <a href="example-sbm_gnn.html">graph-network example</a> trains with this op.</p>
+        <p>For data the only way to establish that clause is the check, <code>rows_in_range</code>, whose own <code>ensures</code> clause says that the result is <code>true</code> exactly when every index is in range. So the check cannot be forgotten; it runs once on the host before any launch; and a bad edge stops the program at the op, with its name: <code>scatter_add_rows_: an index is out of range</code>. The <a href="example-sbm_gnn.html">graph-network example</a> trains with this op.</p>
       </div>
     </div>
 

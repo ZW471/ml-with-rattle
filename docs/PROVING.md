@@ -104,6 +104,14 @@ per-kernel clauses and the chain rule over the reals.*
   and `b` 2-d or 3-d with `a`'s batch and equal inner sizes; `transpose`, `permute4`, `scatter_add_rows`,
   `patchify`, `unpatchify`, `matmul_batched` and `attention_fwd` state their results' dimensions. The rest
   of each clause is about values ("The composed float bound" below).
+- The three checks of `rt_tensor` whose `bool` answer a proof relies on are proved in both directions.
+  `Shape::same`, `rows_in_range` and the crate-private `window_fits` (the shift window of a modulation)
+  each state an equivalence, `result ≡ true ↔ ...`: the answer is `true` exactly when the two shapes have
+  the same dimensions, when every index is in range, when the window fits its row. `Shape::same` also
+  states that a `true` answer makes the element counts equal. What a `true` answer states is what the
+  kernels' contracts use after the op's assert; the other direction says that the check answers `false`
+  only on an input that breaks the rule. With the one-way form (`result ≡ true → ...`) a body that always
+  answered `false` proved as well; with the equivalence the prover refuses it.
 
 ### The CPU reference kernels
 

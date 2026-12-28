@@ -152,7 +152,7 @@ impl Shape {
     /// Whether two shapes have the same dimensions (and so the same number of elements).
     #[never_panics]
     pub fn same(&self, other: &Shape) -> bool
-        ensures { result ≡ true → (self.now.ndim ≡ other.now.ndim) × (take self.now.ndim self.now.dims ≡ take other.now.ndim other.now.dims) × (self.now.numel ≡ other.now.numel) }
+        ensures { (result ≡ true ↔ ((self.now.ndim ≡ other.now.ndim) × (take self.now.ndim self.now.dims ≡ take other.now.ndim other.now.dims))) × (result ≡ true → self.now.numel ≡ other.now.numel) }
     {
         if self.ndim != other.ndim {
             return false;

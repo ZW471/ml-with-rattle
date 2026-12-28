@@ -77,7 +77,9 @@ differences. Run them before and after any change to an op.
   becomes a helper with the same operations in the same order). `ops.rt` keeps the public API's run-time
   asserts, the compiler proves that after them the kernel's contract holds, and each op's `ensures`
   states the result's shape, its device (`on_cpu`) and the kernel's clause on the tensors' CPU values
-  (`cpu_values`). A loop that walks an accumulator or a SIMD stride needs an invariant in
+  (`cpu_values`). A check that answers with a `bool` (`Shape::same`, `rows_in_range`, `window_fits`)
+  states an equivalence, `result ≡ true ↔ (...)`: a one-way clause also proves for a body that always
+  answers `false`. A loop that walks an accumulator or a SIMD stride needs an invariant in
   `proofs/Invariants.antt`; a loop that slices `&x[k * S..(k + 1) * S]` out of a slice of length
   `K * S` needs nothing. A claim that a formula is a derivative is a theorem over AnTT's reals in
   `specs/Calculus/`; the graph's theorems (the chain rule, the float bound) live in

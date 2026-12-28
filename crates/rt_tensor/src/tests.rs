@@ -42,6 +42,23 @@ fn shapes_count_elements() {
     assert_eq!(s.cols(), 4);
     assert_eq!(s.text(), "[2, 3, 4]");
     assert!(Shape::new(&[2, 3]).same(&Shape::d2(2, 3)));
+    assert!(!Shape::d2(2, 3).same(&Shape::d2(3, 2)));
+    assert!(!Shape::d2(2, 3).same(&Shape::d3(2, 3, 1)));
+}
+
+/// The checks that return a `bool` are proved in both directions; here are both answers at run time.
+#[test]
+fn checks_answer_yes_and_no() {
+    let none: [i32; 0] = [];
+    assert!(crate::cpu::rows_in_range(&[5, 0, 2, 2], 6));
+    assert!(crate::cpu::rows_in_range(&none, 0));
+    assert!(!crate::cpu::rows_in_range(&[5, 0, 6], 6));
+    assert!(!crate::cpu::rows_in_range(&[0, -1], 6));
+    assert!(crate::window_fits(None, 4, 2));
+    assert!(crate::window_fits(Some(2), 4, 6));
+    assert!(!crate::window_fits(Some(3), 4, 6));
+    assert!(!crate::window_fits(Some(7), 0, 6));
+    assert!(!crate::window_fits(Some(usize::MAX), 1, 6));
 }
 
 #[test]

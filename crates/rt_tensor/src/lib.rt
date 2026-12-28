@@ -343,7 +343,7 @@ pub(crate) fn shift_window(shift_at: i64) -> Option<usize>
 /// Whether a window of `d` values starting at `at` fits in a row of `c` values.
 #[never_panics]
 pub(crate) fn window_fits(at: Option<usize>, d: usize, c: usize) -> bool
-    ensures { result ≡ true → (s : ℕ) → at ≡ Some s → s + d ≤ c }
+    ensures { result ≡ true ↔ ((s : ℕ) → at ≡ Some s → s + d ≤ c) }
 {
     match at {
         Some(a) => a <= c && d <= c - a,

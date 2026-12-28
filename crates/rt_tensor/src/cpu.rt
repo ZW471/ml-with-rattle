@@ -1098,7 +1098,7 @@ pub fn permute4(out: &mut [f32], x: &[f32], dims: [usize; 4], perm: [usize; 4])
 /// Whether every index is a row number below `rows`: what `gather_rows` and `scatter_add_rows` need.
 #[never_panics]
 pub fn rows_in_range(idx: &[i32], rows: usize) -> bool
-    ensures { result ≡ true → (i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows) }
+    ensures { result ≡ true ↔ ((i : ℕ) (v : ℤ) → i < length idx.now → item_at idx.now i ≡ Some v → (pos 0 ≤ℤ v) × (v <ℤ pos rows)) }
 {
     for i in 0..idx.len() {
         let row = idx[i];
