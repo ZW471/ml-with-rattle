@@ -402,9 +402,11 @@ Everything here was checked against Rattle's compiler and AnTT in December 2026.
   line (an import cycle); answers are found by name in any `pub mod` child. The usual shape: `let` the
   facts the tactic cannot produce (an index rewritten, a size from an accessor, a `get_or` read), then
   `grind default_tactic`.
-- **Negative tests.** `--only PREFIX` is a prefix match (`ops-unary` also runs `ops-unary_bwd`), and a
-  prefix that matches nothing passes. Once per clause, add a false conjunct (`× (length os ≡ 7)`), watch
-  the goal fail (this also prints its facts), then remove it; the dev loop reports every failing function.
+- **Negative tests.** `--only PREFIX` is a prefix match on function names (`ops-unary` also runs
+  `ops-unary_bwd`; a goal's name such as `cpu-gemm-returns` matches nothing). A prefix that matches
+  nothing is an error, but a pass does not list the functions it checked. Once per clause, add a false
+  conjunct (`× (length os ≡ 7)`), watch the goal fail (this also prints its facts), then remove it; the
+  dev loop reports every failing function.
   Run the full dev loop of both crates afterwards: every caller in `rt_nn` gets the new clause as a fact,
   and a fact can cost the tactic its budget elsewhere.
 
@@ -531,8 +533,8 @@ Everything here was checked against Rattle's compiler and AnTT in December 2026.
   there, and one that imports `Rattle.core.specs` (`Steps`, `Reals`, `Loss`, the `Near32` case lemmas)
   cannot be mounted at all: those are checked only by the dev loop, about 15 seconds when the crate is
   warm.
-- **The dev loop.** `bazel run //crates/CRATE:CRATE.dev -- --only PREFIX` checks the goals of the
-  functions whose goal names start with `PREFIX`, and elaborates every spec module on the way, so a cheap
+- **The dev loop.** `bazel run //crates/CRATE:CRATE.dev -- --only PREFIX` checks the functions whose
+  names start with `PREFIX`, and those they use, and elaborates every spec module on the way, so a cheap
   prefix (`graph-impl-Graph-check_sizes`) checks every rt_nn spec in a few seconds when warm (a minute and
   more cold); the full run re-checks `graph.rt`'s goals against changed clauses. While a kernel's goal is
   open the proved build fails, so the test harness cannot run: test a restructuring in a copy of the tree

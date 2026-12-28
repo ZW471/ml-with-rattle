@@ -1059,10 +1059,11 @@ The gradient checks, the parity test and short runs of the examples pass.
 
 - `bazel build //crates/...` is the proof. `bazel run //crates/rt_tensor:rt_tensor.dev` (or
   `//crates/rt_nn:rt_nn.dev`) reports open goals with the facts they may use; copy names from its output,
-  never guess them. `-- --only PREFIX` checks the goals whose names start with `PREFIX` (a prefix that
-  matches nothing passes, so test a new clause once with a false conjunct and watch it fail); every spec
-  module is elaborated on every run, so `--only graph-impl-Graph-check_sizes` is a cheap check of the
-  rt_nn specs. A function's goals are named after it (`cpu-gemm`, `shape-impl-Shape-new`,
+  never guess them. `-- --only PREFIX` checks the functions whose names start with `PREFIX`, and those
+  they use (a prefix that matches no function is an error, but a pass does not list what it checked, so
+  test a new clause once with a false conjunct and watch it fail); every spec module is elaborated on
+  every run, so `--only graph-impl-Graph-check_sizes` is a cheap check of the rt_nn specs. A function's
+  goals are named after it (`cpu-gemm`, `shape-impl-Shape-new`,
   `graph-impl-Graph-backward`), its loops after their variables (`loop-i`, `loop-i-2`,
   `loop-j-then-beta-ne`).
 - Where things go, by stage. In `crates/rt_tensor/`: `specs/Lib.antt` (shapes, lists, `cpu_values`,
