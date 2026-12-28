@@ -111,7 +111,9 @@ per-kernel clauses and the chain rule over the reals.*
   states that a `true` answer makes the element counts equal. What a `true` answer states is what the
   kernels' contracts use after the op's assert; the other direction says that the check answers `false`
   only on an input that breaks the rule. With the one-way form (`result ≡ true → ...`) a body that always
-  answered `false` proved as well; with the equivalence the prover refuses it.
+  answered `false` proved as well; with the equivalence the prover refuses it, and `bazel test
+  //crates/...` keeps that refusal as a test: `checks_refuse_false_test` makes the three bodies answer
+  `false` in a copy of the crate and requires the dev loop to refuse each by name.
 
 ### The CPU reference kernels
 

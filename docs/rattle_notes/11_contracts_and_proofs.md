@@ -71,6 +71,9 @@ checked against Rattle's compiler in December 2026; names and file paths are the
   converse is `refl`. `window_fits` has no loop. To test such a clause, make the body answer `false`
   where it should answer `true` and watch its `returns` goal fail. Keep the loops when you do: a body
   without its loop fails on its invariant record instead, under any clause, which shows nothing.
+  `crates/rt_tensor/checks_refuse_false.sh` does this for the three checks on every `bazel test
+  //crates/...` (an `sh_test` over `rt_tensor.dev`, which only its own package can see); a new check
+  gets a line there.
 - **Divisibility.** `d % h == 0` is hard to use; assert `h * (d / h) == d` instead, and state that in the
   kernel's `requires`; `d / h` is then an atom the tactic can carry.
 - **Rulesets are fragile.** Adding a conditional lemma to `default_tactic` can make an unrelated goal

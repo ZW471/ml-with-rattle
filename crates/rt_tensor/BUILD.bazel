@@ -1,4 +1,5 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 rattle_library(
     name = "rt_tensor",
@@ -19,4 +20,14 @@ rattle_test(
     crate = ":rt_tensor",
     foreign_stack = 2 << 20,
     proved = True,
+)
+
+# The negative control of the three checks that answer with a `bool` (Shape::same, rows_in_range,
+# window_fits): with their bodies made to answer `false`, the dev loop must refuse all three.
+sh_test(
+    name = "checks_refuse_false_test",
+    size = "small",
+    srcs = ["checks_refuse_false.sh"],
+    args = ["$(rootpath :rt_tensor.dev)"],
+    data = [":rt_tensor.dev"],
 )

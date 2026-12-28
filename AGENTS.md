@@ -45,7 +45,7 @@ NVIDIA GPU (`cuda/BUILD.bazel` builds for `sm_90`; change `-arch` for other GPUs
 
 ```bash
 bazel build //crates/... //tools/... //examples/...     # everything, about a minute when warm
-bazel test //crates/...                                 # four suites; each test runs in its own process
+bazel test //crates/...                                 # four suites, each test in its own process, and the checks' negative control
 bazel-bin/examples/mnist_mlp/mnist_mlp_o3 --out outputs/mnist_mlp          # any example
 RTC_PROFILE=1 bazel-bin/examples/tiny_shakespeare/tiny_shakespeare_o3 --steps 100 --out /tmp/p   # per-kernel GPU time
 ```
